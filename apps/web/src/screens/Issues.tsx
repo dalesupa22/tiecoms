@@ -17,6 +17,13 @@ import { assignedTo, taskAssignees } from '../task-report.ts';
 import { TaskReportButton, taskText } from './TaskReports.tsx';
 import { TaskAttachments } from './TaskAttachments.tsx';
 import { FieldControl, TaskColumnsDialog, columnsOf, useTaskColumns } from './TaskColumns.tsx';
+import { historicalPerson } from '../historical-author.ts';
+import { HistoricalAuthorBadge, HistoricalRoles, historicalAuthorLabel } from '../historical-author-badge.tsx';
+
+/** Autor histórico se usa solo para mostrar este evento ya autorizado; nunca como contacto. */
+function issueEventPerson(d: BootstrapDTO, e: IssueEventDTO) {
+  return historicalPerson((e as IssueEventDTO & { historicalActor?: unknown }).historicalActor, e.actorId) ?? personById(d, e.actorId);
+}
 
 /** Destino «Personal · solo tú» en los selectores de «¿Dónde?». */
 export const PERSONAL_DEST = '__personal';
@@ -825,13 +832,15 @@ export function NewIssueDialog({ conversationId, originMessageId, defaultTitle =
 
 function eventText(d: BootstrapDTO, e: IssueEventDTO) {
   const p = e.payload as any;
+  const refs = (e as IssueEventDTO & { historicalReferences?: Record<string, string> }).historicalReferences;
+  const who = (id: string) => typeof refs?.[id] === 'string' ? `${refs[id]} (${historicalAuthorLabel(locale())})` : personById(d, id)?.name;
   switch (e.kind) {
     case 'created': return t('issue.ev.created');
     case 'status': return t('issue.ev.status', { to: t(`issue.st.${p.to}` as 'issue.st.open') });
-    case 'assignees': return `${taskText('Responsables', 'Responsible')} → ${(p.to as string[]).map((id) => personById(d, id)?.name ?? t('common.participant')).join(', ') || t('issue.noOwner')}`;
+    case 'assignees': return `${taskText('Responsables', 'Responsible')} → ${(p.to as string[]).map((id) => who(id) ?? t('common.participant')).join(', ') || t('issue.noOwner')}`;
     case 'attachments': return `${taskText('Archivos de la tarea', 'Task files')}: ${p.count}`;
     case 'moved': return taskText('Tarea movida de chat', 'Task moved to another chat');
-    case 'owner': return `${t('issue.ev.owner')} → ${personById(d, p.to)?.name ?? t('common.none')}`;
+    case 'owner': return `${t('issue.ev.owner')} → ${who(p.to) ?? t('common.none')}`;
     case 'due': return t('issue.ev.due', { to: p.to ? new Date(`${p.to}T12:00:00`).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) : t('issue.noDue') });
     case 'title': return `${t('issue.ev.title')} → «${p.to}»`;
     case 'waiting': return `${t('issue.ev.waiting')}${p.to ? `: ${orgById(d, p.to)?.name ?? ''}` : ''}`;
@@ -851,6 +860,8 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
   const live = useClient((s) => s.issues[id]);
   const parent = useClient((s) => (live?.parentIssueId ? s.issues[live.parentIssueId] : undefined));
   const [events, setEvents] = useState<IssueEventDTO[]>([]);
+  const [historyInfo, setHistoryInfo] = useState<{ issueId: string; value: { ownerId?: string; assigneeIds?: string[]; reviewRequestedBy?: string; claimedBy?: string; claimedUntil?: string; actors: { id: string; name: string; kind: 'agent' }[] } } | null>(null);
+  const historical = historyInfo?.issueId === id ? historyInfo.value : undefined;
   const [showHistory, setShowHistory] = useState(false);
   const [pickDate, setPickDate] = useState(false);
   const [uploading, setUploading] = useState(false);
@@ -859,7 +870,11 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const saveLock = useRef(false);
-  const load = () => client.issueDetail(id).then((r) => setEvents(r.events)).catch((e) => setError(errorText(e)));
+  const load = () => client.issueDetail(id).then((r) => {
+    setEvents(r.events);
+    const record = (r as typeof r & { historicalNonoperative?: NonNullable<typeof historical> }).historicalNonoperative;
+    setHistoryInfo(record ? { issueId: id, value: record } : null);
+  }).catch((e) => setError(errorText(e)));
   useEffect(() => { void load(); }, [id, live?.updatedAt]);
   // Abrirla la saca de «Nuevas».
   useEffect(() => { void client.markTaskInboxSeen([id]); }, [id]);
@@ -906,6 +921,7 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
         ? <button className="link-btn parent-link" onClick={() => setId(parent.id)}>↑ {t('task.partOf', { title: parent.title })}</button>
         : <div className="small muted">{t('task.ofHidden')}</div>)}
       <div className="small muted">{requester ? t('issue.requestedBy', { name: requester.name }) : t('issue.manual')}{isRestricted(i) ? <> · <b>🔒 {visibilityLabel(d, i)}</b></> : null}</div>
+      {historical && <HistoricalRoles value={historical} language={locale()} fallback={(id) => personById(d, id)?.name ?? t('common.participant')} />}
       <StateBar i={i} orgIds={orgIds} onError={setError} />
       {!done && (f.overdue || f.stalledDays > 0 || f.dueToday) && (
         <div className="jam-alert">⏱ {[f.overdue && i.dueDate ? t('issue.overdueSince', { date: shortDate(i.dueDate) }) : null, f.dueToday ? t('issue.today') : null, f.stalledDays ? t('issue.stalledPlain', { n: f.stalledDays }) : null].filter(Boolean).join(' · ')}</div>
@@ -954,12 +970,12 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
       <div className="issue-q">
         <div className="issue-q-label">{t('issue.qNews')}{comments.length ? ` · ${comments.length}` : ''}</div>
         {comments.map((e) => {
-          const who = personById(d, e.actorId);
+          const who = issueEventPerson(d, e);
           return (
             <div key={e.id} className="issue-ev is-comment">
               <Avatar person={who} org={orgById(d, who?.orgId)} size={24} />
               <div className="grow" style={{ minWidth: 0 }}>
-                <div className="small"><b>{who?.name ?? t('common.participant')}</b> <span className="muted">· {when(e.createdAt)}</span>{(e.payload as any).toClient ? <span className="to-client-tag">📨 {taskText('Enviado al cliente', 'Sent to client')}</span> : null}</div>
+                <div className="small"><b>{who?.name ?? t('common.participant')}</b> <HistoricalAuthorBadge value={(e as IssueEventDTO & { historicalActor?: unknown }).historicalActor} authorId={e.actorId} language={locale()} /> <span className="muted">· {when(e.createdAt)}</span>{(e.payload as any).toClient ? <span className="to-client-tag">📨 {taskText('Enviado al cliente', 'Sent to client')}</span> : null}</div>
                 {String((e.payload as any).body ?? '') && <div className="issue-comment">{String((e.payload as any).body)}</div>}
                 <CommentFiles issue={i} ids={(e.payload as any).attachmentIds} />
               </div>
@@ -984,8 +1000,8 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
       {showHistory && (
         <div className="issue-timeline">
           {changes.map((e) => {
-            const who = personById(d, e.actorId);
-            return <div key={e.id} className="small muted"><b>{who?.name ?? t('common.participant')}</b> {eventText(d, e)} · {when(e.createdAt)}</div>;
+            const who = issueEventPerson(d, e);
+            return <div key={e.id} className="small muted"><b>{who?.name ?? t('common.participant')}</b> <HistoricalAuthorBadge value={(e as IssueEventDTO & { historicalActor?: unknown }).historicalActor} authorId={e.actorId} language={locale()} /> {eventText(d, e)} · {when(e.createdAt)}</div>;
           })}
         </div>
       )}

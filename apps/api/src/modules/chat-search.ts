@@ -21,19 +21,27 @@ export async function searchConversation(userId: string, conversationId: string,
   let authorIds: string[] | null = null;
   if (from) {
     const { rows } = await pool.query(
-      `SELECT DISTINCT u.id FROM conversation_memberships cm JOIN users u ON u.id = cm.user_id
-        WHERE cm.conversation_id = $1 AND tiecoms_fold(u.name) LIKE '%' || $2 || '%' ESCAPE '\\'`,
-      [conversationId, likeEscape(fold(from))],
+      `SELECT DISTINCT u.id FROM users u
+        WHERE tiecoms_fold(u.name) LIKE '%' || $2 || '%' ESCAPE '\\' AND (
+          EXISTS (SELECT 1 FROM conversation_memberships cm WHERE cm.conversation_id=$1 AND cm.user_id=u.id)
+          OR EXISTS (SELECT 1 FROM historical_author ha JOIN messages m ON m.author_id=ha.user_id
+            JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+            WHERE ha.user_id=u.id AND m.conversation_id=$1 AND m.seq>$3 AND m.deleted_at IS NULL AND NOT m.view_once)
+        )`,
+      [conversationId, likeEscape(fold(from)), a.historyFromSeq],
     );
     authorIds = rows.map((r) => r.id);
     if (!authorIds.length) return { results: [], hasMore: false };
   }
   const needle = text.length >= 2 ? likeEscape(fold(text)) : null;
   const { rows } = await pool.query(
-    `SELECT m.*,
+    `SELECT m.*, CASE WHEN hs.user_id IS NOT NULL THEN hu.name END AS historical_author_name,
             (SELECT json_agg(json_build_object('name', x.name, 'transcript', x.transcript->>'text') ORDER BY x.position)
                FROM attachments x WHERE x.message_id = m.id AND x.deleted_at IS NULL) AS att_text
        FROM messages m
+       LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+       LEFT JOIN users hu ON hu.id=ha.user_id AND hu.disabled_at IS NOT NULL
       WHERE m.conversation_id = $1 AND m.seq > $2 AND ($3::bigint IS NULL OR m.seq < $3)
         AND m.kind = 'text' AND m.deleted_at IS NULL AND NOT m.view_once
         AND ($5::uuid[] IS NULL OR m.author_id = ANY($5))
@@ -74,13 +82,15 @@ export async function searchAll(userId: string, q: { q: string; before?: string;
          JOIN conversations c ON c.id = cm.conversation_id AND c.archived_at IS NULL
         WHERE cm.user_id = $1 AND cm.removed_at IS NULL
      )
-     SELECT m.*, u.name AS author_name,
+     SELECT m.*, CASE WHEN ha.user_id IS NULL OR hs.user_id IS NOT NULL THEN u.name END AS author_name, CASE WHEN hs.user_id IS NOT NULL AND u.disabled_at IS NOT NULL THEN u.name END AS historical_author_name,
             (SELECT json_agg(json_build_object('name', x.name, 'transcript', x.transcript->>'text') ORDER BY x.position)
                FROM attachments x WHERE x.message_id = m.id AND x.deleted_at IS NULL) AS att_text,
             se.subject AS mail_subject, se.body_text AS mail_body, se.provider AS mail_provider
        FROM mine
        JOIN messages m ON m.conversation_id = mine.conversation_id AND m.seq > mine.history_from_seq
        LEFT JOIN users u ON u.id = m.author_id
+       LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
        LEFT JOIN shared_emails se ON se.message_id = m.id
       WHERE m.deleted_at IS NULL AND NOT m.view_once
         AND ($3::timestamptz IS NULL OR m.created_at < $3)

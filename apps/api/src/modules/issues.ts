@@ -11,6 +11,8 @@ import { viewOnceConflict } from '../errors.ts';
 import { normalizeAssignees } from './issue-assignees.ts';
 import { issuePage } from './issue-pagination.ts';
 import { agentEventFor, agentsWithWebhook, queueAgentTaskEvent } from './agent-tasks.ts';
+import { consumeHistoricalComment, historicalCommentPayload, historicalCanonicalJson, type HistoricalCommentContext } from './recovery-comment-context.ts';
+import { consumeHistoricalRecord, importHistoricalIssue, already, detailFor, commitLedger, type HistoricalRecordContext, type ValidatedHistoricalRecord } from './recovery-record-context.ts';
 
 /** Mensaje de sistema estructurado: cada cliente lo muestra en su idioma. */
 const sys = (k: string, p: Record<string, unknown> = {}) => JSON.stringify({ k, ...p });
@@ -234,8 +236,15 @@ async function actorOrg(c: Tx, userId: string): Promise<string | null> {
   return rows[0]?.primary_org_id ?? null;
 }
 
-export async function createIssue(userId: string, conversationId: string, input: z.infer<typeof CreateIssueInput>, existing?: Tx) {
+export async function createIssue(userId: string, conversationId: string, input: z.infer<typeof CreateIssueInput>, existing?: Tx, historicalContext?: { context: HistoricalRecordContext; issueId: string }) {
+  if (historicalContext && !existing) throw new Error('historical_transaction_required');
   return inTransaction(existing, async (c) => {
+    if (historicalContext) {
+      const signed = consumeHistoricalRecord(historicalContext.context, c, userId, 'issue', conversationId, historicalContext.issueId);
+      if (input.title !== signed.m.record.title) throw new Error('historical_context_mismatch');
+      await importHistoricalIssue(c, signed);
+      return load(c, signed.m.issueId);
+    }
     const a = await conversationAccess(c, userId, conversationId, 'post', true);
     // Los terceros invitados participan en los asuntos (comentan, cambian estado, pueden ser responsables) pero no los abren.
     if (a.workspaceRole === 'guest') throw forbidden('Las personas invitadas de fuera participan en las tareas, pero no pueden crearlas');
@@ -320,8 +329,35 @@ export async function createChildIssue(userId: string, parentId: string, input: 
  * Puede editar quien ve el asunto. En los de todo el chat, además, debe poder escribir en él (como antes).
  * La visibilidad solo la cambia quien lo creó.
  */
-export async function updateIssue(userId: string, issueId: string, input: z.infer<typeof UpdateIssueInput>, existing?: Tx) {
+// Recovery is an explicit internal branch of the task domain, never an HTTP
+// endpoint or a generic external database writer. Isolated prototype only.
+const eventPayloadKeys:Record<string,Set<string>>={created:new Set(['title','ownerId','parentIssueId','visibility']),assignees:new Set(['from','to']),owner:new Set(['from','to']),due:new Set(['from','to']),review:new Set(['from','to','note']),status:new Set(['from','to']),attachments:new Set(['count'])};
+async function importHistoricalEvent(tx:Tx,d:ValidatedHistoricalRecord) {
+ const r=d.m.record;if(r.issue_id!==d.m.issueId||r.actor_id!==d.m.targetActorId||!eventPayloadKeys[r.kind]||!r.created_at||!r.payload||Array.isArray(r.payload)||typeof r.payload!=='object'||Object.keys(r.payload).some((k:string)=>!eventPayloadKeys[r.kind]!.has(k))||Object.keys(r).some(k=>!['issue_id','actor_id','kind','payload','created_at'].includes(k)))throw new Error('historical_event_invalid');
+ if(await already(tx,d))return {already:true};
+ if(!(await tx.query('SELECT 1 FROM issues WHERE id=$1 AND conversation_id=$2',[d.m.issueId,d.m.conversationId])).rowCount)throw new Error('historical_issue_not_found');
+ const payload=r.payload;
+ if(r.kind==='created' && (payload.parentIssueId!==null||payload.visibility!=='all'||typeof payload.title!=='string'))throw Error('historical_event_payload_invalid');
+ if(r.kind==='attachments' && (!Number.isInteger(payload.count)||payload.count<0))throw Error('historical_event_payload_invalid');
+ if(r.kind==='assignees' && (!Array.isArray(payload.from)||!Array.isArray(payload.to)))throw Error('historical_event_payload_invalid');
+ const actorRefs = r.kind==='created' ? [payload.ownerId] : r.kind==='owner' ? [payload.from,payload.to] : r.kind==='assignees' ? [...payload.from,...payload.to] : [];
+ const wanted=[...new Set(actorRefs.filter((x:any)=>x!==null))];
+ if(wanted.some(x=>!(typeof x==='string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x))))throw Error('historical_event_actor_invalid');
+ if(wanted.length && (await tx.query('SELECT target_user_id AS id FROM historical_recovery_identity_map WHERE batch_id=$2 AND target_user_id=ANY($1::uuid[])',[wanted,d.m.batchId])).rowCount!==wanted.length)throw Error('historical_event_actor_missing');
+ const inserted=await tx.query('INSERT INTO issue_events(issue_id,actor_id,kind,payload,created_at) VALUES($1,$2,$3,$4,$5) RETURNING id::text',[r.issue_id,r.actor_id,r.kind,JSON.stringify(r.payload),r.created_at]);await commitLedger(tx,d,await detailFor(tx,'issue_events',inserted.rows[0].id,['issue_id','actor_id','kind','payload','created_at'],{eventId:inserted.rows[0].id}));return {already:false};
+}
+
+export async function updateIssue(userId: string, issueId: string, input: z.infer<typeof UpdateIssueInput>, existing?: Tx, historicalContext?: HistoricalRecordContext) {
+  if (historicalContext && !existing) throw new Error('historical_transaction_required');
   return inTransaction(existing, async (c) => {
+    if (historicalContext) {
+      const found = await c.query('SELECT conversation_id FROM issues WHERE id=$1', [issueId]);
+      if (!found.rowCount) throw taskNotFound();
+      const signed = consumeHistoricalRecord(historicalContext, c, userId, 'event', found.rows[0].conversation_id, issueId);
+      if (Object.keys(input).length) throw new Error('historical_context_mismatch');
+      await importHistoricalEvent(c, signed);
+      return load(c, issueId);
+    }
     const { rows } = await c.query('SELECT * FROM issues WHERE id = $1 FOR UPDATE', [issueId]);
     const cur = rows[0];
     if (!cur) throw taskNotFound();
@@ -740,12 +776,35 @@ async function bindCommentFiles(c: Tx, userId: string, issueId: string, conversa
  * toClient (8-oct, urgente): en los tickets de una integración (mesa de ayuda de Xertify) el comentario es INTERNO por
  * defecto; solo vuelve al sistema del cliente si quien escribe lo marca «Enviar al cliente». Los de agentes nunca.
  */
-export async function commentIssue(userId: string, issueId: string, body: string, extra: { author?: string; at?: string } = {}, existing?: Tx, attachmentIds?: string[], toClient = false) {
+export async function commentIssue(userId: string, issueId: string, body: string, extra: { author?: string; at?: string } = {}, existing?: Tx, attachmentIds?: string[], toClient = false, historicalContext?: HistoricalCommentContext) {
+  if (historicalContext && (!existing || toClient)) throw new Error('historical_context_requires_transaction_and_no_callback');
   return inTransaction(existing, async (c) => {
-    const { rows } = await c.query('SELECT conversation_id, topic_id, visibility, integration_id, title, review_requested_by FROM issues WHERE id = $1 FOR UPDATE', [issueId]);
+    const { rows } = await c.query('SELECT conversation_id, workspace_id, topic_id, visibility, integration_id, title, review_requested_by FROM issues WHERE id = $1 FOR UPDATE', [issueId]);
     if (!rows[0]) throw taskNotFound();
     await loadVisible(c, userId, issueId);
     if (rows[0].visibility === 'all') await conversationAccess(c, userId, rows[0].conversation_id, 'post', true);
+    const recovery = historicalContext ? consumeHistoricalComment(historicalContext, c, userId, issueId, rows[0].conversation_id, body, extra, attachmentIds) : null;
+    if (recovery) {
+      const manifest = recovery.manifest;
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))', [`historical-comment:${manifest.sourceEventId}`]);
+      const previous = await c.query('SELECT issue_id, actor_id, imported_event_id, signature_digest, batch_id FROM historical_comment_recovery WHERE source_event_id=$1', [manifest.sourceEventId]);
+      if (previous.rowCount) {
+        const p=previous.rows[0];
+        if (p.issue_id !== issueId || p.actor_id!==manifest.targetActorId || p.batch_id!==manifest.batchId || p.signature_digest !== recovery.signatureDigest) throw new Error('historical_comment_conflict');
+        const stored=await c.query("SELECT issue_id,actor_id,kind,payload,created_at=$2::timestamptz AS exact_time FROM issue_events WHERE id=$1",[p.imported_event_id,manifest.createdAt]);
+        const event=stored.rows[0];
+        if(!event||event.issue_id!==issueId||event.actor_id!==manifest.targetActorId||event.kind!=='comment'||!event.exact_time||historicalCanonicalJson(event.payload)!==historicalCanonicalJson(historicalCommentPayload(manifest,body)))throw new Error('historical_comment_graph_mismatch');
+        return load(c, issueId);
+      }
+      const files = await bindCommentFiles(c, userId, issueId, rows[0].conversation_id, attachmentIds);
+      const payload = historicalCommentPayload(manifest,body);
+      const inserted = await c.query("INSERT INTO issue_events (issue_id,actor_id,kind,payload,created_at) VALUES ($1,$2,'comment',$3,$4) RETURNING id", [issueId, manifest.targetActorId, JSON.stringify(payload), manifest.createdAt]);
+      await c.query('INSERT INTO historical_comment_recovery (source_event_id,issue_id,actor_id,imported_event_id,signature_digest,batch_id) VALUES ($1,$2,$3,$4,$5,$6)', [manifest.sourceEventId,issueId,manifest.targetActorId,inserted.rows[0].id,recovery.signatureDigest,manifest.batchId]);
+      await audit(c,userId,'issue.historical_comment_imported',{type:'issue',id:issueId,workspaceId:rows[0].workspace_id},{batchId:manifest.batchId,sourceEventId:manifest.sourceEventId,sourceActorId:manifest.sourceActorId,targetActorId:manifest.targetActorId,sourceCreatedAt:manifest.createdAt});
+      // Deliberately do not update issue time, publish, send client callbacks,
+      // post notices, queue agent events, or dispatch push for historic entries.
+      return load(c, issueId);
+    }
     // `author`: quién lo escribió fuera de Chaggu (comentarios que trae una integración). Los clientes muestran el cuerpo.
     const files = await bindCommentFiles(c, userId, issueId, rows[0].conversation_id, attachmentIds);
     const toClientNow = toClient && !!rows[0].integration_id;
@@ -797,11 +856,49 @@ export async function deleteIssue(userId: string, issueId: string) {
 
 export async function getIssue(userId: string, issueId: string, db: Db = pool) {
   const issue = await loadVisible(db, userId, issueId);
-  const { rows } = await db.query('SELECT * FROM issue_events WHERE issue_id = $1 ORDER BY id', [issueId]);
-  const events: IssueEventDTO[] = rows.map((r) => ({ id: r.id, issueId: r.issue_id, actorId: r.actor_id, kind: r.kind, payload: r.payload, createdAt: iso(r.created_at)! }));
+  const { rows } = await db.query(`SELECT e.*, CASE WHEN hs.user_id IS NOT NULL THEN u.name END AS historical_actor_name
+    FROM issue_events e LEFT JOIN historical_author ha ON ha.user_id=e.actor_id
+    LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=$2
+    LEFT JOIN users u ON u.id=ha.user_id AND u.disabled_at IS NOT NULL
+    WHERE e.issue_id=$1 ORDER BY e.id`, [issueId,issue.conversationId]);
+  // Only known actor-reference fields from already-authorized events are
+  // resolved. Never use arbitrary comment text as a directory lookup.
+  const uuidRef = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
+  const referenceIds = (r: any): string[] => {
+    const p = r.payload && typeof r.payload === 'object' && !Array.isArray(r.payload) ? r.payload : {};
+    const ids: unknown[] = r.kind === 'owner' ? [p.to,p.from] : r.kind === 'assignees'
+      ? [...(Array.isArray(p.to) ? p.to : []), ...(Array.isArray(p.from) ? p.from : [])]
+      : r.kind === 'created' ? [p.ownerId, ...(Array.isArray(p.assigneeIds) ? p.assigneeIds : [])] : [];
+    return ids.filter(uuidRef);
+  };
+  const refIds = [...new Set(rows.flatMap(referenceIds))];
+  const refRows = refIds.length ? await db.query(`SELECT u.id,u.name FROM users u JOIN historical_author h ON h.user_id=u.id JOIN historical_author_scope hs ON hs.user_id=h.user_id AND hs.conversation_id=$2 WHERE u.id=ANY($1::uuid[]) AND u.kind='agent' AND u.disabled_at IS NOT NULL`, [refIds,issue.conversationId]) : { rows: [] };
+  const refNames = new Map<string,string>(refRows.rows.map((x) => [x.id,x.name]));
+  const events: IssueEventDTO[] = rows.map((r) => {
+    const references = Object.fromEntries(referenceIds(r).filter((id) => refNames.has(id)).map((id) => [id,refNames.get(id)]));
+    return { id: r.id, issueId: r.issue_id, actorId: r.actor_id, kind: r.kind, payload: r.payload, createdAt: iso(r.created_at)!,
+      ...(r.historical_actor_name ? { historicalActor: { id:r.actor_id, name:r.historical_actor_name, kind:'agent' } } : {}),
+      ...(Object.keys(references).length ? { historicalReferences: references } : {}) };
+  });
   // Las tareas hijas que esta persona ve (en el chat del asunto o en sus sidechats).
   const kids = await db.query(`${SELECT} ${VISIBLE} AND i.parent_issue_id = $2 ORDER BY i.created_at`, [userId, issueId]);
-  return { issue, events, children: kids.rows.map(toDTO) };
+  // Only after loadVisible: preserved historical principal fields are strictly
+  // read-only and do not become live assignees, claims, contacts or members.
+  const archived = await db.query('SELECT source_values FROM historical_issue_nonoperative_recovery WHERE issue_id=$1', [issueId]);
+  const v = archived.rows[0]?.source_values;
+  let historicalNonoperative: { ownerId?: string; assigneeIds?: string[]; reviewRequestedBy?: string; claimedBy?: string; claimedUntil?: string; actors: { id: string; name: string; kind: 'agent' }[] } | undefined;
+  if (v && typeof v === 'object' && !Array.isArray(v)) {
+    const uuid = (x: unknown): x is string => typeof x === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(x);
+    const ownerId = uuid(v.owner_id) ? v.owner_id : undefined;
+    const assigneeIds = Array.isArray(v.assignee_ids) && v.assignee_ids.every(uuid) ? v.assignee_ids : undefined;
+    const reviewRequestedBy = uuid(v.review_requested_by) ? v.review_requested_by : undefined;
+    const claimedBy = uuid(v.claimed_by) ? v.claimed_by : undefined;
+    const claimedUntil = typeof v.claimed_until === 'string' && Number.isFinite(Date.parse(v.claimed_until)) ? v.claimed_until : undefined;
+    const ids = [...new Set([ownerId, ...(assigneeIds ?? []), reviewRequestedBy, claimedBy].filter(uuid))];
+    const names = ids.length ? await db.query(`SELECT u.id,u.name FROM users u JOIN historical_author h ON h.user_id=u.id JOIN historical_author_scope hs ON hs.user_id=h.user_id AND hs.conversation_id=$2 WHERE u.id=ANY($1::uuid[]) AND u.kind='agent' AND u.disabled_at IS NOT NULL`, [ids,issue.conversationId]) : { rows: [] };
+    historicalNonoperative = { ...(ownerId ? { ownerId } : {}), ...(assigneeIds ? { assigneeIds } : {}), ...(reviewRequestedBy ? { reviewRequestedBy } : {}), ...(claimedBy ? { claimedBy } : {}), ...(claimedUntil ? { claimedUntil } : {}), actors: names.rows.map((r) => ({ id:r.id, name:r.name, kind:'agent' as const })) };
+  }
+  return { issue, events, children: kids.rows.map(toDTO), ...(historicalNonoperative ? { historicalNonoperative } : {}) };
 }
 
 /**

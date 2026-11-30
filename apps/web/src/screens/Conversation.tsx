@@ -26,6 +26,8 @@ import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable
 import { SplitPicker } from './SplitPicker.tsx';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, personInk } from '../ui.tsx';
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
+import { historicalPerson, mayContactAuthor } from '../historical-author.ts';
+import { HistoricalAuthorBadge } from '../historical-author-badge.tsx';
 import { AttachmentsView, DraftTray, pickFiles, useDrafts } from './Attachments.tsx';
 import { VoiceRecorder } from './Voice.tsx';
 import { MentionMirror, MessageText, backspaceToken, mentionsFor, mentionsMe, useMentionPicker, type MentionToken } from './Mentions.tsx';
@@ -809,7 +811,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const cardActionsFor = (m: MessageDTO, emailId: string | undefined): CardActions => {
     const mine = m.authorId === d.me.id;
     const reply = () => { setReplyTo(m); input.current?.focus(); };
-    const priv = !mine && conv.kind !== 'direct' ? () => void replyPrivately(m) : undefined;
+    const priv = !mine && conv.kind !== 'direct' && mayContactAuthor((m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor, m.authorId) ? () => void replyPrivately(m) : undefined;
     const forward = () => { if (emailId) openForwardCard(emailId); };
     const items: MenuItem[] = [
       ...(conv.canPost ? [{ label: t('menu.reply'), icon: '↩', onSelect: reply }] : []),
@@ -857,7 +859,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         { label: selected.has(m.id) ? t('ggs.clearSel') : t('ggs.select'), icon: '◯', hint: t('ggs.selectHint'), onSelect: () => toggleSel(m) },
       ] : []),
       // Responder en privado: por DM al autor. Es distinto del sidechat (un hilo privado con quien elijas).
-      ...(!mine && conv.kind !== 'direct' ? [{ label: t('preply.action'), icon: '✉', hint: t('menu.hintDm', { name: personById(d, m.authorId)?.name.split(' ')[0] ?? '' }), onSelect: () => void replyPrivately(m) }] : []),
+      ...(!mine && conv.kind !== 'direct' && mayContactAuthor((m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor, m.authorId) ? [{ label: t('preply.action'), icon: '✉', hint: t('menu.hintDm', { name: personById(d, m.authorId)?.name.split(' ')[0] ?? '' }), onSelect: () => void replyPrivately(m) }] : []),
       { divider: true },
       // Responder aparte, sin llenar el chat: hilo con los del chat o sidechat privado con quien elijas.
       ...(!embedded && canDerive && myWsRole !== 'guest' ? [{ label: t('menu.derive'), icon: '💬', hint: t('menu.hintThread'), onSelect: () => setDeriving(m) }] : []),
@@ -1049,7 +1051,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             if (r.kind === 'pending') return <PendingRow key={r.key} p={r.p} />;
             const m = r.m;
             if (m.kind === 'system') return <SystemRow key={r.key} m={m} onIssue={setOpenIssue} canPost={conv.canPost} live={liveFrom.current != null && m.seq > liveFrom.current} cardActions={cardActionsFor} />;
-            const author = personById(d, m.authorId);
+            const historical = (m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
+            const archivedAuthor = historicalPerson(historical, m.authorId);
+            const author = archivedAuthor ?? personById(d, m.authorId);
             const org = orgById(d, author?.orgId);
             const quoted = m.replyTo ? byId.get(m.replyTo) : null;
             const isEditing = editing?.id === m.id;
@@ -1068,11 +1072,12 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                 <div style={{ minWidth: 0 }}>
                   {!r.cont && (
                     <div className="msg-meta">
-                      {conv.kind !== 'direct' && author && author.id !== d.me.id
+                      {conv.kind !== 'direct' && author && author.id !== d.me.id && !archivedAuthor
                         // En un grupo, clic en el nombre: escribirle directo sin buscarlo (pedido de Lorena 7-oct).
                         ? <button type="button" className="msg-author msg-author-btn" style={{ color: personInk(author.id) }} title={t('people.sendMessage')}
                             onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, personMenu(author)); }}>{author.name}</button>
                         : <span className="msg-author" style={conv.kind !== 'direct' && author ? { color: personInk(author.id) } : undefined}>{author?.name ?? t('chat.formerParticipant')}</span>}
+                      <HistoricalAuthorBadge value={historical} authorId={m.authorId} language={locale()} />
                       <span className="msg-org">{org?.name ?? (author?.guest ? t('common.guest') : '')}</span>
                       <span className="msg-time">{new Date(m.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
                       {pinned.has(m.id) && <span className="msg-time">📌</span>}

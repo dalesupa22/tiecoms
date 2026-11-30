@@ -5,6 +5,7 @@ import { CommunityScreen } from './screens/Community.tsx';
 import { Suspense, lazy, useEffect, useRef } from 'react';
 import { notices, useClient } from './app-client.ts';
 import { handleNotice } from './notices.ts';
+import { initPresenceAndPush } from './webpush.ts';
 import { installSoundUnlock } from './sound.ts';
 import { installRingback } from './ringback.ts';
 import { t, useLang } from './i18n.ts';
@@ -49,6 +50,7 @@ function nextParam() {
 }
 
 notices.handler = handleNotice;
+initPresenceAndPush();
 // El audio del sonido de mensajes se desbloquea con el primer clic o tecla (sound.ts).
 installSoundUnlock();
 installRingback();

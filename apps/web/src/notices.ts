@@ -1,5 +1,5 @@
 import type { ClientNotice } from '@tiecoms/client-core';
-import { client } from './app-client.ts';
+import { client, platform } from './app-client.ts';
 import { getLang, t } from './i18n.ts';
 import { toast } from './menu.tsx';
 import { BASE, navigate } from './router.ts';
@@ -12,6 +12,7 @@ import { playMessageSound, soundEnabled } from './sound.ts';
 import { dismissIncomingCall, showIncomingCall } from './screens/Call.tsx';
 import { onCallTranscriptEvent } from './call.ts';
 import { showMessageBubble } from './bubbles.tsx';
+import { devices, webPush } from './webpush.ts';
 
 /**
  * En la app de escritorio (Tauri) el clic en la notificación del sistema no llega a la página: solo trae la ventana
@@ -52,7 +53,19 @@ export function groupNoticeTitle(d: BootstrapDTO, c: ConversationDTO): string | 
 /** Notificaciones del sistema de llamadas entrantes, para cerrarlas si contesto en otro dispositivo. */
 const callNotes = new Map<string, Notification>();
 
+/**
+ * CH092, un solo aviso por mensaje cuando no estoy mirando esta ventana:
+ *  - escritorio: avisa él, salvo que esté mirando una pestaña de chaggu (ahí ya lo veo);
+ *  - web: si la app de escritorio está abierta, avisa ella; si este navegador tiene Web Push, avisa el service worker
+ *    (también con la pestaña dormida o cerrada). En esos casos esta pestaña no suena ni muestra nada.
+ */
+function anotherClientAlerts(): boolean {
+  if (isDesktopApp()) return devices.webFocused;
+  return platform === 'web' && (devices.desktop || webPush.active);
+}
+
 export function handleNotice(n: ClientNotice) {
+  if (n.kind === 'devices') { devices.desktop = n.desktop; devices.webFocused = n.webFocused; return; }
   const d = client.getState().data;
   if (!d) return;
   const dnd = activeUntil(d.me.dndUntil);
@@ -68,6 +81,7 @@ export function handleNotice(n: ClientNotice) {
       dndUntil: d.me.dndUntil, soundOn: soundEnabled(), hidden, current, farFromEnd: current && !hidden && farFromEnd(n.conversationId),
     };
     if (!mayAlert(check)) return;
+    if (hidden && anotherClientAlerts()) return;
     if (shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
     const who = personById(d, n.message.authorId)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
@@ -108,7 +122,7 @@ export function handleNotice(n: ClientNotice) {
     const text = t('react.notice', { name: who, emoji: n.emoji, excerpt });
     const go = () => navigate(`/c/${n.conversationId}?m=${n.message.seq}`);
     if (document.visibilityState === 'visible' && document.hasFocus()) toast(text, { label: t('rem.open'), run: go }, 5000);
-    else if (canNotify) {
+    else if (canNotify && !anotherClientAlerts()) {
       const note = new Notification(text, { tag: `react-${n.message.id}`, icon: `${BASE}/icon-192.png` });
       note.onclick = () => { window.focus(); go(); note.close(); };
     }

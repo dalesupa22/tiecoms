@@ -141,7 +141,10 @@ export type ClientNotice =
   /** 1.7.1: contesté o rechacé la llamada en OTRO de mis dispositivos: aquí deja de sonar. */
   | { kind: 'callHandled'; callId: string; how: 'answered' | 'declined'; label?: string }
   /** Transcripción por pedazos: uno se está procesando o ya trae sus frases. */
-  | { kind: 'callTranscript'; event: Extract<AccountEvent, { type: 'call.processing' | 'call.transcript' }> };
+  | { kind: 'callTranscript'; event: Extract<AccountEvent, { type: 'call.processing' | 'call.transcript' }> }
+  /** CH092: mis otros clientes conectados. `desktop`: la app de escritorio está abierta (ella avisa);
+   * `webFocused`: tengo una pestaña de chaggu a la vista. */
+  | { kind: 'devices'; desktop: boolean; webFocused: boolean };
 
 export interface ClientOptions {
   /** Origen del API, p. ej. https://app.chaggu.com. Vacío = mismo origen (web). */
@@ -192,6 +195,8 @@ export class TieComsClient {
   private issueHiddenAt = new Map<string, number>();
   private refreshing: Promise<boolean> | null = null;
   private socket: Socket | null = null;
+  /** CH092: ¿esta ventana está a la vista? (se le cuenta al servidor para no repetir avisos en otro lado). */
+  private focused = false;
   private deviceId = '';
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private bootstrapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -720,7 +725,7 @@ export class TieComsClient {
       auth: (cb) => {
         void (async () => {
           if (!this.accessToken || Date.now() > this.accessExp - 30_000) await this.refresh();
-          cb({ token: this.accessToken });
+          cb({ token: this.accessToken, focused: this.focused });
         })();
       },
       reconnectionDelay: 500,
@@ -738,6 +743,7 @@ export class TieComsClient {
       this.set({ connection: 'offline' });
       if (err.message === 'unauthorized' && !(await this.refresh())) await this.handleSignedOut();
     });
+    s.on('devices', (e: { desktop?: boolean; webFocused?: boolean }) => this.opts.onNotice?.({ kind: 'devices', desktop: !!e?.desktop, webFocused: !!e?.webFocused }));
     s.on(SOCKET_EVENTS.conversationEvent, (e: ConversationEvent) => this.onConversationEvent(e));
     s.on(SOCKET_EVENTS.accountEvent, (e: AccountEvent) => this.onAccountEvent(e));
     s.on(SOCKET_EVENTS.typing, (e: { conversationId: string; userId: string }) => {
@@ -746,6 +752,13 @@ export class TieComsClient {
       const list = (this.state.typing[e.conversationId] ?? []).filter((t) => t.until > now && t.userId !== e.userId);
       this.set({ typing: { ...this.state.typing, [e.conversationId]: [...list, { userId: e.userId, until: now + 4000 }] } });
     });
+  }
+
+  /** CH092: la ventana quedó a la vista (o dejó de estarlo). */
+  setFocused(focused: boolean) {
+    if (this.focused === focused) return;
+    this.focused = focused;
+    if (this.socket?.connected) this.socket.emit('presence.focus', { focused });
   }
 
   /** Tras reconectar o volver del segundo plano: snapshot + recuperación de huecos + cola. */

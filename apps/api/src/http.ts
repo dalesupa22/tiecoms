@@ -566,6 +566,10 @@ export async function buildHttp() {
     priv.put('/api/v1/push/token', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
       push.registerToken(req.sessionId, PushTokenInput.parse(req.body), String(req.headers['accept-language'] ?? '')));
     priv.delete('/api/v1/push/token', async (req) => push.removeToken(req.sessionId));
+    // Web Push de los navegadores (CH092): llave pública VAPID y la suscripción de esta sesión.
+    priv.get('/api/v1/push/web-key', async () => push.webPushPublicKey());
+    priv.put('/api/v1/push/web', { bodyLimit: 4096, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
+      push.registerWebPush(req.sessionId, req.body, String(req.headers['accept-language'] ?? '')));
     priv.get<{ Params: { id: string } }>('/api/v1/organizations/:id/domains', async (req) => ({ domains: await domains.listDomains(req.userId, req.params.id) }));
     priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/domains', async (req) =>
       domains.addDomain(req.userId, req.params.id, AddDomainInput.parse(req.body).domain));

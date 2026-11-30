@@ -8,6 +8,7 @@ import { pool } from './db.ts';
 import { ApiError } from './errors.ts';
 import { sessionActive } from './modules/auth.ts';
 import { sendMessage } from './modules/messages.ts';
+import * as presence from './modules/presence.ts';
 import { verifyAccess } from './security.ts';
 
 const BATCH = 200;
@@ -62,6 +63,25 @@ export function createRealtime(httpServer: HttpServer) {
     }
     socket.join(rows.map((r) => `conv:${r.conversation_id}`));
     socket.emit('ready', { rooms: rows.length });
+
+    // Presencia (CH092): escritorio, web o móvil según la sesión; la web dice si está a la vista con «presence.focus».
+    // A todos los clientes de la persona se les avisa si hay escritorio abierto o una pestaña a la vista («devices»).
+    const sessionId: string = socket.data.sessionId;
+    const announce = async () => { try { io.to(`user:${userId}`).emit('devices', await presence.devicesState(userId)); } catch {} };
+    let kind: presence.ClientKind = 'web';
+    try {
+      const { rows: s } = await pool.query('SELECT platform FROM sessions WHERE id = $1', [sessionId]);
+      kind = presence.kindOf(s[0]?.platform);
+      await presence.addSocket(socket.id, sessionId, userId, kind, socket.handshake.auth?.focused === true);
+      if (kind === 'desktop' || socket.handshake.auth?.focused === true) await announce();
+      else socket.emit('devices', await presence.devicesState(userId));
+    } catch (e: any) { console.error('[presence] alta', e.message); }
+    socket.on('presence.focus', async (raw: { focused?: unknown }) => {
+      try { if (kind === 'web' && (await presence.setFocused(socket.id, raw?.focused === true))) await announce(); } catch {}
+    });
+    socket.on('disconnect', async () => {
+      try { await presence.removeSocket(socket.id); await announce(); } catch {}
+    });
 
     socket.on(SOCKET_EVENTS.send, async (raw: unknown, ack?: (r: unknown) => void) => {
       try {
@@ -170,12 +190,15 @@ export function createRealtime(httpServer: HttpServer) {
   void listen();
   // Barrido de respaldo: NOTIFY es solo un despertador.
   const sweep = setInterval(() => void drain(), 2000);
+  // Latido de la presencia de los sockets de este proceso (CH092).
+  const heartbeat = setInterval(() => { presence.touch([...io.of('/').sockets.keys()]).catch((e) => console.error('[presence] latido', e.message)); }, 60_000);
 
   return {
     io,
     async close() {
       stopped = true;
       clearInterval(sweep);
+      clearInterval(heartbeat);
       await listener?.end().catch(() => {});
       await new Promise<void>((r) => io.close(() => r()));
       await adapterPool.end().catch(() => {});

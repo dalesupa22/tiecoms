@@ -299,6 +299,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const connection = useClient((s) => s.connection);
 
   useEffect(() => {
+    // Abrir el chat de nuevo suelta el «no leído» marcado a mano: desde aquí se lee normal.
+    client.releaseUnreadHold(id);
     const owner = createChatRecovery({
       identity: client.getSessionIdentity,
       loaded: () => !!client.getState().conversations[id]?.loaded,

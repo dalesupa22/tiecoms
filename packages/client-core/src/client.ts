@@ -1105,7 +1105,14 @@ export class TieComsClient {
   }
 
   private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /**
+   * Chats marcados como no leídos a mano: el chat abierto no los vuelve a marcar leídos (lo que ya está en
+   * pantalla contaría como visto) hasta que la persona lo abra otra vez (releaseUnreadHold al montar el chat).
+   */
+  private unreadHolds = new Set<string>();
+  releaseUnreadHold(id: string) { this.unreadHolds.delete(id); }
   markRead(id: string, visibleThrough: number) {
+    if (this.unreadHolds.has(id)) return;
     const c = this.state.data?.conversations.find((x) => x.id === id);
     const seq = Math.min(visibleThrough, c?.lastMessageSeq ?? 0);
     if (!c || seq <= c.lastReadSeq) return;
@@ -1383,7 +1390,20 @@ export class TieComsClient {
   }
   async markUnread(conversationId: string, seq: number) {
     const generation=this.sessionGeneration;
-    const r = await this.request<{ lastReadSeq: number; readRevision?: number }>(`/conversations/${conversationId}/unread`, { method: 'POST', json: { seq } });
+    // Optimista: sube ya a «Sin leer» (la lista no espera la red). Lo visto por delante del cursor deja de contar
+    // y una lectura pendiente del chat abierto no lo deshace.
+    const c0 = this.state.data?.conversations.find((x) => x.id === conversationId);
+    if (c0) {
+      const target = Math.max(c0.historyFromSeq, Math.min(seq, c0.lastMessageSeq) - 1);
+      this.unreadHolds.add(conversationId);
+      clearTimeout(this.readTimers.get(conversationId));
+      this.readTimers.delete(conversationId);
+      this.seenAheadByConv.delete(`${this.state.data?.me.id ?? ''}:${conversationId}`);
+      this.patchConversationMeta(conversationId, { lastReadSeq: target, unread: this.unreadAfter(conversationId, c0.lastMessageSeq, target, c0.historyFromSeq) });
+    }
+    let r: { lastReadSeq: number; readRevision?: number };
+    try { r = await this.request<{ lastReadSeq: number; readRevision?: number }>(`/conversations/${conversationId}/unread`, { method: 'POST', json: { seq } }); }
+    catch (e) { this.unreadHolds.delete(conversationId); this.scheduleBootstrap(); throw e; }
     this.assertSession(generation);
     const c = this.state.data?.conversations.find((x) => x.id === conversationId);
     if (c) { if (r.readRevision===undefined) this.scheduleBootstrap(); else this.applyConfirmedRead(conversationId,r.lastReadSeq,r.readRevision); }

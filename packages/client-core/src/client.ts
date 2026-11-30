@@ -826,7 +826,12 @@ export class TieComsClient {
     }
     if (e.type === 'read.updated') {
       if (e.readRevision === undefined) this.scheduleBootstrap();
-      else this.applyConfirmedRead(e.conversationId,e.seq,e.readRevision,e.unreadMentions);
+      else {
+        // Otro dispositivo lo marcó como no leído (el cursor retrocede): aquí, con el chat abierto, no se vuelve a leer solo.
+        const cur = this.state.data?.conversations.find((x) => x.id === e.conversationId);
+        if (cur && e.seq < cur.lastReadSeq) this.holdUnread(e.conversationId);
+        this.applyConfirmedRead(e.conversationId,e.seq,e.readRevision,e.unreadMentions);
+      }
     }
   }
 
@@ -1111,6 +1116,12 @@ export class TieComsClient {
    */
   private unreadHolds = new Set<string>();
   releaseUnreadHold(id: string) { this.unreadHolds.delete(id); }
+  private holdUnread(id: string) {
+    this.unreadHolds.add(id);
+    clearTimeout(this.readTimers.get(id));
+    this.readTimers.delete(id);
+    this.seenAheadByConv.delete(`${this.state.data?.me.id ?? ''}:${id}`);
+  }
   markRead(id: string, visibleThrough: number) {
     if (this.unreadHolds.has(id)) return;
     const c = this.state.data?.conversations.find((x) => x.id === id);
@@ -1395,10 +1406,7 @@ export class TieComsClient {
     const c0 = this.state.data?.conversations.find((x) => x.id === conversationId);
     if (c0) {
       const target = Math.max(c0.historyFromSeq, Math.min(seq, c0.lastMessageSeq) - 1);
-      this.unreadHolds.add(conversationId);
-      clearTimeout(this.readTimers.get(conversationId));
-      this.readTimers.delete(conversationId);
-      this.seenAheadByConv.delete(`${this.state.data?.me.id ?? ''}:${conversationId}`);
+      this.holdUnread(conversationId);
       this.patchConversationMeta(conversationId, { lastReadSeq: target, unread: this.unreadAfter(conversationId, c0.lastMessageSeq, target, c0.historyFromSeq) });
     }
     let r: { lastReadSeq: number; readRevision?: number };

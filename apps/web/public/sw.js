@@ -39,3 +39,26 @@ async function receiveShare(request) {
   } catch (e) { /* si el navegador no entrega nada, /share muestra el estado vacío */ }
   return Response.redirect(`${ROOT}share?shared=${id}`, 303);
 }
+
+// ---------- Web Push (CH092) ----------
+// El servidor manda {title, body, tag, path}: se muestra aunque la pestaña esté dormida o cerrada. Con la app de
+// escritorio abierta o una pestaña de chaggu a la vista el servidor no lo manda (avisa el otro lado).
+self.addEventListener('push', (e) => {
+  let p = {};
+  try { p = e.data ? e.data.json() : {}; } catch (err) { p = { title: 'chaggu', body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(p.title || 'chaggu', {
+    body: p.body || '', tag: p.tag || undefined, renotify: !!p.tag, icon: ROOT + 'icon-192.png', badge: ROOT + 'icon-192.png',
+    data: { path: p.path || '' },
+  }));
+});
+
+// Clic: si ya hay una pestaña de chaggu, la trae al frente y abre el chat allí; si no, abre una nueva.
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  const path = (e.notification.data && e.notification.data.path) || '';
+  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+    const tab = list.find((c) => new URL(c.url).pathname.startsWith(ROOT));
+    if (tab) return tab.focus().then((c) => { (c || tab).postMessage({ type: 'chaggu.open', path }); });
+    return self.clients.openWindow(ROOT + path);
+  }));
+});

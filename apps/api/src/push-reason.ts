@@ -13,7 +13,10 @@ const fcmReasons = new Set([
   'UNAUTHENTICATED', 'RESOURCE_EXHAUSTED', 'DEADLINE_EXCEEDED', 'UNKNOWN',
 ]);
 export function safePushReason(raw: string): string {
-  if (raw === 'apns_not_configured' || raw === 'fcm_not_configured') return raw;
+  if (raw === 'apns_not_configured' || raw === 'fcm_not_configured' || raw === 'webpush_not_configured') return raw;
+  if (raw === 'webpush_bad_subscription' || raw === 'webpush_bad_keys') return raw;
+  if (raw.startsWith('webpush_network:')) return 'webpush_network';
+  if (/^webpush_[1-5]\d\d$/.test(raw)) return raw;
   if (raw.startsWith('apns_network:')) return 'apns_network';
   if (raw.startsWith('fcm_network:')) return 'fcm_network';
   if (/^fcm_oauth_[1-5]\d\d$/.test(raw)) return raw;

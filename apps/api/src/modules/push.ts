@@ -6,7 +6,9 @@
  */
 import type { PushData } from '@tiecoms/contracts';
 import { pool, tx } from '../db.ts';
-import { sendApns, sendFcm, type PushResult } from '../push-transport.ts';
+import { ApiError } from '../errors.ts';
+import { allowedPushEndpoint, sendApns, sendFcm, sendWebPush, webPushConfig, type PushResult } from '../push-transport.ts';
+import { webPushQuiet } from './presence.ts';
 import { safePushReason } from '../push-reason.ts';
 import { summarize, summaryText } from './attachments.ts';
 
@@ -33,12 +35,38 @@ export async function registerToken(sessionId: string, input: { provider: 'apns'
   return { ok: true };
 }
 
+/**
+ * Web Push (CH092): la suscripción del navegador de esta sesión (una por sesión, como los tokens nativos).
+ * Solo se aceptan los servicios de push de los navegadores (allowedPushEndpoint).
+ */
+export async function registerWebPush(sessionId: string, input: unknown, acceptLanguage?: string) {
+  const b = (input ?? {}) as { endpoint?: unknown; keys?: { p256dh?: unknown; auth?: unknown }; lang?: unknown };
+  const endpoint = typeof b.endpoint === 'string' ? b.endpoint : '';
+  const p256dh = typeof b.keys?.p256dh === 'string' ? b.keys.p256dh : '', auth = typeof b.keys?.auth === 'string' ? b.keys.auth : '';
+  if (endpoint.length > 1024 || !allowedPushEndpoint(endpoint) || !/^[\w-]{80,100}$/.test(p256dh) || !/^[\w-]{16,32}$/.test(auth)) {
+    throw new ApiError(400, 'bad_request', 'Suscripción no válida');
+  }
+  const lang: Lang = b.lang === 'en' || b.lang === 'es' ? b.lang : /^\s*en\b/i.test(acceptLanguage ?? '') ? 'en' : 'es';
+  await tx(async (c) => {
+    const token = JSON.stringify({ endpoint, keys: { p256dh, auth } });
+    await c.query("DELETE FROM push_subscriptions WHERE session_id = $1 AND provider = 'webpush' AND token <> $2", [sessionId, token]);
+    await c.query(
+      `INSERT INTO push_subscriptions (session_id, provider, token, environment, lang) VALUES ($1,'webpush',$2,'production',$3)
+       ON CONFLICT (provider, token) DO UPDATE SET session_id = EXCLUDED.session_id, lang = EXCLUDED.lang, updated_at = now(), failures = 0, last_error = NULL`,
+      [sessionId, token, lang],
+    );
+  });
+  return { ok: true };
+}
+
+export function webPushPublicKey() { return { key: webPushConfig()?.publicKey ?? null }; }
+
 export async function removeToken(sessionId: string) {
   await pool.query('DELETE FROM push_subscriptions WHERE session_id = $1', [sessionId]);
   return { ok: true };
 }
 
-interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip'; token: string; environment: 'sandbox' | 'production'; lang: Lang; mentioned?: boolean }
+interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip' | 'webpush'; token: string; environment: 'sandbox' | 'production'; lang: Lang; mentioned?: boolean }
 
 /**
  * Sesiones con token de quien no tiene «No molestar» activo ni está en su modo sueño (horario de descanso): con dnd_until > now() no sale ningún push
@@ -51,6 +79,8 @@ const sessionJoin = (providers: string) => `JOIN sessions s ON s.user_id = u.id 
   JOIN push_subscriptions ps ON ps.session_id = s.id AND ps.provider IN (${providers})`;
 /** Avisos normales: el token VoIP (apns_voip) solo sirve para llamadas entrantes (pushCall). */
 const ACTIVE_SESSION = sessionJoin("'apns', 'fcm'");
+/** Mensajes y reacciones también van a los navegadores (Web Push); el resto lo avisa la pestaña abierta. */
+const MESSAGE_SESSION = sessionJoin("'apns', 'fcm', 'webpush'");
 
 /** No leídos de cada persona (conversaciones que puede leer y no tiene silenciadas): el globo del ícono. */
 async function badges(userIds: string[]): Promise<Map<string, number>> {
@@ -138,14 +168,27 @@ export const pushStats = { sent: 0, failed: 0, removed: 0 };
 function logDelivery(t: Target, n: Note, r: PushResult, cleanup?: 'removed' | 'not_present' | 'failed') {
   const reason = r.ok ? undefined : safePushReason(r.error);
   const result = r.ok ? 'accepted' : r.invalidToken ? cleanup === 'removed' ? 'invalid_token_removed' : 'invalid_token'
-    : reason === 'apns_not_configured' || reason === 'fcm_not_configured' ? 'not_configured' : 'failed';
+    : reason === 'apns_not_configured' || reason === 'fcm_not_configured' || reason === 'webpush_not_configured' ? 'not_configured' : 'failed';
   console.log(JSON.stringify({
     evt: 'push.delivery', result, type: n.data.type, messageId: n.data.messageId ?? null, conversationId: n.data.conversationId ?? null,
     user: t.user_id, sub: t.sub_id, provider: t.provider, env: t.environment, ...(reason ? { reason } : {}), ...(cleanup ? { cleanup } : {}),
   }));
 }
 
+/** Lo que recibe el service worker (sw.js): la notificación ya armada y a dónde lleva el clic. */
+export function webPushPayload(n: Note) {
+  return {
+    title: n.title, body: n.subtitle ? `${n.subtitle}\n${n.body}` : n.body, tag: n.threadId,
+    path: n.data.conversationId ? `c/${n.data.conversationId}` : '', type: n.data.type, messageId: n.data.messageId ?? null,
+  };
+}
+
 async function deliver(targets: Target[], note: (t: Target) => Note) {
+  if (targets.some((t) => t.provider === 'webpush')) {
+    // Escritorio abierto (tiene prioridad) o la pestaña de chaggu a la vista: el navegador no recibe el push.
+    const quiet = await webPushQuiet([...new Set(targets.filter((t) => t.provider === 'webpush').map((t) => t.user_id))]);
+    targets = targets.filter((t) => t.provider !== 'webpush' || !quiet.has(t.user_id));
+  }
   if (!targets.length) return;
   const counts = await badges([...new Set(targets.map((t) => t.user_id))]);
   await Promise.all(targets.map(async (t) => {
@@ -153,7 +196,9 @@ async function deliver(targets: Target[], note: (t: Target) => Note) {
     const badge = counts.get(t.user_id) ?? 0;
     let r: PushResult;
     try {
-      r = t.provider === 'apns_voip'
+      r = t.provider === 'webpush'
+        ? await sendWebPush(t.token, webPushPayload(n))
+        : t.provider === 'apns_voip'
         ? await sendApns(t.token, t.environment, voipPayload(n), { collapseId: n.collapseId, voip: true })
         : t.provider === 'apns'
         ? await sendApns(t.token, t.environment, apnsPayload(n, badge), { collapseId: n.collapseId })
@@ -174,7 +219,7 @@ async function deliver(targets: Target[], note: (t: Target) => Note) {
     if (r.ok) {
       pushStats.sent++;
       await pool.query('UPDATE push_subscriptions SET failures = 0, last_error = NULL WHERE id = $1 AND failures > 0', [t.sub_id]);
-    } else if (r.error !== 'apns_not_configured' && r.error !== 'fcm_not_configured') {
+    } else if (r.error !== 'apns_not_configured' && r.error !== 'fcm_not_configured' && r.error !== 'webpush_not_configured') {
       pushStats.failed++;
       const reason = safePushReason(r.error);
       await pool.query('UPDATE push_subscriptions SET failures = failures + 1, last_error = $2 WHERE id = $1', [t.sub_id, reason]);
@@ -236,7 +281,7 @@ export async function pushMessage(messageId: string) {
        FROM conversation_memberships cm
        JOIN conversations c ON c.id = cm.conversation_id AND c.archived_at IS NULL
        JOIN users u ON u.id = cm.user_id AND u.disabled_at IS NULL
-       ${ACTIVE_SESSION}
+       ${MESSAGE_SESSION}
        LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
        LEFT JOIN conversation_prefs cp ON cp.conversation_id = c.id AND cp.user_id = u.id
        LEFT JOIN message_mentions mm ON mm.message_id = $4 AND mm.user_id = u.id
@@ -362,7 +407,7 @@ export async function pushEventSoon(eventId: string, userIds: string[], minutes:
   if (!e || e.cancelled_at || new Date(e.starts_at).getTime() < Date.now() - 60_000) return 0;
   const { rows: targets } = await pool.query<Target>(
     `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
-       FROM users u ${ACTIVE_SESSION}
+       FROM users u ${MESSAGE_SESSION}
        JOIN conversation_memberships cm ON cm.conversation_id = $2 AND cm.user_id = u.id AND cm.removed_at IS NULL
       WHERE u.id = ANY($1) AND u.disabled_at IS NULL`,
     [userIds, e.conversation_id],

@@ -2,10 +2,11 @@
  * Envío de notificaciones push sin librerías externas:
  *  - APNs: HTTP/2 (node:http2) con token JWT ES256 firmado con la llave .p8 de Apple.
  *  - FCM HTTP v1: token OAuth de la cuenta de servicio (JWT RS256) y POST de un mensaje de datos.
+ *  - Web Push (navegadores, CH092): VAPID (JWT ES256) y cuerpo cifrado aes128gcm (RFC 8291/8188).
  * No toca la base de datos: lo usa modules/push.ts y se prueba con servidores falsos
  * (APNS_HOST y FCM_HOST apuntan a ellos; la cuenta de servicio trae su token_uri).
  */
-import { createPrivateKey, sign, type KeyObject } from 'node:crypto';
+import { createECDH, createCipheriv, createPrivateKey, hkdfSync, randomBytes, sign, type KeyObject } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import http2 from 'node:http2';
 
@@ -176,5 +177,91 @@ export async function sendFcm(token: string, data: Record<string, string>, opts:
   return { ok: false, invalidToken: invalid, error: `fcm_${res.status}${code ? `_${code}` : ''}` };
 }
 
+
+// ---------- Web Push (VAPID + aes128gcm) ----------
+interface WebPushConfig { publicKey: string; key: KeyObject; subject: string }
+let webCfg: WebPushConfig | null | undefined;
+
+/** WEBPUSH_VAPID_PUBLIC (65 bytes sin comprimir, base64url) y WEBPUSH_VAPID_PRIVATE (32 bytes, base64url). */
+export function webPushConfig(): WebPushConfig | null {
+  if (webCfg !== undefined) return webCfg;
+  const pub = process.env.WEBPUSH_VAPID_PUBLIC ?? '', priv = process.env.WEBPUSH_VAPID_PRIVATE ?? '';
+  if (!pub || !priv) {
+    console.warn('[push] Web Push sin configurar (WEBPUSH_VAPID_PUBLIC y WEBPUSH_VAPID_PRIVATE): los navegadores no reciben avisos con la pestaña cerrada');
+    return (webCfg = null);
+  }
+  const raw = Buffer.from(pub, 'base64url');
+  const key = createPrivateKey({ format: 'jwk', key: { kty: 'EC', crv: 'P-256', x: b64url(raw.subarray(1, 33)), y: b64url(raw.subarray(33, 65)), d: priv } });
+  return (webCfg = { publicKey: pub, key, subject: process.env.WEBPUSH_SUBJECT || 'mailto:admin@chaggu.com' });
+}
+
+/** Servicios de push de los navegadores: el servidor solo hace POST a estos (nunca a una URL cualquiera). */
+export function allowedPushEndpoint(endpoint: string): boolean {
+  try {
+    const u = new URL(endpoint);
+    if (u.protocol !== 'https:' || u.port) return false;
+    const h = u.hostname;
+    return h === 'fcm.googleapis.com' || h === 'android.googleapis.com' || h === 'web.push.apple.com'
+      || h.endsWith('.push.apple.com') || h.endsWith('.push.services.mozilla.com') || h.endsWith('.notify.windows.com');
+  } catch { return false; }
+}
+
+const vapidJwts = new Map<string, { token: string; exp: number }>();
+function vapidJwt(cfg: WebPushConfig, audience: string, now = Date.now()) {
+  const hit = vapidJwts.get(audience);
+  if (hit && hit.exp - now > 60 * 60_000) return hit.token;
+  const exp = Math.floor(now / 1000) + 12 * 3600;
+  const head = b64url(JSON.stringify({ typ: 'JWT', alg: 'ES256' }));
+  const claims = b64url(JSON.stringify({ aud: audience, exp, sub: cfg.subject }));
+  const sig = sign('sha256', Buffer.from(`${head}.${claims}`), { key: cfg.key, dsaEncoding: 'ieee-p1363' });
+  const token = `${head}.${claims}.${b64url(sig)}`;
+  vapidJwts.set(audience, { token, exp: exp * 1000 });
+  return token;
+}
+
+/** Cifra el cuerpo para una suscripción (RFC 8291, un solo registro aes128gcm). */
+export function encryptWebPush(p256dh: string, auth: string, payload: Buffer, salt = randomBytes(16)) {
+  const ecdh = createECDH('prime256v1');
+  ecdh.generateKeys();
+  const uaPublic = Buffer.from(p256dh, 'base64url'), authSecret = Buffer.from(auth, 'base64url');
+  const asPublic = ecdh.getPublicKey();
+  const shared = ecdh.computeSecret(uaPublic);
+  const ikm = Buffer.from(hkdfSync('sha256', shared, authSecret, Buffer.concat([Buffer.from('WebPush: info\0'), uaPublic, asPublic]), 32));
+  const cek = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: aes128gcm\0'), 16));
+  const nonce = Buffer.from(hkdfSync('sha256', ikm, salt, Buffer.from('Content-Encoding: nonce\0'), 12));
+  const cipher = createCipheriv('aes-128-gcm', cek, nonce);
+  const body = Buffer.concat([cipher.update(Buffer.concat([payload, Buffer.from([2])])), cipher.final(), cipher.getAuthTag()]);
+  const header = Buffer.alloc(21);
+  salt.copy(header, 0);
+  header.writeUInt32BE(4096, 16);
+  header.writeUInt8(asPublic.length, 20);
+  return Buffer.concat([header, asPublic, body]);
+}
+
+/** token = JSON de la suscripción del navegador: {endpoint, keys: {p256dh, auth}}. */
+export async function sendWebPush(token: string, payload: object, opts: { urgency?: 'high' | 'normal'; ttl?: number } = {}): Promise<PushResult> {
+  const cfg = webPushConfig();
+  if (!cfg) return { ok: false, invalidToken: false, error: 'webpush_not_configured' };
+  let sub: { endpoint: string; keys: { p256dh: string; auth: string } };
+  try { sub = JSON.parse(token); } catch { return { ok: false, invalidToken: true, error: 'webpush_bad_subscription' }; }
+  if (!sub?.endpoint || !sub.keys?.p256dh || !sub.keys?.auth || !allowedPushEndpoint(sub.endpoint)) return { ok: false, invalidToken: true, error: 'webpush_bad_subscription' };
+  let body: Buffer;
+  try { body = encryptWebPush(sub.keys.p256dh, sub.keys.auth, Buffer.from(JSON.stringify(payload))); } catch { return { ok: false, invalidToken: true, error: 'webpush_bad_keys' }; }
+  let res: Response;
+  try {
+    res = await fetch(sub.endpoint, {
+      method: 'POST',
+      headers: {
+        authorization: `vapid t=${vapidJwt(cfg, new URL(sub.endpoint).origin)}, k=${cfg.publicKey}`,
+        'content-encoding': 'aes128gcm', 'content-type': 'application/octet-stream',
+        ttl: String(opts.ttl ?? 86_400), urgency: opts.urgency ?? 'high',
+      },
+      body, redirect: 'error', signal: AbortSignal.timeout(10_000),
+    });
+  } catch (e: any) { return { ok: false, invalidToken: false, error: `webpush_network: ${e?.message}` }; }
+  if (res.status >= 200 && res.status < 300) return { ok: true };
+  return { ok: false, invalidToken: res.status === 404 || res.status === 410, error: `webpush_${res.status}` };
+}
+
 /** Solo para pruebas: olvida la configuración y los tokens en caché. */
-export function resetPushConfig() { apnsCfg = undefined; fcmCfg = undefined; apnsJwt = null; fcmAccess = null; closePushConnections(); }
+export function resetPushConfig() { apnsCfg = undefined; fcmCfg = undefined; webCfg = undefined; vapidJwts.clear(); apnsJwt = null; fcmAccess = null; closePushConnections(); }

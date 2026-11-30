@@ -59,7 +59,9 @@ export function handleNotice(n: ClientNotice) {
   const canNotify = !dnd && 'Notification' in window && Notification.permission === 'granted';
   if (n.kind === 'message') {
     const conv = d.conversations.find((c) => c.id === n.conversationId);
-    const hidden = document.visibilityState !== 'visible';
+    // «No la estoy mirando»: pestaña oculta o ventana sin foco (otra app encima). En escritorio y con la pestaña
+    // activa detrás de otras ventanas visibilityState sigue en 'visible', y antes solo salía la burbuja interna.
+    const hidden = document.visibilityState !== 'visible' || !document.hasFocus();
     const current = location.pathname === `${BASE}/c/${n.conversationId}` || isOpenInPanes(n.conversationId);
     const check = {
       fromOther: n.message.authorId !== d.me.id && n.message.kind === 'text', mutedUntil: conv?.mutedUntil, mentioned: !!n.mentioned,
@@ -105,7 +107,7 @@ export function handleNotice(n: ClientNotice) {
       || (att ? (att.kind === 'voice' ? `🎤 ${t('once.voice')}` : att.contentType?.startsWith('image/') ? `📷 ${att.name}` : `📎 ${att.name}`) : t('react.yourMessage'));
     const text = t('react.notice', { name: who, emoji: n.emoji, excerpt });
     const go = () => navigate(`/c/${n.conversationId}?m=${n.message.seq}`);
-    if (document.visibilityState === 'visible') toast(text, { label: t('rem.open'), run: go }, 5000);
+    if (document.visibilityState === 'visible' && document.hasFocus()) toast(text, { label: t('rem.open'), run: go }, 5000);
     else if (canNotify) {
       const note = new Notification(text, { tag: `react-${n.message.id}`, icon: `${BASE}/icon-192.png` });
       note.onclick = () => { window.focus(); go(); note.close(); };

@@ -186,7 +186,10 @@ export function webPushPayload(n: Note) {
 async function deliver(targets: Target[], note: (t: Target) => Note) {
   if (targets.some((t) => t.provider === 'webpush')) {
     // Escritorio abierto (tiene prioridad) o la pestaña de chaggu a la vista: el navegador no recibe el push.
-    const quiet = await webPushQuiet([...new Set(targets.filter((t) => t.provider === 'webpush').map((t) => t.user_id))]);
+    // CH093: si la presencia falla (p. ej. falta la migración 127), se manda igual: mejor un aviso de más que ninguno,
+    // y así un fallo aquí nunca frena los push del teléfono.
+    const quiet = await webPushQuiet([...new Set(targets.filter((t) => t.provider === 'webpush').map((t) => t.user_id))])
+      .catch((e) => { console.error('[push] presencia', e?.message ?? e); return new Set<string>(); });
     targets = targets.filter((t) => t.provider !== 'webpush' || !quiet.has(t.user_id));
   }
   if (!targets.length) return;

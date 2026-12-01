@@ -13,6 +13,23 @@ import { navigate } from './router.ts';
 export const devices = { desktop: false, webFocused: false };
 export const webPush = { active: false };
 
+/**
+ * CH093: permiso del sistema operativo para que la app de escritorio muestre notificaciones (macOS: Notificaciones;
+ * Windows: Notificaciones de la app). En la web siempre es 'unknown'. Solo con 'granted' el escritorio le quita el
+ * aviso a la web; con 'denied' la web sigue avisando y el escritorio muestra una franja para activarlas.
+ */
+export type OsAlerts = 'granted' | 'denied' | 'unknown';
+let osAlertsValue: OsAlerts = 'unknown';
+const osAlertsListeners = new Set<(v: OsAlerts) => void>();
+export const osAlerts = () => osAlertsValue;
+export function setOsAlerts(v: OsAlerts) {
+  if (v === osAlertsValue) return;
+  osAlertsValue = v;
+  client.setAlerts(v === 'granted');
+  for (const f of osAlertsListeners) f(v);
+}
+export function onOsAlerts(f: (v: OsAlerts) => void) { osAlertsListeners.add(f); return () => { osAlertsListeners.delete(f); }; }
+
 const isWeb = platform === 'web';
 const lookingAtIt = () => document.visibilityState === 'visible' && document.hasFocus();
 

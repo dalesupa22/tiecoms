@@ -778,7 +778,7 @@ const es = {
   'err.already_opened': 'Ya abriste este mensaje', 'err.expired': 'Este mensaje ya no está disponible',
   // Correo en el chat (docs/CORREO.md)
   'nav.mail': 'Correo',
-  'side.allTitle': 'Todo', 'side.dmsTitle': 'Mensajes directos', 'notif.ask': 'Activa los avisos para enterarte de mensajes y llamadas aunque estés en otra pestaña.', 'notif.askBtn': 'Activar', 'notif.later': 'Ahora no',
+  'side.allTitle': 'Todo', 'side.dmsTitle': 'Mensajes directos', 'notif.ask': 'Activa los avisos para enterarte de mensajes y llamadas aunque estés en otra pestaña.', 'notif.askBtn': 'Activar', 'notif.later': 'Ahora no', 'notif.osBlocked': 'Las notificaciones de chaggu están desactivadas en el sistema: no te enterarás de mensajes ni llamadas con la ventana en segundo plano.', 'notif.osOpen': 'Activarlas',
   'mail.title': 'Correo',
   'mail.accounts': 'Cuentas',
   'mail.apply': 'Aplicar',
@@ -1826,7 +1826,7 @@ const en: Record<Key, string> = {
   'err.already_opened': 'You already opened this message', 'err.expired': 'This message is no longer available',
   // Email in the chat (docs/CORREO.md)
   'nav.mail': 'Email',
-  'side.allTitle': 'All', 'side.dmsTitle': 'Direct messages', 'notif.ask': 'Turn on alerts to hear about messages and calls even in another tab.', 'notif.askBtn': 'Turn on', 'notif.later': 'Not now',
+  'side.allTitle': 'All', 'side.dmsTitle': 'Direct messages', 'notif.ask': 'Turn on alerts to hear about messages and calls even in another tab.', 'notif.askBtn': 'Turn on', 'notif.later': 'Not now', 'notif.osBlocked': 'chaggu notifications are turned off in your system settings: you won’t hear about messages or calls while the window is in the background.', 'notif.osOpen': 'Turn on',
   'mail.title': 'Email',
   'mail.accounts': 'Accounts',
   'mail.apply': 'Apply',

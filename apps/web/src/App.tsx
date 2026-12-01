@@ -30,7 +30,7 @@ import { FilesScreen } from './screens/Files.tsx';
 import { DmsScreen, GroupsScreen, OversightScreen, ReadOnlyConversationScreen } from './screens/Groups.tsx';
 import { DialogHost } from './actions.tsx';
 import { MenuHost, ToastHost } from './menu.tsx';
-import { BubbleHost, useTabBadge } from './bubbles.tsx';
+import { BubbleHost, useTabBadge, NotifyBar } from './bubbles.tsx';
 import { UpdateBanner } from './update.tsx';
 import { EmojiPickerHost } from './screens/Reactions.tsx';
 import { SavedLinksScreen } from './screens/Links.tsx';
@@ -126,6 +126,7 @@ export function App() {
       {route.name === 'grid' && <GridScreen />}
     </Shell>
     <UpdateBanner />
+    <NotifyBar />
     <DragTray gridVisible={route.name === 'conversation' || route.name === 'grid' || (gridSide && (route.name === 'whatsapp' || route.name === 'mail'))} />
     <MenuHost />
     <DialogHost />

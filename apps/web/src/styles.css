@@ -1432,6 +1432,11 @@ button.topic-tag:hover { filter: brightness(.96); }
 
 /* «Hay una versión nueva» (docs/ACTUALIZAR.md): fija arriba hasta recargar. */
 .update-bar { position: fixed; left: 50%; top: calc(10px + var(--safe-t)); transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 10px; width: min(460px, calc(100% - 24px)); padding: 10px 12px 10px 14px; border-radius: 14px; background: var(--ink); color: var(--paper); font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.notify-bar { position: fixed; left: 50%; bottom: calc(14px + var(--safe-b, 0px)); transform: translateX(-50%); z-index: 89; display: flex; align-items: center; gap: 12px; width: min(640px, calc(100% - 24px)); padding: 10px 12px 10px 14px; border-radius: 14px; background: var(--ink); color: var(--paper); font-size: 13.5px; line-height: 1.35; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.notify-bar-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.notify-bar .btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.notify-bar .btn.ghost { background: transparent; border-color: transparent; color: var(--paper); opacity: .8; }
+@media (max-width: 600px) { .notify-bar { flex-direction: column; align-items: stretch; } .notify-bar-btns { justify-content: flex-end; } }
 .update-bar .btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
 
 /* Tarjeta del evento en el chat. */
@@ -2188,7 +2193,7 @@ button.slot:disabled { opacity: .5; cursor: not-allowed; }
 :root[data-theme="dark"] :not(.gg-avatar) > img[src$="/gg-mark.svg"] { content: url("/gg-mark-oscuro.svg"); }
 :root[data-theme="dark"] :not(.gg-avatar) > img[src$="/gg-mark-animado.svg"] { content: url("/gg-mark-animado-oscuro.svg"); }
 /* En oscuro las sombras casi no se ven: los flotantes se separan del fondo con su borde. */
-:root[data-theme="dark"] .toast, :root[data-theme="dark"] .update-bar { border: 1px solid var(--line-strong); }
+:root[data-theme="dark"] .toast, :root[data-theme="dark"] .update-bar, :root[data-theme="dark"] .notify-bar { border: 1px solid var(--line-strong); }
 /* Tarjetas destacadas de Hoy: en oscuro no se invierten a una caja clara; van en terracota suave. */
 :root[data-theme="dark"] .stat.dark { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 :root[data-theme="dark"] .stat.dark .eyebrow { color: var(--accent-ink); }

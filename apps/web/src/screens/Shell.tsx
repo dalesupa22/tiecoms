@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import type { BootstrapDTO } from '@tiecoms/contracts';
-import { client, useClient } from '../app-client.ts';
+import { client, platform, useClient } from '../app-client.ts';
 import { navigate, type Route } from '../router.ts';
 import { DRAG_TYPE, useGridSide, useWide } from '../split.ts';
 import { GridArea } from './Split.tsx';
@@ -145,7 +145,7 @@ function Sidebar({ route }: { route: Route }) {
       <QuickChat />
       <DndStrip />
       <div className="side-search"><QuickSearchField inputRef={sideInput} value={sq} onChange={setSq} placeholder={t('side.searchChats')} order={['chats', 'groups', 'people']} hint={isMac ? '⌘F' : 'Ctrl+F'} /></div>
-      <NotifyAsk />
+      {platform !== 'web' && <NotifyAsk />}
       <OsAlertsBlocked />
       {!sideSearching && <div className="side-title">
         <span className="grow">{t(sideTab === 'groups' ? 'nav.groups' : sideTab === 'dms' ? 'side.dmsTitle' : 'side.allTitle')}</span>

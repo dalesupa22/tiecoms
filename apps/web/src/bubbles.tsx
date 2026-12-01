@@ -20,7 +20,19 @@ export function showMessageBubble(b: Omit<Bubble, 'id'>) {
   const id = nextBubble++;
   bubbles = [...bubbles.filter((x) => x.conversationId !== b.conversationId).slice(-2), { ...b, id }];
   emit();
-  setTimeout(() => drop(id), b.mentioned ? 9000 : 6000);
+  // CH093: con la ventana oculta o sin foco la burbuja espera a que la mires; antes se borraba a los 6 s sin que nadie
+  // la viera (y si el sistema bloquea las notificaciones del navegador, era el único rastro del mensaje).
+  const ttl = b.mentioned ? 9000 : 6000;
+  const looking = () => document.visibilityState === 'visible' && document.hasFocus();
+  if (looking()) { setTimeout(() => drop(id), ttl); return; }
+  const onBack = () => {
+    if (!looking()) return;
+    window.removeEventListener('focus', onBack);
+    document.removeEventListener('visibilitychange', onBack);
+    setTimeout(() => drop(id), ttl);
+  };
+  window.addEventListener('focus', onBack);
+  document.addEventListener('visibilitychange', onBack);
 }
 
 export function BubbleHost() {

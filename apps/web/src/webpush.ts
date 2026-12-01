@@ -40,6 +40,13 @@ const toKey = (b64: string) => {
 const sameKey = (a: ArrayBuffer | null | undefined, b: Uint8Array) => !!a && a.byteLength === b.length && new Uint8Array(a).every((x, i) => x === b[i]);
 
 let pending: Promise<void> | null = null;
+let retryAt = 0;
+/** Reintento de la suscripción Web Push tras un fallo (al traer la ventana al frente). */
+function retryWebPush() {
+  if (!retryAt || Date.now() < retryAt || webPush.active) return;
+  retryAt = 0;
+  void ensureWebPush();
+}
 /** Suscribe este navegador (si hay permiso de avisos) y le pasa la suscripción al servidor. */
 export function ensureWebPush(): Promise<void> {
   if (!isWeb || !import.meta.env.PROD || !('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window)) return Promise.resolve();
@@ -59,6 +66,9 @@ export function ensureWebPush(): Promise<void> {
     } catch (e) {
       webPush.active = false;
       console.warn('[webpush] no se pudo activar', e);
+      // CH093: «push service error» (el navegador no llega a su servicio de push) suele ser pasajero: se reintenta al
+      // volver a la ventana, como mucho cada 10 minutos.
+      retryAt = Date.now() + 10 * 60_000;
     } finally { pending = null; }
   })());
 }
@@ -67,7 +77,7 @@ let started = false;
 export function initPresenceAndPush() {
   if (started) return;
   started = true;
-  const report = () => client.setFocused(lookingAtIt());
+  const report = () => { client.setFocused(lookingAtIt()); if (lookingAtIt()) retryWebPush(); };
   report();
   window.addEventListener('focus', report);
   window.addEventListener('blur', report);

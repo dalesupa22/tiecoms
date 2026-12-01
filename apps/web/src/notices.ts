@@ -102,12 +102,16 @@ export function handleNotice(n: ClientNotice) {
         ? new Notification(title, { body: `${group ?? (conv ? conversationTitle(d, conv) : 'chaggu')}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
         : group
         ? new Notification(group, { body: `${who}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
-        : new Notification(`${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
+        // Directo: el título del chat es la misma persona; no repetir «Ana · Ana».
+        : new Notification(conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
       note.onclick = () => { window.focus(); navigate(`/c/${n.conversationId}?m=${n.message.seq}`); note.close(); };
       rememberDesktopNotice(n.conversationId, n.message.seq);
-    } else if (!current || hidden) {
+    }
+    // CH093: con la ventana oculta la burbuja queda también aunque haya salido la notificación del sistema: macOS o
+    // Windows pueden tener bloqueado el navegador (Notification.permission dice 'granted' igual) y la descartan sin aviso.
+    if (!current || hidden) {
       // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
-      if (hidden && isDesktopApp()) void import('./desktop.ts').then((m) => m.nudge());
+      if (hidden && isDesktopApp() && !canNotify) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const person = personById(d, n.message.authorId) ?? null;

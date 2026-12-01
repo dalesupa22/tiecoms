@@ -48,9 +48,10 @@ export function NewChatDialog({ onClose }: { onClose: () => void }) {
   const searching = !!q.trim();
   // CH028: al buscar salen también los chats que ya tengo (directos, «Tú», chats de varias personas y sidechats),
   // no solo personas y grupos. Quien ya tiene su directo entre ellos no se repite en Personas.
-  const chats = useMemo(() => (picked.length || !searching ? [] : searchChats(d, q, namerFor(d)).slice(0, 8)), [d, q, picked.length, searching]);
-  const inChats = useMemo(() => chats.filter((c) => c.kind === 'direct').flatMap((c) => c.memberIds.every((m) => m === d.me.id) ? [d.me.id] : c.memberIds.filter((m) => m !== d.me.id)), [chats, d.me.id]);
-  const orgs = useMemo(() => peopleByOrg(d, q, inChats), [d, q, inChats]);
+  // CH095: los directos NO van en «Chats»: esa fila solo abre el chat y sacaba a la persona de «Personas», así que
+  // no se podía marcar a nadie con quien ya hubiera directo (se rompió elegir varias). La persona sale con su ✓ y su 💬.
+  const chats = useMemo(() => (picked.length || !searching ? [] : searchChats(d, q, namerFor(d)).filter((c) => c.kind !== 'direct').slice(0, 8)), [d, q, picked.length, searching]);
+  const orgs = useMemo(() => peopleByOrg(d, q), [d, q]);
   const groups = useMemo(() => (picked.length || !searching ? [] : searchGroups(d, q, { title: (c) => conversationTitle(d, c) }).slice(0, 6)), [d, q, picked.length, searching]);
   const recents = useMemo(() => recentPeopleIds(d).slice(0, 8).map((id) => personById(d, id)).filter((p): p is PersonDTO => !!p), [d]);
   // Lo que se recorre con el teclado: grupos encontrados y luego personas, en el orden en que se ven.

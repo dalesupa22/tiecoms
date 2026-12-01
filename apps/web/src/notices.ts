@@ -90,12 +90,14 @@ export function handleNotice(n: ClientNotice) {
       dndUntil: d.me.dndUntil, soundOn: soundEnabled(), hidden, current, farFromEnd: current && !hidden && farFromEnd(n.conversationId),
     };
     if (!mayAlert(check)) return;
-    if (hidden && anotherClientAlerts()) return;
-    if (shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
+    // Avisa otro lado (service worker con Web Push o la app de escritorio): aquí ni suena ni notifica, pero la burbuja
+    // queda en la pestaña (CH093): si el sistema bloquea esas notificaciones, es lo que se ve al volver.
+    const deferred = hidden && anotherClientAlerts();
+    if (!deferred && shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
     const who = personById(d, n.message.authorId)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
     const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : n.message.body.slice(0, 160);
-    if (hidden && canNotify) {
+    if (hidden && canNotify && !deferred) {
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const title = n.mentioned ? t('mention.mentionedYou', { name: who }) : null;
       const note = title
@@ -111,7 +113,7 @@ export function handleNotice(n: ClientNotice) {
     // Windows pueden tener bloqueado el navegador (Notification.permission dice 'granted' igual) y la descartan sin aviso.
     if (!current || hidden) {
       // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
-      if (hidden && isDesktopApp() && !canNotify) void import('./desktop.ts').then((m) => m.nudge());
+      if (hidden && isDesktopApp() && !canNotify && !deferred) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const person = personById(d, n.message.authorId) ?? null;

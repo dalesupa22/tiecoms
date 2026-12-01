@@ -14,7 +14,7 @@ import { activityOf, isMuted, pendingOf } from '../home-order.ts';
 import { DndStrip, MeAvatar } from './Silence.tsx';
 import { AssistantBubble } from './Assistant.tsx';
 import { Rail, useSideMode, setSideMode } from './Rail.tsx';
-import { NotifyAsk } from '../bubbles.tsx';
+import { NotifyAsk, OsAlertsBlocked } from '../bubbles.tsx';
 import { InboxPane, WaListPane, type PaneFrame } from './Panes.tsx';
 import { useSleepTzSync } from './Sleep.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -146,6 +146,7 @@ function Sidebar({ route }: { route: Route }) {
       <DndStrip />
       <div className="side-search"><QuickSearchField inputRef={sideInput} value={sq} onChange={setSq} placeholder={t('side.searchChats')} order={['chats', 'groups', 'people']} hint={isMac ? '⌘F' : 'Ctrl+F'} /></div>
       <NotifyAsk />
+      <OsAlertsBlocked />
       {!sideSearching && <div className="side-title">
         <span className="grow">{t(sideTab === 'groups' ? 'nav.groups' : sideTab === 'dms' ? 'side.dmsTitle' : 'side.allTitle')}</span>
         {/* Lista | Árbol y plegar van en un solo botón de vista (solo en Grupos). */}

@@ -197,6 +197,8 @@ export class TieComsClient {
   private socket: Socket | null = null;
   /** CH092: ¿esta ventana está a la vista? (se le cuenta al servidor para no repetir avisos en otro lado). */
   private focused = false;
+  /** CH093: ¿el sistema deja a este cliente mostrar notificaciones? Solo así le quita el aviso a la web. */
+  private alerts = false;
   private deviceId = '';
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private bootstrapTimer: ReturnType<typeof setTimeout> | null = null;
@@ -725,7 +727,7 @@ export class TieComsClient {
       auth: (cb) => {
         void (async () => {
           if (!this.accessToken || Date.now() > this.accessExp - 30_000) await this.refresh();
-          cb({ token: this.accessToken, focused: this.focused });
+          cb({ token: this.accessToken, focused: this.focused, alerts: this.alerts });
         })();
       },
       reconnectionDelay: 500,
@@ -759,6 +761,13 @@ export class TieComsClient {
     if (this.focused === focused) return;
     this.focused = focused;
     if (this.socket?.connected) this.socket.emit('presence.focus', { focused });
+  }
+
+  /** CH093: el sistema permite (o dejó de permitir) que este cliente muestre notificaciones. */
+  setAlerts(alerts: boolean) {
+    if (this.alerts === alerts) return;
+    this.alerts = alerts;
+    if (this.socket?.connected) this.socket.emit('presence.alerts', { alerts });
   }
 
   /** Tras reconectar o volver del segundo plano: snapshot + recuperación de huecos + cola. */

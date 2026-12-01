@@ -5,6 +5,8 @@
 // micrófono, cámara y pantalla compartida.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod os_alerts;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -195,7 +197,7 @@ fn main() {
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_window_state::Builder::default().build())
     .manage(PendingPath::default())
-    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image])
+    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings])
     .setup(|app| {
       let handle = app.handle().clone();
 

@@ -4,6 +4,7 @@ import { pendingOf } from './home-order.ts';
 import { t } from './i18n.ts';
 import { navigate } from './router.ts';
 import { Avatar } from './ui.tsx';
+import { onOsAlerts, osAlerts } from './webpush.ts';
 import type { PersonDTO } from '@tiecoms/contracts';
 
 // ---------- Burbuja de mensaje nuevo (con la pestaña a la vista y en otro chat) ----------
@@ -70,6 +71,21 @@ export function useTabBadge() {
     try { void (n > 0 ? nav.setAppBadge?.(n) : nav.clearAppBadge?.())?.catch(() => {}); } catch {}
   }, [n]);
   useEffect(() => () => { document.title = 'chaggu'; }, []);
+}
+
+// ---------- Escritorio con las notificaciones bloqueadas en macOS/Windows (CH093) ----------
+export function OsAlertsBlocked() {
+  const [v, setV] = useState(osAlerts);
+  useEffect(() => onOsAlerts(setV), []);
+  if (v !== 'denied') return null;
+  return (
+    <div className="notify-ask" role="alert">
+      <span className="grow">🔕 {t('notif.osBlocked')}</span>
+      <span className="notify-ask-btns">
+        <button className="btn small accent" onClick={() => { void import('./desktop.ts').then((m) => m.openNotificationSettings()); }}>{t('notif.osOpen')}</button>
+      </span>
+    </div>
+  );
 }
 
 // ---------- Pedir permiso de avisos del sistema (una franja en la barra, se puede posponer) ----------

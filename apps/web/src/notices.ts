@@ -12,7 +12,7 @@ import { playMessageSound, soundEnabled } from './sound.ts';
 import { dismissIncomingCall, showIncomingCall } from './screens/Call.tsx';
 import { onCallTranscriptEvent } from './call.ts';
 import { showMessageBubble } from './bubbles.tsx';
-import { devices, webPush } from './webpush.ts';
+import { devices, osAlerts, webPush } from './webpush.ts';
 
 /**
  * En la app de escritorio (Tauri) el clic en la notificación del sistema no llega a la página: solo trae la ventana
@@ -54,9 +54,18 @@ export function groupNoticeTitle(d: BootstrapDTO, c: ConversationDTO): string | 
 const callNotes = new Map<string, Notification>();
 
 /**
+ * CH093: en el escritorio, `Notification.permission` siempre dice 'granted' (lo simula Tauri) aunque macOS o Windows
+ * tengan bloqueadas las notificaciones de chaggu; ahí se descartaban sin que nadie se enterara. Se usa el permiso real.
+ */
+function systemCanNotify(): boolean {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  return !isDesktopApp() || osAlerts() === 'granted';
+}
+
+/**
  * CH092, un solo aviso por mensaje cuando no estoy mirando esta ventana:
  *  - escritorio: avisa él, salvo que esté mirando una pestaña de chaggu (ahí ya lo veo);
- *  - web: si la app de escritorio está abierta, avisa ella; si este navegador tiene Web Push, avisa el service worker
+ *  - web: si la app de escritorio está abierta y el sistema le deja notificar (CH093), avisa ella; si este navegador tiene Web Push, avisa el service worker
  *    (también con la pestaña dormida o cerrada). En esos casos esta pestaña no suena ni muestra nada.
  */
 function anotherClientAlerts(): boolean {
@@ -69,7 +78,7 @@ export function handleNotice(n: ClientNotice) {
   const d = client.getState().data;
   if (!d) return;
   const dnd = activeUntil(d.me.dndUntil);
-  const canNotify = !dnd && 'Notification' in window && Notification.permission === 'granted';
+  const canNotify = !dnd && systemCanNotify();
   if (n.kind === 'message') {
     const conv = d.conversations.find((c) => c.id === n.conversationId);
     // «No la estoy mirando»: pestaña oculta o ventana sin foco (otra app encima). En escritorio y con la pestaña
@@ -96,7 +105,9 @@ export function handleNotice(n: ClientNotice) {
         : new Notification(`${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
       note.onclick = () => { window.focus(); navigate(`/c/${n.conversationId}?m=${n.message.seq}`); note.close(); };
       rememberDesktopNotice(n.conversationId, n.message.seq);
-    } else if (!current) {
+    } else if (!current || hidden) {
+      // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
+      if (hidden && isDesktopApp()) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const person = personById(d, n.message.authorId) ?? null;

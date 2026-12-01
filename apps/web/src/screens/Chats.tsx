@@ -61,7 +61,10 @@ export function NewChatDialog({ onClose }: { onClose: () => void }) {
     ...orgs.flatMap((g) => g.people.map((p) => ({ kind: 'person' as const, p }))),
   ];
   const at = Math.min(active, Math.max(0, items.length - 1));
-  useEffect(() => { setActive(0); }, [q]);
+  // Al buscar, el resaltado arranca en la primera persona (no en un chat o grupo que también coincida): Enter la marca
+  // para seguir juntando gente. Buscar «Admin» abría el grupo «administración» en vez de marcar a Admin (CH093).
+  const firstPerson = items.findIndex((x) => x.kind === 'person');
+  useEffect(() => { setActive(firstPerson >= 0 ? firstPerson : 0); }, [q]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { list.current?.querySelector('[data-active]')?.scrollIntoView({ block: 'nearest' }); }, [at]);
   /** Marca o desmarca; al buscar, limpia la búsqueda para seguir eligiendo (como el «Para:» de Slack). */
   const toggle = (id: string) => {

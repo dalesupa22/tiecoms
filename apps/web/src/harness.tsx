@@ -468,6 +468,16 @@ async function annRequest(path: string, init: any) {
     if (p && b.companyId !== undefined) p.companyId = b.companyId;
     return { ok: true };
   }
+  if (/\/library$/.test(path)) return {
+    links: [
+      { url: 'https://docs.google.com/spreadsheets/d/1abc/edit', host: 'docs.google.com', author: 'Juana Carrillo', at: iso(5 * H), messageId: 'l1' },
+      { url: 'https://www.iso.org/standard/27001', host: 'iso.org', author: 'Danny Suarez', at: iso(30 * H), messageId: 'l2' },
+      { url: 'https://kiggu.io/seguridad', host: 'kiggu.io', author: 'Juan Sebastián González', at: iso(52 * H), messageId: 'l3' }],
+    files: [
+      { attachment: { id: 'f1', name: 'Matriz de riesgos ISO 27001.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: 48211, width: null, height: null, url: '/api/v1/whatsapp/media/a/g/f1', thumbUrl: null, kind: 'file', durationMs: null }, image: false, author: 'Juana Carrillo', at: iso(8 * H) },
+      { attachment: { id: 'f2', name: 'Declaración de aplicabilidad.pdf', contentType: 'application/pdf', sizeBytes: 812000, width: null, height: null, url: '/api/v1/whatsapp/media/a/g/f2', thumbUrl: null, kind: 'file', durationMs: null }, image: false, author: 'Danny Suarez', at: iso(26 * H) }],
+    group: { conversationId: 'internal', name: '🔐 Certificación ISO 27001' },
+  };
   if (/\/invite-link$/.test(path)) return { url: 'https://app.chaggu.com/invite/Xk3pQ9mZ2vR7wT1yL5', code: 'KIG-7Q2', conversationId: 'internal', groupName: '🔐 Certificación ISO 27001', company: 'Kiggu', created: true, expiresAt: new Date(Date.now() + 14 * 864e5).toISOString() };
   if (path === '/agents/waitlist') return { joined: (init.json as any).join, waitlist: 7 };
   if (/\/whatsapp\/chats\/[^/]+\/g8%40g\.us\/companies/.test(path)) return isoDTO();

@@ -125,6 +125,18 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect(other.json.conversationId).not.toBe(g.json.conversationId);
   });
 
+  it('pestañas del grupo: enlaces compartidos y el grupo de chaggu para su calendario', async () => {
+    await pool.query(`INSERT INTO wa_messages (account_id, chat_jid, id, from_me, author_name, body, sent_at) VALUES
+      ($1, $2, 'm1', false, 'Juana', 'Miren la matriz: https://docs.example.com/matriz?x=1).', now() - interval '1 hour'),
+      ($1, $2, 'm2', true, null, 'sin enlaces', now())`, [account, jid]);
+    const r = await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid)}/library`, { token: host.token });
+    expect(r.status).toBe(200);
+    expect(r.json.links).toEqual([expect.objectContaining({ url: 'https://docs.example.com/matriz?x=1', host: 'docs.example.com', author: 'Juana' })]);
+    expect(r.json.group.conversationId).toBe(conv);
+    const other = await signup(`olga.${run}@example.com`, 'Olga', { orgName: `Olga SAS ${run}` });
+    expect((await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid)}/library`, { token: other.json.accessToken })).status).toBe(404);
+  });
+
   it('un enlace inventado no abre la puerta', async () => {
     const r = await signup(`caro@${domain}`, 'Caro', { next: '/invite/no-existe-este-enlace' });
     expect(r.status).toBe(409);

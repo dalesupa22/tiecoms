@@ -261,10 +261,14 @@ export function AgendaScreen() {
   const hidden = new Set(hiddenList);
   const saveHidden = (next: string[]) => { setHiddenList(next); try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(next)); } catch { /* sin almacenamiento */ } };
   const visible = new Set(d.conversations.map((c) => c.id));
-  const inRange = Object.values(all).filter((e) => visible.has(e.conversationId) && Date.parse(e.startsAt) < to.getTime() && Date.parse(e.endsAt) > from.getTime())
+  // CH102g Calendario de un grupo (?grupo=<id>): solo sus reuniones; el general muestra todo.
+  const [only, setOnly] = useState<string | null>(() => { const g = new URLSearchParams(location.search).get('grupo'); return g && visible.has(g) ? g : null; });
+  const onlyConv = only ? d.conversations.find((c) => c.id === only) : undefined;
+  const showAll = () => { setOnly(null); history.replaceState(history.state, '', location.pathname); };
+  const inRange = Object.values(all).filter((e) => visible.has(e.conversationId) && (!only || e.conversationId === only) && Date.parse(e.startsAt) < to.getTime() && Date.parse(e.endsAt) > from.getTime())
     .sort((a, b) => Number(allDay(b)) - Number(allDay(a)) || a.startsAt.localeCompare(b.startsAt));
   const legendIds = [...new Set(inRange.map((e) => e.conversationId))];
-  const events = inRange.filter((e) => !hidden.has(e.conversationId));
+  const events = only ? inRange : inRange.filter((e) => !hidden.has(e.conversationId));
   const timed = events.filter((e) => !allDay(e));
   const timeDays = view === 'month' ? [] : days;
   const { startHour: H0, endHour: H1 } = timedHourRange(timeDays, timed);
@@ -275,7 +279,7 @@ export function AgendaScreen() {
   const gridTime = (at: Date) => at.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
   const today = new Date().toDateString();
   const shift = (n: number) => setAnchor(view === 'day' ? addDays(anchor, n) : view === 'week' ? addDays(anchor, 7 * n) : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
-  const newAt = (at: Date) => openDialog((close) => <EventDialog defaultStart={at} onClose={close} />);
+  const newAt = (at: Date) => openDialog((close) => <EventDialog defaultStart={at} conversationId={only ?? undefined} onClose={close} />);
   const heading = view === 'day'
     ? anchor.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
     : view === 'week' ? t('cal.week', { date: from.toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' }) })
@@ -296,8 +300,12 @@ export function AgendaScreen() {
         <button className="icon-btn" aria-label={t(prevNext[1] as 'cal.next')} onClick={() => shift(1)}>›</button>
       </div>
       {error && <div className="error">{error}</div>}
-      <GroupLegend d={d} ids={legendIds} hidden={hidden}
-        onToggle={(id) => saveHidden(hidden.has(id) ? hiddenList.filter((x) => x !== id) : [...hiddenList, id])} onShowAll={() => saveHidden([])} />
+      {onlyConv
+        ? <div className="row cal-only"><span className="grow">📅 {locale().startsWith('en') ? `Only “${conversationTitle(d, onlyConv)}”` : `Solo «${conversationTitle(d, onlyConv)}»`}</span>
+            <button className="btn small" onClick={() => newEvent({ conversationId: onlyConv.id })}>＋ {t('bar.newEvent')}</button>
+            <button className="btn small ghost" onClick={showAll}>{locale().startsWith('en') ? 'See whole calendar' : 'Ver todo el calendario'}</button></div>
+        : <GroupLegend d={d} ids={legendIds} hidden={hidden}
+            onToggle={(id) => saveHidden(hidden.has(id) ? hiddenList.filter((x) => x !== id) : [...hiddenList, id])} onShowAll={() => saveHidden([])} />}
 
       {view === 'month' ? (
         <div className="month" role="grid" aria-label={heading}>

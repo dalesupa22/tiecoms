@@ -1,3 +1,4 @@
+import { navigate } from '../router.ts';
 import { useContext, useEffect, useState } from 'react';
 import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type IssueDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
@@ -126,6 +127,7 @@ export function ChatBar({ conv, pinnedCount, canOpenIssues, onPins, onLinks, onO
           </div>
           <div className="modal-actions">
             {canOpenIssues && <button className="btn" onClick={() => { setPane(null); onNewIssue(); }}>＋ {t('bar.newIssue')}</button>}
+            <button className="btn" onClick={() => { setPane(null); navigate(`/agenda?grupo=${conv.id}`); }}>📅 {getLang() === 'en' ? 'Group calendar' : 'Calendario del grupo'}</button>
             {conv.canPost && <button className="btn primary" onClick={() => { setPane(null); newEvent({ conversationId: conv.id }); }}>＋ {t('bar.newEvent')}</button>}
           </div>
         </Modal>

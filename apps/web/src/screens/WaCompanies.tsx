@@ -9,8 +9,10 @@
  * Datos: GET /whatsapp/chats/:acc/:jid/companies (modules/wa-companies.ts); rol y empresa: PUT …/people; agentes: POST /agents/waitlist.
  */
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { apiUrl, client } from '../app-client.ts';
-import type { OrgProfileDTO, WaGroupCompaniesDTO } from '@tiecoms/contracts';
+import { apiUrl, client, useClient } from '../app-client.ts';
+import { AttachmentsView } from './Attachments.tsx';
+import { EventRow, newEvent } from './Calendar.tsx';
+import type { AttachmentDTO, OrgProfileDTO, WaGroupCompaniesDTO } from '@tiecoms/contracts';
 import { errorText, locale } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
@@ -332,7 +334,7 @@ export function CompanyPanel({ onClose }: { onClose: () => void }) {
   const groups = [...d.companies.map((c) => ({ c, people: d.people.filter((p) => p.companyId === c.id) })),
     { c: null as WaCompany | null, people: d.people.filter((p) => !p.companyId) }].filter((g) => g.people.length);
   const profile = ctx.company ? d.companies.find((c) => c.id === ctx.company) : null;
-  const [tab, setTab] = useState<'people' | 'tasks' | 'agents'>('people');
+  const [tab, setTab] = useState<'people' | 'tasks' | 'links' | 'files' | 'calendar' | 'agents'>('people');
   useEffect(() => { if (ctx.open) setTab('people'); }, [ctx.open]);
   const openTasks = (d.tasks ?? []).filter((t) => t.status !== 'done').length;
   if (profile) return <aside className="co-panel is-profile" aria-label={profile.name}><CompanyProfile c={profile} ctx={ctx} onClose={onClose} /></aside>;
@@ -345,10 +347,16 @@ export function CompanyPanel({ onClose }: { onClose: () => void }) {
       <div className="co-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'people'} className={tab === 'people' ? 'on' : ''} onClick={() => setTab('people')}>{tx('Personas', 'People')} <span>{d.people.length}</span></button>
         <button role="tab" aria-selected={tab === 'tasks'} className={tab === 'tasks' ? 'on' : ''} onClick={() => setTab('tasks')}>{tx('Tareas', 'Tasks')} {openTasks ? <span>{openTasks}</span> : null}</button>
+        <button role="tab" aria-selected={tab === 'links'} className={tab === 'links' ? 'on' : ''} onClick={() => setTab('links')}>🔗 {tx('Enlaces', 'Links')}</button>
+        <button role="tab" aria-selected={tab === 'files'} className={tab === 'files' ? 'on' : ''} onClick={() => setTab('files')}>📎 {tx('Archivos', 'Files')}</button>
+        <button role="tab" aria-selected={tab === 'calendar'} className={tab === 'calendar' ? 'on' : ''} onClick={() => setTab('calendar')}>📅 {tx('Calendario', 'Calendar')}</button>
         <button role="tab" aria-selected={tab === 'agents'} className={`is-agents${tab === 'agents' ? ' on' : ''}`} onClick={() => setTab('agents')}>✨ {tx('Agentes', 'Agents')} <em>{tx('Pronto', 'Soon')}</em></button>
       </div>
       {tab === 'tasks' && <GroupTasks />}
       {tab === 'agents' && <GroupAgents />}
+      {tab === 'links' && <GroupLinks />}
+      {tab === 'files' && <GroupFiles />}
+      {tab === 'calendar' && <GroupCalendar />}
       {tab === 'people' && <>
       <div className="co-cards">
         {d.companies.map((c) => {
@@ -483,6 +491,110 @@ function GroupTasks() {
       <p className="small muted co-note">💡 {tx('Las tareas quedan aquí y en Tareas de chaggu, aunque los demás sigan en WhatsApp.',
         'Tasks show here and in chaggu Tasks, even if others stay on WhatsApp.')}</p>
     </div>
+  );
+}
+
+/** CH102g Lo compartido en el grupo de WhatsApp (enlaces y archivos) y su grupo de chaggu (para el calendario). */
+type WaLibrary = {
+  links: { url: string; host: string; author: string | null; at: string }[];
+  files: { attachment: AttachmentDTO; image: boolean; author: string | null; at: string }[];
+  group: { conversationId: string; name: string | null } | null;
+};
+function useLibrary(ctx: Ctx) {
+  const [lib, setLib] = useState<WaLibrary | null>(null);
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    let live = true;
+    client.request<WaLibrary>(`/whatsapp/chats/${ctx.accountId}/${encodeURIComponent(ctx.jid)}/library`).then((r) => { if (live) setLib(r); }, (e) => toast(errorText(e)));
+    return () => { live = false; };
+  }, [ctx.accountId, ctx.jid, n]);
+  return { lib, reload: () => setN((x) => x + 1) };
+}
+const dayLabel = (iso: string) => new Date(iso).toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+
+function GroupLinks() {
+  const ctx = useContext(WaCompaniesContext)!;
+  const { lib } = useLibrary(ctx);
+  const [q, setQ] = useState('');
+  if (!lib) return <p className="small muted">{tx('Cargando…', 'Loading…')}</p>;
+  const list = lib.links.filter((l) => !q || `${l.url} ${l.author ?? ''}`.toLowerCase().includes(q.toLowerCase()));
+  return (
+    <section className="co-lib">
+      {lib.links.length > 6 && <input className="input" placeholder={tx('Buscar enlace o persona', 'Search link or person')} value={q} onChange={(e) => setQ(e.target.value)} />}
+      {!list.length && <p className="small muted">{tx('Aún no se han compartido enlaces en este grupo.', 'No links shared in this group yet.')}</p>}
+      {list.map((l) => (
+        <a key={l.url} className="co-lib-row" href={l.url} target="_blank" rel="noopener noreferrer">
+          <span className="co-lib-ico" aria-hidden>{l.host.charAt(0).toUpperCase()}</span>
+          <span className="co-lib-txt"><b className="ellipsis">{l.host}</b><span className="small muted ellipsis">{l.url.replace(/^https?:\/\/(www\.)?/, '')}</span></span>
+          <span className="small muted co-lib-meta">{l.author ? `${l.author.split(' ')[0]} · ` : ''}{dayLabel(l.at)}</span>
+        </a>
+      ))}
+    </section>
+  );
+}
+
+function GroupFiles() {
+  const ctx = useContext(WaCompaniesContext)!;
+  const { lib } = useLibrary(ctx);
+  if (!lib) return <p className="small muted">{tx('Cargando…', 'Loading…')}</p>;
+  const photos = lib.files.filter((f) => f.image);
+  const docs = lib.files.filter((f) => !f.image);
+  return (
+    <section className="co-lib">
+      {!lib.files.length && <p className="small muted">{tx('Aún no hay archivos ni fotos descargados de este grupo.', 'No files or photos downloaded from this group yet.')}</p>}
+      {docs.length > 0 && <span className="co-kicker">{tx('DOCUMENTOS', 'DOCUMENTS')} · {docs.length}</span>}
+      {docs.map((f) => (
+        <div key={f.attachment.id} className="co-lib-file">
+          <AttachmentsView list={[f.attachment]} />
+          <span className="small muted">{f.author ? `${f.author} · ` : ''}{dayLabel(f.at)}</span>
+        </div>
+      ))}
+      {photos.length > 0 && <span className="co-kicker">{tx('FOTOS Y VIDEOS', 'PHOTOS AND VIDEOS')} · {photos.length}</span>}
+      {photos.length > 0 && <AttachmentsView list={photos.map((f) => f.attachment)} />}
+    </section>
+  );
+}
+
+/** Solo las reuniones de este grupo (el calendario general muestra todo). */
+function GroupCalendar() {
+  const ctx = useContext(WaCompaniesContext)!;
+  const { lib, reload } = useLibrary(ctx);
+  const all = useClient((s) => s.events);
+  const [busy, setBusy] = useState(false);
+  const conv = lib?.group?.conversationId;
+  useEffect(() => {
+    if (!conv) return;
+    const from = new Date(Date.now() - 30 * 864e5), to = new Date(Date.now() + 180 * 864e5);
+    client.loadEvents(from, to, conv).catch(() => {});
+  }, [conv]);
+  if (!lib) return <p className="small muted">{tx('Cargando…', 'Loading…')}</p>;
+  if (!conv) {
+    return (
+      <section className="co-lib">
+        <p className="small muted">{tx('El calendario vive en el grupo de chaggu de este grupo de WhatsApp (dentro de la relación con la otra empresa). Créalo para agendar reuniones solo de este grupo.',
+          'The calendar lives in this WhatsApp group’s chaggu group (inside the relationship with the other company). Create it to schedule meetings for this group only.')}</p>
+        <button className="btn primary" disabled={busy} onClick={() => { setBusy(true); groupLink(ctx).then(reload, (e) => toast(errorText(e))).finally(() => setBusy(false)); }}>
+          {busy ? tx('Creando…', 'Creating…') : tx('Crear el grupo en chaggu', 'Create the group on chaggu')}</button>
+      </section>
+    );
+  }
+  const now = Date.now();
+  const evs = Object.values(all).filter((e) => e.conversationId === conv && !e.cancelledAt).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  const next = evs.filter((e) => Date.parse(e.endsAt) > now);
+  const past = evs.filter((e) => Date.parse(e.endsAt) <= now).reverse().slice(0, 5);
+  return (
+    <section className="co-lib">
+      <div className="co-invite-acts">
+        <button className="btn primary" onClick={() => newEvent({ conversationId: conv })}>＋ {tx('Agendar reunión', 'Schedule meeting')}</button>
+        <button className="btn" onClick={() => navigate(`/agenda?grupo=${conv}`)}>{tx('Ver en el calendario', 'Open in calendar')}</button>
+      </div>
+      <span className="co-kicker">{tx('PRÓXIMAS', 'UPCOMING')} · {next.length}</span>
+      {!next.length && <p className="small muted">{tx('No hay reuniones agendadas en este grupo.', 'No meetings scheduled in this group.')}</p>}
+      <div className="list" style={{ gap: 6 }}>{next.map((e) => <EventRow key={e.id} ev={e} showConv={false} />)}</div>
+      {past.length > 0 && <><span className="co-kicker">{tx('PASADAS', 'PAST')}</span>
+        <div className="list" style={{ gap: 6 }}>{past.map((e) => <EventRow key={e.id} ev={e} showConv={false} />)}</div></>}
+      <p className="small muted" style={{ margin: 0 }}>{tx(`Solo las reuniones de «${lib.group?.name ?? ''}». Tu calendario general muestra todas.`, `Only meetings of “${lib.group?.name ?? ''}”. Your main calendar shows everything.`)}</p>
+    </section>
   );
 }
 

@@ -632,6 +632,8 @@ export async function buildHttp() {
         lang: z.enum(['es', 'en']).default('es'), conversationId: z.uuid().optional(), workspaceId: z.uuid().optional(),
         companyName: z.string().trim().max(120).optional(), groupName: z.string().trim().max(120).optional(),
       }).parse(req.body ?? {})));
+    priv.get<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/library', async (req) =>
+      waCompanies.groupLibrary(req.userId, z.uuid().parse(req.params.accountId), req.params.jid));
     priv.post('/api/v1/agents/waitlist', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
       const b = AgentWaitlistInput.parse(req.body);
       return waCompanies.agentWaitlist(req.userId, b.agent, b.join);

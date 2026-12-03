@@ -19,6 +19,7 @@ import { visibleWaChatSql } from './wa-privacy.ts';
 import { OVERSIGHT_SCOPE } from './oversight-scope.ts';
 import { createGroup } from './groups.ts';
 import { createInvitation } from './workspaces.ts';
+import { waMediaDTO } from './wa-media.ts';
 
 /** Agentes de grupo que vienen (aún no disponibles: lista de espera). */
 export const GROUP_AGENTS: Omit<WaGroupAgentDTO, 'joined'>[] = [
@@ -383,4 +384,38 @@ export async function groupInviteLink(userId: string, accountId: string, jid: st
   await tx((c) => audit(c, userId, 'wa.group_invite_link', { type: 'conversation', id: target!.conversationId }, { created }));
   const company = (await myRelationships(userId, target.workspaceId))[0]?.company ?? null;
   return { url: link.url, code: link.code, conversationId: target.conversationId, workspaceId: target.workspaceId, groupName: target.name, company, created, expiresAt: link.expiresAt.toISOString() };
+}
+
+/**
+ * CH102g Pestañas «Enlaces», «Archivos» y «Calendario» del grupo de WhatsApp (para quien mira, de su cuenta):
+ * los enlaces que se compartieron en el chat, sus archivos y fotos ya descargados, y el grupo de chaggu del que
+ * cuelga (el de la invitación o el vinculado) para su calendario —solo las reuniones de ese grupo—.
+ */
+const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/gi;
+export async function groupLibrary(userId: string, accountId: string, jid: string) {
+  const chat = await ownChat(userId, accountId, jid);
+  const { rows } = await pool.query(
+    `SELECT account_id, chat_jid, id, from_me, author_name, author_jid, kind, body, sent_at, media_state, media_info FROM wa_messages
+      WHERE account_id = $1 AND chat_jid = $2 AND wa_chat_visible(account_id, chat_jid)
+        AND (body ~* 'https?://' OR (media_state = 'ready' AND kind IN ('image', 'video', 'document')))
+      ORDER BY sent_at DESC LIMIT 1500`, [accountId, jid]);
+  const me = (await pool.query('SELECT push_name FROM wa_accounts WHERE id = $1', [accountId])).rows[0]?.push_name ?? null;
+  const who = (r: any) => (r.from_me ? (me ?? 'Tú') : (r.author_name ?? phoneLabel(String(r.author_jid ?? '').split('@')[0] ?? null) ?? null));
+  const seen = new Set<string>();
+  const links: { url: string; host: string; author: string | null; at: string; messageId: string }[] = [];
+  const files: { attachment: NonNullable<ReturnType<typeof waMediaDTO>>['attachment']; image: boolean; author: string | null; at: string }[] = [];
+  for (const r of rows) {
+    for (const raw of String(r.body ?? '').match(URL_RE) ?? []) {
+      const url = raw.replace(/[).,;:!?\]]+$/, '');
+      let host: string;
+      try { host = new URL(url).hostname.replace(/^www\./, ''); } catch { continue; }
+      if (seen.has(url) || links.length >= 300) continue;
+      seen.add(url);
+      links.push({ url, host, author: who(r), at: iso(r.sent_at)!, messageId: r.id });
+    }
+    const a = r.media_state === 'ready' ? waMediaDTO(r)?.attachment : undefined;
+    if (a && files.length < 300) files.push({ attachment: a, image: a.contentType.startsWith('image/'), author: who(r), at: iso(r.sent_at)! });
+  }
+  const g = await currentInviteGroup(userId, chat);
+  return { links, files, group: g ? { conversationId: g.conversationId, name: g.name } : null };
 }

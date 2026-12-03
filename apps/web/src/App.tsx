@@ -1,3 +1,4 @@
+import { ChristmasIntro, useSeasonal } from './seasonal.tsx';
 import { NotesScreen } from './screens/Notes.tsx';
 import { PersonalChatsScreen } from './screens/PersonalChats.tsx';
 import { AlertsScreen } from './screens/Alerts.tsx';
@@ -66,6 +67,8 @@ export function App() {
   const prevStatus = useRef(status);
   useTabBadge();
   const gridSide = useGridSide();
+  // CH102: intro navideña al abrir (una vez al día) y decoraciones de temporada.
+  const xmas = useSeasonal();
 
   useEffect(() => {
     if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) navigate(`/login${path !== '/' ? `?next=${encodeURIComponent(route.name === 'mcpAuthorize' ? path + location.search : path)}` : ''}`, true);
@@ -136,6 +139,7 @@ export function App() {
     <CallDock />
     <IncomingCallHost />
     <OtherDeviceCallBar />
+    {xmas.intro && <ChristmasIntro onDone={xmas.close} />}
     </>
   );
 }

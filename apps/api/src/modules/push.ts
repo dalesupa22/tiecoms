@@ -4,7 +4,7 @@
  * sin «No molestar» activo, sin bloqueo con el autor, en todas sus sesiones activas con token.
  * Payload (APNs y FCM) en docs/PUSH.md.
  */
-import type { PushData } from '@tiecoms/contracts';
+import { stripChatFormat, type PushData } from '@tiecoms/contracts';
 import { pool, tx } from '../db.ts';
 import { ApiError } from '../errors.ts';
 import { allowedPushEndpoint, sendApns, sendFcm, sendWebPush, webPushConfig, type PushResult } from '../push-transport.ts';
@@ -117,7 +117,7 @@ function messageText(body: string, atts: any, lang: Lang, viewOnce = false) {
     if (sum?.images) return en ? '① Photo' : '① Foto';
     return en ? '① Message' : '① Mensaje';
   }
-  const text = [sum ? summaryText(sum, lang) : '', body.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
+  const text = [sum ? summaryText(sum, lang) : '', stripChatFormat(body).replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
   return clip(text, 180) || (lang === 'en' ? 'New message' : 'Mensaje nuevo');
 }
 

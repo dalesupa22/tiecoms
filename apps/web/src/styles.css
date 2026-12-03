@@ -51,7 +51,7 @@
   /* Color de cada persona (ui.tsx PERSON_COLORS) y de cada grupo en la Agenda (client-core GROUP_COLORS). */
   --pc-0: #2F6FDB; --pc-1: #1A7F51; --pc-2: #7C4DDB; --pc-3: #0A7C87; --pc-4: #B83280; --pc-5: #4C51BF; --pc-6: #52606D; --pc-7: #C53030; --gc-0-bg: #DCE8FB; --gc-0-fg: #1E4E9C; --gc-1-bg: #D7F0E2; --gc-1-fg: #17603D; --gc-2-bg: #E9DEFB; --gc-2-fg: #5B32A8; --gc-3-bg: #D3EEF0; --gc-3-fg: #0A5F67; --gc-4-bg: #FBDDEB; --gc-4-fg: #962868; --gc-5-bg: #FDE8CF; --gc-5-fg: #8A4B0B; --gc-6-bg: #E2E4F8; --gc-6-fg: #3C4196; --gc-7-bg: #F9DADA; --gc-7-fg: #9B2525; --gc-8-bg: #EEF3C9; --gc-8-fg: #5B6412; --gc-9-bg: #F6EDC4; --gc-9-fg: #735600;
   --serif: 'Instrument Serif', Georgia, serif;
-  --sans: Manrope, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sans: Manrope, system-ui, -apple-system, 'Segoe UI', 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
   --radius: 12px;
   --side: 272px;
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -2359,6 +2359,7 @@ button.slot:disabled { opacity: .5; cursor: not-allowed; }
 .code-block pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: pre; tab-size: 4; }
 .code-block pre code { padding: 0; background: transparent; }
 .rich-bullet { display: block; padding-left: 16px; text-indent: -12px; }
+.rich-heading { font-weight: 700; font-size: 1.06em; }
 /* Hover actions overlay the message instead of moving the chat. A short hover does not flash. */
 .msg { position: relative; }
 .msg .msg-actions { display: flex; position: absolute; z-index: 6; top: -13px; right: 8px; max-width: calc(100% - 16px); flex-wrap: wrap; margin: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 3px; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 100ms, visibility 0s 0s; box-shadow: 0 2px 5px #0001; }

@@ -1,5 +1,5 @@
 import { useContext, useEffect, useState } from 'react';
-import type { BootstrapDTO, ConversationDTO, IssueDTO } from '@tiecoms/contracts';
+import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type IssueDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { getLang, locale, t } from '../i18n.ts';
 import { Avatar, Modal, childrenByParent, conversationTitle, personById, timeLabel } from '../ui.tsx';
@@ -172,7 +172,7 @@ export function ThreadChip({ d, threads, onOpen }: { d: BootstrapDTO; threads: C
             </span>
             <span className="side-thread-text">
               <b>💬 {c.returnedAt ? `✓ ${threadTitle(d, c)}` : n ? (n === 1 ? t('bar.replyOne') : t('bar.repliesN', { n })) : threadTitle(d, c)}</b>
-              {last && <span className="side-thread-last">{who ? `${who}: ` : ''}{last.body}</span>}
+              {last && <span className="side-thread-last">{who ? `${who}: ` : ''}{stripChatFormat(last.body)}</span>}
             </span>
             {c.unread > 0 && <span className="side-dot" />}
           </button>

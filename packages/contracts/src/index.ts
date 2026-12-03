@@ -2223,3 +2223,20 @@ export const AnnouncementInput = z.object({
   if (v.kind === 'html' && !v.html?.trim()) ctx.addIssue({ code: 'custom', path: ['html'], message: 'Falta el HTML' });
 });
 export type AnnouncementInput = z.infer<typeof AnnouncementInput>;
+
+/**
+ * Texto de un mensaje sin las marcas de formato (*negrilla*, **negrilla**, _cursiva_, ~tachado~, `código`, ```bloques```,
+ * «# títulos» y viñetas «- »/«* » → «• »). Para lo que se muestra como texto plano: vistas previas y notificaciones.
+ */
+export function stripChatFormat(text: string): string {
+  return text
+    .replace(/^```[^\n]*\n?/gm, '')
+    .replace(/^#{1,6}[ \t]+/gm, '')
+    .replace(/^([ \t]*)[-*][ \t]+(?=\S)/gm, '$1• ')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}~])~([^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{N}~])/gu, '$1$2');
+}

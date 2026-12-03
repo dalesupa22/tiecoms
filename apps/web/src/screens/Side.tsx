@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { BootstrapDTO, ConversationDTO, MessageDTO, PersonDTO } from '@tiecoms/contracts';
+import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type MessageDTO, type PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
 import { openMenuAt, toast } from '../menu.tsx';
@@ -150,7 +150,7 @@ export function SideChip({ d, sides, onOpen }: { d: BootstrapDTO; sides: Convers
   const count = one ? Math.max(0, one.lastMessageSeq - 1) : 0;
   const last = one?.lastHumanPreview;
   const lastWho = last ? (last.authorId === d.me.id ? t('common.youShort') : personById(d, last.authorId)?.name.split(' ')[0]) : null;
-  const lastText = last ? [last.attachments ? attachmentSummaryText(last.attachments) : '', last.body].filter(Boolean).join(' · ') : '';
+  const lastText = last ? [last.attachments ? attachmentSummaryText(last.attachments) : '', stripChatFormat(last.body)].filter(Boolean).join(' · ') : '';
   return (
     <button className={`side-thread ${unread ? 'unread' : ''} ${one?.returnedAt ? 'is-returned' : ''}`} onClick={(e) => {
       if (one) return onOpen(one.id);

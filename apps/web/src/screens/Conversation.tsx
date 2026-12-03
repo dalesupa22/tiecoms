@@ -56,6 +56,7 @@ import { ChatSearchBar, Notice17Row, ViewOnceBubble, parseNotice, useRefPicker }
 import { backspaceRef, refsFor, viewOnceAllowed, type RefToken } from '../chat17.ts';
 import { markAgain } from '../perf.ts';
 import { claimFileDrag, clipboardFiles, installFileDropGuard, isFileDrag } from '../file-drop.ts';
+import { emoticonAfterTyping, emoticonAtEnd, formattedPaste, insertAtCaret } from '../paste-format.ts';
 
 import { GifButton, openGifPicker } from './Gifs.tsx';
 import { parseGifCommand } from '../gifs.ts';
@@ -666,18 +667,20 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     input.current?.focus();
   };
   const send = async () => {
+    // «:)» al final, enviado con Enter (sin espacio después), también sale como 🙂.
+    const msg = emoticonAtEnd(text);
     if (longSending) return;
     // «/gif gato»: abre el selector con esa búsqueda en vez de enviar el texto.
-    const gifQuery = drafts.drafts.length || privateReply ? null : parseGifCommand(text);
+    const gifQuery = drafts.drafts.length || privateReply ? null : parseGifCommand(msg);
     if (gifQuery !== null) { setText(''); openGifPicker({ conversationId: id, query: gifQuery, onSend: sendMedia }); return; }
-    const body = text.trim();
+    const body = msg.trim();
     if (drafts.busy) { toast(t('att.uploading')); return; }
     let attachments = drafts.ready;
-    let outgoingText = text;
-    if (text.length > LONG_TEXT_LIMIT) {
+    let outgoingText = msg;
+    if (msg.length > LONG_TEXT_LIMIT) {
       if (attachments.length >= 10 || viewOnce) { toast(locale().startsWith('en') ? 'Remove an attachment or turn off view once before sending long text.' : 'Quita un adjunto o desactiva una sola vista para enviar texto largo.'); return; }
       try {
-        const file = textFile(text); setLongSending(true);
+        const file = textFile(msg); setLongSending(true);
         const attachment = await client.uploadAttachment(id, file, file.name);
         attachments = [...attachments, attachment]; outgoingText = locale().startsWith('en') ? 'Full message attached' : 'Mensaje completo adjunto';
       } catch (e) { toast(errorText(e)); return; } finally { setLongSending(false); }
@@ -690,7 +693,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       // «Responder en privado»: el directo lleva la referencia al mensaje original (el servidor pone la cita).
       const author = personById(d, privateReply.authorId)?.name ?? null;
       void client.send(id, outgoingText.trim(), null, { source: 'tiecoms', author, sentAt: privateReply.createdAt, fromConversationId: privateReply.conversationId, messageId: privateReply.id }, { attachments });
-    } else void client.send(id, outgoingText, replyTo?.id ?? null, null, { attachments, mentions: once || outgoingText !== text ? [] : mentionsFor(text, tokens), topicId: activeFilter, refs: once || outgoingText !== text ? [] : refsFor(text, refTokens), viewOnce: once });
+    } else void client.send(id, outgoingText, replyTo?.id ?? null, null, { attachments, mentions: once || outgoingText !== msg ? [] : mentionsFor(msg, tokens), topicId: activeFilter, refs: once || outgoingText !== msg ? [] : refsFor(msg, refTokens), viewOnce: once });
     drafts.clear();
     setTokens([]);
     setRefTokens([]);
@@ -1220,9 +1223,20 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               <textarea
                 ref={input} rows={1} value={text} placeholder={isSide ? (sideOthers.length === 1 ? t('side.placeholder', { name: personById(d, sideOthers[0])?.name.split(' ')[0] ?? '' }) : t('side.placeholderMany')) : activeFilter ? t('topic.placeholder', { name: topicById.get(activeFilter)!.name }) : t('chat.placeholder', { name: title })} aria-label={t('common.message')}
                 onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-                onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); client.typing(id); }}
+                onChange={(e) => {
+                  const el = e.target, r = emoticonAfterTyping(text, el.value, el.selectionStart);
+                  if (r) { setText(r.text); setCaret(r.caret); requestAnimationFrame(() => el.setSelectionRange(r.caret, r.caret)); }
+                  else { setText(el.value); setCaret(el.selectionStart); }
+                  client.typing(id);
+                }}
                 onKeyDown={onKey} enterKeyHint="send"
-                onPaste={(e) => { const files = clipboardFiles(e.clipboardData); if (files.length) { e.preventDefault(); drafts.add(files); } }}
+                onPaste={(e) => {
+                  const files = clipboardFiles(e.clipboardData);
+                  if (files.length) { e.preventDefault(); drafts.add(files); return; }
+                  // Lo copiado de Word, Docs, Outlook o una página conserva negrillas, cursivas, listas y código.
+                  const rich = formattedPaste(e.clipboardData);
+                  if (rich) { e.preventDefault(); insertAtCaret(e.currentTarget, rich, (next, pos) => { setText(next); setCaret(pos); }); }
+                }}
               />
               </div>
               {!privateReply && <button type="button" className={`bring-btn once-btn ${viewOnce ? 'is-on' : ''}`} aria-pressed={viewOnce} title={viewOnce ? t('once.on') : t('once.toggle')} aria-label={t('once.toggle')}
@@ -1475,7 +1489,7 @@ function PendingRow({ p }: { p: PendingMessage }) {
           <span className="msg-author">{d.me.name}</span>
           <span className="msg-time">{p.status === 'failed' ? t('chat.notSent') : p.attempts > 0 ? t('chat.retrying') : t('chat.sending')}</span>
         </div>
-        {p.body && <div className="msg-body">{p.body}</div>}
+        {p.body && <div className="msg-body"><MessageText d={d} body={p.body} /></div>}
         {!!p.attachments?.length && <AttachmentsView list={p.attachments} />}
         {p.status === 'failed' && (
           <div className="row small" style={{ marginTop: 4 }}>

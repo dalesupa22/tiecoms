@@ -1,7 +1,7 @@
 import { useMinuteClock } from './minute-clock.ts';
 import { asset } from './router.ts';
 import { useEffect, type ReactNode } from 'react';
-import type { BootstrapDTO, ConversationDTO, OrganizationDTO, PersonDTO } from '@tiecoms/contracts';
+import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
 import { attachmentSummaryText, locale, systemText, t } from './i18n.ts';
 import { apiUrl } from './app-client.ts';
 import { companyLine, companyOf } from './quick-search.ts';
@@ -232,7 +232,7 @@ export function dayLabel(iso: string) {
 }
 
 /** Vista previa de la barra lateral: los mensajes de sistema se traducen. */
-export const previewText = (body: string | null) => (body === '①' ? t('once.message') : body ? systemText(body) : null);
+export const previewText = (body: string | null) => (body === '①' ? t('once.message') : body ? stripChatFormat(systemText(body)) : null);
 
 /** Vista previa de una conversación: prefiere el último mensaje de una persona (con sus adjuntos) sobre los avisos de sistema. */
 export function conversationPreview(d: BootstrapDTO, c: ConversationDTO): string | null {
@@ -241,7 +241,7 @@ export function conversationPreview(d: BootstrapDTO, c: ConversationDTO): string
     const who = h.authorId === d.me.id ? t('common.youShort') : c.kind !== 'direct' ? personById(d, h.authorId)?.name.split(' ')[0] : null;
     // Una sola vista: «① Foto», «① Mensaje» o «① Nota de voz», nunca el contenido.
     const text = h.viewOnce ? (h.attachments?.voices ? t('once.voice') : h.attachments?.images ? t('once.photo') : t('once.message'))
-      : [h.attachments ? attachmentSummaryText(h.attachments) : '', h.body.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
+      : [h.attachments ? attachmentSummaryText(h.attachments) : '', stripChatFormat(h.body).replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
     if (text) return who ? `${who}: ${text}` : text;
   }
   return previewText(c.lastMessagePreview);

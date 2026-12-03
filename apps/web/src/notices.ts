@@ -1,6 +1,7 @@
 import type { ClientNotice } from '@tiecoms/client-core';
 import { client, platform } from './app-client.ts';
 import { getLang, t } from './i18n.ts';
+import { stripChatFormat } from '@tiecoms/contracts';
 import { toast } from './menu.tsx';
 import { BASE, navigate } from './router.ts';
 import { isOpenInPanes } from './split.ts';
@@ -96,7 +97,7 @@ export function handleNotice(n: ClientNotice) {
     if (!deferred && shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
     const who = personById(d, n.message.authorId)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
-    const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : n.message.body.slice(0, 160);
+    const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : stripChatFormat(n.message.body).slice(0, 160);
     if (hidden && canNotify && !deferred) {
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const title = n.mentioned ? t('mention.mentionedYou', { name: who }) : null;

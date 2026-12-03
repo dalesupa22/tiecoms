@@ -49,6 +49,8 @@ self.addEventListener('push', (e) => {
   e.waitUntil(self.registration.showNotification(p.title || 'chaggu', {
     body: p.body || '', tag: p.tag || undefined, renotify: !!p.tag, icon: ROOT + 'icon-192.png', badge: ROOT + 'icon-192.png',
     data: { path: p.path || '' },
+    // Llamada entrante (CH102): queda fija hasta que la atiendan o la cierren, y vibra como un teléfono.
+    ...(p.call ? { requireInteraction: true, silent: false, vibrate: [500, 250, 500, 250, 500, 250, 500] } : {}),
   }));
 });
 

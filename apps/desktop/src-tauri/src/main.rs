@@ -5,6 +5,8 @@
 // micrófono, cámara y pantalla compartida.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod os_alerts;
+
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -90,9 +92,15 @@ fn keyring_entry() -> Result<keyring::Entry, String> {
   keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER).map_err(|e| e.to_string())
 }
 
+/// Sin sesión guardada = Ok(None). Un error del Llavero (bloqueado, sin permiso momentáneo) es Err: la web lo trata
+/// como fallo transitorio y no cierra la sesión (antes se confundía con «no hay sesión» y se veía la pantalla de entrar).
 #[tauri::command]
-fn secret_get() -> Option<String> {
-  keyring_entry().ok()?.get_password().ok()
+fn secret_get() -> Result<Option<String>, String> {
+  match keyring_entry()?.get_password() {
+    Ok(v) => Ok(Some(v)),
+    Err(keyring::Error::NoEntry) => Ok(None),
+    Err(e) => Err(e.to_string()),
+  }
 }
 
 #[tauri::command]
@@ -195,7 +203,7 @@ fn main() {
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_window_state::Builder::default().build())
     .manage(PendingPath::default())
-    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image])
+    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings])
     .setup(|app| {
       let handle = app.handle().clone();
 

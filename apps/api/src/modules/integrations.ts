@@ -197,9 +197,15 @@ async function idempotent<T>(integ: IntegrationAuth, key: string | undefined, op
     const hash = sha256(JSON.stringify(canonical([operation, payload])));
     if (key) {
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`integration-request:${integ.id}:${key}`]);
-      const prev = (await c.query('SELECT response, request_hash FROM integration_requests WHERE integration_id = $1 AND idempotency_key = $2', [integ.id, key])).rows[0];
+      const prev = (await c.query('SELECT response, request_hash, recovery_pending, recovery_original_hash FROM integration_requests WHERE integration_id = $1 AND idempotency_key = $2', [integ.id, key])).rows[0];
       if (prev) {
-        if (prev.request_hash && !prev.request_hash.equals(hash)) throw new ApiError(409, 'idempotency_mismatch', 'Esta llave ya se usó para otra operación o contenido');
+        const expectedHash: Buffer | null = prev.recovery_pending ? prev.recovery_original_hash : prev.request_hash;
+        if (prev.recovery_pending && (!Buffer.isBuffer(expectedHash) || expectedHash.length !== 32)) {
+          throw new ApiError(503, 'idempotency_recovery_unavailable', 'No se puede verificar la solicitud pendiente de recuperación.');
+        }
+        if (expectedHash && !expectedHash.equals(hash)) throw new ApiError(409, 'idempotency_mismatch', 'Esta llave ya se usó para otra operación o contenido');
+        // Do not return a stale message ID or execute the original side effect again.
+        if (prev.recovery_pending) throw new ApiError(409, 'idempotency_recovery_pending', 'Esta solicitud anterior está pendiente de recuperación.');
         // Pre-migration receipts cannot be fingerprinted retrospectively. Preserve their
         // stored response without repeating a committed side effect.
         return prev.response as T;
@@ -256,11 +262,39 @@ export function slackPayloadText(p: z.infer<typeof IncomingWebhookInput>): strin
   return parts.filter(Boolean).join('\n\n').slice(0, 12_000);
 }
 
+/** An alias can only resolve to an active topic in the integration's own conversation. */
+async function resolveTopicAlias(c: Db, integ: IntegrationAuth, wanted: string): Promise<string | null> {
+  const { rows } = await c.query(
+    `SELECT t.id FROM integration_topic_aliases a
+       JOIN integrations i ON i.id = a.integration_id AND i.conversation_id = $2 AND i.revoked_at IS NULL
+       JOIN conversation_topics t ON t.id = a.target_topic_id AND t.conversation_id = i.conversation_id AND t.archived_at IS NULL
+      WHERE a.integration_id = $1 AND a.legacy_topic_id = $3::uuid`,
+    [integ.id, integ.conversationId, wanted],
+  );
+  return rows[0]?.id ?? null;
+}
+
+async function strictUnknownTopic(c: Db, integ: IntegrationAuth): Promise<boolean> {
+  const { rows } = await c.query(
+    `SELECT p.strict_unknown_uuid FROM integration_topic_alias_policy p
+       JOIN integrations i ON i.id = p.integration_id AND i.conversation_id = $2 AND i.revoked_at IS NULL
+      WHERE p.integration_id = $1`, [integ.id, integ.conversationId],
+  );
+  return rows[0]?.strict_unknown_uuid === true;
+}
+
+/** Map a task topic without changing validation or allowing cross-conversation access. */
+async function taskTopicId(c: Db, integ: IntegrationAuth, wanted: string): Promise<string> {
+  const canonical = await c.query('SELECT id FROM conversation_topics WHERE id = $1::uuid AND conversation_id = $2 AND archived_at IS NULL', [wanted, integ.conversationId]);
+  if (canonical.rows[0]) return canonical.rows[0].id;
+  return await resolveTopicAlias(c, integ, wanted) ?? wanted;
+}
+
 /**
- * Tema que pide un webhook, por id o por nombre (sin distinguir mayúsculas). Si no viene, no existe en este chat o está
- * archivado, devuelve null y el mensaje cae en General: un aviso no se pierde por un tema mal escrito o borrado.
+ * Resuelve el tema por nombre o id. Sin modo estricto un tema desconocido cae en General;
+ * las integraciones migradas pueden optar por rechazar UUID desconocidos para evitar clasificaciones erróneas.
  */
-export async function resolveHookTopic(c: Db, conversationId: string, wanted: string | null | undefined): Promise<string | null> {
+export async function resolveHookTopic(c: Db, conversationId: string, wanted: string | null | undefined, integ?: IntegrationAuth): Promise<string | null> {
   const w = wanted?.trim();
   if (!w) return null;
   const byId = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(w);
@@ -268,7 +302,14 @@ export async function resolveHookTopic(c: Db, conversationId: string, wanted: st
     `SELECT id FROM conversation_topics WHERE conversation_id = $1 AND archived_at IS NULL AND ${byId ? 'id = $2::uuid' : 'lower(name) = lower($2)'} LIMIT 1`,
     [conversationId, w],
   );
-  return rows[0]?.id ?? null;
+  if (rows[0]) return rows[0].id;
+  if (byId && integ && integ.conversationId === conversationId) {
+    const alias = await resolveTopicAlias(c, integ, w);
+    if (alias) return alias;
+    // Opt-in for migrated integrations: don't silently misclassify an unknown UUID as General.
+    if (await strictUnknownTopic(c, integ)) throw badRequest('El identificador de tema no está configurado para esta integración');
+  }
+  return null;
 }
 
 /** `topic` puede venir en la URL (?topic=) o en el cuerpo (topic, topic_id, topicId); gana el del cuerpo. */
@@ -279,7 +320,7 @@ export async function postMessage(integ: IntegrationAuth, input: z.infer<typeof 
   // Sin tema la huella queda igual que antes, para que los reintentos con llaves viejas sigan valiendo.
   return idempotent(integ, key, 'message', topic ? { body, topic } : { body }, async (c) => {
     await conversationAccess(c, integ.botUserId, integ.conversationId, 'post', true);
-    const topicId = await resolveHookTopic(c, integ.conversationId, topic);
+    const topicId = await resolveHookTopic(c, integ.conversationId, topic, integ);
     const m = await appendMessage(c, { conversationId: integ.conversationId, authorId: integ.botUserId, body, topicId, clientMessageId: key ?? null });
     return { ok: true, messageId: m.id, topicId };
   });
@@ -307,7 +348,8 @@ const fieldLines = (f: Record<string, unknown> | null | undefined) => Object.ent
 export async function createIssue(integ: IntegrationAuth, input: Omit<z.infer<typeof IntegrationCreateIssueInput>, 'externalId'> & { externalId?: string | null }, existing?: Tx) {
   const run = async (c: Tx) => {
     // Validate even on externalId replays: an invalid destination never becomes a successful receipt.
-    if (input.topicId) await issues.assertTopic(c, integ.conversationId, input.topicId);
+    const topicId = input.topicId ? await taskTopicId(c, integ, input.topicId) : input.topicId;
+    if (topicId) await issues.assertTopic(c, integ.conversationId, topicId);
     // Candado por (integración, externalId): dos reintentos simultáneos no crean dos asuntos.
     if (input.externalId) {
       await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`${integ.id}:${input.externalId}`]);
@@ -322,7 +364,7 @@ export async function createIssue(integ: IntegrationAuth, input: Omit<z.infer<ty
     // Columnas del grupo que salen de los datos del ticket (p. ej. «Cliente» ← Empresa); lo que mande la integración gana.
     const fields = { ...(intake?.fields ?? {}), ...await issues.fieldsFromMeta(c, integ.conversationId, input.externalMeta), ...(input.fields ?? {}) };
     const dto = await issues.createIssue(integ.botUserId, integ.conversationId, {
-      title: input.title, ownerId: null, visibility: 'all', topicId: input.topicId, ...(assigneeIds.length ? { assigneeIds } : {}),
+      title: input.title, ownerId: null, visibility: 'all', topicId, ...(assigneeIds.length ? { assigneeIds } : {}),
       ...(input.dueDate ? { dueDate: input.dueDate } : {}), ...(Object.keys(fields).length ? { fields } : {}),
     } as any, c);
     // The issue, source binding, comments, announcement and outbox are one atomic import.
@@ -388,7 +430,7 @@ export async function updateIssue(integ: IntegrationAuth, issueId: string, input
     const patch: Record<string, unknown> = {};
     if (input.status) patch.status = input.status;
     if (input.title) patch.title = input.title;
-    if (input.topicId !== undefined) patch.topicId = input.topicId;
+    if (input.topicId !== undefined) patch.topicId = input.topicId === null ? null : await taskTopicId(c, integ, input.topicId);
     if (input.fields) patch.fields = input.fields;
     if (input.review !== undefined) patch.review = input.review;
     // Permission check and metadata update belong to the same transaction as the status/title.

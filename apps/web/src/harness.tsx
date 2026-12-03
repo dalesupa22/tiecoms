@@ -115,12 +115,26 @@ const tm = [
   msg('temas', 'laura', 'El abogado aprobó la cláusula 4 con un cambio.', 30 * 60_000, { topicId: TP[2] }),
 ];
 
+// CH102: Xertify llegó invitada por Grupo Éxito (guía «Configura tu empresa») y Estudio Norte llegó a «Bienvenida».
+seq = 0;
+const sysb = (k: string, p: Record<string, unknown>) => JSON.stringify({ k, ...p });
+const px = [
+  msg('piloto', 'sofia', sysb('group.created', { name: 'Piloto certificados digitales', with: 'Xertify' }), 3 * H, { kind: 'system' }),
+  msg('piloto', 'sofia', 'Danny, te invité para arrancar el piloto. Aquí dejamos todo lo del proyecto.', 3 * H - 60_000),
+  msg('piloto', 'danny', sysb('member.joined', { name: 'Danny Suárez', company: 'Xertify', companyId: 'xertify', host: 'Grupo Éxito' }), 2 * H, { kind: 'system' }),
+];
+seq = 0;
+const bw = [
+  msg('bienvenida', 'danny', sysb('group.created', { name: 'Bienvenida', with: 'Estudio Norte' }), 5 * H, { kind: 'system' }),
+  msg('bienvenida', 'mateo', sysb('member.joined', { name: 'Mateo Rivas', company: 'Estudio Norte', companyId: 'norte', host: 'Xertify' }), 4 * H, { kind: 'system' }),
+];
 const data: BootstrapDTO = {
   contract: 'dev', serverTime: new Date().toISOString(), features: { mail: true } as never,
-  me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com' },
-  organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14')],
+  me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com', platformAdmin: true },
+  organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14'), org('exito', 'Grupo Éxito', 'GE', '#fde68a', '#5b4300')],
   workspaces: [{ id: 'ws1', name: 'Lanzamiento · Estudio Norte', department: 'Portal de certificados', glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify', 'norte'], memberIds: ['danny', 'laura', 'mateo', 'ana'], myRole: 'lead', createdAt: iso(4 * D), pinnedAt: null },
-    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true }],
+    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true },
+    { id: 'wsexito', name: 'Xertify', department: null, glyph: null, owningOrgId: 'exito', organizationIds: ['exito', 'xertify'], memberIds: ['sofia', 'danny'], myRole: 'admin', createdAt: iso(3 * H), pinnedAt: null, counterpartName: 'Xertify' }],
   conversations: [
     conv({ id: 'general', name: 'General', pinnedAt: iso(D), memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: g.length, lastEventSeq: g.length, lastReadSeq: g.length - 1, unread: 1, unreadMentions: 1, lastMessagePreview: g[g.length - 1]!.body, openIssues: 2, linkCount: 6 }),
     conv({ id: 'diag', name: 'Diagnóstico · notificaciones duplicadas', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'], parentId: 'general', parentMessageId: 'general-m4', parentMessageSeq: 4, deriveKind: 'internal', deriveReason: 'Ana necesita saber si es el job o un reenvío', returnedAt: iso(5 * H), lastMessageSeq: dg.length, lastEventSeq: dg.length, lastReadSeq: dg.length }),
@@ -133,9 +147,11 @@ const data: BootstrapDTO = {
     conv({ id: 'pagos', workspaceId: 'wsx', name: 'Pagos', memberIds: ['danny', 'laura'], lastMessageAt: iso(26 * H), lastMessagePreview: 'Factura de septiembre lista.' }),
     conv({ id: 'dm-mateo', kind: 'direct', workspaceId: null, level: null, memberIds: ['danny', 'mateo'], lastMessageAt: iso(4 * H), lastMessagePreview: 'Nos vemos el viernes.' }),
     conv({ id: 'temas', name: 'Lanzamiento con temas', memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: tm.length, lastEventSeq: tm.length, lastReadSeq: 8, unread: 4, lastMessageAt: iso(30 * 60_000), lastMessagePreview: tm[tm.length - 1]!.body }),
+    conv({ id: 'piloto', workspaceId: 'wsexito', name: 'Piloto certificados digitales', memberIds: ['sofia', 'danny'], createdBy: 'sofia', lastMessageSeq: px.length, lastEventSeq: px.length, lastReadSeq: px.length, lastMessageAt: iso(2 * H), lastMessagePreview: px[1]!.body }),
+    conv({ id: 'bienvenida', name: 'Bienvenida', memberIds: ['danny', 'mateo'], createdBy: 'danny', lastMessageSeq: bw.length, lastEventSeq: bw.length, lastReadSeq: bw.length, lastMessageAt: iso(4 * H) }),
     conv({ id: 'internal', name: 'Equipo interno', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'] }),
   ],
-  people: [person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
+  people: [person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), person('sofia', 'Sofía Restrepo', 'exito', 'Gerente de innovación'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
 };
 const issue = (i: Partial<IssueDTO> & { id: string; title: string }): IssueDTO => ({
   workspaceId: 'ws1', conversationId: 'general', originMessageId: null, originMessageSeq: null, status: 'open', waitingOnOrgId: null, ownerId: 'danny', requestedBy: null,
@@ -172,6 +188,8 @@ const reminders = [
     side1: { messages: sd, lastEventSeq: sd.length, hasMore: false, loaded: true, loading: false },
     temas: { messages: tm, lastEventSeq: tm.length, hasMore: false, loaded: true, loading: false },
     'dm-ana': { messages: dm, lastEventSeq: dm.length, hasMore: false, loaded: true, loading: false },
+    piloto: { messages: px, lastEventSeq: px.length, hasMore: false, loaded: true, loading: false },
+    bienvenida: { messages: bw, lastEventSeq: bw.length, hasMore: false, loaded: true, loading: false },
   },
 });
 // WhatsApp de ejemplo: la personal conectada y la Business esperando el QR.
@@ -252,7 +270,29 @@ const gifItems = [['#3b6ea8', 'gato', 300, 220], ['#a8553b', 'perro', 300, 300],
 const memeItems = [['#444', 'Drake', 2], ['#555', 'Distracted', 3], ['#666', 'Success Kid', 2], ['#777', 'Two Buttons', 2]].map(([bg, label, boxes], i) => ({
   id: `memegen:${i}`, provider: 'memegen', title: String(label), previewUrl: gifImg(String(bg), String(label), 400, 400), url: gifImg(String(bg), String(label), 400, 400), width: 400, height: 400, attribution: null, sourceUrl: null, boxCount: Number(boxes),
 }));
+// CH102 Comunicados en memoria (panel /comunicados y la intro al abrir).
+const annStore: any[] = [{ id: '6f0c1f0e-2b0a-4c8e-9a10-0c4a1d2e2026', revision: 1, name: 'Navidad 2026', kind: 'scene', scene: 'christmas', params: {}, html: null, frameUrl: null,
+  startsAt: '2026-12-01T05:00:00.000Z', endsAt: '2027-01-07T05:00:00.000Z', frequency: 'daily', platforms: ['web', 'desktop', 'ios', 'android'], signedOut: true, priority: 0, enabled: true,
+  createdAt: new Date(now - 2 * D).toISOString(), updatedAt: new Date(now - 2 * D).toISOString() }];
+async function annRequest(path: string, init: any) {
+  const { ChristmasParams } = await import('@tiecoms/contracts');
+  const full = (a: any) => ({ ...a, params: a.kind === 'scene' ? ChristmasParams.parse(a.params ?? {}) : {} });
+  if (path.startsWith('/announcements/active')) return { announcements: annStore.filter((a) => a.enabled && Date.parse(a.startsAt) <= Date.now() && Date.parse(a.endsAt) > Date.now()).map(full) };
+  if (path === '/admin/announcements' && !init.method) return { announcements: annStore.map(full) };
+  if (path.startsWith('/admin/announcements') && (init.method === 'POST' || init.method === 'PUT')) {
+    const id = init.method === 'PUT' ? path.split('/')[3] : `ann-${Date.now()}`;
+    const prev = annStore.find((a) => a.id === id);
+    const { reshow, ...j } = init.json;
+    const next = { ...(prev ?? { createdAt: new Date().toISOString(), revision: 1 }), ...j, id, updatedAt: new Date().toISOString(), revision: (prev?.revision ?? 1) + (reshow ? 1 : 0), frameUrl: j.kind === 'html' ? `/harness-frame/${id}` : null };
+    if (prev) Object.assign(prev, next); else annStore.unshift(next);
+    return full(next);
+  }
+  if (path.startsWith('/admin/announcements/') && init.method === 'DELETE') { const i = annStore.findIndex((a) => a.id === path.split('/')[3]); if (i >= 0) annStore.splice(i, 1); return { ok: true }; }
+  return undefined;
+}
+
 (client as any).request = async (path: string, init: any = {}) => {
+  if (path.includes('announcements')) { const r = await annRequest(path, init); if (r) return r; }
   if (path.startsWith('/gifs/search') || path.startsWith('/gifs/trending')) return { provider: 'openverse', items: gifItems, next: null, poweredBy: { label: 'Wikimedia Commons · Openverse', url: 'https://openverse.org' } };
   if (path.startsWith('/memes/templates')) return { provider: 'memegen', items: memeItems, next: null, poweredBy: { label: 'memegen.link · código abierto', url: 'https://memegen.link' } };
   if (/^\/conversations\/[^/]+\/gifs$/.test(path) && init.method === 'POST') return { attachment: att(`gif-${Date.now()}`, 'gato.gif', 'image/gif', 90_000), attribution: 'GIF: «gato» · Ana · CC BY-SA 4.0 · Wikimedia Commons (vía Openverse)' };

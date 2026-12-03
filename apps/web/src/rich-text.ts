@@ -1,5 +1,5 @@
 /** Bounded plain-text formatting. No HTML is accepted or executed. Offsets refer to the original source. */
-export type RichBlock = { kind: 'text' | 'code' | 'bullet'; start: number; end: number; language?: string };
+export type RichBlock = { kind: 'text' | 'code' | 'bullet' | 'heading'; start: number; end: number; language?: string };
 export const RENDER_TEXT_LIMIT = 32_000;
 export const LONG_TEXT_LIMIT = 8_000;
 export const TEXT_FILE_LIMIT = 1024 * 1024;
@@ -18,8 +18,13 @@ export function richBlocks(raw: string): RichBlock[] {
         const closeEnd = text.indexOf('\n', stop + 4); at = closeEnd < 0 ? text.length : closeEnd + 1; plain = at; continue;
       }
     }
-    if (/^[-*] \S/.test(line) || /^\d{1,4}\. \S/.test(line)) {
-      pushPlain(at); const prefix = line.indexOf(' ') + 1;
+    const heading = /^#{1,6}[ \t]+(?=\S)/.exec(line);
+    if (heading) {
+      pushPlain(at); out.push({ kind: 'heading', start: at + heading[0].length, end: nl < 0 ? end : end - 1 }); plain = nl < 0 ? end : end - 1; at = end; continue;
+    }
+    const item = /^[ \t]{0,8}(?:[-*]|\d{1,4}\.) (?=\S)/.exec(line);
+    if (item) {
+      pushPlain(at); const prefix = item[0].length;
       out.push({ kind: 'bullet', start: at + prefix, end: nl < 0 ? end : end - 1 }); plain = end;
     }
     at = end;

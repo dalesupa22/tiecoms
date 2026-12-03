@@ -8,6 +8,7 @@ import {
   type SoundChoice, type Ringtone, type CallDTO, type CallHistoryItemDTO, type CallJoinDTO, type CallLinkDTO, type SignupConfirmPreviewDTO, type CallKind, type CallTranscriptDTO, type CallTranscriptSegmentDTO, type CallTranscriptSegmentInput,
   type ActiveCallDTO, type MessageRefDTO, type ChatSearchPageDTO, type ViewOnceOpenDTO, type EventCommentDTO, type ViewOnceState,
   type SignatureDTO, type SignInfoDTO, type SignPdfInput, type SignPdfResult, type SigningHistoryPageDTO, type IntegrationDTO, type IntegrationSecretDTO,
+  type AnnouncementDTO, type AnnouncementAdminDTO, type AnnouncementInput, type AnnouncementPlatform,
   type StorageUsageDTO, type TaskInboxItemDTO, type IssueReview, type VideoPlayDTO, type RoomDTO, type BookingPageDTO, type BookingHostBookingDTO,
 } from '@tiecoms/contracts';
 import { ApiRequestError, parseError } from './api.ts';
@@ -160,6 +161,13 @@ export interface ClientOptions {
 
 /** Tiempo oculto a partir del cual volver a la pestaña pide el snapshot completo aunque el socket siga conectado. */
 const RESYNC_AFTER_HIDDEN_MS = 60_000;
+/**
+ * Reintentos de /auth/refresh ante un fallo transitorio. Caben de sobra en la ventana de gracia del API (120 s), así
+ * que si el servidor rotó y la respuesta se perdió, el reintento recibe el mismo par en vez de parecer un robo.
+ */
+const REFRESH_RETRY_MS = [1000, 3000];
+/** Respuestas de /auth/refresh que sí significan «sesión terminada»; todo lo demás es transitorio. */
+export const isRefreshRejected = (status: number) => status === 400 || status === 401 || status === 403;
 /** El servidor ya limita «escribiendo» a uno cada 2 s; no tiene sentido emitirlo en cada tecla. */
 const TYPING_EMIT_MS = 1500;
 
@@ -197,13 +205,24 @@ export class TieComsClient {
   private socket: Socket | null = null;
   /** CH092: ¿esta ventana está a la vista? (se le cuenta al servidor para no repetir avisos en otro lado). */
   private focused = false;
+  /** CH093: ¿el sistema deja a este cliente mostrar notificaciones? Solo así le quita el aviso a la web. */
+  private alerts = false;
   private deviceId = '';
   private flushTimer: ReturnType<typeof setTimeout> | null = null;
   private bootstrapTimer: ReturnType<typeof setTimeout> | null = null;
   private catchingUp = new Set<string>();
   private opening = new Map<string, { generation: number; signal?: AbortSignal; promise: Promise<void> }>();
   // ---------- Velocidad: caché local, precarga y GET compartidos ----------
+  /**
+   * El último refresh fallo fue transitorio (sin red, timeout, 5xx/502 de un despliegue, 429): la sesión NO terminó.
+   * Solo un 400/401/403 del propio /auth/refresh la da por cerrada.
+   */
   private refreshNetworkError = false;
+  /**
+   * Nativo (escritorio): copia en memoria del último refresh recibido. Si el Llavero falla al guardarlo, esta ventana
+   * sigue usando el bueno en vez de reenviar el anterior (que pasada la ventana de gracia el servidor trata como robo).
+   */
+  private refreshMemo: string | null = null;
   /** Arrancó desde la caché sin red: al volver la conexión se completa el inicio de sesión. */
   private needsLogin = false;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
@@ -408,14 +427,21 @@ export class TieComsClient {
     let res = await this.raw(path, init);
     this.assertSession(generation);
     assertPrivacy();
-    if (res.status === 401 && (await this.refresh())) {
+    let refreshed: boolean | null = null;
+    if (res.status === 401 && (refreshed = await this.refresh())) {
       this.assertSession(generation);
       assertPrivacy();
       res = await this.raw(path, init);
     }
     this.assertSession(generation);
     assertPrivacy();
-    if (res.status === 401) { await this.handleSignedOut(); throw await parseError(res); }
+    // Solo se cierra la sesión si el servidor rechazó el propio refresh. Con el refresh aceptado, un 401 de una sola
+    // ruta (p. ej. una credencial de Apple inválida) no es la sesión; y un refresh que falló por red, timeout o
+    // 5xx (502 mientras se reinicia el API en un despliegue) tampoco: se conserva todo y se reintenta después.
+    if (res.status === 401) {
+      if (refreshed === false && !this.refreshNetworkError) await this.handleSignedOut();
+      throw refreshed === false && this.refreshNetworkError ? new ApiRequestError(503, 'session_retry', 'No hay conexión con el servidor. Reintentando…') : await parseError(res);
+    }
     if (!res.ok) {
       if (res.status === 404) for (const scope of privacy?.scopes ?? []) if (scope.jid) this.invalidateWaPrivacy({ type: 'wa.privacy', accountId: scope.accountId, jids: [scope.jid] });
       throw await parseError(res);
@@ -470,7 +496,10 @@ export class TieComsClient {
   private async applyAuth(r: AuthResult) {
     this.accessToken = r.accessToken;
     this.accessExp = Date.parse(r.accessExpiresAt);
-    if (r.refreshToken && this.opts.secrets) await this.opts.secrets.set(r.refreshToken);
+    if (r.refreshToken && this.opts.secrets) {
+      this.refreshMemo = r.refreshToken;
+      await this.opts.secrets.set(r.refreshToken);
+    }
   }
 
   /** Arranque: intenta reanudar la sesión guardada. */
@@ -492,6 +521,11 @@ export class TieComsClient {
     } else if (cached && this.refreshNetworkError && generation === this.sessionGeneration) {
       this.needsLogin = true;
       this.set({ connection: 'offline' });
+    } else if (this.refreshNetworkError) {
+      // Sin caché y con un fallo transitorio (sin red, 502 de un despliegue): antes caía en «anonymous» y se veía la
+      // pantalla de entrar. La sesión sigue guardada: se reintenta con espera creciente hasta que el servidor responda.
+      this.set({ connection: 'offline' });
+      void this.retryStart(generation);
     } else {
       if (cached) await this.handleSignedOut();
       this.set({ status: 'anonymous' });
@@ -587,27 +621,62 @@ export class TieComsClient {
     await this.afterLogin();
   }
 
-  /** Refresco con vuelo único; en navegador se serializa entre pestañas con Web Locks. */
+  /**
+   * Refresco con vuelo único; en navegador se serializa entre pestañas con Web Locks.
+   * true = sesión renovada. false + `refreshNetworkError` = fallo transitorio (la sesión sigue: no cerrar).
+   * false sin `refreshNetworkError` = el servidor rechazó el refresh (400/401/403): la sesión terminó.
+   */
   private refresh(): Promise<boolean> {
     if (this.refreshing) return this.refreshing;
     const generation = this.sessionGeneration;
     const run = async () => {
-      const stored = this.opts.secrets ? await this.opts.secrets.get() : undefined;
-      if (this.opts.secrets && !stored) return false;
-      const res = await this.raw('/auth/refresh', { method: 'POST', json: stored ? { refreshToken: stored } : {} }, false).catch(() => null);
-      if (generation !== this.sessionGeneration) return false;
-      this.refreshNetworkError = !res;
-      if (!res) return !!this.accessToken; // sin red: conserva la sesión local
-      if (!res.ok) { this.accessToken = null; return false; }
-      const auth = await res.json();
-      if (generation !== this.sessionGeneration) return false;
-      await this.applyAuth(auth);
-      return generation === this.sessionGeneration;
+      for (let attempt = 0; ; attempt++) {
+        let stored: string | null | undefined;
+        try { stored = this.opts.secrets ? (this.refreshMemo ?? await this.opts.secrets.get()) : undefined; }
+        catch { this.refreshNetworkError = true; return false; } // Llavero sin responder: no es una sesión cerrada
+        if (this.opts.secrets && !stored) { this.refreshNetworkError = false; return false; }
+        const res = await this.raw('/auth/refresh', { method: 'POST', json: stored ? { refreshToken: stored } : {} }, false).catch(() => null);
+        if (generation !== this.sessionGeneration) return false;
+        if (res?.ok) {
+          const auth = await res.json().catch(() => null);
+          if (generation !== this.sessionGeneration) return false;
+          if (auth?.accessToken) {
+            this.refreshNetworkError = false;
+            await this.applyAuth(auth);
+            return generation === this.sessionGeneration;
+          }
+        } else if (res && isRefreshRejected(res.status)) {
+          this.refreshNetworkError = false;
+          this.accessToken = null;
+          return false;
+        }
+        // Transitorio (sin red, timeout, 5xx, 429, cuerpo ilegible). Si el servidor alcanzó a rotar y la respuesta se
+        // perdió, reintentar pronto con el MISMO refresh devuelve el mismo par (ventana de gracia del API).
+        this.refreshNetworkError = true;
+        if (attempt >= REFRESH_RETRY_MS.length) return false;
+        await new Promise((r) => setTimeout(r, REFRESH_RETRY_MS[attempt]));
+        if (generation !== this.sessionGeneration) return false;
+      }
     };
     const locks = (globalThis.navigator as any)?.locks;
     const pending = (locks ? locks.request('tiecoms-refresh', run) : run()).finally(() => { if (this.refreshing === pending) this.refreshing = null; });
     this.refreshing = pending;
     return pending;
+  }
+
+  /** Arranque sin caché con el servidor inalcanzable: reintenta el refresh (2 s, 4 s … 30 s) sin perder la sesión. */
+  private async retryStart(generation: number) {
+    for (let wait = 2000; generation === this.sessionGeneration; wait = Math.min(wait * 2, 30_000)) {
+      await new Promise((r) => setTimeout(r, wait));
+      if (generation !== this.sessionGeneration || this.state.status !== 'loading') return;
+      if (await this.refresh()) {
+        if (generation !== this.sessionGeneration) return;
+        try { await this.afterLogin(); } catch { this.needsLogin = true; }
+        return;
+      }
+      if (generation !== this.sessionGeneration) return;
+      if (!this.refreshNetworkError) { this.set({ status: 'anonymous' }); return; }
+    }
   }
 
   async logout() {
@@ -621,6 +690,7 @@ export class TieComsClient {
     const userId = this.state.data?.me.id;
     ++this.sessionGeneration;
     this.refreshing = null;
+    this.refreshMemo = null;
     this.issueHiddenAt.clear(); this.issueHiddenRevision = 0;
     this.waPrivacyEpoch = 0; this.waResetEpoch.clear(); this.waJidEpoch.clear();
     this.socket?.removeAllListeners();
@@ -725,7 +795,7 @@ export class TieComsClient {
       auth: (cb) => {
         void (async () => {
           if (!this.accessToken || Date.now() > this.accessExp - 30_000) await this.refresh();
-          cb({ token: this.accessToken, focused: this.focused });
+          cb({ token: this.accessToken, focused: this.focused, alerts: this.alerts });
         })();
       },
       reconnectionDelay: 500,
@@ -741,7 +811,8 @@ export class TieComsClient {
     s.on('disconnect', () => this.set({ connection: 'offline' }));
     s.on('connect_error', async (err) => {
       this.set({ connection: 'offline' });
-      if (err.message === 'unauthorized' && !(await this.refresh())) await this.handleSignedOut();
+      // Igual que en request(): un refresh que falló por red o 5xx no cierra la sesión; socket.io reintenta solo.
+      if (err.message === 'unauthorized' && !(await this.refresh()) && !this.refreshNetworkError) await this.handleSignedOut();
     });
     s.on('devices', (e: { desktop?: boolean; webFocused?: boolean }) => this.opts.onNotice?.({ kind: 'devices', desktop: !!e?.desktop, webFocused: !!e?.webFocused }));
     s.on(SOCKET_EVENTS.conversationEvent, (e: ConversationEvent) => this.onConversationEvent(e));
@@ -759,6 +830,13 @@ export class TieComsClient {
     if (this.focused === focused) return;
     this.focused = focused;
     if (this.socket?.connected) this.socket.emit('presence.focus', { focused });
+  }
+
+  /** CH093: el sistema permite (o dejó de permitir) que este cliente muestre notificaciones. */
+  setAlerts(alerts: boolean) {
+    if (this.alerts === alerts) return;
+    this.alerts = alerts;
+    if (this.socket?.connected) this.socket.emit('presence.alerts', { alerts });
   }
 
   /** Tras reconectar o volver del segundo plano: snapshot + recuperación de huecos + cola. */
@@ -2156,6 +2234,33 @@ export class TieComsClient {
   async setJoinPolicy(orgId: string, joinPolicy: 'invite' | 'auto') {
     await this.request(`/organizations/${orgId}/join-policy`, { method: 'PUT', json: { joinPolicy } });
     await this.loadBootstrap();
+  }
+  /** CH102: cambiar el nombre de un grupo (quien lo administra; en chats grupales, cualquiera). */
+  async renameConversation(conversationId: string, name: string) {
+    const r = await this.request<{ name: string }>(`/conversations/${conversationId}/name`, { method: 'PUT', json: { name } });
+    await this.loadBootstrap();
+    return r;
+  }
+  /** CH102: cambiar el nombre de la empresa (solo owner/admin). */
+  async renameOrg(orgId: string, name: string) {
+    const r = await this.request<{ name: string; mark: string }>(`/organizations/${orgId}/name`, { method: 'PUT', json: { name } });
+    await this.loadBootstrap();
+    return r;
+  }
+  /** Origen del API ('' = mismo origen). Para abrir rutas públicas fuera de request() (p. ej. el iframe de un comunicado). */
+  get apiOrigin() { return this.opts.baseUrl; }
+  /** CH102 Comunicados vigentes (público; docs/COMUNICADOS.md). */
+  loadAnnouncements(platform: AnnouncementPlatform, signedIn: boolean) {
+    return this.request<{ announcements: AnnouncementDTO[] }>(`/announcements/active?platform=${platform}&signedIn=${signedIn ? 1 : 0}`);
+  }
+  adminAnnouncements() { return this.request<{ announcements: AnnouncementAdminDTO[] }>('/admin/announcements'); }
+  saveAnnouncement(id: string | null, input: AnnouncementInput) {
+    return this.request<AnnouncementAdminDTO>(id ? `/admin/announcements/${id}` : '/admin/announcements', { method: id ? 'PUT' : 'POST', json: input });
+  }
+  deleteAnnouncement(id: string) { return this.request<{ ok: true }>(`/admin/announcements/${id}`, { method: 'DELETE' }); }
+  /** Seguridad: cierra la sesión de una persona de mi empresa en todos sus dispositivos (solo owner/admin). */
+  signOutMember(orgId: string, userId: string, reason?: string) {
+    return this.request<{ sessions: number }>(`/organizations/${orgId}/members/${userId}/sign-out`, { method: 'POST', json: { reason: reason?.trim() || null } });
   }
   /** Supervisión: grupos donde está la gente de mi empresa (solo owner/admin). */
   loadOversight(orgId: string) {

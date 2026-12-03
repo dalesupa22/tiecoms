@@ -17,6 +17,8 @@ import { LinkGroup, LinksPane, MessageLinks, isLinkOnly } from './Links.tsx';
 import { ReminderDialog, conversationMenu, forwardMenu, messageLink, muteMenu, muteOptions, mutedText, openDialog, personMenu, remindMenu, soundMenu, soundName, unmute, useExpiry } from '../actions.tsx';
 import { GgButton, GgSidePanel, ReplyForMe, SelectionBar, SuggestDialog, convSource, type GgHost, type Quote } from './GgSide.tsx';
 import { errorText, locale, systemText, t, tn } from '../i18n.ts';
+import { openPersonProfile } from './Profile.tsx';
+import { CompanySetupBanner, CompanyWelcomeCard, GroupWelcomeCard } from './Welcome.tsx';
 import { contextHandler, copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate, queryParam } from '../router.ts';
 import { flashPane } from '../split.ts';
@@ -26,6 +28,8 @@ import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable
 import { SplitPicker } from './SplitPicker.tsx';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, personInk } from '../ui.tsx';
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
+import { historicalPerson, mayContactAuthor } from '../historical-author.ts';
+import { HistoricalAuthorBadge } from '../historical-author-badge.tsx';
 import { AttachmentsView, DraftTray, pickFiles, useDrafts } from './Attachments.tsx';
 import { VoiceRecorder } from './Voice.tsx';
 import { MentionMirror, MessageText, backspaceToken, mentionsFor, mentionsMe, useMentionPicker, type MentionToken } from './Mentions.tsx';
@@ -52,6 +56,7 @@ import { ChatSearchBar, Notice17Row, ViewOnceBubble, parseNotice, useRefPicker }
 import { backspaceRef, refsFor, viewOnceAllowed, type RefToken } from '../chat17.ts';
 import { markAgain } from '../perf.ts';
 import { claimFileDrag, clipboardFiles, installFileDropGuard, isFileDrag } from '../file-drop.ts';
+import { emoticonAfterTyping, emoticonAtEnd, formattedPaste, insertAtCaret } from '../paste-format.ts';
 
 import { GifButton, openGifPicker } from './Gifs.tsx';
 import { parseGifCommand } from '../gifs.ts';
@@ -615,6 +620,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     for (const i of openHere) if (i.originMessageId && !m.has(i.originMessageId)) m.set(i.originMessageId, i);
     return m;
   }, [openHere]);
+  // CH102: renombrar el grupo desde Detalles (antes del retorno temprano: orden fijo de hooks).
+  const [renaming, setRenaming] = useState(false);
+  const [newName, setNewName] = useState('');
   if (!conv) return <div className="page"><div className="empty">{t('chat.notFound')}</div></div>;
 
   const onScroll = () => {
@@ -659,18 +667,20 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     input.current?.focus();
   };
   const send = async () => {
+    // «:)» al final, enviado con Enter (sin espacio después), también sale como 🙂.
+    const msg = emoticonAtEnd(text);
     if (longSending) return;
     // «/gif gato»: abre el selector con esa búsqueda en vez de enviar el texto.
-    const gifQuery = drafts.drafts.length || privateReply ? null : parseGifCommand(text);
+    const gifQuery = drafts.drafts.length || privateReply ? null : parseGifCommand(msg);
     if (gifQuery !== null) { setText(''); openGifPicker({ conversationId: id, query: gifQuery, onSend: sendMedia }); return; }
-    const body = text.trim();
+    const body = msg.trim();
     if (drafts.busy) { toast(t('att.uploading')); return; }
     let attachments = drafts.ready;
-    let outgoingText = text;
-    if (text.length > LONG_TEXT_LIMIT) {
+    let outgoingText = msg;
+    if (msg.length > LONG_TEXT_LIMIT) {
       if (attachments.length >= 10 || viewOnce) { toast(locale().startsWith('en') ? 'Remove an attachment or turn off view once before sending long text.' : 'Quita un adjunto o desactiva una sola vista para enviar texto largo.'); return; }
       try {
-        const file = textFile(text); setLongSending(true);
+        const file = textFile(msg); setLongSending(true);
         const attachment = await client.uploadAttachment(id, file, file.name);
         attachments = [...attachments, attachment]; outgoingText = locale().startsWith('en') ? 'Full message attached' : 'Mensaje completo adjunto';
       } catch (e) { toast(errorText(e)); return; } finally { setLongSending(false); }
@@ -683,7 +693,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       // «Responder en privado»: el directo lleva la referencia al mensaje original (el servidor pone la cita).
       const author = personById(d, privateReply.authorId)?.name ?? null;
       void client.send(id, outgoingText.trim(), null, { source: 'tiecoms', author, sentAt: privateReply.createdAt, fromConversationId: privateReply.conversationId, messageId: privateReply.id }, { attachments });
-    } else void client.send(id, outgoingText, replyTo?.id ?? null, null, { attachments, mentions: once || outgoingText !== text ? [] : mentionsFor(text, tokens), topicId: activeFilter, refs: once || outgoingText !== text ? [] : refsFor(text, refTokens), viewOnce: once });
+    } else void client.send(id, outgoingText, replyTo?.id ?? null, null, { attachments, mentions: once || outgoingText !== msg ? [] : mentionsFor(msg, tokens), topicId: activeFilter, refs: once || outgoingText !== msg ? [] : refsFor(msg, refTokens), viewOnce: once });
     drafts.clear();
     setTokens([]);
     setRefTokens([]);
@@ -811,7 +821,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const cardActionsFor = (m: MessageDTO, emailId: string | undefined): CardActions => {
     const mine = m.authorId === d.me.id;
     const reply = () => { setReplyTo(m); input.current?.focus(); };
-    const priv = !mine && conv.kind !== 'direct' ? () => void replyPrivately(m) : undefined;
+    const priv = !mine && conv.kind !== 'direct' && mayContactAuthor((m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor, m.authorId) ? () => void replyPrivately(m) : undefined;
     const forward = () => { if (emailId) openForwardCard(emailId); };
     const items: MenuItem[] = [
       ...(conv.canPost ? [{ label: t('menu.reply'), icon: '↩', onSelect: reply }] : []),
@@ -859,7 +869,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         { label: selected.has(m.id) ? t('ggs.clearSel') : t('ggs.select'), icon: '◯', hint: t('ggs.selectHint'), onSelect: () => toggleSel(m) },
       ] : []),
       // Responder en privado: por DM al autor. Es distinto del sidechat (un hilo privado con quien elijas).
-      ...(!mine && conv.kind !== 'direct' ? [{ label: t('preply.action'), icon: '✉', hint: t('menu.hintDm', { name: personById(d, m.authorId)?.name.split(' ')[0] ?? '' }), onSelect: () => void replyPrivately(m) }] : []),
+      ...(!mine && conv.kind !== 'direct' && mayContactAuthor((m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor, m.authorId) ? [{ label: t('preply.action'), icon: '✉', hint: t('menu.hintDm', { name: personById(d, m.authorId)?.name.split(' ')[0] ?? '' }), onSelect: () => void replyPrivately(m) }] : []),
       { divider: true },
       // Responder aparte, sin llenar el chat: hilo con los del chat o sidechat privado con quien elijas.
       ...(!embedded && canDerive && myWsRole !== 'guest' ? [{ label: t('menu.derive'), icon: '💬', hint: t('menu.hintThread'), onSelect: () => setDeriving(m) }] : []),
@@ -1051,7 +1061,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             if (r.kind === 'pending') return <PendingRow key={r.key} p={r.p} />;
             const m = r.m;
             if (m.kind === 'system') return <SystemRow key={r.key} m={m} onIssue={setOpenIssue} canPost={conv.canPost} live={liveFrom.current != null && m.seq > liveFrom.current} cardActions={cardActionsFor} />;
-            const author = personById(d, m.authorId);
+            const historical = (m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
+            const archivedAuthor = historicalPerson(historical, m.authorId);
+            const author = archivedAuthor ?? personById(d, m.authorId);
             const org = orgById(d, author?.orgId);
             const quoted = m.replyTo ? byId.get(m.replyTo) : null;
             const isEditing = editing?.id === m.id;
@@ -1070,11 +1082,12 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                 <div style={{ minWidth: 0 }}>
                   {!r.cont && (
                     <div className="msg-meta">
-                      {conv.kind !== 'direct' && author && author.id !== d.me.id
+                      {conv.kind !== 'direct' && author && author.id !== d.me.id && !archivedAuthor
                         // En un grupo, clic en el nombre: escribirle directo sin buscarlo (pedido de Lorena 7-oct).
                         ? <button type="button" className="msg-author msg-author-btn" style={{ color: personInk(author.id) }} title={t('people.sendMessage')}
                             onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, personMenu(author)); }}>{author.name}</button>
                         : <span className="msg-author" style={conv.kind !== 'direct' && author ? { color: personInk(author.id) } : undefined}>{author?.name ?? t('chat.formerParticipant')}</span>}
+                      <HistoricalAuthorBadge value={historical} authorId={m.authorId} language={locale()} />
                       <span className="msg-org">{org?.name ?? (author?.guest ? t('common.guest') : '')}</span>
                       <span className="msg-time">{new Date(m.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
                       {pinned.has(m.id) && <span className="msg-time">📌</span>}
@@ -1127,6 +1140,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             );
           })}
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
+          {/* CH102: «Configura tu empresa» al final, como siguientes pasos después de la bienvenida. */}
+          {conv.kind === 'group' && local?.loaded && <CompanySetupBanner workspaceId={conv.workspaceId} />}
         </div>
         {(showJump || (pendingMentions.length > 0 && !nav.bottom)) && (
           <div className="jump-stack">
@@ -1208,9 +1223,20 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               <textarea
                 ref={input} rows={1} value={text} placeholder={isSide ? (sideOthers.length === 1 ? t('side.placeholder', { name: personById(d, sideOthers[0])?.name.split(' ')[0] ?? '' }) : t('side.placeholderMany')) : activeFilter ? t('topic.placeholder', { name: topicById.get(activeFilter)!.name }) : t('chat.placeholder', { name: title })} aria-label={t('common.message')}
                 onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
-                onChange={(e) => { setText(e.target.value); setCaret(e.target.selectionStart); client.typing(id); }}
+                onChange={(e) => {
+                  const el = e.target, r = emoticonAfterTyping(text, el.value, el.selectionStart);
+                  if (r) { setText(r.text); setCaret(r.caret); requestAnimationFrame(() => el.setSelectionRange(r.caret, r.caret)); }
+                  else { setText(el.value); setCaret(el.selectionStart); }
+                  client.typing(id);
+                }}
                 onKeyDown={onKey} enterKeyHint="send"
-                onPaste={(e) => { const files = clipboardFiles(e.clipboardData); if (files.length) { e.preventDefault(); drafts.add(files); } }}
+                onPaste={(e) => {
+                  const files = clipboardFiles(e.clipboardData);
+                  if (files.length) { e.preventDefault(); drafts.add(files); return; }
+                  // Lo copiado de Word, Docs, Outlook o una página conserva negrillas, cursivas, listas y código.
+                  const rich = formattedPaste(e.clipboardData);
+                  if (rich) { e.preventDefault(); insertAtCaret(e.currentTarget, rich, (next, pos) => { setText(next); setCaret(pos); }); }
+                }}
               />
               </div>
               {!privateReply && <button type="button" className={`bring-btn once-btn ${viewOnce ? 'is-on' : ''}`} aria-pressed={viewOnce} title={viewOnce ? t('once.on') : t('once.toggle')} aria-label={t('once.toggle')}
@@ -1244,7 +1270,16 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           <div className="row" style={{ gap: 12, alignItems: 'center' }}>
             {conv.kind !== 'direct' && conv.avatarUrl && <ConvAvatar c={conv} size={56} />}
             <div className="grow" style={{ minWidth: 0 }}>
-              <div className="serif" style={{ fontSize: 26, lineHeight: 1.1 }}>{title}</div>
+              {renaming ? (
+                <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); const n = newName.trim(); if (n.length < 2 || n === conv.name) { setRenaming(false); return; } void client.renameConversation(id, n).then(() => { setRenaming(false); toast(t('group.renamed')); }).catch((err) => toast(errorText(err))); }}>
+                  <input className="input grow" autoFocus value={newName} minLength={2} maxLength={120} onChange={(e) => setNewName(e.target.value)} aria-label={t('group.nameLabel')} onKeyDown={(e) => e.key === 'Escape' && setRenaming(false)} />
+                  <button className="btn primary small">{t('common.save')}</button>
+                </form>
+              ) : (
+                <div className="serif" style={{ fontSize: 26, lineHeight: 1.1 }}>{title}
+                  {canPhoto && <button className="icon-btn rename-btn" title={t('group.rename')} aria-label={t('group.rename')} onClick={() => { setNewName(conv.name ?? title); setRenaming(true); }}>✎</button>}
+                </div>
+              )}
               <div className="small muted">{conversationSubtitle(d, conv)}</div>
             </div>
           </div>
@@ -1299,6 +1334,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               const o = orgById(d, p?.orgId);
               return (
                 <div key={mid} className="member">
+                  <button className="member-open" onClick={() => p && openPersonProfile(p, id)} aria-label={`${p?.name ?? ''} · ${t('person.view')}`} disabled={!p}>
                   <Avatar person={p} org={o} size={32} />
                   <div className="grow" style={{ minWidth: 0 }}>
                     <div className="ellipsis" style={{ fontWeight: 600 }}>{p?.name ?? t('common.participant')}{mid === d.me.id ? ` ${t('common.you')}` : ''}
@@ -1307,6 +1343,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                     </div>
                     <div className="small muted ellipsis">{[p?.title, p?.area, o?.name ?? (p?.guest ? (p.guestUntil ? t('chat.guestUntil', { date: new Date(p.guestUntil).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) }) : t('common.guest')) : null)].filter(Boolean).join(' · ')}</div>
                   </div>
+                  </button>
                   {mid !== d.me.id && conv.kind !== 'direct' && p?.kind !== 'agent' && (
                     <button className="btn ghost small" title={t('common.directMessage')} aria-label={t('common.directMessage')} onClick={() => client.openDirect(mid).then((r) => navigate(`/c/${r.id}`)).catch((e) => setError(errorText(e)))}>✉</button>
                   )}
@@ -1424,6 +1461,9 @@ function SystemRow({ m, onIssue, canPost, live, cardActions }: { m: MessageDTO; 
   if (p?.k === 'issue.created' && p.issueId && !p.parentIssueId) return (
     <div id={`msg-${m.conversationId}-${m.seq}`} className="msg-card-row"><IssueChatCard issueId={p.issueId} creatorId={m.authorId} canPost={canPost} onOpen={onIssue} /></div>
   );
+  // CH102: bienvenida entre empresas (los clientes viejos ven la línea de siempre).
+  if (p?.k === 'member.joined' && typeof p.company === 'string' && p.company) return <CompanyWelcomeCard m={m} p={p} canPost={canPost} />;
+  if (p?.k === 'group.created' && typeof p.with === 'string' && p.with) return <GroupWelcomeCard m={m} p={p} />;
   const child = p?.k === 'derived.from' ? d.conversations.find((c) => c.id === p.childId) : null;
   // Los hilos no ensucian el chat: el aviso «se abrió un hilo» lo reemplaza el chip bajo su mensaje.
   if (p?.k === 'derived.from') return null;
@@ -1449,7 +1489,7 @@ function PendingRow({ p }: { p: PendingMessage }) {
           <span className="msg-author">{d.me.name}</span>
           <span className="msg-time">{p.status === 'failed' ? t('chat.notSent') : p.attempts > 0 ? t('chat.retrying') : t('chat.sending')}</span>
         </div>
-        {p.body && <div className="msg-body">{p.body}</div>}
+        {p.body && <div className="msg-body"><MessageText d={d} body={p.body} /></div>}
         {!!p.attachments?.length && <AttachmentsView list={p.attachments} />}
         {p.status === 'failed' && (
           <div className="row small" style={{ marginTop: 4 }}>

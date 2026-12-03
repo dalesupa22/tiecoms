@@ -1,9 +1,10 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { useClient } from './app-client.ts';
+import { platform, useClient } from './app-client.ts';
 import { pendingOf } from './home-order.ts';
 import { t } from './i18n.ts';
 import { navigate } from './router.ts';
 import { Avatar } from './ui.tsx';
+import { ensureWebPush, onOsAlerts, osAlerts } from './webpush.ts';
 import type { PersonDTO } from '@tiecoms/contracts';
 
 // ---------- Burbuja de mensaje nuevo (con la pestaña a la vista y en otro chat) ----------
@@ -19,7 +20,19 @@ export function showMessageBubble(b: Omit<Bubble, 'id'>) {
   const id = nextBubble++;
   bubbles = [...bubbles.filter((x) => x.conversationId !== b.conversationId).slice(-2), { ...b, id }];
   emit();
-  setTimeout(() => drop(id), b.mentioned ? 9000 : 6000);
+  // CH093: con la ventana oculta o sin foco la burbuja espera a que la mires; antes se borraba a los 6 s sin que nadie
+  // la viera (y si el sistema bloquea las notificaciones del navegador, era el único rastro del mensaje).
+  const ttl = b.mentioned ? 9000 : 6000;
+  const looking = () => document.visibilityState === 'visible' && document.hasFocus();
+  if (looking()) { setTimeout(() => drop(id), ttl); return; }
+  const onBack = () => {
+    if (!looking()) return;
+    window.removeEventListener('focus', onBack);
+    document.removeEventListener('visibilitychange', onBack);
+    setTimeout(() => drop(id), ttl);
+  };
+  window.addEventListener('focus', onBack);
+  document.addEventListener('visibilitychange', onBack);
 }
 
 export function BubbleHost() {
@@ -72,6 +85,21 @@ export function useTabBadge() {
   useEffect(() => () => { document.title = 'chaggu'; }, []);
 }
 
+// ---------- Escritorio con las notificaciones bloqueadas en macOS/Windows (CH093) ----------
+export function OsAlertsBlocked() {
+  const [v, setV] = useState(osAlerts);
+  useEffect(() => onOsAlerts(setV), []);
+  if (v !== 'denied') return null;
+  return (
+    <div className="notify-ask" role="alert">
+      <span className="grow">🔕 {t('notif.osBlocked')}</span>
+      <span className="notify-ask-btns">
+        <button className="btn small accent" onClick={() => { void import('./desktop.ts').then((m) => m.openNotificationSettings()); }}>{t('notif.osOpen')}</button>
+      </span>
+    </div>
+  );
+}
+
 // ---------- Pedir permiso de avisos del sistema (una franja en la barra, se puede posponer) ----------
 const ASK_KEY = 'chaggu:notifyAskLater';
 export function NotifyAsk() {
@@ -85,6 +113,39 @@ export function NotifyAsk() {
       <span className="notify-ask-btns">
         <button className="btn small accent" onClick={() => { void Notification.requestPermission().then(setPerm).catch(() => {}); }}>{t('notif.askBtn')}</button>
         <button className="btn small" onClick={() => { setLater(true); try { localStorage.setItem(ASK_KEY, String(Date.now() + 7 * 86400_000)); } catch {} }}>{t('notif.later')}</button>
+      </span>
+    </div>
+  );
+}
+
+// ---------- Web: barra fija para activar los avisos del navegador (CH096) ----------
+// Sin el permiso de notificaciones el navegador no se suscribe a Web Push y los avisos solo se ven con la pestaña
+// abierta. Esta barra queda fija abajo hasta que se activen: «Ahora no» la oculta solo hasta recargar. Si el navegador
+// los bloqueó ('denied'), explica cómo desbloquearlos (la web ya no puede volver a pedir el permiso).
+export function NotifyBar() {
+  const supported = platform === 'web' && typeof Notification !== 'undefined';
+  const [perm, setPerm] = useState<NotificationPermission>(() => (supported ? Notification.permission : 'granted'));
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    if (!supported) return;
+    let st: PermissionStatus | null = null;
+    const sync = () => setPerm(Notification.permission);
+    void navigator.permissions?.query({ name: 'notifications' as PermissionName }).then((p) => { st = p; p.addEventListener('change', sync); }).catch(() => {});
+    addEventListener('focus', sync);
+    document.addEventListener('visibilitychange', sync);
+    return () => { st?.removeEventListener('change', sync); removeEventListener('focus', sync); document.removeEventListener('visibilitychange', sync); };
+  }, [supported]);
+  if (!supported || perm === 'granted' || hidden) return null;
+  const ask = () => { void Notification.requestPermission().then((p) => { setPerm(p); if (p === 'granted') void ensureWebPush(); }).catch(() => {}); };
+  const blocked = perm === 'denied';
+  return (
+    <div className="notify-bar" role="alert">
+      <span className="grow">{blocked ? '🔕' : '🔔'} {t(blocked ? 'notif.barBlocked' : 'notif.barAsk')}</span>
+      <span className="notify-bar-btns">
+        {blocked
+          ? <button className="btn small primary" onClick={() => location.reload()}>{t('notif.barRecheck')}</button>
+          : <button className="btn small primary" onClick={ask}>{t('notif.askBtn')}</button>}
+        <button className="btn small ghost" onClick={() => setHidden(true)}>{t('notif.later')}</button>
       </span>
     </div>
   );

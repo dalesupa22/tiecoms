@@ -12,6 +12,7 @@ import { transcriptionEnabled } from './voice-providers.ts';
 import { conversationAccess } from '../access.ts';
 import { loadVisible } from './issues.ts';
 import { pool, type Db, type Tx } from '../db.ts';
+import { consumeHistoricalRecord, importHistoricalAttachment, importHistoricalSideAttachment, type HistoricalRecordContext } from './recovery-record-context.ts';
 import { ApiError, badRequest, forbidden, notFound, viewOnceConflict } from '../errors.ts';
 import { deleteObject, getObject, objectKey, presignDownload, putObject, putObjectStream } from '../storage.ts';
 
@@ -141,7 +142,17 @@ export function cleanName(raw: string | undefined): string {
 // ---------- Subir ----------
 export async function upload(userId: string, conversationId: string, input: {
   body: Buffer; name?: string; type?: string; voice?: boolean; durationMs?: string; waveform?: string; lang?: 'es' | 'en'; aiConsent?: boolean;
-}) {
+}, historical?: { tx: Tx; context: HistoricalRecordContext; issueId: string }) {
+  if (historical) {
+    const r = await historical.tx.query('SELECT parent_conversation_id FROM conversations WHERE id=$1 AND side_issue_id=$2', [conversationId, historical.issueId]);
+    if (!r.rowCount) throw notFound('Conversación no encontrada');
+    const signed = consumeHistoricalRecord(historical.context, historical.tx, userId, 'side_attachment', r.rows[0].parent_conversation_id, historical.issueId);
+    if (input.body.length || Object.keys(input).some(k => k !== 'body') || signed.m.record.conversation_id !== conversationId) throw new Error('historical_context_mismatch');
+    await importHistoricalSideAttachment(historical.tx, signed);
+    const attachment = await historical.tx.query('SELECT * FROM attachments WHERE id=$1', [signed.m.record.id]);
+    if (!attachment.rowCount) throw new Error('historical_attachment_not_found');
+    return toDTO(attachment.rows[0]);
+  }
   if (!Buffer.isBuffer(input.body) || !input.body.length) throw badRequest('Falta el archivo');
   if (input.body.length > MAX_ATTACHMENT_BYTES) throw new ApiError(413, 'too_large', 'El archivo pesa más de 25 MB');
   await conversationAccess(pool, userId, conversationId, 'post');
@@ -151,7 +162,17 @@ export async function upload(userId: string, conversationId: string, input: {
 }
 
 /** Archivo pendiente de una tarea, también personal. PATCH /issues/:id lo vincula y publica. */
-export async function uploadForIssue(userId: string, issueId: string, input: { body: Buffer; name?: string; type?: string }) {
+export async function uploadForIssue(userId: string, issueId: string, input: { body: Buffer; name?: string; type?: string }, historical?: { tx: Tx; context: HistoricalRecordContext }) {
+  if (historical) {
+    const r = await historical.tx.query('SELECT conversation_id FROM issues WHERE id=$1', [issueId]);
+    if (!r.rowCount) throw notFound('Tarea no encontrada');
+    const signed = consumeHistoricalRecord(historical.context, historical.tx, userId, 'attachment', r.rows[0].conversation_id, issueId);
+    if (input.body.length || input.name !== undefined || input.type !== undefined) throw new Error('historical_context_mismatch');
+    await importHistoricalAttachment(historical.tx, signed);
+    const attachment = await historical.tx.query('SELECT * FROM attachments WHERE id=$1', [signed.m.record.id]);
+    if (!attachment.rowCount) throw new Error('historical_attachment_not_found');
+    return toDTO(attachment.rows[0]);
+  }
   const issue = await loadVisible(pool, userId, issueId);
   if (issue.visibility === 'all' && issue.conversationId) await conversationAccess(pool, userId, issue.conversationId, 'post', true);
   const prepared = await prepareFileUpload(userId, { conversationId: issue.conversationId, issueId }, input);

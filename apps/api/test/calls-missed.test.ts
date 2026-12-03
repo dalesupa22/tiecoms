@@ -60,6 +60,8 @@ describe('llamadas perdidas', () => {
     ana = await signup('Ana');
     beto = await signup('Beto', (await post(`/organizations/${ana.orgId}/invitations`, ana.token)).json.token);
     chatId = (await post('/chats', ana.token, { userIds: [beto.id] })).json.id;
+    // El descanso nocturno viene prendido (22:00–07:00 Bogotá): sin esto las pruebas dependen de la hora.
+    await call('/me/sleep', { token: beto.token, method: 'PUT', body: { on: false } });
     b = listen(beto.token);
     await b.ready;
   });
@@ -105,6 +107,23 @@ describe('llamadas perdidas', () => {
     await post(`/calls/${id}/end`, ana.token);
     await waitFor(() => b.account.find((e) => e.type === 'calls.missed' && e.callId === id), 'calls.missed con DND');
     expect(await missed()).toBe(1);
+    await put('/me/dnd', beto.token, { until: null });
+  });
+
+  it('llamada repetida (CH102): si vuelve a llamar antes de 3 minutos, la segunda vez sí le suena aunque descanse', async () => {
+    // Otra persona: la prueba anterior ya dejó una llamada silenciada de Ana hace menos de 3 minutos.
+    const caro = await signup('Caro', (await post(`/organizations/${ana.orgId}/invitations`, ana.token)).json.token);
+    const caroChat = (await post('/chats', caro.token, { userIds: [beto.id] })).json.id;
+    expect((await put('/me/dnd', beto.token, { until: new Date(Date.now() + 3600_000).toISOString() })).status).toBe(200);
+    const before = b.account.length;
+    const first = (await post(`/conversations/${caroChat}/call`, caro.token, { kind: 'audio' })).json.call.id;
+    await sleep(800);
+    expect(b.account.slice(before).some((e) => e.type === 'call.ringing')).toBe(false);
+    await post(`/calls/${first}/end`, caro.token);
+    await sleep(300);
+    const second = (await post(`/conversations/${caroChat}/call`, caro.token, { kind: 'audio' })).json.call.id;
+    await waitFor(() => b.account.find((e) => e.type === 'call.ringing' && e.call?.id === second), 'call.ringing de la llamada repetida');
+    await post(`/calls/${second}/end`, caro.token);
     await put('/me/dnd', beto.token, { until: null });
   });
 });

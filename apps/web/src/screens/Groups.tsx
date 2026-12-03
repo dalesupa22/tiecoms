@@ -24,6 +24,8 @@ import { isWorkChat, useWorkOnly } from '../wa-work-only.ts';
 import { MailPinRows } from './MailPins.tsx';
 import { activityOf, compareConversations, pendingOf, treeOnlyPending, waAsConversation, waInboxFor, withSeparators, withTree } from '../home-order.ts';
 import { WaRow } from './WaInbox.tsx';
+import { companySetups } from '../company-setup.ts';
+import { CompanySetupList } from './Welcome.tsx';
 import type { WaChatDTO } from '@tiecoms/contracts';
 
 // ---------- Árbol de Grupos (mismas reglas en web, iOS y Android: docs/GRUPOS.md) ----------
@@ -570,11 +572,14 @@ export function GroupsScreen() {
   const [q, setQ] = useState('');
   const view = useGroupsView();
   const searching = !!q.trim();
+  const d = useClient((s) => s.data);
+  const setups = useMemo(() => (d ? companySetups(d) : []), [d]);
   return (
     <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
       <div className="row page-head">{view === 'tree' && <GroupsViewButton />}<h1 className="grow">{t('nav.groups')}</h1><QuickActions /></div>
       <DndStrip />
       <QuickSearchField value={q} onChange={setQ} placeholder={t('grp.search')} order={['groups', 'people', 'chats']} />
+      {!searching && <CompanySetupList setups={setups} />}
       {!searching && <div className="row groups-view-row"><GroupsViewToggle /></div>}
       <div className="card" style={{ padding: 6, marginTop: 10 }}>
         {searching ? <QuickSearchSections query={q} order={['groups', 'people', 'chats']} /> : <GroupsBody />}

@@ -155,14 +155,14 @@ async function fcmAccessToken(cfg: FcmConfig): Promise<string> {
 }
 
 /** Mensaje de DATOS (sin `notification`): la app arma la notificación con su canal, MessagingStyle y burbuja. */
-export async function sendFcm(token: string, data: Record<string, string>, opts: { collapseKey?: string } = {}): Promise<PushResult> {
+export async function sendFcm(token: string, data: Record<string, string>, opts: { collapseKey?: string; ttl?: string } = {}): Promise<PushResult> {
   const cfg = fcmConfig();
   if (!cfg) return { ok: false, invalidToken: false, error: 'fcm_not_configured' };
   const host = process.env.FCM_HOST || 'https://fcm.googleapis.com';
   const send = async () => fetch(`${host}/v1/projects/${encodeURIComponent(cfg.projectId)}/messages:send`, {
     method: 'POST',
     headers: { authorization: `Bearer ${await fcmAccessToken(cfg)}`, 'content-type': 'application/json' },
-    body: JSON.stringify({ message: { token, data, android: { priority: 'high', ttl: '86400s', ...(opts.collapseKey ? { collapse_key: opts.collapseKey } : {}) } } }),
+    body: JSON.stringify({ message: { token, data, android: { priority: 'high', ttl: opts.ttl ?? '86400s', ...(opts.collapseKey ? { collapse_key: opts.collapseKey } : {}) } } }),
     signal: AbortSignal.timeout(10_000),
   });
   let res: Response;

@@ -10,6 +10,7 @@ import { client } from './app-client.ts';
 import { navigate } from './router.ts';
 import { pendingOf } from './screens/Shell.tsx';
 import { currentTheme, subscribeTheme, themePreference } from './theme.ts';
+import { setOsAlerts, type OsAlerts } from './webpush.ts';
 
 function go(path: string) {
   if (path.startsWith('/') && !path.startsWith('//')) navigate(path);
@@ -25,7 +26,25 @@ export async function callAttention() {
   await win.requestUserAttention(1).catch(() => {});
 }
 
+/** Mensaje nuevo con la ventana en segundo plano y sin notificaciones del sistema: el Dock rebota una vez / la barra de tareas parpadea. */
+export function nudge() {
+  void getCurrentWindow().requestUserAttention(2).catch(() => {});
+}
+
+/**
+ * CH093: ¿el sistema deja a chaggu mostrar notificaciones? Si nunca se preguntó, lo pide (macOS muestra el diálogo).
+ * Se vuelve a mirar al traer la ventana al frente, por si la persona lo cambió en Ajustes.
+ */
+async function checkOsAlerts(request: boolean) {
+  try { setOsAlerts(await invoke<OsAlerts>('notification_status', { request })); } catch { setOsAlerts('unknown'); }
+}
+export function openNotificationSettings() {
+  void invoke('open_notification_settings').catch(() => {});
+}
+
 export async function initDesktop() {
+  void checkOsAlerts(true);
+  window.addEventListener('focus', () => void checkOsAlerts(false));
   await listen<string>('chaggu:navigate', (e) => { void invoke('take_pending_path'); go(e.payload); });
   // Enlace con el que se abrió la app antes de que la interfaz escuchara.
   const pending = await invoke<string | null>('take_pending_path');

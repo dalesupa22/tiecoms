@@ -51,7 +51,7 @@
   /* Color de cada persona (ui.tsx PERSON_COLORS) y de cada grupo en la Agenda (client-core GROUP_COLORS). */
   --pc-0: #2F6FDB; --pc-1: #1A7F51; --pc-2: #7C4DDB; --pc-3: #0A7C87; --pc-4: #B83280; --pc-5: #4C51BF; --pc-6: #52606D; --pc-7: #C53030; --gc-0-bg: #DCE8FB; --gc-0-fg: #1E4E9C; --gc-1-bg: #D7F0E2; --gc-1-fg: #17603D; --gc-2-bg: #E9DEFB; --gc-2-fg: #5B32A8; --gc-3-bg: #D3EEF0; --gc-3-fg: #0A5F67; --gc-4-bg: #FBDDEB; --gc-4-fg: #962868; --gc-5-bg: #FDE8CF; --gc-5-fg: #8A4B0B; --gc-6-bg: #E2E4F8; --gc-6-fg: #3C4196; --gc-7-bg: #F9DADA; --gc-7-fg: #9B2525; --gc-8-bg: #EEF3C9; --gc-8-fg: #5B6412; --gc-9-bg: #F6EDC4; --gc-9-fg: #735600;
   --serif: 'Instrument Serif', Georgia, serif;
-  --sans: Manrope, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --sans: Manrope, system-ui, -apple-system, 'Segoe UI', 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji', sans-serif;
   --radius: 12px;
   --side: 272px;
   --safe-b: env(safe-area-inset-bottom, 0px);
@@ -1432,6 +1432,11 @@ button.topic-tag:hover { filter: brightness(.96); }
 
 /* «Hay una versión nueva» (docs/ACTUALIZAR.md): fija arriba hasta recargar. */
 .update-bar { position: fixed; left: 50%; top: calc(10px + var(--safe-t)); transform: translateX(-50%); z-index: 90; display: flex; align-items: center; gap: 10px; width: min(460px, calc(100% - 24px)); padding: 10px 12px 10px 14px; border-radius: 14px; background: var(--ink); color: var(--paper); font-size: 14px; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.notify-bar { position: fixed; left: 50%; bottom: calc(14px + var(--safe-b, 0px)); transform: translateX(-50%); z-index: 89; display: flex; align-items: center; gap: 12px; width: min(640px, calc(100% - 24px)); padding: 10px 12px 10px 14px; border-radius: 14px; background: var(--ink); color: var(--paper); font-size: 13.5px; line-height: 1.35; box-shadow: 0 8px 24px rgba(0,0,0,.18); }
+.notify-bar-btns { display: flex; gap: 6px; flex-shrink: 0; }
+.notify-bar .btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.notify-bar .btn.ghost { background: transparent; border-color: transparent; color: var(--paper); opacity: .8; }
+@media (max-width: 600px) { .notify-bar { flex-direction: column; align-items: stretch; } .notify-bar-btns { justify-content: flex-end; } }
 .update-bar .btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
 
 /* Tarjeta del evento en el chat. */
@@ -2188,7 +2193,7 @@ button.slot:disabled { opacity: .5; cursor: not-allowed; }
 :root[data-theme="dark"] :not(.gg-avatar) > img[src$="/gg-mark.svg"] { content: url("/gg-mark-oscuro.svg"); }
 :root[data-theme="dark"] :not(.gg-avatar) > img[src$="/gg-mark-animado.svg"] { content: url("/gg-mark-animado-oscuro.svg"); }
 /* En oscuro las sombras casi no se ven: los flotantes se separan del fondo con su borde. */
-:root[data-theme="dark"] .toast, :root[data-theme="dark"] .update-bar { border: 1px solid var(--line-strong); }
+:root[data-theme="dark"] .toast, :root[data-theme="dark"] .update-bar, :root[data-theme="dark"] .notify-bar { border: 1px solid var(--line-strong); }
 /* Tarjetas destacadas de Hoy: en oscuro no se invierten a una caja clara; van en terracota suave. */
 :root[data-theme="dark"] .stat.dark { background: var(--accent-soft); border-color: var(--accent-line); color: var(--ink); }
 :root[data-theme="dark"] .stat.dark .eyebrow { color: var(--accent-ink); }
@@ -2354,6 +2359,7 @@ button.slot:disabled { opacity: .5; cursor: not-allowed; }
 .code-block pre { margin: 0; padding: 10px; max-height: 360px; overflow: auto; white-space: pre; tab-size: 4; }
 .code-block pre code { padding: 0; background: transparent; }
 .rich-bullet { display: block; padding-left: 16px; text-indent: -12px; }
+.rich-heading { font-weight: 700; font-size: 1.06em; }
 /* Hover actions overlay the message instead of moving the chat. A short hover does not flash. */
 .msg { position: relative; }
 .msg .msg-actions { display: flex; position: absolute; z-index: 6; top: -13px; right: 8px; max-width: calc(100% - 16px); flex-wrap: wrap; margin: 0; background: var(--paper); border: 1px solid var(--line); border-radius: 12px; padding: 3px; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity 100ms, visibility 0s 0s; box-shadow: 0 2px 5px #0001; }
@@ -2549,3 +2555,61 @@ body.is-pane-resizing, body.is-pane-resizing * { user-select: none !important; }
 /* Nombre de quien escribe en un grupo: clic para escribirle directo. */
 .msg-author-btn { background: none; border: 0; padding: 0; font: inherit; font-weight: inherit; cursor: pointer; }
 .msg-author-btn:hover { text-decoration: underline; }
+
+/* ---------- CH102 Bienvenida entre empresas y «Configura tu empresa» ---------- */
+.welcome-card { position: relative; max-width: 520px; margin: 6px auto; padding: 18px 18px 14px; border-radius: 18px; text-align: center;
+  background: radial-gradient(120% 90% at 50% 0%, var(--accent-soft) 0%, var(--card) 62%); border: 1px solid var(--accent-line);
+  box-shadow: 0 1px 0 rgba(0,0,0,.03), 0 8px 24px -16px rgba(199,58,26,.35); animation: welcome-in .45s cubic-bezier(.2,.8,.2,1) both; }
+.welcome-card.is-group { background: var(--card); border-color: var(--line); box-shadow: none; text-align: left; }
+.welcome-card.is-group .welcome-marks, .welcome-card.is-group .welcome-actions { justify-content: flex-start; }
+@keyframes welcome-in { from { opacity: 0; transform: translateY(6px) scale(.98); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .welcome-card { animation: none; } }
+.welcome-marks { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 8px; }
+.welcome-join { font-size: 20px; }
+.welcome-pending { width: 34px; height: 34px; border-radius: 10px; display: grid; place-items: center; border: 1.5px dashed var(--line-strong); color: var(--muted); font-weight: 700; }
+.welcome-title { font-size: 18px; font-weight: 800; letter-spacing: -.01em; color: var(--ink); }
+.welcome-body { margin-top: 4px; font-size: 14px; color: var(--ink-2); line-height: 1.45; }
+.welcome-feats { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 12px; }
+.welcome-feats span { font-size: 12px; padding: 4px 10px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); color: var(--ink-2); }
+.welcome-tips { margin: 10px 0 0; padding-left: 18px; font-size: 13px; color: var(--ink-2); line-height: 1.5; }
+.welcome-actions { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: 8px; margin-top: 14px; }
+.setup-card { margin: 10px 0; padding: 12px 14px; border-radius: 16px; background: var(--card); border: 1px solid var(--accent-line); }
+.msgs > .setup-card { margin: 10px 16px 6px; }
+.setup-rename { margin-left: 8px; font-weight: 600; }
+.setup-head { display: flex; align-items: center; gap: 10px; }
+.setup-title { font-weight: 800; font-size: 15px; }
+.setup-count { font-variant-numeric: tabular-nums; font-weight: 700; font-size: 12px; color: var(--accent-ink); background: var(--accent-soft); padding: 3px 8px; border-radius: 999px; }
+.setup-bar { height: 4px; margin: 10px 0 4px; border-radius: 999px; background: var(--paper-3); overflow: hidden; }
+.setup-bar span { display: block; height: 100%; background: var(--accent-fill); border-radius: inherit; transition: width .4s ease; }
+.setup-steps { list-style: none; margin: 6px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.setup-step { display: flex; align-items: center; gap: 10px; padding: 8px 4px; border-radius: 10px; }
+.setup-step.is-next { background: var(--accent-soft); }
+.setup-step.is-done b { color: var(--muted); text-decoration: line-through; text-decoration-color: var(--line-strong); }
+.setup-check { flex: none; width: 20px; height: 20px; border-radius: 50%; border: 1.5px solid var(--line-strong); display: grid; place-items: center; font-size: 12px; font-weight: 800; }
+.setup-step.is-done .setup-check { background: var(--ok); border-color: var(--ok); color: #fff; }
+@media (max-width: 560px) { .setup-step { flex-wrap: wrap; } .setup-step .btn { margin-left: 30px; } .welcome-card { margin: 6px 0; } }
+
+/* CH102 Participantes: toda la fila abre la ficha. */
+.member-open { all: unset; display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; cursor: pointer; border-radius: 10px; padding: 2px 4px; margin: -2px -4px; }
+.member-open:hover { background: var(--hover); }
+.member-open:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.rename-btn { margin-left: 6px; font-size: 16px; vertical-align: middle; opacity: .55; }
+.rename-btn:hover { opacity: 1; }
+/* CH102 Ficha de persona */
+.person-card { display: flex; flex-direction: column; gap: 14px; }
+.person-hero { display: flex; flex-direction: column; align-items: center; text-align: center; gap: 4px; padding: 8px 0 4px; }
+.person-hero .avatar { margin-bottom: 6px; box-shadow: 0 0 0 4px var(--card), 0 0 0 5px var(--line); }
+.person-name { font-size: 22px; font-weight: 800; letter-spacing: -.01em; }
+.person-title { color: var(--ink-2); }
+.person-badges { display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; margin-top: 4px; }
+.person-org { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; padding: 3px 10px 3px 4px; border-radius: 999px; background: var(--surface); border: 1px solid var(--line); }
+.person-actions { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.person-common .list { margin-top: 6px; }
+.person-security { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line, rgba(127,127,127,.2)); }
+.person-security .btn.danger-ghost { margin-top: 6px; width: 100%; background: transparent; color: var(--danger-fill); border-color: color-mix(in srgb, var(--danger-fill) 45%, transparent); }
+.person-security .btn.danger-ghost:hover { background: color-mix(in srgb, var(--danger-fill) 10%, transparent); }
+.person-signout { display: flex; flex-direction: column; gap: 6px; margin-top: 6px; }
+.person-signout textarea { width: 100%; resize: vertical; font: inherit; }
+.person-signout .row { display: flex; gap: 8px; }
+.person-group { all: unset; display: flex; align-items: center; gap: 10px; padding: 8px; border-radius: 10px; cursor: pointer; }
+.person-group:hover { background: var(--hover); }

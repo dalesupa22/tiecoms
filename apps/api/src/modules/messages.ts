@@ -38,6 +38,7 @@ export function toMessageDTO(r: any): MessageDTO {
     conversationId: r.conversation_id,
     seq: r.seq,
     authorId: r.author_id,
+    ...(r.historical_author_name ? { historicalAuthor: { id:r.author_id, name:r.historical_author_name, kind:'agent' } } : {}),
     clientMessageId: r.client_message_id,
     kind: r.kind,
     body: deleted ? '' : r.body,
@@ -233,8 +234,12 @@ export async function sendMessage(userId: string, conversationId: string, input:
 export async function listMessages(userId: string, conversationId: string, before: number | undefined, limit: number) {
   const a = await conversationAccess(pool, userId, conversationId, 'read');
   const { rows } = await pool.query(
-    `SELECT * FROM messages WHERE conversation_id = $1 AND seq > $2 AND ($3::bigint IS NULL OR seq < $3)
-      ORDER BY seq DESC LIMIT $4`,
+    `SELECT m.*, CASE WHEN hs.user_id IS NOT NULL THEN u.name END AS historical_author_name
+       FROM messages m LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+       LEFT JOIN users u ON u.id=ha.user_id AND u.disabled_at IS NOT NULL
+      WHERE m.conversation_id = $1 AND m.seq > $2 AND ($3::bigint IS NULL OR m.seq < $3)
+      ORDER BY m.seq DESC LIMIT $4`,
     [conversationId, a.historyFromSeq, before ?? null, limit],
   );
   const messages = rows.reverse().map((r) => forViewer(toMessageDTO(r), userId));
@@ -245,8 +250,13 @@ export async function listEvents(userId: string, conversationId: string, after: 
   const a = await conversationAccess(pool, userId, conversationId, 'read');
   if (a.lastEventSeq - after > MAX_CATCHUP_EVENTS) return { events: [], resetRequired: true, lastEventSeq: a.lastEventSeq };
   const { rows } = await pool.query(
-    `SELECT e.payload, m.seq AS message_seq, m.deleted_at AS message_deleted_at, iv.visibility AS issue_visibility FROM conversation_events e
+    `SELECT e.payload, m.seq AS message_seq, m.id AS message_id, m.author_id AS message_author_id,
+            m.deleted_at AS message_deleted_at, iv.visibility AS issue_visibility,
+            CASE WHEN hs.user_id IS NOT NULL THEN hu.name END AS historical_author_name FROM conversation_events e
        LEFT JOIN messages m ON m.id = e.message_id
+       LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+       LEFT JOIN users hu ON hu.id=ha.user_id AND hu.disabled_at IS NOT NULL
        LEFT JOIN issues iv ON e.type = 'issue.updated' AND iv.id = (e.payload->'issue'->>'id')::uuid
       WHERE e.conversation_id = $1 AND e.event_seq > $2 ORDER BY e.event_seq LIMIT $3`,
     [conversationId, after, limit],
@@ -263,6 +273,9 @@ export async function listEvents(userId: string, conversationId: string, after: 
     // Un asunto que después quedó restringido no se reenvía por la conversación al ponerse al día.
     if (r.payload.type === 'issue.updated' && r.issue_visibility && r.issue_visibility !== 'all') {
       return { type: 'redacted', conversationId, eventSeq: r.payload.eventSeq } as ConversationEvent;
+    }
+    if (r.historical_author_name && r.payload.message && r.payload.message.id===r.message_id && r.payload.message.authorId===r.message_author_id) {
+      return { ...r.payload, message: { ...r.payload.message, historicalAuthor: { id:r.message_author_id, name:r.historical_author_name, kind:'agent' } } } as ConversationEvent;
     }
     return r.payload as ConversationEvent;
   });
@@ -420,7 +433,11 @@ export async function setPin(userId: string, messageId: string, pinned: boolean)
 export async function listPins(userId: string, conversationId: string) {
   const a = await conversationAccess(pool, userId, conversationId, 'read');
   const { rows } = await pool.query(
-    `SELECT m.* FROM message_pins p JOIN messages m ON m.id = p.message_id
+    `SELECT m.*, CASE WHEN hs.user_id IS NOT NULL THEN u.name END AS historical_author_name
+       FROM message_pins p JOIN messages m ON m.id = p.message_id
+       LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+       LEFT JOIN users u ON u.id=ha.user_id AND u.disabled_at IS NOT NULL
       WHERE p.conversation_id = $1 AND m.seq > $2 AND m.deleted_at IS NULL ORDER BY p.pinned_at DESC`,
     [conversationId, a.historyFromSeq],
   );
@@ -436,7 +453,11 @@ export async function messagesAround(userId: string, conversationId: string, tar
   const found = await pool.query('SELECT seq FROM messages WHERE conversation_id=$1 AND seq>$2 AND (($3::uuid IS NOT NULL AND id=$3) OR ($4::bigint IS NOT NULL AND seq=$4))',[conversationId,a.historyFromSeq,target.messageId ?? null,target.seq ?? null]);
   if (!found.rows[0]) throw notFound('Mensaje');
   const seq = Number(found.rows[0].seq), half = Math.floor(limit / 2);
-  const rows = await pool.query(`(SELECT * FROM messages WHERE conversation_id=$1 AND seq>$2 AND seq<$3 ORDER BY seq DESC LIMIT $4)
-    UNION ALL (SELECT * FROM messages WHERE conversation_id=$1 AND seq>=$3 ORDER BY seq ASC LIMIT $5) ORDER BY seq`, [conversationId,a.historyFromSeq,seq,half,limit-half]);
+  const rows = await pool.query(`SELECT m.*, CASE WHEN hs.user_id IS NOT NULL THEN u.name END AS historical_author_name FROM (
+    (SELECT * FROM messages WHERE conversation_id=$1 AND seq>$2 AND seq<$3 ORDER BY seq DESC LIMIT $4)
+    UNION ALL (SELECT * FROM messages WHERE conversation_id=$1 AND seq>=$3 ORDER BY seq ASC LIMIT $5)
+  ) m LEFT JOIN historical_author ha ON ha.user_id=m.author_id
+       LEFT JOIN historical_author_scope hs ON hs.user_id=ha.user_id AND hs.conversation_id=m.conversation_id
+      LEFT JOIN users u ON u.id=ha.user_id AND u.disabled_at IS NOT NULL ORDER BY m.seq`, [conversationId,a.historyFromSeq,seq,half,limit-half]);
   return { messages: rows.rows.map((r)=>forViewer(toMessageDTO(r),userId)), hasMore: Number(rows.rows[0]?.seq ?? 0)>a.historyFromSeq+1, lastEventSeq:a.lastEventSeq };
 }

@@ -1,3 +1,5 @@
+import { AnnouncementView, useAnnouncement } from './seasonal.tsx';
+import { AnnouncementsAdmin } from './screens/Announcements.tsx';
 import { NotesScreen } from './screens/Notes.tsx';
 import { PersonalChatsScreen } from './screens/PersonalChats.tsx';
 import { AlertsScreen } from './screens/Alerts.tsx';
@@ -30,7 +32,7 @@ import { FilesScreen } from './screens/Files.tsx';
 import { DmsScreen, GroupsScreen, OversightScreen, ReadOnlyConversationScreen } from './screens/Groups.tsx';
 import { DialogHost } from './actions.tsx';
 import { MenuHost, ToastHost } from './menu.tsx';
-import { BubbleHost, useTabBadge } from './bubbles.tsx';
+import { BubbleHost, useTabBadge, NotifyBar } from './bubbles.tsx';
 import { UpdateBanner } from './update.tsx';
 import { EmojiPickerHost } from './screens/Reactions.tsx';
 import { SavedLinksScreen } from './screens/Links.tsx';
@@ -66,6 +68,8 @@ export function App() {
   const prevStatus = useRef(status);
   useTabBadge();
   const gridSide = useGridSide();
+  // CH102 Comunicados: escena o aviso general del servidor al abrir (docs/COMUNICADOS.md).
+  const ann = useAnnouncement(status);
 
   useEffect(() => {
     if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) navigate(`/login${path !== '/' ? `?next=${encodeURIComponent(route.name === 'mcpAuthorize' ? path + location.search : path)}` : ''}`, true);
@@ -99,6 +103,7 @@ export function App() {
       {route.name === 'organize' && <PersonalChatsScreen />}
       {route.name === 'alerts' && <AlertsScreen />}
       {route.name === 'community' && <CommunityScreen />}
+      {route.name === 'announcements' && <AnnouncementsAdmin />}
       {route.name === 'today' && <TodayScreen />}
       {route.name === 'inbox' && <InboxScreen />}
       {route.name === 'spaces' && <SpacesScreen />}
@@ -126,6 +131,7 @@ export function App() {
       {route.name === 'grid' && <GridScreen />}
     </Shell>
     <UpdateBanner />
+    <NotifyBar />
     <DragTray gridVisible={route.name === 'conversation' || route.name === 'grid' || (gridSide && (route.name === 'whatsapp' || route.name === 'mail'))} />
     <MenuHost />
     <DialogHost />
@@ -135,6 +141,7 @@ export function App() {
     <CallDock />
     <IncomingCallHost />
     <OtherDeviceCallBar />
+    {ann.current && <AnnouncementView a={ann.current} onDone={ann.close} />}
     </>
   );
 }

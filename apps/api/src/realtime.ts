@@ -72,12 +72,16 @@ export function createRealtime(httpServer: HttpServer) {
     try {
       const { rows: s } = await pool.query('SELECT platform FROM sessions WHERE id = $1', [sessionId]);
       kind = presence.kindOf(s[0]?.platform);
-      await presence.addSocket(socket.id, sessionId, userId, kind, socket.handshake.auth?.focused === true);
+      await presence.addSocket(socket.id, sessionId, userId, kind, socket.handshake.auth?.focused === true, socket.handshake.auth?.alerts === true);
       if (kind === 'desktop' || socket.handshake.auth?.focused === true) await announce();
       else socket.emit('devices', await presence.devicesState(userId));
     } catch (e: any) { console.error('[presence] alta', e.message); }
     socket.on('presence.focus', async (raw: { focused?: unknown }) => {
       try { if (kind === 'web' && (await presence.setFocused(socket.id, raw?.focused === true))) await announce(); } catch {}
+    });
+    // CH093: el escritorio cuenta si el sistema le deja mostrar notificaciones (y lo vuelve a contar si cambia).
+    socket.on('presence.alerts', async (raw: { alerts?: unknown }) => {
+      try { if (await presence.setAlerts(socket.id, raw?.alerts === true)) await announce(); } catch {}
     });
     socket.on('disconnect', async () => {
       try { await presence.removeSocket(socket.id); await announce(); } catch {}

@@ -1,3 +1,5 @@
+import { historicalPerson } from '../historical-author.ts';
+import { HistoricalAuthorBadge } from '../historical-author-badge.tsx';
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { BootstrapDTO, ConversationDTO, LinkItemDTO, LinkKind, LinkPreviewDTO, LinkPreviewMode, LinkProvider, MessageDTO } from '@tiecoms/contracts';
 import { apiUrl, client, useClient } from '../app-client.ts';
@@ -155,7 +157,8 @@ export function isLinkOnly(m: MessageDTO) {
 /** Varios enlaces seguidos de la misma persona en una sola tarjeta. `menuFor` da el menú de cada mensaje
  * (Reenviar, Responder, Tarea…): clic derecho en una tarjeta abre el de su mensaje; en el resto, uno por enlace. */
 export function LinkGroup({ d, msgs, onExpand, menuFor }: { d: BootstrapDTO; msgs: MessageDTO[]; onExpand: () => void; menuFor?: (m: MessageDTO) => MenuItem[] }) {
-  const author = personById(d, msgs[0]!.authorId);
+  const history = (msgs[0] as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
+  const author = historicalPerson(history, msgs[0]!.authorId) ?? personById(d, msgs[0]!.authorId);
   const org = orgById(d, author?.orgId);
   const previews = msgs.flatMap((m) => {
     const ps = m.linkPreviews?.length ? m.linkPreviews : m.linkPreview ? [m.linkPreview] : [];
@@ -169,6 +172,7 @@ export function LinkGroup({ d, msgs, onExpand, menuFor }: { d: BootstrapDTO; msg
       <div style={{ minWidth: 0 }}>
         <div className="msg-meta">
           <span className="msg-author">{author?.name ?? t('chat.formerParticipant')}</span>
+          <HistoricalAuthorBadge value={history} authorId={msgs[0]!.authorId} language={locale()} />
           <span className="msg-org">{org?.name ?? ''}</span>
           <span className="msg-time">{new Date(msgs[0]!.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
         </div>

@@ -8,6 +8,7 @@ import { summarize } from './attachments.ts';
 import { activeDnd, toSleep, effectiveAvailability, AVAILABILITY_SQL } from './prefs.ts';
 import { inboxChats } from './whatsapp.ts';
 import { listPins } from './mail-pins.ts';
+import { isPlatformAdmin } from './announcements.ts';
 
 const ACTIVE_WM = `wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())`;
 
@@ -26,6 +27,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
   me.ringtone = digest.rows[0]?.ringtone ?? null;
   me.availability = effectiveAvailability(digest.rows[0]);
   me.aiConsent = !!digest.rows[0]?.ai_consent_at;
+  if (await isPlatformAdmin(userId)) me.platformAdmin = true;
 
   const [ws, convs, people] = await Promise.all([
     pool.query(

@@ -11,6 +11,8 @@ import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invita
 import { appendEvent, appendMessage, toMessageDTO } from './messages.ts';
 import { ensureNotBlocked } from './safety.ts';
 import { getSummarizer } from './voice-providers.ts';
+import { consumeHistoricalSide, type HistoricalSideContext } from './recovery-side-context.ts';
+import { verifyHistoricalSide } from './recovery-side-verify.ts';
 
 /** Mensaje de sistema estructurado: cada cliente lo muestra en su idioma. */
 const sys = (k: string, p: Record<string, unknown> = {}) => JSON.stringify({ k, ...p });
@@ -455,9 +457,19 @@ export async function acceptInvitation(userId: string, token: string, input: z.i
         [inv.workspace_id, orgId],
       );
     }
+    // CH102 Bienvenida: si es la primera persona de su empresa en la relación, el aviso lleva las dos empresas y los
+    // clientes nuevos lo pintan como tarjeta de bienvenida; los viejos siguen mostrando «se unió por invitación».
+    let welcome: Record<string, unknown> = {};
+    if (firstOfOrg) {
+      const names = await c.query(
+        `SELECT (SELECT name FROM organizations WHERE id = $1) AS company,
+                (SELECT o.name FROM workspaces w JOIN organizations o ON o.id = w.owning_org_id WHERE w.id = $2) AS host`,
+        [orgId, inv.workspace_id]);
+      if (names.rows[0]?.company) welcome = { company: names.rows[0].company, companyId: orgId, host: names.rows[0].host ?? '' };
+    }
     for (const convId of inv.conversation_ids as string[]) {
       const added = await addConversationMembers(c, convId, [userId], inv.invited_by, inv.history);
-      if (added.length) await appendMessage(c, { conversationId: convId, authorId: userId, kind: 'system', body: sys('member.joined', { name: me.rows[0].name }) });
+      if (added.length) await appendMessage(c, { conversationId: convId, authorId: userId, kind: 'system', body: sys('member.joined', { name: me.rows[0].name, ...welcome }) });
     }
     // Un enlace para varias personas sigue vigente: solo cuenta los usos.
     if (inv.multi_use) await c.query('UPDATE invitations SET uses = uses + 1 WHERE id = $1', [inv.id]);
@@ -761,9 +773,65 @@ async function sideAudience(c: Tx, actorId: string, parentId: string | null, anc
  * parentId/parentMessageId del origen y deriveKind 'side'. En el origen no se
  * publica nada; solo sus miembros la ven (y su cliente pinta el chip bajo el ancla).
  */
-export async function createSideConversation(userId: string, parentId: string, input: { messageId?: string; issueId?: string; userIds: string[]; question?: string }) {
-  return tx(async (c) => {
+export async function createSideConversation(userId: string, parentId: string, input: { messageId?: string; issueId?: string; userIds: string[]; question?: string }, existing?: Tx, historicalContext?: HistoricalSideContext) {
+  if (historicalContext && !existing) throw new Error('historical_side_requires_transaction');
+  const run = async (c: Tx) => {
     const a = await conversationAccess(c, userId, parentId, 'read', true);
+    if (historicalContext) {
+      const recovery = consumeHistoricalSide(historicalContext,c,userId,parentId,input.issueId);
+      const { manifest:m,graph:g } = recovery;
+      const record=g.record;
+      if (record.id!==m.sideId || record.side_issue_id!==m.issueId || record.parent_conversation_id!==parentId || record.kind!=='multi' || record.derive_kind!=='side' || record.workspace_id!==null || record.internal_org_id || record.dm_key || record.parent_message_id || record.returned_message_id || record.avatar_file_id) throw new Error('historical_side_record_invalid');
+      const issue=await c.query("SELECT 1 FROM issues WHERE id=$1 AND conversation_id=$2 AND visibility='all'",[m.issueId,parentId]);
+      if (!issue.rowCount) throw new Error('historical_side_issue_invalid');
+      await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1,0))',[`historical-side:${m.sideId}`]);
+      const prior=await c.query('SELECT signature_digest,graph_sha256,batch_id FROM historical_side_recovery WHERE side_id=$1',[m.sideId]);
+      const memberIds=g.membershipRecords.map(x=>x.user_id);
+      if(!memberIds.length||new Set(memberIds).size!==memberIds.length||g.membershipRecords.some(x=>x.conversation_id!==m.sideId))throw Error('historical_side_members_invalid');
+      const members=await c.query(`SELECT u.id,u.kind,u.disabled_at,EXISTS(SELECT 1 FROM historical_author h WHERE h.user_id=u.id) historical,
+        EXISTS(SELECT 1 FROM conversation_memberships cm WHERE cm.conversation_id=$2 AND cm.user_id=u.id AND cm.removed_at IS NULL) parent_member
+        FROM users u WHERE u.id=ANY($1::uuid[])`,[memberIds,parentId]);
+      if(members.rowCount!==memberIds.length||members.rows.some(x=>x.kind==='human'?(x.disabled_at||!x.parent_member):(!x.historical||!x.disabled_at)))throw Error('historical_side_audience_invalid');
+      const humans=new Set(members.rows.filter(x=>x.kind==='human').map(x=>x.id));
+      if(!humans.size)throw Error('historical_side_human_missing');
+      const messageIds=new Set(g.messageRecords.map(x=>x.id));
+      if(messageIds.size!==g.messageRecords.length||g.messageRecords.some(x=>x.conversation_id!==m.sideId||!memberIds.includes(x.author_id)||(x.reply_to&&!messageIds.has(x.reply_to))||x.view_once||x.forwarded||x.topic_id||x.topic_by||(x.mentions?.length)||(x.reactions&&Object.keys(x.reactions).length)||(x.refs?.length)))throw Error('historical_side_messages_invalid');
+      const seqs=g.messageRecords.map(x=>Number(x.seq));
+      if(seqs.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(seqs).size!==seqs.length||Math.max(0,...seqs)!==Number(record.last_message_seq))throw Error('historical_side_sequence_invalid');
+      const eventSeqs=g.conversationEventRecords.map(x=>Number(x.event_seq));
+      if(eventSeqs.some(x=>!Number.isSafeInteger(x)||x<1)||new Set(eventSeqs).size!==eventSeqs.length||Math.max(0,...eventSeqs)!==Number(record.last_event_seq)||g.conversationEventRecords.some(x=>x.conversation_id!==m.sideId||!['message.created','message.updated'].includes(x.type)||!messageIds.has(x.message_id)||x.payload?.message?.id!==x.message_id||x.payload?.conversationId!==m.sideId||!memberIds.includes(x.payload?.message?.authorId)))throw Error('historical_side_events_invalid');
+      if(g.cursorRecords.some(x=>x.conversation_id!==m.sideId||!memberIds.includes(x.user_id)||Number(x.last_read_seq)>Number(record.last_message_seq)))throw Error('historical_side_cursors_invalid');
+      if(prior.rowCount){
+        if(prior.rows[0].signature_digest!==recovery.signatureDigest||prior.rows[0].graph_sha256!==m.graphSha256||prior.rows[0].batch_id!==m.batchId)throw Error('historical_side_conflict');
+        await verifyHistoricalSide(c,g,humans);return {id:m.sideId};
+      }
+      // The author is retained in archival metadata/scope, NOT as an active
+      // participant or workspace member. Only the previously authorized human
+      // members receive operative sidechat membership.
+      const allow:Record<string,Set<string>>={
+        conversations:new Set('id workspace_id kind level name internal_org_id dm_key created_by created_at archived_at last_message_seq last_event_seq last_message_at parent_conversation_id parent_message_id derive_kind derive_reason derived_by returned_at returned_message_id avatar_file_id side_issue_id task_columns ticket_intake'.split(' ')),
+        conversation_memberships:new Set('conversation_id user_id can_post can_manage history_from_seq added_by joined_at removed_at'.split(' ')),
+        messages:new Set('id conversation_id seq author_id client_message_id kind body body_sha256 reply_to source_channel external_id created_at edited_at deleted_at merged_from_conversation_id forwarded link_preview attachments merged_kind mentions reactions external_reactions link_previews topic_id topic_by refs view_once view_once_body view_once_opened view_once_purged_at display_body'.split(' ')),
+        conversation_events:new Set('conversation_id event_seq type message_id payload created_at'.split(' ')),
+        read_cursors:new Set('conversation_id user_id last_read_seq updated_at revision'.split(' ')),
+      };
+      const json=new Set('task_columns ticket_intake forwarded link_preview attachments mentions reactions external_reactions link_previews refs view_once_opened payload'.split(' '));
+      const insert=async(table:string,row:Record<string,any>)=>{const keys=Object.keys(row);if(!allow[table]||!keys.length||keys.some(k=>!allow[table]!.has(k)))throw Error('historical_side_column_invalid');
+        await c.query(`INSERT INTO ${table} (${keys.map(k=>'"'+k+'"').join(',')}) VALUES (${keys.map((_,i)=>'$'+(i+1)).join(',')})`,keys.map(k=>row[k]!==null&&json.has(k)?JSON.stringify(row[k]):row[k]));};
+      await insert('conversations',record);
+      for(const member of members.rows)if(member.historical)await c.query('INSERT INTO historical_author_scope(user_id,conversation_id) VALUES($1,$2) ON CONFLICT DO NOTHING',[member.id,m.sideId]);
+      for(const member of g.membershipRecords){
+        const cursor=g.cursorRecords.find(x=>x.user_id===member.user_id)??null;
+        await c.query('INSERT INTO historical_side_membership_recovery(side_id,user_id,source_metadata) VALUES ($1,$2,$3)',[m.sideId,member.user_id,JSON.stringify({membership:member,cursor})]);
+        if(humans.has(member.user_id))await insert('conversation_memberships',member);
+      }
+      for(const msg of [...g.messageRecords].sort((x,y)=>Number(x.seq)-Number(y.seq)))await insert('messages',msg);
+      for(const event of g.conversationEventRecords)await insert('conversation_events',event);
+      for(const cursor of g.cursorRecords)if(humans.has(cursor.user_id))await insert('read_cursors',cursor);
+      await c.query('INSERT INTO historical_side_recovery(side_id,issue_id,signature_digest,graph_sha256,batch_id) VALUES ($1,$2,$3,$4,$5)',[m.sideId,m.issueId,recovery.signatureDigest,m.graphSha256,m.batchId]);
+      await audit(c,userId,'conversation.historical_side_imported',{type:'conversation',id:m.sideId,workspaceId:a.workspaceId},{batchId:m.batchId,sourceSideId:m.sideId,sourceMembers:memberIds.length,messages:g.messageRecords.length});
+      return {id:m.sideId};
+    }
     // Desde un asunto: se ancla a su mensaje de origen si lo hay (y lo veo); el extracto es el título del asunto.
     let issue: { id: string; title: string; origin_message_id: string | null } | null = null;
     if (input.issueId) {
@@ -808,7 +876,8 @@ export async function createSideConversation(userId: string, parentId: string, i
     await audit(c, userId, 'conversation.side_created', { type: 'conversation', id, workspaceId: a.workspaceId }, { parentId, members: others.length + 1 });
     await scopeChanged(c, [userId, ...others], 'side.created', { conversationId: id });
     return { id };
-  });
+  };
+  return existing ? run(existing) : tx(run);
 }
 
 /**

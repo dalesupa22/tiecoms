@@ -62,6 +62,8 @@ describe('sonando (CH029)', () => {
     ana = await signup('Ana');
     beto = await signup('Beto', (await post(`/organizations/${ana.orgId}/invitations`, ana.token)).json.token);
     chatId = (await post('/chats', ana.token, { userIds: [beto.id] })).json.id;
+    // El descanso nocturno viene prendido (22:00–07:00 Bogotá): sin esto la prueba falla de noche.
+    await put('/me/sleep', beto.token, { on: false });
     a = listen(ana.token); b = listen(beto.token);
     await Promise.all([a.ready, b.ready]);
   });

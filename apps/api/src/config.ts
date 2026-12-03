@@ -41,6 +41,8 @@ export const config = {
   /** Remitente de los correos (Brevo). Debe estar verificado en la cuenta de Brevo. */
   mailFrom: process.env.MAIL_FROM ?? 'admin@chaggu.com',
   mailFromName: process.env.MAIL_FROM_NAME ?? 'chaggu',
+  /** Equipo de chaggu: ve el panel de comunicados (separados por coma, en minúscula). */
+  platformAdminEmails: (process.env.PLATFORM_ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
 };
 
 export function pgSsl() {

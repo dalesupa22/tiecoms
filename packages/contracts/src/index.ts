@@ -311,6 +311,8 @@ export interface UserDTO {
   primaryOrgId: string | null;
   /** Ruta de la foto (/api/v1/avatars/…) o null. */
   avatarUrl?: string | null;
+  /** Solo en bootstrap.me: es del equipo de chaggu (PLATFORM_ADMIN_EMAILS) y ve el panel de comunicados. */
+  platformAdmin?: boolean;
   /** Solo en bootstrap.me: recibe el resumen semanal de enlaces por correo. */
   linkDigest?: boolean;
   /**
@@ -2139,3 +2141,102 @@ export * from './task-state.ts';
 
 /** Atomic partial merge; a legacy full PUT does not erase additive preferences. */
 export const PersonalPreferencesPatchInput = z.object({ appearance: z.object({ mode: z.enum(['system', 'light', 'dark']).optional(), accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional() }).optional(), issues: IssuePersonalPreferencesInput.optional() });
+
+// ── CH102 Comunicados (docs/COMUNICADOS.md) ─────────────────────────────────────────────────────────────────────
+// Escenas y avisos generales que se prenden y se cambian desde el panel de chaggu, sin publicar otra versión.
+// Una escena «nativa» (christmas, …) la dibuja cada app con sus parámetros; «html» es HTML/CSS/JS libre que corre
+// aislado (iframe/WebView con origen opaco, sin acceso a la sesión).
+export const AnnouncementPlatform = z.enum(['web', 'desktop', 'ios', 'android']);
+export type AnnouncementPlatform = z.infer<typeof AnnouncementPlatform>;
+export const AnnouncementScene = z.enum(['christmas']);
+export type AnnouncementScene = z.infer<typeof AnnouncementScene>;
+export const AnnouncementFrequency = z.enum(['once', 'daily', 'every_open']);
+export type AnnouncementFrequency = z.infer<typeof AnnouncementFrequency>;
+const hexColor = z.string().regex(/^#[0-9a-fA-F]{6}$/);
+export const LocalizedText = z.object({ es: z.string().trim().max(160).default(''), en: z.string().trim().max(160).default('') });
+export type LocalizedText = z.infer<typeof LocalizedText>;
+/** Parámetros de la escena navideña. Lo que falte toma el valor por defecto (los clientes aplican el mismo parse). */
+export const ChristmasParams = z.object({
+  title: LocalizedText.default({ es: 'Feliz Navidad', en: 'Merry Christmas' }),
+  subtitle: LocalizedText.default({ es: 'de parte de todo el equipo de chaggu ✨', en: 'from all of us at chaggu ✨' }),
+  /** Duración total de la escena antes de cerrarse sola. */
+  durationMs: z.number().int().min(2500).max(20000).default(6200),
+  /** Degradado del cielo: arriba, medio, abajo. */
+  sky: z.tuple([hexColor, hexColor, hexColor]).default(['#1d3b6b', '#0f2347', '#08142b']),
+  stars: z.number().int().min(0).max(120).default(46),
+  snow: z.number().int().min(0).max(150).default(60),
+  moon: z.boolean().default(true),
+  sleigh: z.boolean().default(true),
+  /** 0 a 3: gorro, bufanda, pequeño. */
+  penguins: z.number().int().min(0).max(3).default(3),
+  /** Gorrito de Santa en el logo mientras la campaña esté vigente (web y escritorio). */
+  logoHat: z.boolean().default(true),
+});
+export type ChristmasParams = z.infer<typeof ChristmasParams>;
+export const SCENE_PARAMS = { christmas: ChristmasParams } as const;
+
+export interface AnnouncementDTO {
+  id: string;
+  /** Sube cuando el panel pide «volver a mostrarlo»: la marca de «ya visto» del cliente es por id+revisión. */
+  revision: number;
+  kind: 'scene' | 'html';
+  scene: AnnouncementScene | null;
+  params: Record<string, unknown>;
+  /** Solo kind html: página aislada que el cliente abre en un iframe/WebView (ruta relativa al API). */
+  frameUrl: string | null;
+  frequency: AnnouncementFrequency;
+  startsAt: string;
+  endsAt: string;
+  priority: number;
+  /** También se muestra en la pantalla de entrada (sin sesión). */
+  signedOut: boolean;
+}
+export interface AnnouncementAdminDTO extends AnnouncementDTO {
+  name: string;
+  enabled: boolean;
+  platforms: AnnouncementPlatform[];
+  html: string | null;
+  createdAt: string;
+  updatedAt: string;
+}
+export const AnnouncementInput = z.object({
+  name: z.string().trim().min(2).max(120),
+  kind: z.enum(['scene', 'html']),
+  scene: AnnouncementScene.nullable().default(null),
+  params: z.record(z.string(), z.unknown()).default({}),
+  html: z.string().max(300_000).nullable().default(null),
+  startsAt: z.iso.datetime({ offset: true }),
+  endsAt: z.iso.datetime({ offset: true }),
+  frequency: AnnouncementFrequency.default('daily'),
+  platforms: z.array(AnnouncementPlatform).min(1).default(['web', 'desktop', 'ios', 'android']),
+  signedOut: z.boolean().default(false),
+  priority: z.number().int().min(-100).max(100).default(0),
+  enabled: z.boolean().default(false),
+  /** Al guardar: subir la revisión para que lo vuelvan a ver quienes ya lo vieron. */
+  reshow: z.boolean().optional(),
+}).superRefine((v, ctx) => {
+  if (new Date(v.endsAt) <= new Date(v.startsAt)) ctx.addIssue({ code: 'custom', path: ['endsAt'], message: 'Debe terminar después de empezar' });
+  if (v.kind === 'scene') {
+    if (!v.scene) ctx.addIssue({ code: 'custom', path: ['scene'], message: 'Elige la escena' });
+    else { const r = SCENE_PARAMS[v.scene].safeParse(v.params); if (!r.success) ctx.addIssue({ code: 'custom', path: ['params'], message: r.error.issues[0]?.message ?? 'Parámetros inválidos' }); }
+  }
+  if (v.kind === 'html' && !v.html?.trim()) ctx.addIssue({ code: 'custom', path: ['html'], message: 'Falta el HTML' });
+});
+export type AnnouncementInput = z.infer<typeof AnnouncementInput>;
+
+/**
+ * Texto de un mensaje sin las marcas de formato (*negrilla*, **negrilla**, _cursiva_, ~tachado~, `código`, ```bloques```,
+ * «# títulos» y viñetas «- »/«* » → «• »). Para lo que se muestra como texto plano: vistas previas y notificaciones.
+ */
+export function stripChatFormat(text: string): string {
+  return text
+    .replace(/^```[^\n]*\n?/gm, '')
+    .replace(/^#{1,6}[ \t]+/gm, '')
+    .replace(/^([ \t]*)[-*][ \t]+(?=\S)/gm, '$1• ')
+    .replace(/`([^`\n]+)`/g, '$1')
+    .replace(/\*\*([^*\n]+)\*\*/g, '$1')
+    .replace(/__([^_\n]+)__/g, '$1')
+    .replace(/(^|[^\p{L}\p{N}*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1$2')
+    .replace(/(^|[^\p{L}\p{N}~])~([^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{N}~])/gu, '$1$2');
+}

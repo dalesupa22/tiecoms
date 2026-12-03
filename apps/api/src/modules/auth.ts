@@ -3,14 +3,19 @@ import type { AuthResult, CreateOrgInvitationInput, DeviceInfo, LoginInput, OrgR
 import { config } from '../config.ts';
 import { audit, enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound, unauthorized } from '../errors.ts';
-import { hashPassword, inviteCodeHash, normalizeInviteCode, orgLook, randomInviteCode, randomToken, sha256, signAccess, verifyPassword } from '../security.ts';
+import { hashPassword, inviteCodeHash, nextRefreshToken, normalizeInviteCode, orgLook, randomInviteCode, randomToken, sha256, signAccess, verifyPassword } from '../security.ts';
 import { claimedBy, emailDomain, isPublicDomain } from './domains.ts';
 import { mailEnabled, signupConfirmMail, trySendMail } from '../mail.ts';
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
 import { checkOrgInviteGroups, consumeOrgInvite, joinOrgInviteGroups, orgInviteGroupNames } from './workspaces.ts';
 
-/** Ventana en la que el refresh anterior sigue sirviendo (dos pestañas refrescando a la vez). */
-const ROTATION_GRACE_MS = 30_000;
+/**
+ * Ventana en la que el refresh anterior sigue sirviendo: dos pestañas (o la app y su extensión) refrescando a la
+ * vez, o un cliente que no recibió la respuesta (502 durante un despliegue, red móvil que se cae, app suspendida) y
+ * reintenta. Dentro de ella el refresh anterior devuelve el MISMO par que ya se emitió (ver `nextRefreshToken`).
+ * Pasada la ventana, presentar el anterior sigue contando como reuso (posible robo) y revoca la sesión.
+ */
+export const ROTATION_GRACE_MS = 120_000;
 
 export async function loadUser(db: Db, userId: string): Promise<UserDTO> {
   const { rows } = await db.query(
@@ -291,6 +296,8 @@ export async function refresh(refreshToken: string): Promise<AuthResult> {
     );
     const s = rows[0];
     if (!s || s.revoked_at || new Date(s.expires_at) < new Date()) throw unauthorized();
+    // El sucesor es determinista: quien presenta el mismo refresh recibe siempre el mismo refresh nuevo.
+    const next = nextRefreshToken(refreshToken);
     const isPrevious = Buffer.compare(s.refresh_hash, h) !== 0;
     if (isPrevious) {
       const graceOk = s.rotated_at && Date.now() - new Date(s.rotated_at).getTime() < ROTATION_GRACE_MS;
@@ -299,10 +306,21 @@ export async function refresh(refreshToken: string): Promise<AuthResult> {
         await c.query('UPDATE sessions SET revoked_at = now() WHERE id = $1', [s.id]);
         await enqueueOutbox(c, 'session.revoke', { sessionId: s.id });
         await audit(c, s.user_id, 'auth.refresh_reuse', { type: 'session', id: s.id });
+        // También al log (sin tokens): sin esto, un «se me cerró la sesión» no deja rastro fuera de la base.
+        console.log(JSON.stringify({ evt: 'auth.refresh', result: 'reuse_revoked', sessionId: s.id, sinceRotationMs: s.rotated_at ? Date.now() - new Date(s.rotated_at).getTime() : null }));
         throw unauthorized();
       }
+      // Dentro de la ventana: el refresh vigente es justo el que se derivó de este, así que se devuelve el mismo par
+      // sin rotar otra vez. Antes se emitía un tercero y se pisaba el vigente: la pestaña (o la app) que había
+      // refrescado primero quedaba con un refresh que ya no existía y su siguiente refresh daba 401 → «sesión cerrada».
+      if (Buffer.compare(s.refresh_hash, sha256(next)) === 0) {
+        await c.query('UPDATE sessions SET last_seen_at = now() WHERE id = $1', [s.id]);
+        await audit(c, s.user_id, 'auth.refresh_replay', { type: 'session', id: s.id });
+        console.log(JSON.stringify({ evt: 'auth.refresh', result: 'grace_replay', sessionId: s.id }));
+        return result(c, s.user_id, s.id, next);
+      }
+      // Sesiones rotadas antes de este cambio (sucesor aleatorio): no hay cómo repetir el par; se rota como antes.
     }
-    const next = randomToken(32);
     await c.query(
       `UPDATE sessions SET prev_refresh_hash = $2, refresh_hash = $3, rotated_at = now(), last_seen_at = now(),
               expires_at = now() + make_interval(days => $4) WHERE id = $1`,

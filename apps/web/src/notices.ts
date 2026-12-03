@@ -1,6 +1,7 @@
 import type { ClientNotice } from '@tiecoms/client-core';
 import { client, platform } from './app-client.ts';
 import { getLang, t } from './i18n.ts';
+import { stripChatFormat } from '@tiecoms/contracts';
 import { toast } from './menu.tsx';
 import { BASE, navigate } from './router.ts';
 import { isOpenInPanes } from './split.ts';
@@ -12,7 +13,7 @@ import { playMessageSound, soundEnabled } from './sound.ts';
 import { dismissIncomingCall, showIncomingCall } from './screens/Call.tsx';
 import { onCallTranscriptEvent } from './call.ts';
 import { showMessageBubble } from './bubbles.tsx';
-import { devices, webPush } from './webpush.ts';
+import { devices, osAlerts, webPush } from './webpush.ts';
 
 /**
  * En la app de escritorio (Tauri) el clic en la notificación del sistema no llega a la página: solo trae la ventana
@@ -54,9 +55,18 @@ export function groupNoticeTitle(d: BootstrapDTO, c: ConversationDTO): string | 
 const callNotes = new Map<string, Notification>();
 
 /**
+ * CH093: en el escritorio, `Notification.permission` siempre dice 'granted' (lo simula Tauri) aunque macOS o Windows
+ * tengan bloqueadas las notificaciones de chaggu; ahí se descartaban sin que nadie se enterara. Se usa el permiso real.
+ */
+function systemCanNotify(): boolean {
+  if (!('Notification' in window) || Notification.permission !== 'granted') return false;
+  return !isDesktopApp() || osAlerts() === 'granted';
+}
+
+/**
  * CH092, un solo aviso por mensaje cuando no estoy mirando esta ventana:
  *  - escritorio: avisa él, salvo que esté mirando una pestaña de chaggu (ahí ya lo veo);
- *  - web: si la app de escritorio está abierta, avisa ella; si este navegador tiene Web Push, avisa el service worker
+ *  - web: si la app de escritorio está abierta y el sistema le deja notificar (CH093), avisa ella; si este navegador tiene Web Push, avisa el service worker
  *    (también con la pestaña dormida o cerrada). En esos casos esta pestaña no suena ni muestra nada.
  */
 function anotherClientAlerts(): boolean {
@@ -69,7 +79,7 @@ export function handleNotice(n: ClientNotice) {
   const d = client.getState().data;
   if (!d) return;
   const dnd = activeUntil(d.me.dndUntil);
-  const canNotify = !dnd && 'Notification' in window && Notification.permission === 'granted';
+  const canNotify = !dnd && systemCanNotify();
   if (n.kind === 'message') {
     const conv = d.conversations.find((c) => c.id === n.conversationId);
     // «No la estoy mirando»: pestaña oculta o ventana sin foco (otra app encima). En escritorio y con la pestaña
@@ -81,22 +91,30 @@ export function handleNotice(n: ClientNotice) {
       dndUntil: d.me.dndUntil, soundOn: soundEnabled(), hidden, current, farFromEnd: current && !hidden && farFromEnd(n.conversationId),
     };
     if (!mayAlert(check)) return;
-    if (hidden && anotherClientAlerts()) return;
-    if (shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
+    // Avisa otro lado (service worker con Web Push o la app de escritorio): aquí ni suena ni notifica, pero la burbuja
+    // queda en la pestaña (CH093): si el sistema bloquea esas notificaciones, es lo que se ve al volver.
+    const deferred = hidden && anotherClientAlerts();
+    if (!deferred && shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
     const who = personById(d, n.message.authorId)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
-    const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : n.message.body.slice(0, 160);
-    if (hidden && canNotify) {
+    const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : stripChatFormat(n.message.body).slice(0, 160);
+    if (hidden && canNotify && !deferred) {
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const title = n.mentioned ? t('mention.mentionedYou', { name: who }) : null;
       const note = title
         ? new Notification(title, { body: `${group ?? (conv ? conversationTitle(d, conv) : 'chaggu')}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
         : group
         ? new Notification(group, { body: `${who}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
-        : new Notification(`${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
+        // Directo: el título del chat es la misma persona; no repetir «Ana · Ana».
+        : new Notification(conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
       note.onclick = () => { window.focus(); navigate(`/c/${n.conversationId}?m=${n.message.seq}`); note.close(); };
       rememberDesktopNotice(n.conversationId, n.message.seq);
-    } else if (!current) {
+    }
+    // CH093: con la ventana oculta la burbuja queda también aunque haya salido la notificación del sistema: macOS o
+    // Windows pueden tener bloqueado el navegador (Notification.permission dice 'granted' igual) y la descartan sin aviso.
+    if (!current || hidden) {
+      // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
+      if (hidden && isDesktopApp() && !canNotify && !deferred) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const person = personById(d, n.message.authorId) ?? null;

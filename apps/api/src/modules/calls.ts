@@ -403,8 +403,11 @@ async function joinCall(userId: string, callId: string, created: boolean, device
 
 /**
  * Aviso «te están llamando» a los demás miembros de la empresa de quien llama (o al otro en un directo). A quien
- * tiene No molestar no le suena, pero le queda como perdida.
+ * tiene No molestar (o está en su horario de descanso) no le suena, pero le queda como perdida.
+ * CH102 «Llamada repetida» (como el iPhone): si la misma persona ya le llamó en los últimos 3 minutos, esta vez SÍ le
+ * suena aunque esté descansando: una urgencia se atiende sin que una sola llamada despierte a nadie.
  */
+export const REPEAT_CALL_WINDOW_MIN = 3;
 async function ring(c: Tx, call: CallDTO, callerId: string) {
   const { rows: all } = await c.query(
     `SELECT m.user_id, ((u.dnd_until IS NOT NULL AND u.dnd_until > now()) OR tiecoms_sleeping(u.sleep_on,u.sleep_start,u.sleep_end,u.sleep_tz)) AS dnd FROM conversation_memberships m JOIN users u ON u.id = m.user_id
@@ -413,8 +416,15 @@ async function ring(c: Tx, call: CallDTO, callerId: string) {
              OR EXISTS (SELECT 1 FROM organization_memberships a JOIN organization_memberships b ON b.org_id = a.org_id WHERE a.user_id = $2 AND b.user_id = m.user_id))`,
     [call.conversationId, callerId],
   );
-  await markRung(c, call.id, all.filter((r) => r.dnd).map((r) => r.user_id));
-  const rows = all.filter((r) => !r.dnd);
+  const resting = all.filter((r) => r.dnd).map((r) => r.user_id as string);
+  // Llamada repetida: quien llama ya la llamó hace menos de 3 minutos y esa vez no le sonó por estar descansando.
+  const repeat = new Set<string>(resting.length ? (await c.query(
+    `SELECT DISTINCT r.user_id FROM call_ringees r JOIN calls k ON k.id = r.call_id
+      WHERE k.started_by = $1 AND k.id <> $2 AND r.user_id = ANY($3::uuid[]) AND r.silenced AND r.rung_at > now() - make_interval(mins => $4)`,
+    [callerId, call.id, resting, REPEAT_CALL_WINDOW_MIN],
+  )).rows.map((r) => r.user_id as string) : []);
+  await markRung(c, call.id, resting.filter((u) => !repeat.has(u)), true);
+  const rows = all.filter((r) => !r.dnd || repeat.has(r.user_id));
   if (!rows.length) return;
   const info = (await c.query(
     'SELECT (SELECT name FROM users WHERE id = $2) AS caller, (SELECT name FROM conversations WHERE id = $1) AS title',
@@ -424,12 +434,12 @@ async function ring(c: Tx, call: CallDTO, callerId: string) {
 }
 
 /** Quedan anotados para las perdidas. Volver a sonar renueva la hora y borra un rechazo anterior. */
-async function markRung(c: Tx, callId: string, userIds: string[]) {
+async function markRung(c: Tx, callId: string, userIds: string[], silenced = false) {
   if (!userIds.length) return;
   await c.query(
-    `INSERT INTO call_ringees (call_id, user_id) SELECT $1, unnest($2::uuid[])
-     ON CONFLICT (call_id, user_id) DO UPDATE SET rung_at = now(), declined_at = NULL, reached_at = NULL`,
-    [callId, userIds],
+    `INSERT INTO call_ringees (call_id, user_id, silenced) SELECT $1, unnest($2::uuid[]), $3
+     ON CONFLICT (call_id, user_id) DO UPDATE SET rung_at = now(), declined_at = NULL, reached_at = NULL, silenced = EXCLUDED.silenced`,
+    [callId, userIds, silenced],
   );
 }
 

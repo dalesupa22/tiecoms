@@ -27,7 +27,8 @@ export const platform = detectPlatform();
 const tauriInvoke = (cmd: string, args?: Record<string, unknown>) => (window as any).__TAURI_INTERNALS__.invoke(cmd, args);
 const nativeSecrets: SecretStore = platform === 'macos' || platform === 'windows'
   ? {
-      async get() { try { return (await tauriInvoke('secret_get')) ?? null; } catch { return null; } },
+      // Un error del Llavero se propaga: client-core lo trata como transitorio y conserva la sesión (no es «sin sesión»).
+      async get() { return (await tauriInvoke('secret_get')) ?? null; },
       async set(t) { await tauriInvoke('secret_set', { value: t || null }).catch(() => {}); },
     }
   : {

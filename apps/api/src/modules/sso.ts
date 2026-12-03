@@ -195,13 +195,38 @@ export async function callback(provider: SsoProvider, query: Record<string, stri
 
 /** Encuentra, vincula o crea a la persona detrás de la identidad externa. */
 export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?: string; orgName?: string }): Promise<string> {
+  // Modo de recuperación: solo usuarios preaprobados del Workspace controlado.
+  // La verificación del email de Google por sí sola no garantiza que Google
+  // sea autoridad del dominio de un correo corporativo de terceros.
+  const restrictedDomain = (process.env.GOOGLE_SSO_RESTRICT_DOMAIN ?? '').trim().toLowerCase();
+  const configuredAllowlist = process.env.GOOGLE_SSO_ALLOWED_EMAILS;
+  const restricted = id.provider === 'google' && (!!restrictedDomain || configuredAllowlist !== undefined);
+  if (restricted) {
+    const allowed = new Set((configuredAllowlist ?? '').split(',').map((email) => email.trim().toLowerCase()).filter(Boolean));
+    const email = id.email.toLowerCase();
+    if (!/^[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9]+(?:[a-z0-9-]*[a-z0-9])?)+$/.test(restrictedDomain)
+      || !id.emailVerified || id.domainProof?.provider !== 'google' || id.domainProof.tenant !== restrictedDomain
+      || emailDomain(email) !== restrictedDomain || !allowed.has(email)) {
+      throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
+    }
+  }
   return tx(async (c) => {
     const known = await c.query(
-      'SELECT i.user_id, u.disabled_at FROM user_identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2',
+      'SELECT i.user_id, u.disabled_at, u.email FROM user_identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2',
       [id.provider, id.subject],
     );
+    const requireRestrictedAccount = async (userId: string) => {
+      const allowed = await c.query(
+        `SELECT 1 FROM users u JOIN organization_memberships om ON om.user_id=u.id AND om.org_id=u.primary_org_id
+          JOIN org_domains od ON od.org_id=om.org_id AND od.domain=$3 AND od.status IN ('dns','idp')
+         WHERE u.id=$1 AND lower(u.email::text)=$2 AND u.kind='human' AND u.disabled_at IS NULL`,
+        [userId, id.email.toLowerCase(), restrictedDomain],
+      );
+      if (allowed.rowCount !== 1) throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
+    };
     if (known.rows[0]) {
       if (known.rows[0].disabled_at) throw new ApiError(403, 'account_disabled', 'Esta cuenta está desactivada');
+      if (restricted) await requireRestrictedAccount(known.rows[0].user_id);
       await c.query('UPDATE user_identities SET last_login_at = now(), email = $3 WHERE provider = $1 AND subject = $2', [id.provider, id.subject, id.email]);
       await audit(c, known.rows[0].user_id, 'auth.sso_login', { type: 'user', id: known.rows[0].user_id }, { provider: id.provider });
       return known.rows[0].user_id as string;
@@ -215,11 +240,13 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
     let userId: string;
     if (existing.rows[0]) {
       if (existing.rows[0].disabled_at) throw new ApiError(403, 'account_disabled', 'Esta cuenta está desactivada');
+      if (restricted) await requireRestrictedAccount(existing.rows[0].id);
       // El proveedor garantiza el correo: se vincula a la cuenta que ya existía.
       userId = existing.rows[0].id;
       await c.query('UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1', [userId]);
       await audit(c, userId, 'auth.sso_linked', { type: 'user', id: userId }, { provider: id.provider });
     } else {
+      if (restricted) throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
       const domain = emailDomain(id.email);
       const fallback = isPublicDomain(domain) ? id.name : domain.split('.')[0]!.replace(/^./, (ch) => ch.toUpperCase());
       const place = await placeNewUser(c, id.email, { orgInviteToken: opts.orgInviteToken, orgName: opts.orgName, fallbackOrgName: fallback, proof: id.domainProof });

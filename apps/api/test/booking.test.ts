@@ -92,8 +92,9 @@ describe('administrar páginas', () => {
     expect(all.status).toBe(200);
     expect(all.json.hostsStatus.find((h: any) => h.id === c.id).calendar).toBe('none');
     expect((await call('/booking/pages', { token: b.token })).json.pages.length).toBe(2);
-    // Solo quien la creó la cambia.
-    expect((await call(`/booking/pages/${ok.json.id}`, { token: b.token, method: 'PATCH', body: { title: 'Hackeada' } })).status).toBe(403);
+    // La cambia quien la creó o quien la atiende; Carla es de la empresa pero no atiende esta página (CH101).
+    expect((await call(`/booking/pages/${ok.json.id}`, { token: c.token, method: 'PATCH', body: { title: 'Hackeada' } })).status).toBe(403);
+    expect((await call(`/booking/pages/${ok.json.id}`, { token: outsider.token, method: 'PATCH', body: { title: 'Hackeada' } })).status).toBe(403);
   });
 });
 
@@ -249,5 +250,87 @@ describe('cambiar y cancelar con el enlace', () => {
     expect((await call(`/booking/${r.json.manageToken}`)).json.status).toBe('cancelled');
     // La sala de la cita cancelada deja de servir.
     expect((await call(`/rooms/${r.json.joinUrl.split('/sala/')[1]}`)).status).toBe(410);
+  });
+});
+
+describe('dos páginas con la misma persona (su página personal y la del equipo)', () => {
+  // Días 9 y 10: los anteriores ya tienen citas de Beto de las pruebas de arriba.
+  // Beto atiende en su página personal y en una página de equipo: una cita en cualquiera de las dos le quita ese horario a la otra.
+  const slugMine = `beto-personal-${run}`, slugTeam = `beto-equipo-${run}`;
+  beforeAll(async () => {
+    expect((await call('/booking/pages', { token: b.token, body: pageBody(slugMine, [b.id], 'collective') })).status).toBe(200);
+    expect((await call('/booking/pages', { token: a.token, body: pageBody(slugTeam, [b.id], 'round_robin') })).status).toBe(200);
+  });
+
+  it('cada quien ve solo las páginas que atiende, y quien la atiende la puede editar', async () => {
+    // Ana creó la del equipo pero no la atiende: no le aparece. A Beto le aparecen las dos y puede cambiar la del equipo.
+    const ana = (await call('/booking/pages', { token: a.token })).json.pages.map((p: any) => p.slug);
+    expect(ana).not.toContain(slugTeam);
+    const beto = (await call('/booking/pages', { token: b.token })).json.pages.map((p: any) => p.slug);
+    expect(beto).toEqual(expect.arrayContaining([slugMine, slugTeam]));
+    const team = (await pool.query('SELECT id FROM booking_pages WHERE slug = $1', [slugTeam])).rows[0].id;
+    const edit = await call(`/booking/pages/${team}`, { method: 'PATCH', token: b.token, body: { title: 'Equipo de Beto' } });
+    expect(edit.status).toBe(200);
+    expect(edit.json.title).toBe('Equipo de Beto');
+    // Cambiar solo el título no toca lo demás (antes la zona volvía a Bogotá y el intervalo a 30 min).
+    expect(edit.json).toMatchObject({ timezone: 'UTC', stepMin: 30, minNoticeMin: 0, horizonDays: 20, active: true });
+    const step = await call(`/booking/pages/${team}`, { method: 'PATCH', token: b.token, body: { stepMin: 60 } });
+    expect((await call(`/booking/pages/${team}`, { method: 'PATCH', token: b.token, body: { title: 'Equipo de Beto' } })).json.stepMin).toBe(60);
+    expect(step.status).toBe(200);
+    await call(`/booking/pages/${team}`, { method: 'PATCH', token: b.token, body: { stepMin: 30 } });
+    // Alguien que no la atiende ni la creó no la puede cambiar.
+    expect((await call(`/booking/pages/${team}`, { method: 'PATCH', token: c.token, body: { title: 'Ajena' } })).status).toBe(403);
+  });
+
+  it('una cita en la personal desaparece de la del equipo y no se puede tomar allá', async () => {
+    const t = at(9, '10:00');
+    expect(await slotsOf(slugTeam, 8, 11)).toContain(t);
+    const r = await call(`/book/${slugMine}`, { body: guest('x1', t) });
+    expect(r.status).toBe(200);
+    expect(r.json.hosts.map((h: any) => h.name)).toEqual(['Beto']);
+    // El horario y los que se pisan con él (09:30 dura hasta las 10:00, no se pisa; 10:00 sí) salen de la otra página.
+    const team = await slotsOf(slugTeam, 8, 11);
+    expect(team).not.toContain(t);
+    expect(team).toContain(at(9, '09:30'));
+    expect(team).toContain(at(9, '10:30'));
+    const taken = await call(`/book/${slugTeam}`, { body: guest('x2', t) });
+    expect(taken.status).toBe(409);
+    expect(taken.json.error.code).toBe('slot_taken');
+    // Y al revés: una cita del equipo bloquea la personal.
+    const t2 = at(9, '13:00');
+    expect((await call(`/book/${slugTeam}`, { body: guest('x3', t2) })).status).toBe(200);
+    expect(await slotsOf(slugMine, 8, 11)).not.toContain(t2);
+    expect((await call(`/book/${slugMine}`, { body: guest('x4', t2) })).json.error.code).toBe('slot_taken');
+  });
+
+  it('bloquea aunque Google todavía no muestre el evento de la otra cita', async () => {
+    // Sin evento en el calendario (Google tarda o falló al crearlo): la cita de chaggu sola tiene que bastar.
+    const t = at(9, '15:00');
+    const mine = (await pool.query('SELECT id FROM booking_pages WHERE slug = $1', [slugMine])).rows[0].id;
+    await pool.query(
+      "INSERT INTO bookings (page_id, starts_at, ends_at, guest_name, guest_email, organizer_id, host_ids, status, manage_hash) VALUES ($1,$2,$3,'x','x@guests-test.dev',$4,$5,'confirmed',$6)",
+      [mine, t, at(9, '15:30'), b.id, [b.id], randomBytes(32)]);
+    expect(await slotsOf(slugTeam, 8, 11)).not.toContain(t);
+    expect((await call(`/book/${slugTeam}`, { body: guest('x8', t) })).json.error.code).toBe('slot_taken');
+  });
+
+  it('dos personas al mismo tiempo desde páginas distintas: gana una sola', async () => {
+    const t = at(10, '11:00');
+    const res = await Promise.all([call(`/book/${slugMine}`, { body: guest('x5', t) }), call(`/book/${slugTeam}`, { body: guest('x6', t) })]);
+    expect(res.map((x) => x.status).sort()).toEqual([200, 409]);
+    expect(res.find((x) => x.status === 409)!.json.error.code).toBe('slot_taken');
+    const { rows } = await pool.query(
+      "SELECT count(*)::int n FROM bookings WHERE host_ids @> ARRAY[$1]::uuid[] AND starts_at = $2 AND status IN ('pending','confirmed')", [b.id, t]);
+    expect(rows[0].n).toBe(1);
+  });
+
+  it('cancelar la cita devuelve el horario en las dos páginas', async () => {
+    const t = at(10, '15:00');
+    const r = await call(`/book/${slugMine}`, { body: guest('x7', t) });
+    expect(r.status).toBe(200);
+    expect(await slotsOf(slugTeam, 8, 12)).not.toContain(t);
+    expect((await call(`/booking/${r.json.manageToken}/cancel`, { body: {} })).status).toBe(200);
+    expect(await slotsOf(slugTeam, 8, 12)).toContain(t);
+    expect(await slotsOf(slugMine, 8, 12)).toContain(t);
   });
 });

@@ -196,13 +196,15 @@ async function messageOnChaggu(userId: string) {
   try { const c = await client.openDirect(userId); navigate(`/c/${(c as { id: string }).id}`); } catch (e) { toast(errorText(e)); }
 }
 /** CH102e Enlace para invitar a todo el grupo (uno por grupo mientras la página esté abierta). */
-type GroupLink = { url: string; code: string | null; expiresAt: string };
+type GroupLink = { url: string; code: string | null; expiresAt: string; groupName?: string | null; company?: string | null };
 const groupLinks = new Map<string, Promise<GroupLink>>();
-function groupLink(ctx: Host): Promise<GroupLink> {
+/** La otra empresa del grupo (la que más gente tiene, sin contar la mía): de su relación cuelga el grupo de chaggu. */
+const otherCompany = (d: WaCompanies) => d.companies.find((c) => !c.mine)?.name;
+function groupLink(ctx: Ctx): Promise<GroupLink> {
   const k = `${ctx.accountId}:${ctx.jid}`;
   let p = groupLinks.get(k);
   if (!p) {
-    p = client.request<GroupLink>(`/whatsapp/chats/${ctx.accountId}/${encodeURIComponent(ctx.jid)}/invite-link`, { method: 'POST', json: { lang: locale().startsWith('en') ? 'en' : 'es' } })
+    p = client.request<GroupLink>(`/whatsapp/chats/${ctx.accountId}/${encodeURIComponent(ctx.jid)}/invite-link`, { method: 'POST', json: { lang: locale().startsWith('en') ? 'en' : 'es', companyName: otherCompany(ctx.d) } })
       .then((r) => { ctx.reload(); return r; });
     p.catch(() => groupLinks.delete(k));
     groupLinks.set(k, p);
@@ -427,13 +429,14 @@ function GroupInvite() {
       {!link
         ? <button className="btn primary co-invite-btn" disabled={busy} onClick={() => void make()}>{busy ? tx('Creando enlace…', 'Creating link…') : tx('Crear enlace del grupo', 'Create group link')}</button>
         : <>
+          {link.company && <span className="small muted">{tx(`Grupo «${link.groupName ?? ''}» · Relaciones → ${link.company}`, `Group “${link.groupName ?? ''}” · Relationships → ${link.company}`)}</span>}
           <div className="co-invite-link"><code className="ellipsis">{link.url}</code>{link.code && <span className="small muted">{tx('Código', 'Code')} {link.code}</span>}</div>
           <div className="co-invite-acts">
             <button className="btn primary" onClick={() => openUrl(`https://wa.me/?text=${encodeURIComponent(groupInviteText(link.url))}`)}>{tx('Enviar al grupo por WhatsApp', 'Send to the group on WhatsApp')}</button>
             <button className="btn" onClick={() => void copy()}>{tx('Copiar mensaje', 'Copy message')}</button>
           </div>
-          <p className="small muted" style={{ margin: 0 }}>{tx('Sirve 14 días para todas las personas del grupo. Quien entra con el correo de su empresa queda con su empresa; con un correo personal escribe el nombre de su empresa.',
-            'Valid for 14 days for everyone in the group. Work email: they join with their company; personal email: they type their company name.')}</p>
+          <p className="small muted" style={{ margin: 0 }}>{tx('Un solo enlace para todos, 14 días. chaggu reconoce a cada quien por su correo: con el de su empresa entra con su empresa; con uno personal (gmail, hotmail…) entra como invitado.',
+            'One link for everyone, 14 days. chaggu recognizes each person by their email: work email joins with their company; personal email (gmail, hotmail…) joins as a guest.')}</p>
         </>}
     </section>
   );

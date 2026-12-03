@@ -777,7 +777,8 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
     try { await fn(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   const makeLink = () => run(async () => {
-    const r = await client.createInvitation(ws.id, { ...base, multiUse: true, expiresInDays: 14 });
+    // Un solo enlace: quién es quién lo decide su correo al entrar (ver acceptInvitation).
+    const r = await client.createInvitation(ws.id, { ...base, role: home ? 'guest' : 'member', multiUse: true, expiresInDays: 14 });
     setLink({ url: r.url, code: r.code, expiresAt: r.expiresAt });
   });
   const sendEmails = () => run(async () => {
@@ -788,7 +789,9 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
 
   return (
     <Modal title={t('groups.inviteTo', { name: groupName })} onClose={onClose}>
-      {home ? <span className="hint">{t('groups.guestOnlyHint')}</span> : <RolePicker role={role} setRole={(r) => { setRole(r); setLink(null); }} company={company} />}
+      {home ? <span className="hint">{t('groups.guestOnlyHint')}</span>
+        : mode === 'email' ? <RolePicker role={role} setRole={(r) => { setRole(r); setLink(null); }} company={company} />
+        : <span className="hint">{t('invite.autoHint', { name: company })}</span>}
       <div className="seg">
         <button type="button" className={mode === 'link' ? 'on' : ''} onClick={() => setMode('link')}>{t('invite.byLink')}</button>
         <button type="button" className={mode === 'email' ? 'on' : ''} onClick={() => setMode('email')}>{t('invite.byEmail')}</button>

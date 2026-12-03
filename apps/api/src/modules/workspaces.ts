@@ -10,6 +10,7 @@ import { inviteCodeHash, normalizeInviteCode, randomInviteCode, randomToken, sha
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
 import { appendEvent, appendMessage, toMessageDTO } from './messages.ts';
 import { ensureNotBlocked } from './safety.ts';
+import { emailDomain, isPublicDomain } from './domains.ts';
 import { getSummarizer } from './voice-providers.ts';
 import { consumeHistoricalSide, type HistoricalSideContext } from './recovery-side-context.ts';
 import { verifyHistoricalSide } from './recovery-side-verify.ts';
@@ -449,6 +450,14 @@ export async function acceptInvitation(userId: string, token: string, input: z.i
       throw forbidden('Esta invitación es para otro correo');
     }
     const { orgId } = await primaryOrg(c, userId, input.orgId);
+    // CH102f Un solo enlace para todos: quien entra con el correo de una empresa entra con su empresa; con un correo
+    // personal (gmail, hotmail…) y una empresa que aún no está en la relación, entra como invitado a título propio.
+    if (inv.multi_use && !inv.email && inv.role === 'member' && isPublicDomain(emailDomain(String(me.rows[0].email ?? '')))) {
+      const known = await c.query(
+        `SELECT 1 FROM workspace_organizations WHERE workspace_id = $1 AND org_id = $2 AND left_at IS NULL
+         UNION ALL SELECT 1 FROM org_domains WHERE org_id = $2 AND verified_at IS NOT NULL LIMIT 1`, [inv.workspace_id, orgId]);
+      if (!known.rowCount) inv.role = 'guest';
+    }
     const existing = await c.query('SELECT role, revoked_at FROM workspace_memberships WHERE workspace_id = $1 AND user_id = $2', [inv.workspace_id, userId]);
     // Viralidad: la primera persona de una empresa nueva en la relación queda como coadministradora, para que su
     // empresa invite a su gente y arme sus propios grupos sin depender de quien la invitó.

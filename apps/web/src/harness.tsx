@@ -468,7 +468,7 @@ async function annRequest(path: string, init: any) {
     if (p && b.companyId !== undefined) p.companyId = b.companyId;
     return { ok: true };
   }
-  if (/\/invite-link$/.test(path)) return { url: 'https://app.chaggu.com/invite/Xk3pQ9mZ2vR7wT1yL5', code: 'KIG-7Q2', conversationId: 'internal', created: true, expiresAt: new Date(Date.now() + 14 * 864e5).toISOString() };
+  if (/\/invite-link$/.test(path)) return { url: 'https://app.chaggu.com/invite/Xk3pQ9mZ2vR7wT1yL5', code: 'KIG-7Q2', conversationId: 'internal', groupName: '🔐 Certificación ISO 27001', company: 'Kiggu', created: true, expiresAt: new Date(Date.now() + 14 * 864e5).toISOString() };
   if (path === '/agents/waitlist') return { joined: (init.json as any).join, waitlist: 7 };
   if (/\/whatsapp\/chats\/[^/]+\/g8%40g\.us\/companies/.test(path)) return isoDTO();
   if (/\/whatsapp\/chats\/.+\/companies/.test(path)) return { companies: [], people: [] };

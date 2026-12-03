@@ -1,6 +1,6 @@
 /**
- * CH102e «Invitar este grupo a chaggu»: un enlace desde el grupo de WhatsApp (crea y vincula el grupo de chaggu una
- * sola vez). Quien se registra con ese enlace y el correo de su empresa entra a su empresa —aunque esa empresa pida
+ * CH102e/f «Invitar este grupo a chaggu»: un solo enlace desde el grupo de WhatsApp. El grupo de chaggu cuelga de la
+ * relación con la empresa detectada (y reutiliza el suyo si ya existe); quien entra con correo personal queda como invitado. Quien se registra con ese enlace y el correo de su empresa entra a su empresa —aunque esa empresa pida
  * invitación— y al confirmar el correo queda dentro del grupo. Necesita API_URL, DATABASE_URL y el Brevo falso (BREVO_FAKE).
  */
 import { randomUUID } from 'node:crypto';
@@ -61,8 +61,10 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect(b.json.created).toBe(false);
     expect(b.json.conversationId).toBe(conv);
     inviteToken = decodeURIComponent(String(b.json.url).split('/invite/')[1]!);
-    const linked = await pool.query('SELECT linked_conversation_id FROM wa_chats WHERE account_id = $1 AND jid = $2', [account, jid]);
-    expect(linked.rows[0].linked_conversation_id).toBe(conv);
+    // Recuerda el grupo, pero NO vincula el chat (vincular copiaría cada mensaje de WhatsApp al grupo).
+    const linked = await pool.query('SELECT linked_conversation_id, invite_conversation_id FROM wa_chats WHERE account_id = $1 AND jid = $2', [account, jid]);
+    expect(linked.rows[0].invite_conversation_id).toBe(conv);
+    expect(linked.rows[0].linked_conversation_id).toBeNull();
     // Nadie más puede sacar enlaces del WhatsApp de otra persona.
     const other = await signup(`otto.${run}@example.com`, 'Otto', { orgName: `Otto SAS ${run}` });
     expect((await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid)}/invite-link`, { token: other.json.accessToken, body: {} })).status).toBe(404);
@@ -88,6 +90,39 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect(beto.json.next).toBe(`/c/${conv}`);
     const inGroup = await pool.query('SELECT 1 FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [conv, beto.json.user.id]);
     expect(inGroup.rowCount).toBe(1);
+    // Correo de empresa: entra con su empresa (no como invitado).
+    const wm = await pool.query('SELECT w.role FROM workspace_memberships w JOIN conversations c ON c.workspace_id = w.workspace_id WHERE c.id = $1 AND w.user_id = $2', [conv, beto.json.user.id]);
+    expect(wm.rows[0].role).not.toBe('guest');
+  });
+
+  it('el mismo enlace: con un correo personal entra como invitado', async () => {
+    const email = `pepa.${run}@gmail.com`;
+    // Correo personal: la cuenta nace al registrarse (con el nombre de su empresa) y luego acepta el enlace.
+    const pepa = await signup(email, 'Pepa', { orgName: `Pepa Asesorías ${run}`, next: `/invite/${encodeURIComponent(inviteToken)}` });
+    expect(pepa.status).toBe(200);
+    expect((await call(`/invitations/${encodeURIComponent(inviteToken)}/accept`, { token: pepa.json.accessToken, body: {} })).status).toBe(200);
+    const wm = await pool.query('SELECT w.role, w.org_id FROM workspace_memberships w JOIN conversations c ON c.workspace_id = w.workspace_id WHERE c.id = $1 AND w.user_id = $2', [conv, pepa.json.user.id]);
+    expect(wm.rows[0].role).toBe('guest');
+    expect(wm.rows[0].org_id).toBeNull();
+  });
+
+  it('cuelga de la relación con la empresa detectada y reutiliza su grupo del mismo nombre', async () => {
+    const company = `Kiggu ${run}`;
+    const g = await call('/groups', { token: host.token, body: { name: `🔐 Certificación ISO ${run}`, target: { kind: 'company', companyName: company } } });
+    expect(g.status).toBe(200);
+    const s: Session = { id: account, userId: host.id, kind: 'personal', pairPhone: null, sock: null, stopping: false, retries: 0, registered: true, me: null, notifyTimer: null };
+    const jid2 = `120363${String(Math.floor(Math.random() * 1e9))}@g.us`, jid3 = `120363${String(Math.floor(Math.random() * 1e9))}@g.us`;
+    await upsertChats(s, [{ jid: jid2, name: `🔐 Certificación ISO ${run} – Dora`, isGroup: true }, { jid: jid3, name: `Comercial ${run}`, isGroup: true }]);
+    const same = await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid2)}/invite-link`, { token: host.token, body: { companyName: company.toUpperCase() } });
+    expect(same.status).toBe(200);
+    expect(same.json.created).toBe(false);
+    expect(same.json.conversationId).toBe(g.json.conversationId);
+    expect(same.json.company).toBe(company);
+    // Otro grupo con la misma empresa: grupo nuevo dentro de la MISMA relación (no un espacio nuevo).
+    const other = await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid3)}/invite-link`, { token: host.token, body: { companyName: company } });
+    expect(other.json.created).toBe(true);
+    expect(other.json.workspaceId).toBe(g.json.workspaceId);
+    expect(other.json.conversationId).not.toBe(g.json.conversationId);
   });
 
   it('un enlace inventado no abre la puerta', async () => {

@@ -220,8 +220,8 @@ export async function groupCompanies(userId: string, accountId: string, jid: str
     c.groupsInCommon = byKey.size;
   }
 
-  // Tareas del grupo: las creadas desde este grupo y las del grupo de chaggu vinculado.
-  const linked: string | null = chat.linked_conversation_id ?? null;
+  // Tareas del grupo: las creadas desde este grupo y las del grupo de chaggu vinculado (o al que se invitó).
+  const linked: string | null = chat.linked_conversation_id ?? chat.invite_conversation_id ?? null;
   const t = await pool.query(
     `SELECT i.id, i.title, i.status, i.due_date, i.origin_message_id, i.wa_chat_jid, u.name AS owner_name, regexp_replace(COALESCE(u.profile_phone, ''), '\\D', '', 'g') AS owner_digits
        FROM issues i LEFT JOIN users u ON u.id = i.owner_id
@@ -288,32 +288,99 @@ export async function agentWaitlist(userId: string, agent: string, join: boolean
 }
 
 /**
- * CH102e «Invitar este grupo a chaggu»: un enlace para todas las personas del grupo de WhatsApp (14 días, varias
- * personas). Usa el grupo de chaggu vinculado si es un grupo compartido donde participo; si no, crea uno con el
- * nombre del grupo y lo vincula. Quien entra con el correo de su empresa queda en su empresa (ver placeNewUser).
+ * Relaciones (espacios con otra empresa) donde participo con mi empresa, con sus grupos compartidos: de aquí cuelga
+ * el grupo al que se invita un grupo de WhatsApp (Grupos → Relaciones → <Empresa> → grupo). La empresa es la otra
+ * organización del espacio o, si aún no entra nadie de ella, el nombre con que se creó la relación.
  */
-export async function groupInviteLink(userId: string, accountId: string, jid: string, lang: 'es' | 'en' = 'es') {
+async function myRelationships(userId: string, onlyWs?: string) {
+  const { rows } = await pool.query(
+    `SELECT w.id, w.name, w.counterpart_name,
+            (SELECT o.name FROM workspace_organizations wo JOIN organizations o ON o.id = wo.org_id
+              WHERE wo.workspace_id = w.id AND NOT EXISTS (SELECT 1 FROM organization_memberships om WHERE om.org_id = wo.org_id AND om.user_id = $1)
+              ORDER BY o.name LIMIT 1) AS other_org,
+            COALESCE((SELECT json_agg(json_build_object('conversationId', c.id, 'name', c.name) ORDER BY c.last_message_at DESC NULLS LAST)
+               FROM conversations c JOIN conversation_memberships cm ON cm.conversation_id = c.id AND cm.user_id = $1 AND cm.removed_at IS NULL
+              WHERE c.workspace_id = w.id AND c.kind = 'group' AND c.archived_at IS NULL AND c.derive_kind IS NULL), '[]'::json) AS groups
+       FROM workspaces w JOIN workspace_memberships wm ON wm.workspace_id = w.id AND wm.user_id = $1 AND wm.role <> 'guest'
+            AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())
+      WHERE NOT w.is_org_home AND w.archived_at IS NULL AND ($2::uuid IS NULL OR w.id = $2)
+      ORDER BY w.created_at DESC LIMIT 200`, [userId, onlyWs ?? null]);
+  return rows
+    .map((r) => ({ workspaceId: r.id as string, company: (r.other_org ?? r.counterpart_name ?? null) as string | null, groups: r.groups as { conversationId: string; name: string | null }[] }))
+    .filter((r): r is typeof r & { company: string } => !!r.company);
+}
+const fold = (s: string) => s.normalize('NFD').replace(/\p{Diacritic}/gu, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim().toLowerCase();
+const sameName = (a: string, b: string) => fold(a) === fold(b);
+/** «🔐 Certificación ISO 27001» y «🔐 Certificación ISO 27001 – Xertify» son el mismo grupo. */
+const looseMatch = (a: string, b: string) => { const x = fold(a), y = fold(b); return x.length >= 4 && y.length >= 4 && (x === y || x.startsWith(`${y} `) || y.startsWith(`${x} `)); };
+
+/** El grupo de chaggu al que ya se invitó este grupo de WhatsApp (o el vinculado), si sigue siendo un grupo compartido donde estoy. */
+async function currentInviteGroup(userId: string, chat: { invite_conversation_id?: string | null; linked_conversation_id?: string | null }) {
+  for (const id of [chat.invite_conversation_id, chat.linked_conversation_id]) {
+    if (!id) continue;
+    const r = await pool.query(
+      `SELECT c.id, c.name, c.workspace_id FROM conversations c JOIN workspaces w ON w.id = c.workspace_id AND NOT w.is_org_home AND w.archived_at IS NULL
+         JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL
+        WHERE c.id = $1 AND c.kind = 'group' AND c.archived_at IS NULL`, [id, userId]);
+    if (r.rows[0]) return { conversationId: r.rows[0].id as string, name: r.rows[0].name as string | null, workspaceId: r.rows[0].workspace_id as string };
+  }
+  return null;
+}
+
+/**
+ * CH102e «Invitar este grupo a chaggu»: un enlace para todas las personas del grupo de WhatsApp (14 días, varias
+ * personas). Quien entra con el correo de su empresa queda en su empresa (ver placeNewUser).
+ * El grupo cuelga de la relación con la otra empresa (Grupos → Relaciones → <Empresa>): un grupo que ya existe
+ * (conversationId), uno nuevo en una relación (workspaceId) o, lo normal, la empresa que el panel detecta en el grupo
+ * (companyName): se usa su relación (y su grupo del mismo nombre, si ya existe) o se crea. La elección se recuerda en wa_chats.invite_conversation_id; NO vincula el chat (vincular copia
+ * cada mensaje de WhatsApp al grupo de chaggu, y eso lo decide la persona aparte).
+ */
+export async function groupInviteLink(userId: string, accountId: string, jid: string, input: {
+  lang?: 'es' | 'en'; conversationId?: string; workspaceId?: string; companyName?: string; groupName?: string;
+} = {}) {
+  const lang = input.lang ?? 'es';
   const chat = await ownChat(userId, accountId, jid);
   if (!chat.is_group) throw badRequest('Ese chat no es un grupo');
-  let conversationId: string | null = null;
-  let workspaceId: string | null = null;
-  if (chat.linked_conversation_id) {
-    const r = await pool.query(
-      `SELECT c.id, c.workspace_id FROM conversations c JOIN workspaces w ON w.id = c.workspace_id AND NOT w.is_org_home AND w.archived_at IS NULL
-         JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL
-        WHERE c.id = $1 AND c.kind = 'group' AND c.archived_at IS NULL`, [chat.linked_conversation_id, userId]);
-    if (r.rows[0]) { conversationId = r.rows[0].id; workspaceId = r.rows[0].workspace_id; }
-  }
+  const chatName = String(chat.name ?? '').trim().slice(0, 120);
+  const groupName = (input.groupName?.trim() || chatName).length >= 2 ? (input.groupName?.trim() || chatName) : 'Grupo de WhatsApp';
+  let target = await currentInviteGroup(userId, chat);
   let created = false;
-  if (!conversationId) {
-    // Vinculado a un grupo interno (o a uno donde ya no estoy): no se toca ese vínculo, se pide desvincular.
-    if (chat.linked_conversation_id) throw badRequest('Este grupo está vinculado a un grupo de chaggu que no se puede compartir con otras empresas. Quita el vínculo y vuelve a intentarlo.');
-    const name = String(chat.name ?? '').trim().slice(0, 120) || 'Grupo de WhatsApp';
-    const g = await createGroup(userId, CreateGroupInput.parse({ name: name.length < 2 ? 'Grupo de WhatsApp' : name, target: { kind: 'company', companyName: name.length < 2 ? 'Grupo de WhatsApp' : name }, lang }));
-    conversationId = g.conversationId; workspaceId = g.workspaceId; created = true;
-    await pool.query('UPDATE wa_chats SET linked_conversation_id = $3 WHERE account_id = $1 AND jid = $2', [accountId, jid, conversationId]);
+  if (target && input.conversationId && input.conversationId !== target.conversationId) target = null; // se cambia de grupo
+  if (!target && input.conversationId) {
+    const rels = await myRelationships(userId);
+    const rel = rels.find((r) => r.groups.some((g) => g.conversationId === input.conversationId));
+    if (!rel) throw notFound('Grupo');
+    const g = rel.groups.find((x) => x.conversationId === input.conversationId)!;
+    target = { conversationId: g.conversationId, name: g.name, workspaceId: rel.workspaceId };
   }
-  const link = await createInvitation(userId, workspaceId!, { role: 'member', conversationIds: [conversationId], expiresInDays: 14, history: 'all', lang, multiUse: true });
-  await tx((c) => audit(c, userId, 'wa.group_invite_link', { type: 'conversation', id: conversationId! }, { created }));
-  return { url: link.url, code: link.code, conversationId, created, expiresAt: link.expiresAt.toISOString() };
+  if (!target) {
+    let workspaceId: string | null = null;
+    if (input.workspaceId) {
+      if (!(await myRelationships(userId, input.workspaceId)).length) throw notFound('Relación');
+      workspaceId = input.workspaceId;
+    } else {
+      const company = (input.companyName?.trim() || '').slice(0, 120);
+      const rel = company.length >= 2 ? (await myRelationships(userId)).find((r) => sameName(r.company, company)) : undefined;
+      // Si en esa relación ya hay un grupo con el nombre del grupo de WhatsApp (o al revés), es ese.
+      const same = rel?.groups.find((g) => g.name && looseMatch(g.name, groupName));
+      if (rel && same) target = { conversationId: same.conversationId, name: same.name, workspaceId: rel.workspaceId };
+      else workspaceId = rel?.workspaceId ?? null;
+      if (!workspaceId && !target) {
+        // Relación nueva con esa empresa (o, sin empresa, con el nombre del grupo como antes).
+        const g = await createGroup(userId, CreateGroupInput.parse({ name: groupName, target: { kind: 'company', companyName: company.length >= 2 ? company : groupName }, lang }));
+        target = { conversationId: g.conversationId, name: groupName, workspaceId: g.workspaceId };
+        created = true;
+      }
+    }
+    if (!target) {
+      const g = await createGroup(userId, CreateGroupInput.parse({ name: groupName, target: { kind: 'workspace', workspaceId: workspaceId! }, lang }));
+      target = { conversationId: g.conversationId, name: groupName, workspaceId: g.workspaceId };
+      created = true;
+    }
+  }
+  await pool.query('UPDATE wa_chats SET invite_conversation_id = $3 WHERE account_id = $1 AND jid = $2', [accountId, jid, target.conversationId]);
+  const link = await createInvitation(userId, target.workspaceId, { role: 'member', conversationIds: [target.conversationId], expiresInDays: 14, history: 'all', lang, multiUse: true });
+  await tx((c) => audit(c, userId, 'wa.group_invite_link', { type: 'conversation', id: target!.conversationId }, { created }));
+  const company = (await myRelationships(userId, target.workspaceId))[0]?.company ?? null;
+  return { url: link.url, code: link.code, conversationId: target.conversationId, workspaceId: target.workspaceId, groupName: target.name, company, created, expiresAt: link.expiresAt.toISOString() };
 }

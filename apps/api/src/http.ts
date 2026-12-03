@@ -628,7 +628,10 @@ export async function buildHttp() {
     priv.put<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/people', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) =>
       waCompanies.setGroupPerson(req.userId, z.uuid().parse(req.params.accountId), req.params.jid, WaGroupPersonInput.parse(req.body)));
     priv.post<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/invite-link', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
-      waCompanies.groupInviteLink(req.userId, z.uuid().parse(req.params.accountId), req.params.jid, z.object({ lang: z.enum(['es', 'en']).default('es') }).parse(req.body ?? {}).lang));
+      waCompanies.groupInviteLink(req.userId, z.uuid().parse(req.params.accountId), req.params.jid, z.object({
+        lang: z.enum(['es', 'en']).default('es'), conversationId: z.uuid().optional(), workspaceId: z.uuid().optional(),
+        companyName: z.string().trim().max(120).optional(), groupName: z.string().trim().max(120).optional(),
+      }).parse(req.body ?? {})));
     priv.post('/api/v1/agents/waitlist', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
       const b = AgentWaitlistInput.parse(req.body);
       return waCompanies.agentWaitlist(req.userId, b.agent, b.join);

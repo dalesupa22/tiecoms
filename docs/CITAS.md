@@ -27,6 +27,10 @@ Pedido de Danny (30-sep-2026): «la competencia de Calendly por chaggu», con `/
 ## Calendarios
 No hay permisos nuevos: se usa la conexión de **Ajustes › Reuniones** (Google `calendar.events.owned`, Microsoft `Calendars.ReadWrite`). Solo se leen horas ocupadas (no el contenido); los eventos «disponible» o rechazados no bloquean. Un anfitrión **sin calendario conectado** solo cuenta con su agenda de chaggu y se marca en rojo en Mis enlaces: conviene que conecte el suyo. Si Google no responde, ese anfitrión se da por ocupado (nunca se ofrece un horario sin poder comprobarlo).
 
+## Cuenta de servicio de Google Workspace (CH101)
+Para que el equipo no tenga que conectar su calendario uno por uno: `GOOGLE_WORKSPACE_SA_JSON` (el JSON de la cuenta de servicio, o en base64) y `GOOGLE_WORKSPACE_DOMAINS=xertify.co`. Quien tenga correo de esos dominios cuenta como «Google conectado»: su agenda se lee con delegación de dominio (`calendar.readonly`). Si la delegación también tiene `https://www.googleapis.com/auth/calendar.events`, el evento de la cita se crea en el calendario de quien organiza; si no, la cita se confirma sin evento externo (correo al tercero con «Agregar al calendario», aviso de gg a quien atiende) y la cita de chaggu sigue bloqueando ese horario en todas las páginas. Si la persona conecta su propio Google, esa conexión gana. gg no crea reuniones con la cuenta de servicio (sigue pidiendo la conexión propia).
+En producción (2026-12-03): cuenta `emailreader@xertify.iam.gserviceaccount.com` (client id 114289629937692305297), con delegación solo de lectura de calendario. Para que las citas queden también en el Google de quien atiende, un administrador de Google Workspace agrega `https://www.googleapis.com/auth/calendar.events` a esa delegación en admin.google.com › Seguridad › Controles de API › Delegación de todo el dominio.
+
 ## Configuración
 - `BOOKING_PUBLIC_ORIGIN=https://calendar.chaggu.com` cuando el dominio esté listo (enlaces de la página y de «Cambiar o cancelar»).
 - `BOOKING_CACHE_MS` (45 000): cuánto se recuerda la agenda de Google entre consultas; reservar siempre mira en fresco.

@@ -81,7 +81,7 @@ export async function confirmCalendar(userId:string,input:z.infer<typeof Calenda
     const previous=(await pool.query('SELECT id,status,operation_state FROM meetings WHERE user_id=$1 AND idempotency_key=$2',[userId,input.idempotencyKey])).rows[0];
     let expectedGeneration:string|undefined;
     if(!previous || previous.operation_state==='reserved') {
-      const connection=await connectedCalendar(userId);if(connection.provider!==input.provider) throw new ApiError(409,'calendar_connect_required','Conecta o vuelve a autorizar el calendario elegido');
+      const connection=await connectedCalendar(userId,{workspace:false});if(connection.provider!==input.provider) throw new ApiError(409,'calendar_connect_required','Conecta o vuelve a autorizar el calendario elegido');
       const now=await busyIntervals(userId,Date.parse(input.startsAt),Date.parse(input.endsAt),input.timezone,true);
       if(now.state!=='ok') throw new ApiError(409,'calendar_unverified','No se pudo comprobar tu calendario. No se ha creado la reunión.');
       expectedGeneration=now.generation;

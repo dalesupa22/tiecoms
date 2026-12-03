@@ -7,7 +7,7 @@
 //   MEETINGS_ZOOM_AUTH=http://localhost:59300/zoom/auth      MEETINGS_ZOOM_TOKEN=http://localhost:59300/zoom/token      MEETINGS_ZOOM_API=http://localhost:59300/zoom/api
 // For isolated tests set MEETINGS_GOOGLE_REVOKE=http://localhost:59300/google/revoke too.
 // /…/auth redirige al redirect_uri con ?code=…&state=… (como si la persona aceptara). Con ?deny=1, error=access_denied.
-// POST /control { msNoTeams?: bool, revokeAll?: bool, failNext?: 'google'|'microsoft'|'zoom' } cambia el comportamiento.
+// POST /control { saNoWrite?: bool (cuenta de servicio sin calendar.events), msNoTeams?: bool, revokeAll?: bool, failNext?: 'google'|'microsoft'|'zoom' } cambia el comportamiento.
 // GET /stats cuenta eventos creados por proveedor (para comprobar que un reintento no duplica).
 import http from 'node:http';
 import { randomUUID } from 'node:crypto';
@@ -46,6 +46,13 @@ http.createServer(async (req, res) => {
       if (fail) return send(res, 400, { error: 'invalid_grant', error_description: 'Delayed refresh rejection (mock)' });
     }
     if (state.revokeAll && f.grant_type === 'refresh_token') return send(res, 400, { error: 'invalid_grant', error_description: 'Token revocado (mock)' });
+    // Cuenta de servicio con delegación de dominio (CH101): no se verifica la firma; `saNoWrite` niega calendar.events.
+    if (f.grant_type === 'urn:ietf:params:oauth:grant-type:jwt-bearer') {
+      const claims = JSON.parse(Buffer.from(String(f.assertion).split('.')[1], 'base64url').toString());
+      state.saGrants = (state.saGrants ?? 0) + 1;
+      if (state.saNoWrite && claims.scope.includes('calendar.events')) return send(res, 401, { error: 'unauthorized_client', error_description: 'Delegación sin ese alcance (mock)' });
+      return send(res, 200, { access_token: `at-sa-${randomUUID()}`, expires_in: 3600, token_type: 'Bearer' });
+    }
     return send(res, 200, tokens(prov));
   }
   if (kind === 'api') {

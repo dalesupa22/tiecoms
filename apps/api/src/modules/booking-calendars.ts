@@ -1,3 +1,4 @@
+import { createSign } from 'node:crypto';
 import { pool } from '../db.ts';
 import { ApiError } from '../errors.ts';
 import { ProviderError, accessToken, apiBase, meetUrl, request } from './meetings.ts';
@@ -7,6 +8,11 @@ import { ProviderError, accessToken, apiBase, meetUrl, request } from './meeting
  * - Se lee la agenda con la MISMA conexión de Reuniones (Google `calendar.events.owned`, Microsoft `Calendars.ReadWrite`):
  *   no se pide ningún permiso nuevo. Solo se miran horas ocupadas; no se guarda ni se muestra el contenido de los eventos.
  * - El evento de la cita se crea en el calendario de quien organiza, con Meet o Teams, y el proveedor invita al tercero.
+ * - Cuenta de servicio de Google Workspace (CH101): con GOOGLE_WORKSPACE_SA_JSON (el JSON o en base64) y
+ *   GOOGLE_WORKSPACE_DOMAINS (p. ej. xertify.co), quien tenga correo de esos dominios cuenta como «Google conectado» sin
+ *   hacer nada: se lee su agenda con delegación de dominio (calendar.readonly). Si la delegación también permite
+ *   calendar.events, el evento de la cita se crea en su calendario; si no, la cita se confirma sin evento externo
+ *   (correo al tercero y aviso de gg) y la cita de chaggu sigue bloqueando ese horario. La conexión propia gana.
  */
 
 export type CalendarProvider = 'google' | 'microsoft';
@@ -18,10 +24,76 @@ export type BusyResult =
   | { state: 'error'; intervals: [] };
 
 /** Proveedor de calendario conectado y activo de una persona (Google primero). */
-export async function connectedCalendar(userId: string): Promise<{ provider: CalendarProvider | null; reconnect: boolean }> {
+export async function connectedCalendar(userId: string, o: { workspace?: boolean } = {}): Promise<{ provider: CalendarProvider | null; reconnect: boolean; via?: 'oauth' | 'workspace' }> {
   const { rows } = await pool.query("SELECT provider, status FROM meeting_connections WHERE user_id = $1 AND provider IN ('google','microsoft')", [userId]);
   const active = (['google', 'microsoft'] as const).find((p) => rows.some((r) => r.provider === p && r.status === 'active'));
-  return { provider: active ?? null, reconnect: !active && rows.some((r) => r.status === 'reconnect') };
+  if (active) return { provider: active, reconnect: false, via: 'oauth' };
+  // Sin conexión propia: la cuenta de servicio del dominio (si aplica) hace las veces de «Google conectado».
+  if (o.workspace !== false && await workspaceEmail(userId)) return { provider: 'google', reconnect: false, via: 'workspace' };
+  return { provider: null, reconnect: rows.some((r) => r.status === 'reconnect') };
+}
+
+// ---------- Cuenta de servicio de Google Workspace ----------
+const SCOPE_READ = 'https://www.googleapis.com/auth/calendar.readonly';
+const SCOPE_WRITE = 'https://www.googleapis.com/auth/calendar.events';
+interface ServiceAccount { client_email: string; private_key: string; token_uri: string }
+let saParsed: ServiceAccount | null | undefined;
+function serviceAccount(): ServiceAccount | null {
+  if (saParsed !== undefined) return saParsed;
+  const raw = (process.env.GOOGLE_WORKSPACE_SA_JSON ?? '').trim();
+  saParsed = null;
+  if (raw) {
+    try {
+      const j = JSON.parse(raw.startsWith('{') ? raw : Buffer.from(raw, 'base64').toString('utf8'));
+      if (j.client_email && j.private_key) saParsed = { client_email: j.client_email, private_key: j.private_key, token_uri: process.env.GOOGLE_WORKSPACE_TOKEN_URL || j.token_uri || 'https://oauth2.googleapis.com/token' };
+    } catch { console.log('[booking] GOOGLE_WORKSPACE_SA_JSON no es un JSON válido'); }
+  }
+  return saParsed;
+}
+const domains = () => (process.env.GOOGLE_WORKSPACE_DOMAINS ?? '').split(',').map((d) => d.trim().toLowerCase()).filter(Boolean);
+
+/** Correo de la persona si su dominio está cubierto por la cuenta de servicio. */
+async function workspaceEmail(userId: string): Promise<string | null> {
+  if (!serviceAccount() || !domains().length) return null;
+  const email: string | undefined = (await pool.query('SELECT email FROM users WHERE id = $1 AND disabled_at IS NULL', [userId])).rows[0]?.email;
+  const domain = email?.split('@')[1]?.toLowerCase();
+  return email && domain && domains().includes(domain) ? email : null;
+}
+
+const saTokens = new Map<string, { access: string; until: number }>();
+/** Alcances que Google negó a la delegación (se recuerda 10 min para no pedirlos en cada consulta). */
+const saDenied = new Map<string, number>();
+const b64url = (b: Buffer | string) => Buffer.from(b).toString('base64url');
+
+/** Token de acceso «como» esa persona. null si la delegación no incluye ese alcance. */
+async function workspaceToken(email: string, scope: string): Promise<string | null> {
+  const sa = serviceAccount();
+  if (!sa) return null;
+  const key = `${email}|${scope}`;
+  const hit = saTokens.get(key);
+  if (hit && hit.until > Date.now()) return hit.access;
+  if ((saDenied.get(scope) ?? 0) > Date.now()) return null;
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = `${b64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }))}.${b64url(JSON.stringify({ iss: sa.client_email, sub: email, scope, aud: sa.token_uri, iat: now, exp: now + 3600 }))}`;
+  const jwt = `${unsigned}.${b64url(createSign('RSA-SHA256').update(unsigned).sign(sa.private_key))}`;
+  const res = await request(sa.token_uri, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer', assertion: jwt }) });
+  const j: any = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    if (j?.error === 'unauthorized_client' || j?.error === 'access_denied') { saDenied.set(scope, Date.now() + 10 * 60_000); return null; }
+    throw new ProviderError(res.status, j?.error ?? 'workspace_token_failed', `Google (cuenta de servicio) respondió HTTP ${res.status}`);
+  }
+  saTokens.set(key, { access: j.access_token, until: Date.now() + Math.max(60, Number(j.expires_in ?? 3600) - 120) * 1000 });
+  return j.access_token;
+}
+
+/** Token para leer o escribir el calendario de la persona: su conexión propia o, si no, la cuenta de servicio. */
+async function calendarToken(userId: string, provider: CalendarProvider, write: boolean): Promise<{ access: string; generation: string }> {
+  const c = await connectedCalendar(userId);
+  if (c.via !== 'workspace' || provider !== 'google') { const t = await accessToken(userId, provider); return { access: t.access, generation: t.generation }; }
+  const email = (await workspaceEmail(userId))!;
+  const access = (write ? await workspaceToken(email, SCOPE_WRITE) : (await workspaceToken(email, SCOPE_READ)) ?? await workspaceToken(email, SCOPE_WRITE));
+  if (!access) throw new ApiError(409, write ? 'calendar_readonly' : 'not_connected', write ? 'La cuenta de servicio no puede crear eventos en este calendario' : 'La cuenta de servicio no puede leer este calendario');
+  return { access, generation: 'workspace' };
 }
 
 // ---------- Horas ocupadas ----------
@@ -47,7 +119,7 @@ async function load(userId: string, from: number, to: number, tz: string, ignore
   const { provider, reconnect } = await connectedCalendar(userId);
   if (!provider) return reconnect ? { state: 'reconnect', provider: 'google', intervals: [] } : { state: 'none', intervals: [] };
   try {
-    const { access,generation } = await accessToken(userId, provider);
+    const { access, generation } = await calendarToken(userId, provider, false);
     const intervals = provider === 'google' ? await googleBusy(access, from, to, tz, ignore) : await microsoftBusy(access, from, to, ignore);
     return { state: 'ok', provider, intervals,generation };
   } catch (e: any) {
@@ -134,7 +206,7 @@ export interface CreatedEvent { provider: CalendarProvider; externalId: string; 
 export async function createCalendarEvent(organizerId: string, e: EventInput): Promise<CreatedEvent> {
   const { provider } = await connectedCalendar(organizerId);
   if (!provider) throw new ApiError(409, 'organizer_not_connected', 'Quien atiende no tiene un calendario conectado');
-  const { access } = await accessToken(organizerId, provider);
+  const { access } = await calendarToken(organizerId, provider, true);
   return provider === 'google' ? googleCreate(access, e) : microsoftCreate(access, e);
 }
 
@@ -191,7 +263,7 @@ async function microsoftCreate(access: string, e: EventInput): Promise<CreatedEv
 
 /** Mueve el evento (mismo enlace de Meet/Teams) y avisa a los invitados. */
 export async function moveCalendarEvent(organizerId: string, provider: CalendarProvider, externalId: string, startsAt: string, endsAt: string, timezone: string) {
-  const { access } = await accessToken(organizerId, provider);
+  const { access } = await calendarToken(organizerId, provider, true);
   if (provider === 'google') {
     const res = await request(`${gBase()}/calendars/primary/events/${encodeURIComponent(externalId)}?sendUpdates=all`, {
       method: 'PATCH', headers: { authorization: `Bearer ${access}`, 'content-type': 'application/json' },
@@ -210,7 +282,7 @@ export async function moveCalendarEvent(organizerId: string, provider: CalendarP
 
 /** Cancela el evento y avisa a los invitados. Si ya no existe, da lo mismo. */
 export async function cancelCalendarEvent(organizerId: string, provider: CalendarProvider, externalId: string) {
-  const { access } = await accessToken(organizerId, provider);
+  const { access } = await calendarToken(organizerId, provider, true);
   if (provider === 'google') {
     const res = await request(`${gBase()}/calendars/primary/events/${encodeURIComponent(externalId)}?sendUpdates=all`, { method: 'DELETE', headers: { authorization: `Bearer ${access}` } });
     if (!res.ok && res.status !== 404 && res.status !== 410) throw new ProviderError(res.status, 'google_failed', `Google respondió HTTP ${res.status}`);

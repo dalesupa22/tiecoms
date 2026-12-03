@@ -243,7 +243,10 @@ export async function book(slug: string, input: { startsAt: string; name: string
       const room = await createRoom(slot.organizerId, p.title, 'booking');
       roomId = room.id; joinUrl = room.url;
     }
-    const ev = await createCalendarEvent(slot.organizerId, eventOf(p, row, slot.hostIds, start, slot.organizerId, joinUrl));
+    // Con la cuenta de servicio solo de lectura no hay evento externo: la cita se confirma igual si hay sala de chaggu
+    // (correo al tercero, aviso de gg a quien atiende y la cita de chaggu bloquea ese horario en todas las páginas).
+    const ev = await createCalendarEvent(slot.organizerId, eventOf(p, row, slot.hostIds, start, slot.organizerId, joinUrl))
+      .catch((e: any) => { if (e instanceof ApiError && e.code === 'calendar_readonly' && joinUrl) return { provider: null, externalId: null, joinUrl }; throw e; });
     await pool.query("UPDATE bookings SET status = 'confirmed', provider = $2, external_id = $3, join_url = $4, room_id = $5, confirmed_at = now() WHERE id = $1", [id, ev.provider, ev.externalId, ev.joinUrl, roomId]);
   } catch (e: any) {
     await pool.query("UPDATE bookings SET status = 'failed' WHERE id = $1", [id]);

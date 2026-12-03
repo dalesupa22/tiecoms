@@ -334,3 +334,57 @@ describe('dos páginas con la misma persona (su página personal y la del equipo
     expect(await slotsOf(slugMine, 8, 12)).toContain(t);
   });
 });
+
+describe('cuenta de servicio de Google Workspace (sin conectar nada)', () => {
+  // GOOGLE_WORKSPACE_DOMAINS=ws-test.dev en el entorno de la prueba: Diego no conectó su calendario, pero su dominio sí.
+  let diego: Actor, eva: Actor;
+  const slugWs = `diego-${run}`, slugEva = `eva-${run}`;
+  beforeAll(async () => {
+    // Un dominio corporativo pide confirmar el correo al registrarse: se registra con uno normal y se cambia en la base.
+    diego = await signup('Diego');
+    diego.email = `diego.${run}@ws-test.dev`;
+    await pool.query('UPDATE users SET email = $2 WHERE id = $1', [diego.id, diego.email]);
+    // Eva, otra del dominio, para el caso de solo lectura (el token de escritura de Diego queda en caché una hora).
+    eva = await signup('Eva');
+    await pool.query('UPDATE users SET email = $2 WHERE id = $1', [eva.id, `eva.${run}@ws-test.dev`]);
+    expect((await call('/booking/pages', { token: eva.token, body: pageBody(slugEva, [eva.id], 'collective') })).json.ready).toBe(true);
+    await control({ busy: [], saNoWrite: false });
+  });
+  afterAll(async () => { await control({ saNoWrite: false, busy: [] }); });
+
+  it('cuenta como calendario conectado, ofrece horarios y respeta lo ocupado en su Google', async () => {
+    const r = await call('/booking/pages', { token: diego.token, body: pageBody(slugWs, [diego.id], 'collective') });
+    expect(r.status).toBe(200);
+    expect(r.json.ready).toBe(true);
+    expect(r.json.hostsStatus[0].calendar).toBe('google');
+    const t = at(12, '10:00');
+    expect(await slotsOf(slugWs, 11, 14)).toContain(t);
+    await control({ busy: [{ id: 'ws-busy', start: { dateTime: at(12, '09:50') }, end: { dateTime: at(12, '10:20') } }] });
+    expect(await slotsOf(slugWs, 11, 14)).not.toContain(t);
+    await control({ busy: [] });
+  });
+
+  it('con permiso de escritura crea el evento en su calendario', async () => {
+    const before = await fakeStats();
+    const r = await call(`/book/${slugWs}`, { body: guest('ws1', at(12, '11:00')) });
+    expect(r.status).toBe(200);
+    expect(r.json.status).toBe('confirmed');
+    expect((await fakeStats()).google).toBe(before.google + 1);
+  });
+
+  it('solo con lectura la cita se confirma igual, sin evento externo, y bloquea el horario', async () => {
+    await control({ saNoWrite: true });
+    const before = await fakeStats();
+    const t = at(12, '14:00');
+    const r = await call(`/book/${slugEva}`, { body: guest('ws2', t) });
+    expect(r.status).toBe(200);
+    expect(r.json.status).toBe('confirmed');
+    expect(r.json.joinUrl).toMatch(/\/sala\//);
+    expect((await fakeStats()).google).toBe(before.google);
+    const row = (await pool.query('SELECT provider, external_id FROM bookings WHERE page_id = (SELECT id FROM booking_pages WHERE slug = $1) AND starts_at = $2', [slugEva, t])).rows[0];
+    expect(row).toEqual({ provider: null, external_id: null });
+    expect(await slotsOf(slugEva, 11, 14)).not.toContain(t);
+    // Cancelar sin evento externo no rompe.
+    expect((await call(`/booking/${r.json.manageToken}/cancel`, { body: {} })).status).toBe(200);
+  });
+});

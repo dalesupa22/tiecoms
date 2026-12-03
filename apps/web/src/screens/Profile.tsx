@@ -112,6 +112,15 @@ export function PersonProfileDialog({ person, onClose, conversationId }: { perso
   const isMe = p.id === d.me.id;
   const isAgent = p.kind === 'agent';
   const [busy, setBusy] = useState(false);
+  // Seguridad: quien administra la empresa de esta persona puede cerrarle la sesión (el servidor valida el rango).
+  const canSignOut = !isMe && !isAgent && !p.guest && !!org && org.id === p.orgId && (org.myRole === 'owner' || org.myRole === 'admin');
+  const [signOut, setSignOut] = useState<null | string>(null);
+  const doSignOut = () => {
+    if (!org) return;
+    setBusy(true);
+    client.signOutMember(org.id, p.id, signOut ?? '').then((r) => { setSignOut(null); toast(t('person.signedOut').replace('{n}', String(r.sessions))); })
+      .catch((e) => toast(errorText(e))).finally(() => setBusy(false));
+  };
   const common = d.conversations.filter((c) => (c.kind === 'group' || c.kind === 'internal') && c.memberIds.includes(p.id) && c.memberIds.includes(d.me.id));
   const localTime = p.sleep?.tz ? new Date().toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit', timeZone: p.sleep.tz }) : null;
   const fields = [[tr('Teléfono', 'Phone'), p.phone], [tr('Área', 'Department'), p.area], [tr('Información personal', 'About'), p.bio]].filter(([, v]) => v) as [string, string][];
@@ -152,6 +161,22 @@ export function PersonProfileDialog({ person, onClose, conversationId }: { perso
               </button>
             ))}
           </div>
+        </div>
+      )}
+      {canSignOut && (
+        <div className="person-security">
+          <div className="eyebrow">{t('person.security')}</div>
+          {signOut === null
+            ? <button className="btn danger-ghost" onClick={() => setSignOut('')}>⏻ {t('person.signOut')}</button>
+            : <div className="person-signout">
+                <p className="hint">{t('person.signOutHint')}</p>
+                <label className="small muted">{t('person.signOutReason')}</label>
+                <textarea rows={2} maxLength={300} value={signOut} placeholder={t('person.signOutReasonPh')} onChange={(e) => setSignOut(e.target.value)} />
+                <div className="row gap">
+                  <button className="btn danger" disabled={busy} onClick={doSignOut}>{t('person.signOutConfirm')}</button>
+                  <button className="btn" disabled={busy} onClick={() => setSignOut(null)}>{t('common.cancel')}</button>
+                </div>
+              </div>}
         </div>
       )}
     </div>

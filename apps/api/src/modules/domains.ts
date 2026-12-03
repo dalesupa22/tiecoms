@@ -163,3 +163,31 @@ export async function renameOrg(userId: string, orgId: string, name: string) {
     return { name: clean, mark: look.mark };
   });
 }
+
+const ORG_RANK: Record<string, number> = { owner: 3, admin: 2, member: 1 };
+
+/**
+ * CH102 Seguridad: quien administra la empresa cierra la sesión de una persona de su empresa en todos sus
+ * dispositivos (incumplimiento, equipo perdido, salida de la empresa…). Solo hacia abajo: owner > admin > member.
+ * Revoca todas sus sesiones (cada petición valida la sesión, así que el efecto es inmediato) y corta su tiempo real.
+ * Queda en la auditoría con el motivo. La persona puede volver a entrar con sus credenciales; para impedirlo,
+ * se la saca de la empresa.
+ */
+export async function signOutMember(adminId: string, orgId: string, targetId: string, reason: string | null) {
+  if (adminId === targetId) throw badRequest('Para cerrar tu propia sesión usa «Cerrar sesión»');
+  const { rows } = await pool.query<{ user_id: string; role: string }>(
+    'SELECT user_id, role FROM organization_memberships WHERE org_id = $1 AND user_id = ANY($2::uuid[])', [orgId, [adminId, targetId]]);
+  const mine = rows.find((r) => r.user_id === adminId);
+  const theirs = rows.find((r) => r.user_id === targetId);
+  if (!mine) throw notFound('Empresa');
+  if (!['owner', 'admin'].includes(mine.role)) throw forbidden('Solo quien administra la empresa puede cerrar la sesión de otra persona');
+  if (!theirs) throw notFound('Persona');
+  if ((ORG_RANK[theirs.role] ?? 0) >= (ORG_RANK[mine.role] ?? 0)) throw forbidden('No puedes cerrar la sesión de alguien con tu mismo rol o uno mayor');
+  const note = reason?.trim().slice(0, 300) || null;
+  return tx(async (c) => {
+    const s = await c.query<{ id: string }>('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [targetId]);
+    for (const r of s.rows) await enqueueOutbox(c, 'session.revoke', { sessionId: r.id });
+    await audit(c, adminId, 'org.member.signed_out', { type: 'user', id: targetId }, { orgId, reason: note, sessions: s.rowCount ?? 0 });
+    return { sessions: s.rowCount ?? 0 };
+  });
+}

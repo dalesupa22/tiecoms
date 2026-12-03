@@ -586,6 +586,8 @@ export async function buildHttp() {
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/archive', async (req) => groups.archiveGroup(req.userId, z.uuid().parse(req.params.id)));
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/name', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) =>
       domains.renameOrg(req.userId, z.uuid().parse(req.params.id), z.object({ name: z.string().trim().min(2).max(120) }).parse(req.body).name));
+    priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/sign-out', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      domains.signOutMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), z.object({ reason: z.string().trim().max(300).nullish() }).parse(req.body ?? {}).reason ?? null));
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/join-policy', async (req) => domains.setJoinPolicy(req.userId, z.uuid().parse(req.params.id), JoinPolicyInput.parse(req.body).joinPolicy));
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/conversations', async (req) =>
       ws.createConversation(req.userId, req.params.id, CreateConversationInput.parse(req.body)));

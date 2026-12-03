@@ -2178,6 +2178,10 @@ export class TieComsClient {
     await this.loadBootstrap();
     return r;
   }
+  /** Seguridad: cierra la sesión de una persona de mi empresa en todos sus dispositivos (solo owner/admin). */
+  signOutMember(orgId: string, userId: string, reason?: string) {
+    return this.request<{ sessions: number }>(`/organizations/${orgId}/members/${userId}/sign-out`, { method: 'POST', json: { reason: reason?.trim() || null } });
+  }
   /** Supervisión: grupos donde está la gente de mi empresa (solo owner/admin). */
   loadOversight(orgId: string) {
     return this.request<OversightDTO>(`/organizations/${orgId}/oversight`);

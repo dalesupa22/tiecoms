@@ -156,7 +156,7 @@ export function InviteDialog({ workspaceId, onClose }: { workspaceId: string; on
  * «Agregar al grupo»: buscador, candidatos con casilla y, abajo, invitar a alguien nuevo por correo o
  * con enlace y código (colega de mi empresa, persona de la otra empresa o tercero). docs/GRUPOS.md, 28-sep-2026.
  */
-export function AddMembersDialog({ conversationId, onClose }: { conversationId: string; onClose: () => void }) {
+export function AddMembersDialog({ conversationId, onClose, initialKind }: { conversationId: string; onClose: () => void; /** CH102: abrir ya en «de mi empresa». */ initialKind?: 'mine' }) {
   const d = useClient((st) => st.data)!;
   const conv = d.conversations.find((c) => c.id === conversationId)!;
   const opts = useMemo(() => inviteOptions(d, conv), [d, conv]);
@@ -166,7 +166,7 @@ export function AddMembersDialog({ conversationId, onClose }: { conversationId: 
   const [emailHint, setEmailHint] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [history, setHistory] = useState<'now' | 'all'>('now');
-  const [kindKey, setKindKey] = useState<string | null>(opts.initial);
+  const [kindKey, setKindKey] = useState<string | null>(initialKind && opts.kinds.some((k) => k.key === initialKind) ? initialKind : opts.initial);
   const [sent, setSent] = useState<Record<string, { ok: boolean; link: string }>>({});
   const [link, setLink] = useState<CachedLink | null>(null);
   const [reload, setReload] = useState(0);

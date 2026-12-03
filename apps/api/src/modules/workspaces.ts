@@ -457,9 +457,19 @@ export async function acceptInvitation(userId: string, token: string, input: z.i
         [inv.workspace_id, orgId],
       );
     }
+    // CH102 Bienvenida: si es la primera persona de su empresa en la relación, el aviso lleva las dos empresas y los
+    // clientes nuevos lo pintan como tarjeta de bienvenida; los viejos siguen mostrando «se unió por invitación».
+    let welcome: Record<string, unknown> = {};
+    if (firstOfOrg) {
+      const names = await c.query(
+        `SELECT (SELECT name FROM organizations WHERE id = $1) AS company,
+                (SELECT o.name FROM workspaces w JOIN organizations o ON o.id = w.owning_org_id WHERE w.id = $2) AS host`,
+        [orgId, inv.workspace_id]);
+      if (names.rows[0]?.company) welcome = { company: names.rows[0].company, companyId: orgId, host: names.rows[0].host ?? '' };
+    }
     for (const convId of inv.conversation_ids as string[]) {
       const added = await addConversationMembers(c, convId, [userId], inv.invited_by, inv.history);
-      if (added.length) await appendMessage(c, { conversationId: convId, authorId: userId, kind: 'system', body: sys('member.joined', { name: me.rows[0].name }) });
+      if (added.length) await appendMessage(c, { conversationId: convId, authorId: userId, kind: 'system', body: sys('member.joined', { name: me.rows[0].name, ...welcome }) });
     }
     // Un enlace para varias personas sigue vigente: solo cuenta los usos.
     if (inv.multi_use) await c.query('UPDATE invitations SET uses = uses + 1 WHERE id = $1', [inv.id]);

@@ -95,7 +95,7 @@ export async function createGroup(userId: string, input: z.infer<typeof CreateGr
     const conversationId: string = conv.rows[0].id;
     await addConversationMembers(c, conversationId, [userId], userId, 'all', true);
     if (others.length) await addConversationMembers(c, conversationId, others, userId, 'all');
-    await appendMessage(c, { conversationId, authorId: userId, kind: 'system', body: sys('group.created', { name: input.name }) });
+    await appendMessage(c, { conversationId, authorId: userId, kind: 'system', body: sys('group.created', { name: input.name, ...(t.kind === 'company' ? { with: t.companyName } : {}) }) });
     await scopeChanged(c, [userId, ...others], 'group.created');
     await audit(c, userId, 'conversation.created', { type: 'conversation', id: conversationId, workspaceId }, { target: t.kind });
     return { workspaceId, conversationId };

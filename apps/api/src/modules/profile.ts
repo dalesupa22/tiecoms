@@ -129,6 +129,21 @@ async function announceGroup(c: import('../db.ts').Tx, conversationId: string) {
   if (rows.length) await enqueueOutbox(c, 'account.event', { userIds: rows.map((r) => r.user_id), event: { type: 'scope.changed', reason: 'conversation.photo' } });
 }
 
+/** CH102: cambiar el nombre de un grupo (mismas reglas que la foto). Queda el aviso «group.renamed» en el chat. */
+export async function renameGroup(userId: string, conversationId: string, name: string) {
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (clean.length < 2) throw badRequest('El nombre es muy corto');
+  return tx(async (c) => {
+    await groupPhotoAccess(c, userId, conversationId, true);
+    const prev = await c.query('SELECT name FROM conversations WHERE id = $1', [conversationId]);
+    if (prev.rows[0]?.name === clean) return { name: clean };
+    await c.query('UPDATE conversations SET name = $2 WHERE id = $1', [conversationId, clean]);
+    await appendMessage(c, { conversationId, authorId: userId, kind: 'system', body: sys('group.renamed', { name: clean, from: prev.rows[0]?.name ?? null }) });
+    await announceGroup(c, conversationId);
+    return { name: clean };
+  });
+}
+
 export async function setGroupAvatar(userId: string, conversationId: string, body: Buffer) {
   await groupPhotoAccess(pool, userId, conversationId);
   const img = checkImage(body);

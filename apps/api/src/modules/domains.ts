@@ -1,8 +1,8 @@
 import { resolveTxt } from 'node:dns/promises';
 import type { OrgDomainDTO } from '@tiecoms/contracts';
-import { audit, pool, tx, type Db } from '../db.ts';
+import { audit, enqueueOutbox, pool, tx, type Db } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
-import { randomToken } from '../security.ts';
+import { orgLook, randomToken } from '../security.ts';
 
 /** Correos personales: nadie puede reclamar estos dominios como empresa. */
 const PUBLIC_DOMAINS = new Set([
@@ -138,4 +138,28 @@ export async function setJoinPolicy(userId: string, orgId: string, joinPolicy: '
     await audit(c, userId, 'org.join_policy', { type: 'organization', id: orgId }, { joinPolicy });
   });
   return { joinPolicy };
+}
+
+/**
+ * CH102: renombrar la empresa (owner/admin). Sobre todo para la empresa que llegó por una invitación a un grupo:
+ * su nombre salió del dominio del correo y conviene que lo confirme antes de invitar a su equipo y a otras empresas.
+ */
+export async function renameOrg(userId: string, orgId: string, name: string) {
+  const role = await pool.query('SELECT role FROM organization_memberships WHERE org_id = $1 AND user_id = $2', [orgId, userId]);
+  if (!role.rows[0]) throw notFound('Empresa');
+  if (!['owner', 'admin'].includes(role.rows[0].role)) throw forbidden('Solo quien administra la empresa cambia su nombre');
+  const clean = name.trim().replace(/\s+/g, ' ').slice(0, 120);
+  if (clean.length < 2) throw badRequest('El nombre es muy corto');
+  const look = orgLook(clean);
+  return tx(async (c) => {
+    const before = await c.query('UPDATE organizations o SET name = $2, mark = $3 FROM (SELECT name FROM organizations WHERE id = $1) old WHERE o.id = $1 RETURNING old.name', [orgId, clean, look.mark]);
+    await audit(c, userId, 'org.renamed', { type: 'organization', id: orgId }, { from: before.rows[0]?.name ?? null, to: clean });
+    // Todos los que ven la empresa (sus miembros y quienes comparten espacio con ella) la ven con el nombre nuevo.
+    const seen = await c.query(
+      `SELECT user_id FROM organization_memberships WHERE org_id = $1
+       UNION SELECT wm.user_id FROM workspace_organizations wo JOIN workspace_memberships wm ON wm.workspace_id = wo.workspace_id AND wm.revoked_at IS NULL
+        WHERE wo.org_id = $1 AND wo.left_at IS NULL`, [orgId]);
+    await enqueueOutbox(c, 'account.event', { userIds: seen.rows.map((r) => r.user_id), event: { type: 'scope.changed', reason: 'org.settings' } });
+    return { name: clean, mark: look.mark };
+  });
 }

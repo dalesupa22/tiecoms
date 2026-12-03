@@ -3,12 +3,13 @@ import type { PersonDTO, UserDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { dndMenu, openDialog } from '../actions.tsx';
 import { setSoundEnabled, soundEnabled } from '../sound.ts';
-import { errorText, getLang, langPreference, setLang, t, type Lang } from '../i18n.ts';
+import { errorText, getLang, langPreference, locale, setLang, t, type Lang } from '../i18n.ts';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { THEME_PREFS, accentPreference, themePreference } from '../theme.ts';
 import { updatePersonalPreferences } from '../personal-prefs.ts';
-import { Avatar, Modal, orgById, personById } from '../ui.tsx';
+import { Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
+import { startCall } from '../call.ts';
 import { PhotoCropDialog } from './PhotoCrop.tsx';
 import '../personal.css';
 
@@ -98,20 +99,66 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
 
 export const openProfile = () => openDialog((close) => <ProfileDialog onClose={close} />);
 
-export function PersonProfileDialog({ person, onClose }: { person: PersonDTO; onClose: () => void }) {
+/**
+ * CH102 Ficha de persona: foto grande, cargo, empresa, estado, hora local y grupos en común, con atajos para
+ * escribirle o llamarla. Se abre al tocar a alguien en Participantes (y donde ya se usaba «Ver perfil»).
+ */
+export function PersonProfileDialog({ person, onClose, conversationId }: { person: PersonDTO; onClose: () => void; conversationId?: string }) {
   const d = useClient((state) => state.data)!;
-  const org = orgById(d, person.orgId);
+  const p = d.people.find((x) => x.id === person.id) ?? person;
+  const org = orgById(d, p.orgId);
   const tr = (es: string, en: string) => getLang() === 'en' ? en : es;
-  const fields = [[tr('Cargo', 'Job title'), person.title], [tr('Área', 'Department'), person.area], [tr('Empresa', 'Company'), person.company || org?.name], [tr('Teléfono', 'Phone'), person.phone], [tr('Información personal', 'About'), person.bio]];
-  return <Modal title={person.name} onClose={onClose}>
-    <div className="row"><Avatar person={person} org={org} size={88} /><div><b>{person.name}</b><p className="muted">{org?.name}</p></div></div>
-    <dl className="person-profile-details">{fields.filter(([, value]) => value).map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>
-    {!fields.some(([, value]) => value) && <p className="hint">{tr('Esta persona aún no ha completado su perfil.', 'This person has not completed their profile yet.')}</p>}
-    <div className="modal-actions"><button className="btn" onClick={onClose}>{tr('Cerrar', 'Close')}</button></div>
+  const conv = conversationId ? d.conversations.find((c) => c.id === conversationId) : undefined;
+  const isMe = p.id === d.me.id;
+  const isAgent = p.kind === 'agent';
+  const [busy, setBusy] = useState(false);
+  const common = d.conversations.filter((c) => (c.kind === 'group' || c.kind === 'internal') && c.memberIds.includes(p.id) && c.memberIds.includes(d.me.id));
+  const localTime = p.sleep?.tz ? new Date().toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit', timeZone: p.sleep.tz }) : null;
+  const fields = [[tr('Teléfono', 'Phone'), p.phone], [tr('Área', 'Department'), p.area], [tr('Información personal', 'About'), p.bio]].filter(([, v]) => v) as [string, string][];
+  const direct = (then?: (id: string) => Promise<void> | void) => {
+    setBusy(true);
+    client.openDirect(p.id).then(async (r) => { onClose(); navigate(`/c/${r.id}`); await then?.(r.id); }).catch((e) => toast(errorText(e))).finally(() => setBusy(false));
+  };
+  return <Modal title={t('person.view')} onClose={onClose}>
+    <div className="person-card">
+      <div className="person-hero">
+        <Avatar person={p} org={org} size={96} />
+        <div className="person-name">{p.name}{isMe ? ` ${t('common.you')}` : ''}</div>
+        {p.title && <div className="person-title">{p.title}</div>}
+        <div className="person-badges">
+          {org && <span className="person-org"><OrgMark org={org} size={18} /> {p.company || org.name}</span>}
+          {p.guest && <span className="tag">{t('person.guest')}</span>}
+          {isAgent && <span className="tag">{t('chat.bot')}</span>}
+          {conv?.adminIds?.includes(p.id) && <span className="tag">{t('person.admin')}</span>}
+        </div>
+        {localTime && <div className="small muted">🕒 {t('person.local')}: {localTime}</div>}
+      </div>
+      {!isMe && !isAgent && (
+        <div className="person-actions">
+          <button className="btn primary" disabled={busy} onClick={() => direct()}>✉ {t('person.message')}</button>
+          <button className="btn" disabled={busy} onClick={() => direct((id) => startCall(id, 'audio'))}>📞 {t('person.call')}</button>
+          <button className="btn" disabled={busy} onClick={() => direct((id) => startCall(id, 'video'))}>🎥 Video</button>
+        </div>
+      )}
+      {fields.length > 0 && <dl className="person-profile-details">{fields.map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}</dl>}
+      {!fields.length && !p.title && !isAgent && <p className="hint">{t('person.noProfile')}</p>}
+      {common.length > 0 && !isMe && (
+        <div className="person-common">
+          <div className="eyebrow">{t('person.inGroups')} · {common.length}</div>
+          <div className="list">
+            {common.slice(0, 6).map((c) => (
+              <button key={c.id} className="person-group" onClick={() => { onClose(); navigate(`/c/${c.id}`); }}>
+                <ConvAvatar c={c} size={26} /><span className="grow ellipsis">{conversationTitle(d, c)}</span><span className="muted">›</span>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+    </div>
   </Modal>;
 }
 
-export const openPersonProfile = (person: PersonDTO) => openDialog((close) => <PersonProfileDialog person={person} onClose={close} />);
+export const openPersonProfile = (person: PersonDTO, conversationId?: string) => openDialog((close) => <PersonProfileDialog person={person} conversationId={conversationId} onClose={close} />);
 
 /** Menú de la cuenta (clic en tu nombre, abajo a la izquierda). */
 export function openAccountMenu(anchor: HTMLElement) {

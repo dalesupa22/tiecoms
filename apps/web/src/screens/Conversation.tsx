@@ -17,6 +17,8 @@ import { LinkGroup, LinksPane, MessageLinks, isLinkOnly } from './Links.tsx';
 import { ReminderDialog, conversationMenu, forwardMenu, messageLink, muteMenu, muteOptions, mutedText, openDialog, personMenu, remindMenu, soundMenu, soundName, unmute, useExpiry } from '../actions.tsx';
 import { GgButton, GgSidePanel, ReplyForMe, SelectionBar, SuggestDialog, convSource, type GgHost, type Quote } from './GgSide.tsx';
 import { errorText, locale, systemText, t, tn } from '../i18n.ts';
+import { openPersonProfile } from './Profile.tsx';
+import { CompanySetupBanner, CompanyWelcomeCard, GroupWelcomeCard } from './Welcome.tsx';
 import { contextHandler, copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate, queryParam } from '../router.ts';
 import { flashPane } from '../split.ts';
@@ -617,6 +619,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     for (const i of openHere) if (i.originMessageId && !m.has(i.originMessageId)) m.set(i.originMessageId, i);
     return m;
   }, [openHere]);
+  // CH102: renombrar el grupo desde Detalles (antes del retorno temprano: orden fijo de hooks).
+  const [renaming, setRenaming] = useState(false);
+  const [newName, setNewName] = useState('');
   if (!conv) return <div className="page"><div className="empty">{t('chat.notFound')}</div></div>;
 
   const onScroll = () => {
@@ -1132,6 +1137,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             );
           })}
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
+          {/* CH102: «Configura tu empresa» al final, como siguientes pasos después de la bienvenida. */}
+          {conv.kind === 'group' && local?.loaded && <CompanySetupBanner workspaceId={conv.workspaceId} />}
         </div>
         {(showJump || (pendingMentions.length > 0 && !nav.bottom)) && (
           <div className="jump-stack">
@@ -1249,7 +1256,16 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           <div className="row" style={{ gap: 12, alignItems: 'center' }}>
             {conv.kind !== 'direct' && conv.avatarUrl && <ConvAvatar c={conv} size={56} />}
             <div className="grow" style={{ minWidth: 0 }}>
-              <div className="serif" style={{ fontSize: 26, lineHeight: 1.1 }}>{title}</div>
+              {renaming ? (
+                <form className="row" style={{ gap: 6 }} onSubmit={(e) => { e.preventDefault(); const n = newName.trim(); if (n.length < 2 || n === conv.name) { setRenaming(false); return; } void client.renameConversation(id, n).then(() => { setRenaming(false); toast(t('group.renamed')); }).catch((err) => toast(errorText(err))); }}>
+                  <input className="input grow" autoFocus value={newName} minLength={2} maxLength={120} onChange={(e) => setNewName(e.target.value)} aria-label={t('group.nameLabel')} onKeyDown={(e) => e.key === 'Escape' && setRenaming(false)} />
+                  <button className="btn primary small">{t('common.save')}</button>
+                </form>
+              ) : (
+                <div className="serif" style={{ fontSize: 26, lineHeight: 1.1 }}>{title}
+                  {canPhoto && <button className="icon-btn rename-btn" title={t('group.rename')} aria-label={t('group.rename')} onClick={() => { setNewName(conv.name ?? title); setRenaming(true); }}>✎</button>}
+                </div>
+              )}
               <div className="small muted">{conversationSubtitle(d, conv)}</div>
             </div>
           </div>
@@ -1304,6 +1320,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               const o = orgById(d, p?.orgId);
               return (
                 <div key={mid} className="member">
+                  <button className="member-open" onClick={() => p && openPersonProfile(p, id)} aria-label={`${p?.name ?? ''} · ${t('person.view')}`} disabled={!p}>
                   <Avatar person={p} org={o} size={32} />
                   <div className="grow" style={{ minWidth: 0 }}>
                     <div className="ellipsis" style={{ fontWeight: 600 }}>{p?.name ?? t('common.participant')}{mid === d.me.id ? ` ${t('common.you')}` : ''}
@@ -1312,6 +1329,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                     </div>
                     <div className="small muted ellipsis">{[p?.title, p?.area, o?.name ?? (p?.guest ? (p.guestUntil ? t('chat.guestUntil', { date: new Date(p.guestUntil).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) }) : t('common.guest')) : null)].filter(Boolean).join(' · ')}</div>
                   </div>
+                  </button>
                   {mid !== d.me.id && conv.kind !== 'direct' && p?.kind !== 'agent' && (
                     <button className="btn ghost small" title={t('common.directMessage')} aria-label={t('common.directMessage')} onClick={() => client.openDirect(mid).then((r) => navigate(`/c/${r.id}`)).catch((e) => setError(errorText(e)))}>✉</button>
                   )}
@@ -1429,6 +1447,9 @@ function SystemRow({ m, onIssue, canPost, live, cardActions }: { m: MessageDTO; 
   if (p?.k === 'issue.created' && p.issueId && !p.parentIssueId) return (
     <div id={`msg-${m.conversationId}-${m.seq}`} className="msg-card-row"><IssueChatCard issueId={p.issueId} creatorId={m.authorId} canPost={canPost} onOpen={onIssue} /></div>
   );
+  // CH102: bienvenida entre empresas (los clientes viejos ven la línea de siempre).
+  if (p?.k === 'member.joined' && typeof p.company === 'string' && p.company) return <CompanyWelcomeCard m={m} p={p} canPost={canPost} />;
+  if (p?.k === 'group.created' && typeof p.with === 'string' && p.with) return <GroupWelcomeCard m={m} p={p} />;
   const child = p?.k === 'derived.from' ? d.conversations.find((c) => c.id === p.childId) : null;
   // Los hilos no ensucian el chat: el aviso «se abrió un hilo» lo reemplaza el chip bajo su mensaje.
   if (p?.k === 'derived.from') return null;

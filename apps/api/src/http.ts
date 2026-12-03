@@ -432,6 +432,8 @@ export async function buildHttp() {
     // Foto de grupo (grupos e internos: quien administra; chats grupales y laterales: cualquier participante).
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/avatar', { bodyLimit: profile.MAX_AVATAR_BYTES, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
       async (req) => profile.setGroupAvatar(req.userId, z.uuid().parse(req.params.id), req.body as Buffer));
+    priv.put<{ Params: { id: string } }>('/api/v1/conversations/:id/name', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      profile.renameGroup(req.userId, z.uuid().parse(req.params.id), z.object({ name: z.string().trim().min(2).max(120) }).parse(req.body).name));
     priv.delete<{ Params: { id: string } }>('/api/v1/conversations/:id/avatar', async (req) => profile.removeGroupAvatar(req.userId, z.uuid().parse(req.params.id)));
     // Adjuntos de mensajes: se suben como octet-stream (nombre y tipo en cabeceras) y un mensaje los usa después.
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/attachments', { bodyLimit: attachments.MAX_UPLOAD_BYTES, config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) => {
@@ -582,6 +584,8 @@ export async function buildHttp() {
     priv.post('/api/v1/groups', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => groups.createGroup(req.userId, CreateGroupInput.parse(req.body)));
     priv.get<{ Params: { id: string } }>('/api/v1/organizations/:id/oversight', async (req) => groups.listOversight(req.userId, z.uuid().parse(req.params.id)));
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/archive', async (req) => groups.archiveGroup(req.userId, z.uuid().parse(req.params.id)));
+    priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/name', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) =>
+      domains.renameOrg(req.userId, z.uuid().parse(req.params.id), z.object({ name: z.string().trim().min(2).max(120) }).parse(req.body).name));
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/join-policy', async (req) => domains.setJoinPolicy(req.userId, z.uuid().parse(req.params.id), JoinPolicyInput.parse(req.body).joinPolicy));
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/conversations', async (req) =>
       ws.createConversation(req.userId, req.params.id, CreateConversationInput.parse(req.body)));

@@ -2166,6 +2166,18 @@ export class TieComsClient {
     await this.request(`/organizations/${orgId}/join-policy`, { method: 'PUT', json: { joinPolicy } });
     await this.loadBootstrap();
   }
+  /** CH102: cambiar el nombre de un grupo (quien lo administra; en chats grupales, cualquiera). */
+  async renameConversation(conversationId: string, name: string) {
+    const r = await this.request<{ name: string }>(`/conversations/${conversationId}/name`, { method: 'PUT', json: { name } });
+    await this.loadBootstrap();
+    return r;
+  }
+  /** CH102: cambiar el nombre de la empresa (solo owner/admin). */
+  async renameOrg(orgId: string, name: string) {
+    const r = await this.request<{ name: string; mark: string }>(`/organizations/${orgId}/name`, { method: 'PUT', json: { name } });
+    await this.loadBootstrap();
+    return r;
+  }
   /** Supervisión: grupos donde está la gente de mi empresa (solo owner/admin). */
   loadOversight(orgId: string) {
     return this.request<OversightDTO>(`/organizations/${orgId}/oversight`);

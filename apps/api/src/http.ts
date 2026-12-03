@@ -22,6 +22,8 @@ import { config } from './config.ts';
 import { pool } from './db.ts';
 import { ApiError, notFound, unauthorized } from './errors.ts';
 import * as auth from './modules/auth.ts';
+import * as announcements from './modules/announcements.ts';
+import { AnnouncementInput, AnnouncementPlatform } from '@tiecoms/contracts';
 import * as sso from './modules/sso.ts';
 import * as appleAuth from './modules/apple-auth.ts';
 import { AppleChallengeInput, AppleCompleteInput } from '@tiecoms/contracts';
@@ -154,6 +156,18 @@ export async function buildHttp() {
     const f = await fetchOnce(String(req.query.t ?? ''));
     return reply.header('content-type', f.contentType).header('content-disposition', 'inline').header('cache-control', 'no-store')
       .header('x-content-type-options', 'nosniff').header('content-security-policy', "default-src 'none'; sandbox").send(f.body);
+  });
+  // CH102 Comunicados (docs/COMUNICADOS.md): públicos; las apps los piden al abrir, también en la pantalla de entrada.
+  app.get('/api/v1/announcements/active', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => {
+    const q = z.object({ platform: AnnouncementPlatform, signedIn: z.enum(['0', '1']).default('0') }).parse(req.query);
+    reply.header('cache-control', 'no-store');
+    return announcements.active(q.platform, q.signedIn === '1');
+  });
+  app.get<{ Params: { id: string } }>('/api/v1/announcements/:id/frame', async (req, reply) => {
+    const html = await announcements.frame(z.uuid().parse(req.params.id));
+    return reply.header('content-type', 'text/html; charset=utf-8').header('cache-control', 'no-store')
+      .header('x-content-type-options', 'nosniff').header('referrer-policy', 'no-referrer')
+      .header('content-security-policy', announcements.FRAME_CSP).send(html);
   });
   app.get('/api/v1/meta', async () => ({ apiVersion: API_VERSION, contract: CONTRACT_VERSION, minClientContract: MIN_CLIENT_CONTRACT }));
   // «Actualización disponible» (docs/ACTUALIZAR.md): público, las apps lo piden al abrir y al volver al frente.
@@ -588,6 +602,10 @@ export async function buildHttp() {
       domains.renameOrg(req.userId, z.uuid().parse(req.params.id), z.object({ name: z.string().trim().min(2).max(120) }).parse(req.body).name));
     priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/sign-out', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
       domains.signOutMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), z.object({ reason: z.string().trim().max(300).nullish() }).parse(req.body ?? {}).reason ?? null));
+    priv.get('/api/v1/admin/announcements', async (req) => announcements.list(req.userId));
+    priv.post('/api/v1/admin/announcements', async (req) => announcements.create(req.userId, AnnouncementInput.parse(req.body)));
+    priv.put<{ Params: { id: string } }>('/api/v1/admin/announcements/:id', async (req) => announcements.update(req.userId, z.uuid().parse(req.params.id), AnnouncementInput.parse(req.body)));
+    priv.delete<{ Params: { id: string } }>('/api/v1/admin/announcements/:id', async (req) => announcements.remove(req.userId, z.uuid().parse(req.params.id)));
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/join-policy', async (req) => domains.setJoinPolicy(req.userId, z.uuid().parse(req.params.id), JoinPolicyInput.parse(req.body).joinPolicy));
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/conversations', async (req) =>
       ws.createConversation(req.userId, req.params.id, CreateConversationInput.parse(req.body)));

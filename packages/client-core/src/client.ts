@@ -8,6 +8,7 @@ import {
   type SoundChoice, type Ringtone, type CallDTO, type CallHistoryItemDTO, type CallJoinDTO, type CallLinkDTO, type SignupConfirmPreviewDTO, type CallKind, type CallTranscriptDTO, type CallTranscriptSegmentDTO, type CallTranscriptSegmentInput,
   type ActiveCallDTO, type MessageRefDTO, type ChatSearchPageDTO, type ViewOnceOpenDTO, type EventCommentDTO, type ViewOnceState,
   type SignatureDTO, type SignInfoDTO, type SignPdfInput, type SignPdfResult, type SigningHistoryPageDTO, type IntegrationDTO, type IntegrationSecretDTO,
+  type AnnouncementDTO, type AnnouncementAdminDTO, type AnnouncementInput, type AnnouncementPlatform,
   type StorageUsageDTO, type TaskInboxItemDTO, type IssueReview, type VideoPlayDTO, type RoomDTO, type BookingPageDTO, type BookingHostBookingDTO,
 } from '@tiecoms/contracts';
 import { ApiRequestError, parseError } from './api.ts';
@@ -2246,6 +2247,17 @@ export class TieComsClient {
     await this.loadBootstrap();
     return r;
   }
+  /** Origen del API ('' = mismo origen). Para abrir rutas públicas fuera de request() (p. ej. el iframe de un comunicado). */
+  get apiOrigin() { return this.opts.baseUrl; }
+  /** CH102 Comunicados vigentes (público; docs/COMUNICADOS.md). */
+  loadAnnouncements(platform: AnnouncementPlatform, signedIn: boolean) {
+    return this.request<{ announcements: AnnouncementDTO[] }>(`/announcements/active?platform=${platform}&signedIn=${signedIn ? 1 : 0}`);
+  }
+  adminAnnouncements() { return this.request<{ announcements: AnnouncementAdminDTO[] }>('/admin/announcements'); }
+  saveAnnouncement(id: string | null, input: AnnouncementInput) {
+    return this.request<AnnouncementAdminDTO>(id ? `/admin/announcements/${id}` : '/admin/announcements', { method: id ? 'PUT' : 'POST', json: input });
+  }
+  deleteAnnouncement(id: string) { return this.request<{ ok: true }>(`/admin/announcements/${id}`, { method: 'DELETE' }); }
   /** Seguridad: cierra la sesión de una persona de mi empresa en todos sus dispositivos (solo owner/admin). */
   signOutMember(orgId: string, userId: string, reason?: string) {
     return this.request<{ sessions: number }>(`/organizations/${orgId}/members/${userId}/sign-out`, { method: 'POST', json: { reason: reason?.trim() || null } });

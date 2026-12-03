@@ -130,7 +130,7 @@ const bw = [
 ];
 const data: BootstrapDTO = {
   contract: 'dev', serverTime: new Date().toISOString(), features: { mail: true } as never,
-  me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com' },
+  me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com', platformAdmin: true },
   organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14'), org('exito', 'Grupo Éxito', 'GE', '#fde68a', '#5b4300')],
   workspaces: [{ id: 'ws1', name: 'Lanzamiento · Estudio Norte', department: 'Portal de certificados', glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify', 'norte'], memberIds: ['danny', 'laura', 'mateo', 'ana'], myRole: 'lead', createdAt: iso(4 * D), pinnedAt: null },
     { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true },
@@ -270,7 +270,29 @@ const gifItems = [['#3b6ea8', 'gato', 300, 220], ['#a8553b', 'perro', 300, 300],
 const memeItems = [['#444', 'Drake', 2], ['#555', 'Distracted', 3], ['#666', 'Success Kid', 2], ['#777', 'Two Buttons', 2]].map(([bg, label, boxes], i) => ({
   id: `memegen:${i}`, provider: 'memegen', title: String(label), previewUrl: gifImg(String(bg), String(label), 400, 400), url: gifImg(String(bg), String(label), 400, 400), width: 400, height: 400, attribution: null, sourceUrl: null, boxCount: Number(boxes),
 }));
+// CH102 Comunicados en memoria (panel /comunicados y la intro al abrir).
+const annStore: any[] = [{ id: '6f0c1f0e-2b0a-4c8e-9a10-0c4a1d2e2026', revision: 1, name: 'Navidad 2026', kind: 'scene', scene: 'christmas', params: {}, html: null, frameUrl: null,
+  startsAt: '2026-12-01T05:00:00.000Z', endsAt: '2027-01-07T05:00:00.000Z', frequency: 'daily', platforms: ['web', 'desktop', 'ios', 'android'], signedOut: true, priority: 0, enabled: true,
+  createdAt: new Date(now - 2 * D).toISOString(), updatedAt: new Date(now - 2 * D).toISOString() }];
+async function annRequest(path: string, init: any) {
+  const { ChristmasParams } = await import('@tiecoms/contracts');
+  const full = (a: any) => ({ ...a, params: a.kind === 'scene' ? ChristmasParams.parse(a.params ?? {}) : {} });
+  if (path.startsWith('/announcements/active')) return { announcements: annStore.filter((a) => a.enabled && Date.parse(a.startsAt) <= Date.now() && Date.parse(a.endsAt) > Date.now()).map(full) };
+  if (path === '/admin/announcements' && !init.method) return { announcements: annStore.map(full) };
+  if (path.startsWith('/admin/announcements') && (init.method === 'POST' || init.method === 'PUT')) {
+    const id = init.method === 'PUT' ? path.split('/')[3] : `ann-${Date.now()}`;
+    const prev = annStore.find((a) => a.id === id);
+    const { reshow, ...j } = init.json;
+    const next = { ...(prev ?? { createdAt: new Date().toISOString(), revision: 1 }), ...j, id, updatedAt: new Date().toISOString(), revision: (prev?.revision ?? 1) + (reshow ? 1 : 0), frameUrl: j.kind === 'html' ? `/harness-frame/${id}` : null };
+    if (prev) Object.assign(prev, next); else annStore.unshift(next);
+    return full(next);
+  }
+  if (path.startsWith('/admin/announcements/') && init.method === 'DELETE') { const i = annStore.findIndex((a) => a.id === path.split('/')[3]); if (i >= 0) annStore.splice(i, 1); return { ok: true }; }
+  return undefined;
+}
+
 (client as any).request = async (path: string, init: any = {}) => {
+  if (path.includes('announcements')) { const r = await annRequest(path, init); if (r) return r; }
   if (path.startsWith('/gifs/search') || path.startsWith('/gifs/trending')) return { provider: 'openverse', items: gifItems, next: null, poweredBy: { label: 'Wikimedia Commons · Openverse', url: 'https://openverse.org' } };
   if (path.startsWith('/memes/templates')) return { provider: 'memegen', items: memeItems, next: null, poweredBy: { label: 'memegen.link · código abierto', url: 'https://memegen.link' } };
   if (/^\/conversations\/[^/]+\/gifs$/.test(path) && init.method === 'POST') return { attachment: att(`gif-${Date.now()}`, 'gato.gif', 'image/gif', 90_000), attribution: 'GIF: «gato» · Ana · CC BY-SA 4.0 · Wikimedia Commons (vía Openverse)' };

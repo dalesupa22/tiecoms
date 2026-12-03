@@ -1,0 +1,33 @@
+/* CH102 Panel de comunicados. */
+.ann-admin .row { display: flex; align-items: center; gap: 8px; }
+.ann-admin .row.wrap { flex-wrap: wrap; }
+.ann-list { display: flex; flex-direction: column; gap: 8px; margin-top: 14px; }
+.ann-item { display: flex; align-items: center; gap: 10px; padding: 12px 14px; border: 1px solid var(--line, rgba(127,127,127,.2)); border-radius: 12px; background: var(--surface, transparent); }
+.ann-item.is-editing { border-color: var(--accent, #5b5bd6); }
+.ann-icon { font-size: 22px; width: 36px; text-align: center; }
+.ann-name { font-weight: 600; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.ann-badge { font-size: 11px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: rgba(127,127,127,.15); }
+.ann-badge.live { background: #1f9d5522; color: #1f9d55; }
+.ann-badge.soon { background: #d9a10022; color: #b08300; }
+.ann-badge.done { opacity: .7; }
+.ann-switch { position: relative; width: 38px; height: 22px; flex: none; cursor: pointer; }
+.ann-switch input { position: absolute; opacity: 0; inset: 0; margin: 0; cursor: pointer; }
+.ann-switch span { position: absolute; inset: 0; border-radius: 999px; background: rgba(127,127,127,.35); transition: background .15s; }
+.ann-switch span::after { content: ''; position: absolute; top: 3px; left: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s; box-shadow: 0 1px 3px rgba(0,0,0,.25); }
+.ann-switch input:checked + span { background: #1f9d55; }
+.ann-switch input:checked + span::after { transform: translateX(16px); }
+.ann-switch input:focus-visible + span { outline: 2px solid var(--accent, #5b5bd6); outline-offset: 2px; }
+.ann-editor { margin-top: 14px; padding: 16px; border: 1px solid var(--accent, #5b5bd6); border-radius: 14px; display: flex; flex-direction: column; gap: 12px; }
+.ann-editor label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; }
+.ann-editor label.check { flex-direction: row; align-items: center; gap: 6px; }
+.ann-editor input:not([type=checkbox]):not([type=color]):not([type=range]), .ann-editor select, .ann-editor textarea { font: inherit; }
+.ann-editor fieldset { border: 1px solid var(--line, rgba(127,127,127,.2)); border-radius: 10px; padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.ann-editor legend { padding: 0 6px; font-weight: 600; font-size: 13px; }
+.ann-grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.ann-grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.ann-code { width: 100%; font-family: ui-monospace, SFMono-Regular, Menlo, monospace !important; font-size: 12px; line-height: 1.45; resize: vertical; tab-size: 2; }
+.ann-actions { border-top: 1px solid var(--line, rgba(127,127,127,.2)); padding-top: 12px; }
+@media (max-width: 700px) {
+  .ann-grid2, .ann-grid3 { grid-template-columns: 1fr; }
+  .ann-item { flex-wrap: wrap; }
+}

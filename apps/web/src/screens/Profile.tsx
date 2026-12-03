@@ -10,6 +10,7 @@ import { THEME_PREFS, accentPreference, themePreference } from '../theme.ts';
 import { updatePersonalPreferences } from '../personal-prefs.ts';
 import { Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
 import { startCall } from '../call.ts';
+import { announcementsOff, setAnnouncementsOff } from '../seasonal.tsx';
 import { PhotoCropDialog } from './PhotoCrop.tsx';
 import '../personal.css';
 
@@ -213,6 +214,8 @@ export function openAccountMenu(anchor: HTMLElement) {
       items: langs.map(([v, label]) => ({ label, icon: pref === v ? '✓' : '', onSelect: () => setLang(v) })) },
     { label: t('theme.title'), icon: '◐', hint: t(`theme.${themePreference()}`),
       items: THEME_PREFS.map((v) => ({ label: t(`theme.${v}`), icon: themePreference() === v ? '✓' : '', onSelect: () => { void updatePersonalPreferences((current) => ({ ...current, appearance: { mode: v, accent: current.appearance?.accent ?? accentPreference() } })).catch(() => {}); } })) },
+    { label: getLang() === 'en' ? 'Seasonal animations' : 'Animaciones de temporada', icon: '✨', hint: announcementsOff() ? '—' : '✓', onSelect: () => setAnnouncementsOff(!announcementsOff()) },
+    ...(client.getState().data?.me.platformAdmin ? [{ label: getLang() === 'en' ? 'Announcements (chaggu team)' : 'Comunicados (equipo chaggu)', icon: '📣', onSelect: () => navigate('/comunicados') }] : []),
     { label: t('settings.title'), icon: '⚙', onSelect: () => navigate('/ajustes') },
     { divider: true },
     { label: t('settings.logout'), icon: '⎋', danger: true, onSelect: () => void client.logout().then(() => navigate('/login', true)) },

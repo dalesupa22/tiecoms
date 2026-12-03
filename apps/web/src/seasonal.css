@@ -19,7 +19,7 @@
   animation: xmas-fall var(--d) linear infinite; }
 @keyframes xmas-fall { to { transform: translate(var(--x), 110vh); } }
 
-.xmas-sleigh-path { position: absolute; top: 18%; left: 0; width: 100%; animation: xmas-fly 5.6s cubic-bezier(.35,.05,.4,1) .3s both; }
+.xmas-sleigh-path { position: absolute; top: 18%; left: 0; width: 100%; animation: xmas-fly calc(var(--dur, 6200ms) * .9) cubic-bezier(.35,.05,.4,1) .3s both; }
 @keyframes xmas-fly {
   0% { transform: translate(105vw, 40px) rotate(-4deg); }
   50% { transform: translate(40vw, -10px) rotate(2deg); }
@@ -47,7 +47,7 @@
 .xmas-ground { position: absolute; left: 0; right: 0; bottom: 0; height: 26vh; min-height: 150px; }
 .xmas-hills { position: absolute; inset: auto 0 0 0; width: 100%; height: 100%; }
 .xmas-penguins { position: absolute; bottom: 8%; left: 0; display: flex; gap: 6px; align-items: flex-end;
-  animation: xmas-walk 6.2s linear .4s both; }
+  animation: xmas-walk var(--dur, 6200ms) linear .4s both; }
 @keyframes xmas-walk { from { transform: translateX(-200px); } to { transform: translateX(min(78vw, 900px)); } }
 .xmas-penguin { transform: scale(var(--k)); transform-origin: bottom center; }
 .xmas-waddle { transform-box: fill-box; transform-origin: bottom center; animation: xmas-waddle .42s ease-in-out infinite alternate; animation-delay: var(--d); }
@@ -74,3 +74,8 @@
   content: ''; position: absolute; top: -9px; right: -7px; width: 22px; height: 18px; pointer-events: none;
   background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 36'%3E%3Cpath d='M4 30 Q16 -6 38 14 L34 18 Q20 6 10 31z' fill='%23d8352a'/%3E%3Ccircle cx='37' cy='15' r='5' fill='%23fff'/%3E%3Crect x='2' y='27' width='22' height='7' rx='3.5' fill='%23fff' transform='rotate(-12 13 30)'/%3E%3C/svg%3E") no-repeat center / contain;
   transform: rotate(18deg); }
+
+/* Comunicado «html»: iframe aislado a pantalla completa (docs/COMUNICADOS.md). */
+.ann-html { position: fixed; inset: 0; z-index: 10000; background: #000; animation: xmas-in .4s ease both; }
+.ann-html.is-leaving { animation: xmas-out .4s ease forwards; }
+.ann-html iframe { width: 100%; height: 100%; border: 0; display: block; background: transparent; }

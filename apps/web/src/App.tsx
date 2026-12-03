@@ -1,4 +1,5 @@
-import { ChristmasIntro, useSeasonal } from './seasonal.tsx';
+import { AnnouncementView, useAnnouncement } from './seasonal.tsx';
+import { AnnouncementsAdmin } from './screens/Announcements.tsx';
 import { NotesScreen } from './screens/Notes.tsx';
 import { PersonalChatsScreen } from './screens/PersonalChats.tsx';
 import { AlertsScreen } from './screens/Alerts.tsx';
@@ -67,8 +68,8 @@ export function App() {
   const prevStatus = useRef(status);
   useTabBadge();
   const gridSide = useGridSide();
-  // CH102: intro navideña al abrir (una vez al día) y decoraciones de temporada.
-  const xmas = useSeasonal();
+  // CH102 Comunicados: escena o aviso general del servidor al abrir (docs/COMUNICADOS.md).
+  const ann = useAnnouncement(status);
 
   useEffect(() => {
     if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) navigate(`/login${path !== '/' ? `?next=${encodeURIComponent(route.name === 'mcpAuthorize' ? path + location.search : path)}` : ''}`, true);
@@ -102,6 +103,7 @@ export function App() {
       {route.name === 'organize' && <PersonalChatsScreen />}
       {route.name === 'alerts' && <AlertsScreen />}
       {route.name === 'community' && <CommunityScreen />}
+      {route.name === 'announcements' && <AnnouncementsAdmin />}
       {route.name === 'today' && <TodayScreen />}
       {route.name === 'inbox' && <InboxScreen />}
       {route.name === 'spaces' && <SpacesScreen />}
@@ -139,7 +141,7 @@ export function App() {
     <CallDock />
     <IncomingCallHost />
     <OtherDeviceCallBar />
-    {xmas.intro && <ChristmasIntro onDone={xmas.close} />}
+    {ann.current && <AnnouncementView a={ann.current} onDone={ann.close} />}
     </>
   );
 }

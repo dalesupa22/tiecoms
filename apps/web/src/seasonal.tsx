@@ -1,82 +1,146 @@
 /**
- * CH102 Temporada navideña (1 dic – 6 ene): al abrir chaggu, una intro de ~6 s con cielo estrellado, nieve, Santa
- * cruzando en su trineo y pingüinos caminando abajo; después queda un toque sutil (gorrito en el logo y destellos).
- * Todo es SVG propio. Respeta «reducir movimiento», se toca para cerrar y sale una vez al día por dispositivo.
- * Forzar en desarrollo: ?navidad=1 (siempre) o ?navidad=0 (nunca).
+ * CH102 Comunicados (docs/COMUNICADOS.md): al abrir chaggu se pide al servidor el comunicado vigente (Navidad,
+ * lanzamientos, fechas especiales…) y se muestra según su frecuencia. Todo se controla desde el panel del equipo de
+ * chaggu (/comunicados): cambiar textos, colores, fechas o apagarlo no requiere publicar otra versión.
+ * - Escena «christmas»: SVG propio con los parámetros de la campaña (textos, cielo, estrellas, nieve, trineo, pingüinos).
+ * - «html»: HTML/CSS/JS libre en un iframe aislado (sandbox allow-scripts, origen opaco); se cierra con
+ *   parent.postMessage({ type: 'chaggu:close' }, '*'), con «Saltar» o a los 30 s.
+ * Respeta «reducir movimiento» y el apagado personal. Desarrollo: ?comunicado=navidad muestra la escena por defecto.
  */
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { ChristmasParams, type AnnouncementDTO, type AnnouncementPlatform } from '@tiecoms/contracts';
+import { client } from './app-client.ts';
 import { getLang } from './i18n.ts';
+import { live, pickAnnouncement, dueAndMark } from './announcement-logic.ts';
 import './seasonal.css';
 
-const KEY = 'chaggu.xmas.seen';
-const OFF = 'chaggu.xmas.off';
+const OFF = 'chaggu.ann.off';
+const LEGACY_OFF = 'chaggu.xmas.off';
+const CACHE = 'chaggu.ann.cache';
+const FORCE = 'chaggu.ann.force';
 
-export function isChristmasSeason(d = new Date()) {
-  const m = d.getMonth(), day = d.getDate();
-  return (m === 11 && day >= 1) || (m === 0 && day <= 6);
-}
-
-// El parámetro se guarda al cargar: el arnés y los redirects cambian la URL antes de montar la app.
-const FORCE = 'chaggu.xmas.force';
-try { const v = new URLSearchParams(location.search).get('navidad'); if (v === '1' || v === '0') sessionStorage.setItem(FORCE, v); } catch { /* sin almacenamiento */ }
-function forced(): boolean | null {
-  try { const v = sessionStorage.getItem(FORCE); return v === '1' ? true : v === '0' ? false : null; } catch { return null; }
-}
 const read = (k: string) => { try { return localStorage.getItem(k); } catch { return null; } };
 const write = (k: string, v: string) => { try { localStorage.setItem(k, v); } catch { /* sin almacenamiento */ } };
 
-/** ¿Está prendido el tema de temporada? (Ajustes puede apagarlo). */
-export function seasonalOn() { const f = forced(); return f ?? (isChristmasSeason() && read(OFF) !== '1'); }
-export function setSeasonalOff(off: boolean) { write(OFF, off ? '1' : '0'); document.documentElement.toggleAttribute('data-xmas', !off && isChristmasSeason()); }
+// El parámetro se guarda al cargar: el arnés y los redirects cambian la URL antes de montar la app.
+try { const v = new URLSearchParams(location.search).get('comunicado'); if (v) sessionStorage.setItem(FORCE, v); } catch { /* sin almacenamiento */ }
+const forced = () => { try { return sessionStorage.getItem(FORCE); } catch { return null; } };
 
-/** Pone data-xmas en <html> (decoraciones sutiles vía CSS) y decide si toca la intro hoy. */
-export function useSeasonal() {
-  const [intro, setIntro] = useState(false);
+const annPlatform = (): AnnouncementPlatform => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window ? 'desktop' : 'web';
+
+/** ¿La persona apagó las animaciones de temporada? (Ajustes). */
+export function announcementsOff() { return read(OFF) === '1' || read(LEGACY_OFF) === '1'; }
+export function setAnnouncementsOff(off: boolean) { write(OFF, off ? '1' : '0'); if (off) document.documentElement.removeAttribute('data-xmas'); }
+
+async function fetchActive(signedIn: boolean): Promise<AnnouncementDTO[]> {
+  try {
+    const r = await Promise.race([
+      client.loadAnnouncements(annPlatform(), signedIn),
+      new Promise<never>((_, rej) => setTimeout(() => rej(new Error('timeout')), 4000)),
+    ]);
+    write(CACHE, JSON.stringify(r.announcements));
+    return r.announcements;
+  } catch {
+    // Sin red: la última respuesta, filtrada por sus fechas (la Navidad se ve aunque abra sin conexión).
+    try { return (JSON.parse(read(CACHE) ?? '[]') as AnnouncementDTO[]).filter((a) => live(a) && (signedIn || a.signedOut)); } catch { return []; }
+  }
+}
+
+const DEV_CHRISTMAS: AnnouncementDTO = {
+  id: 'dev', revision: 1, kind: 'scene', scene: 'christmas', params: {}, frameUrl: null, frequency: 'every_open',
+  startsAt: '2000-01-01T00:00:00Z', endsAt: '2100-01-01T00:00:00Z', priority: 0, signedOut: true,
+};
+
+/**
+ * Pide el comunicado vigente una vez por apertura, cuando ya se sabe si hay sesión. `hat`: gorrito del logo mientras
+ * haya una Navidad vigente (aunque hoy ya se haya visto la intro).
+ */
+export function useAnnouncement(status: string) {
+  const [current, setCurrent] = useState<AnnouncementDTO | null>(null);
+  const asked = useRef(false);
   useEffect(() => {
-    const on = seasonalOn();
-    document.documentElement.toggleAttribute('data-xmas', on);
-    if (!on) return;
-    const today = new Date().toISOString().slice(0, 10);
-    if (forced() || read(KEY) !== today) { setIntro(true); write(KEY, today); }
+    if (asked.current || (status !== 'ready' && status !== 'anonymous')) return;
+    asked.current = true;
+    const f = forced();
+    if (f === 'navidad') { document.documentElement.setAttribute('data-xmas', ''); setCurrent(DEV_CHRISTMAS); return; }
+    if (announcementsOff()) return;
+    void fetchActive(status === 'ready').then((list) => {
+      const hat = list.some((a) => live(a) && a.kind === 'scene' && a.scene === 'christmas' && (a.params as { logoHat?: boolean }).logoHat !== false);
+      document.documentElement.toggleAttribute('data-xmas', hat);
+      const pick = f ? list.find((a) => a.id === f) ?? null : pickAnnouncement(list);
+      if (pick && (f || dueAndMark(pick))) setCurrent(pick);
+    });
+  }, [status]);
+  return { current, close: () => setCurrent(null) };
+}
+
+/** Un comunicado a pantalla completa (también lo usa la vista previa del panel). */
+export function AnnouncementView({ a, onDone }: { a: AnnouncementDTO; onDone: () => void }) {
+  if (a.kind === 'html' && a.frameUrl) return <HtmlAnnouncement frameUrl={a.frameUrl} onDone={onDone} />;
+  if (a.scene === 'christmas') return <ChristmasIntro params={a.params} onDone={onDone} />;
+  return null;
+}
+
+const reducedMotion = () => typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+function HtmlAnnouncement({ frameUrl, onDone }: { frameUrl: string; onDone: () => void }) {
+  const ref = useRef<HTMLIFrameElement>(null);
+  const [leaving, setLeaving] = useState(false);
+  const close = () => { setLeaving(true); setTimeout(onDone, 400); };
+  useEffect(() => {
+    const onMsg = (e: MessageEvent) => { if (e.source === ref.current?.contentWindow && (e.data as { type?: string } | null)?.type === 'chaggu:close') close(); };
+    window.addEventListener('message', onMsg);
+    const max = setTimeout(close, 30_000);
+    return () => { window.removeEventListener('message', onMsg); clearTimeout(max); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return { intro, close: () => setIntro(false) };
+  const theme = document.documentElement.dataset.theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light');
+  const src = `${client.apiOrigin}${frameUrl}#lang=${getLang()}&platform=${annPlatform()}&theme=${theme}&reducedMotion=${reducedMotion() ? 1 : 0}`;
+  return (
+    <div className={`ann-html${leaving ? ' is-leaving' : ''}`} role="dialog">
+      <iframe ref={ref} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" title="chaggu" />
+      <button className="xmas-skip" onClick={close}>{getLang() === 'en' ? 'Skip' : 'Saltar'}</button>
+    </div>
+  );
 }
 
 const rand = (seed: number) => { const x = Math.sin(seed * 9301 + 49297) * 233280; return x - Math.floor(x); };
 
-export function ChristmasIntro({ onDone }: { onDone: () => void }) {
+export function ChristmasIntro({ params, onDone }: { params?: Record<string, unknown>; onDone: () => void }) {
+  const p = ChristmasParams.safeParse(params ?? {}).data ?? ChristmasParams.parse({});
   const [leaving, setLeaving] = useState(false);
-  const reduce = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const reduce = reducedMotion();
+  const dur = p.durationMs;
   useEffect(() => {
-    const a = setTimeout(() => setLeaving(true), reduce ? 2200 : 6200);
-    const b = setTimeout(onDone, reduce ? 2700 : 6900);
+    const a = setTimeout(() => setLeaving(true), reduce ? 2200 : dur);
+    const b = setTimeout(onDone, reduce ? 2700 : dur + 700);
     return () => { clearTimeout(a); clearTimeout(b); };
-  }, [onDone, reduce]);
+  }, [onDone, reduce, dur]);
   const close = () => { setLeaving(true); setTimeout(onDone, 450); };
   const en = getLang() === 'en';
+  const txt = (t: { es: string; en: string }) => (en && t.en) || t.es;
+  const title = txt(p.title);
+  const style = { '--dur': `${dur}ms`, background: `radial-gradient(120% 80% at 50% 0%, ${p.sky[0]} 0%, ${p.sky[1]} 45%, ${p.sky[2]} 100%)` } as CSSProperties;
+  const penguins = [<Penguin key="h" hat delay={0} />, <Penguin key="s" scarf delay={0.35} small />, <Penguin key="m" delay={0.7} smaller />].slice(0, p.penguins);
   return (
-    <div className={`xmas-intro${leaving ? ' is-leaving' : ''}${reduce ? ' is-still' : ''}`} onClick={close} role="dialog" aria-label={en ? 'Merry Christmas from chaggu' : 'Feliz Navidad de parte de chaggu'}>
+    <div className={`xmas-intro${leaving ? ' is-leaving' : ''}${reduce ? ' is-still' : ''}`} style={style} onClick={close} role="dialog" aria-label={title}>
       <div className="xmas-sky" aria-hidden>
-        {Array.from({ length: 46 }, (_, i) => (
+        {Array.from({ length: p.stars }, (_, i) => (
           <span key={i} className="xmas-star" style={{ left: `${rand(i) * 100}%`, top: `${rand(i + 99) * 62}%`, '--s': `${0.5 + rand(i + 7) * 1.2}`, animationDelay: `${rand(i + 3) * 2.4}s` } as CSSProperties} />
         ))}
-        {Array.from({ length: 60 }, (_, i) => (
+        {Array.from({ length: p.snow }, (_, i) => (
           <span key={`f${i}`} className="xmas-flake" style={{ left: `${rand(i + 300) * 100}%`, '--d': `${5 + rand(i + 11) * 6}s`, '--x': `${(rand(i + 5) - 0.5) * 80}px`, '--z': `${2 + rand(i + 17) * 4}px`, animationDelay: `${-rand(i + 21) * 8}s` } as CSSProperties} />
         ))}
-        <div className="xmas-moon" />
+        {p.moon && <div className="xmas-moon" />}
       </div>
-      <div className="xmas-sleigh-path" aria-hidden><Sleigh /></div>
+      {p.sleigh && <div className="xmas-sleigh-path" aria-hidden><Sleigh /></div>}
       <div className="xmas-message">
-        <div className="xmas-title">{en ? 'Merry Christmas' : 'Feliz Navidad'}</div>
-        <div className="xmas-sub">{en ? 'from all of us at chaggu ✨' : 'de parte de todo el equipo de chaggu ✨'}</div>
+        <div className="xmas-title">{title}</div>
+        {txt(p.subtitle) && <div className="xmas-sub">{txt(p.subtitle)}</div>}
       </div>
       <div className="xmas-ground" aria-hidden>
         <svg className="xmas-hills" viewBox="0 0 1200 120" preserveAspectRatio="none"><path d="M0 70 Q 150 20 300 60 T 600 55 T 900 50 T 1200 60 V120 H0Z" fill="#eef4fb" /><path d="M0 90 Q 200 55 420 85 T 820 80 T 1200 88 V120 H0Z" fill="#ffffff" /></svg>
-        <div className="xmas-penguins">
-          <Penguin hat delay={0} />
-          <Penguin scarf delay={0.35} small />
-          <Penguin delay={0.7} smaller />
-        </div>
+        {penguins.length > 0 && <div className="xmas-penguins">{penguins}</div>}
       </div>
       <button className="xmas-skip" onClick={(e) => { e.stopPropagation(); close(); }}>{en ? 'Skip' : 'Saltar'}</button>
     </div>

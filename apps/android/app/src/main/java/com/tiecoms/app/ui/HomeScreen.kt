@@ -126,6 +126,8 @@ fun GroupsScreen(
     workspaceFilter: String?, onClearFilter: () -> Unit, onOpen: (String) -> Unit,
     onIssuesOf: (String) -> Unit, onOpenIssue: (String) -> Unit, onDetails: (String) -> Unit, onMentions: () -> Unit, onJoinCode: (String) -> Unit,
     onReminders: () -> Unit, quick: QuickNav,
+    /** CH102 «Configura tu empresa» › «Invitar a mi equipo»: «Agregar al grupo» con «De mi empresa» elegido. */
+    onAddMyTeam: (String) -> Unit = {},
 ) {
     val client = LocalClient.current
     val ctx = LocalContext.current
@@ -200,6 +202,8 @@ fun GroupsScreen(
     // Recordatorios vencidos: chip «🔔 N» al final de los filtros (1.7.7; antes era una fila arriba de la lista).
     val dueReminders = state.reminders.count { r -> parseInstant(r.remindAt)?.let { !it.isAfter(java.time.Instant.now()) } == true }
     val access = rememberAccessChips()
+    // CH102 (docs/VIRALIDAD-EMPRESAS.md): guías «Configura tu empresa» pendientes, arriba de la lista.
+    val companyFlows = rememberCompanyFlows(onAddMyTeam)
 
     Scaffold(
         topBar = {
@@ -260,6 +264,10 @@ fun GroupsScreen(
                 LazyColumn(Modifier.fillMaxSize().testTag("conversationList"), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = AssistantListInset)) {
                     // Correo (docs/CORREO.md; en la web va en Hoy): «Comenta tus correos con el equipo · Conectar», solo sin cuenta conectada.
                     item(key = "mailNudge") { val mailNav = LocalMailNav.current; MailConnectNudge(onOpen = { mailNav.openList(null) }) }
+                    // CH102: «Configura tu empresa» de cada relación que abrió otra empresa (no al buscar, como la web).
+                    if (query.isBlank()) item(key = "companySetup") {
+                        CompanySetupList(data, companyFlows.actions, modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp))
+                    }
                     // Con personas o chats encontrados, el «nada coincide» del árbol sobra.
                     // Correos fijados en la pantalla principal: en «Fijados», junto a los grupos fijados.
                     val mainPins = if (query.isBlank() && filterWs == null && tab == GroupsTree.Tab.ALL) com.tiecoms.app.core.MailPins.main(data.mailPins) else emptyList()
@@ -367,6 +375,7 @@ fun GroupsScreen(
             dismissButton = { TextButton(onClick = { archiveFor = null }) { Text(stringResource(R.string.cancel)) } },
         )
     }
+    CompanyFlowSheets(companyFlows, data, onOpen = onOpen)
     HomeMenus(data, meetingFor, remindFor, leaveFor, { meetingFor = it }, { remindFor = it }, { leaveFor = it })
 }
 

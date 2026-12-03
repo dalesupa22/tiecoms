@@ -79,7 +79,11 @@ internal fun parseEmails(raw: String): Pair<List<String>, List<String>> {
  * Cómo se abre «Nuevo grupo»: [company] marca «Con otra empresa»; [relationId] deja puesta una relación
  * (GroupsTree.Relation.id) y [workspaceId] un espacio concreto («Nuevo grupo aquí»).
  */
-data class NewGroupPreset(val company: Boolean = false, val relationId: String? = null, val workspaceId: String? = null)
+data class NewGroupPreset(
+    val company: Boolean = false, val relationId: String? = null, val workspaceId: String? = null,
+    /** CH102 «Trae a otra empresa»: abre con «Empresa nueva…» elegida. */
+    val newCompany: Boolean = false,
+)
 
 private const val NEW_COMPANY = "_new"
 
@@ -106,7 +110,7 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
     val presetRelation = preset.relationId ?: presetWs?.let { w -> choices.firstOrNull { r -> r.workspaces.any { it.id == w.id } }?.id }
     val fixedOwnWs = presetWs?.takeIf { presetRelation == null && !it.isOrgHome }
     var company by rememberSaveable { mutableStateOf(preset.company || presetRelation != null) }
-    var relationId by rememberSaveable { mutableStateOf(presetRelation ?: choices.firstOrNull()?.id ?: NEW_COMPANY) }
+    var relationId by rememberSaveable { mutableStateOf(presetRelation ?: (if (preset.newCompany) NEW_COMPANY else null) ?: choices.firstOrNull()?.id ?: NEW_COMPANY) }
     var wsId by rememberSaveable { mutableStateOf(presetWs?.id) }
     var newCompany by rememberSaveable { mutableStateOf("") }
     var name by rememberSaveable { mutableStateOf("") }

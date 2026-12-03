@@ -35,6 +35,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -151,6 +152,11 @@ fun AppRoot() {
                 splash?.let { mode ->
                     SplashOverlay(mode, ready = status != SessionStatus.LOADING, cached = status == SessionStatus.READY && client.paintedFromCache) { container.splashMode.value = null }
                 }
+                // CH102 Intro navideña (1 dic – 6 ene, una vez al día): al abrir, cuando el splash ya se fue.
+                val xmasCtx = LocalContext.current
+                val xmasDue = remember { ChristmasGate.due(xmasCtx) }
+                var xmasDone by rememberSaveable { mutableStateOf(false) }
+                if (xmasDue && !xmasDone && splash == null && status != SessionStatus.LOADING) ChristmasIntro(onDone = { xmasDone = true })
                 if (update is com.tiecoms.app.core.AppUpdate.Status.Required) UpdateRequiredScreen(update)
             }
         }
@@ -508,6 +514,7 @@ internal fun MainNav() {
                     onJoinCode = { code -> nav.navigate("invite/$code") { launchSingleTop = true } },
                     onReminders = { nav.navigate("reminders") { launchSingleTop = true } },
                     quick = quick,
+                    onAddMyTeam = { c -> nav.navigate("addmembers/$c?kind=mine") { launchSingleTop = true } },
                 )
             }
             composable("dms") {
@@ -554,6 +561,7 @@ internal fun MainNav() {
                     onOpenIssue = { nav.navigate("issue/$it") },
                     onOpenEvent = { nav.navigate("event/$it") },
                     onTrazo = { nav.navigate("trazo") { launchSingleTop = true } },
+                    onAddMyTeam = { c -> nav.navigate("addmembers/$c?kind=mine") { launchSingleTop = true } },
                     onOpenWorkspace = { w -> nav.navigate("home?ws=$w") { launchSingleTop = true } },
                     onPrivateReply = { m ->
                         uiScope.launch {
@@ -619,8 +627,9 @@ internal fun MainNav() {
                 // «Mensaje nuevo» (✏️): un toque abre el directo; «Chat con varias personas» arma un chat grupal.
                 NewChatScreen(onBack = { nav.popBackStack() }, onOpened = { c -> nav.popBackStack(); openConv(c) })
             }
-            composable("addmembers/{id}") {
-                AddMembersScreen(it.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() })
+            composable("addmembers/{id}?kind={kind}", arguments = listOf(navArgument("kind") { type = NavType.StringType; defaultValue = "" })) {
+                AddMembersScreen(it.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() },
+                    initialKind = it.arguments?.getString("kind")?.takeIf { k -> k.isNotBlank() })
             }
             composable("profile") { ProfileScreen(onBack = { nav.popBackStack() }) }
             composable("blocked-users") { BlockedUsersScreen(onBack = { nav.popBackStack() }) }

@@ -123,6 +123,11 @@ fun DetailsScreen(
         var photoFlow by rememberSaveable { mutableStateOf(false) }
         var confirmRemove by rememberSaveable { mutableStateOf(false) }
         var photoError by remember { mutableStateOf<String?>(null) }
+        // CH102: cambiar el nombre (misma regla que la foto) y la ficha de quien se toca en Participantes.
+        var renaming by rememberSaveable { mutableStateOf(false) }
+        var profileOf by rememberSaveable { mutableStateOf<String?>(null) }
+        if (renaming && canPhoto) RenameGroupDialog(id, meta.name ?: title, onClose = { renaming = false })
+        profileOf?.let { pid -> Names.person(data, pid)?.let { p -> PersonProfileSheet(p, id, onDismiss = { profileOf = null }, onOpenConversation = onOpenConversation) } }
         PhotoFlow(photoFlow, onDismiss = { photoFlow = false }, upload = { client.setConversationAvatar(id, it) }, onSaved = { container.toast(ctx.getString(R.string.group_photo_saved)) }, group = true)
         if (confirmRemove) RemovePhotoDialog(onConfirm = {
             scope.launch { runCatching { client.removeConversationAvatar(id) }.onSuccess { container.toast(ctx.getString(R.string.group_photo_removed)) }.onFailure { photoError = errorText(ctx, it) } }
@@ -134,6 +139,7 @@ fun DetailsScreen(
                     Spacer(Modifier.width(16.dp))
                     if (canPhoto) Column {
                         OutlinedButton(onClick = { photoFlow = true }, modifier = Modifier.testTag("groupPhoto")) { Text(stringResource(if (meta.avatarUrl == null) R.string.group_add_photo else R.string.group_change_photo)) }
+                        TextButton(onClick = { renaming = true }, modifier = Modifier.testTag("groupRename")) { Text("✎ " + stringResource(R.string.group_rename)) }
                         if (meta.avatarUrl != null) TextButton(onClick = { confirmRemove = true }, modifier = Modifier.testTag("groupPhotoRemove")) {
                             Text(stringResource(R.string.group_remove_photo), color = MaterialTheme.colorScheme.error)
                         }
@@ -185,10 +191,12 @@ fun DetailsScreen(
             items(members, key = { it.id }) { PersonRow(it, data, onDirect = if (it.id != data.me.id && meta.kind != "direct" && it.id !in state.blockedUserIds) ({
                 scope.launch { runCatching { client.openDirect(it.id) }.onSuccess(onOpenConversation).onFailure { e -> container.toast(errorText(ctx, e)) } }
             }) else null, blocked = it.id in state.blockedUserIds, onReport = { reportUser = it.id }, onBlock = { blockUser = it },
+                onOpen = { profileOf = it.id },
                 admin = GroupAdmins.isAdmin(meta, it.id), actions = GroupAdmins.actionsFor(meta, it, data.me.id), onAction = { a -> adminAction = a to it }) }
             if (guests.isNotEmpty()) {
                 item { SectionHeader("${stringResource(R.string.guests)} · ${guests.size}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() }) }
                 items(guests, key = { it.id }) { PersonRow(it, data, onDirect = null, blocked = it.id in state.blockedUserIds, onReport = { reportUser = it.id }, onBlock = { blockUser = it },
+                    onOpen = { profileOf = it.id },
                     admin = GroupAdmins.isAdmin(meta, it.id), actions = GroupAdmins.actionsFor(meta, it, data.me.id), onAction = { a -> adminAction = a to it }) }
             }
             // SPEC-silencio §2: interruptor «Silenciar» con el tiempo restante.
@@ -279,15 +287,19 @@ private fun AdminActionLabel(a: GroupAdmins.Action): String = stringResource(whe
 private fun PersonRow(
     p: com.tiecoms.app.core.PersonDTO, data: com.tiecoms.app.core.BootstrapDTO, onDirect: (() -> Unit)?, blocked: Boolean, onReport: () -> Unit, onBlock: () -> Unit,
     admin: Boolean = false, actions: List<GroupAdmins.Action> = emptyList(), onAction: (GroupAdmins.Action) -> Unit = {},
+    /** CH102: tocar la fila abre la ficha de la persona; las acciones de admin quedan en la pulsación larga. */
+    onOpen: (() -> Unit)? = null,
 ) {
     val org = Names.org(data, p.orgId)
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     var menu by remember { mutableStateOf(false) }
-    // Si hay acciones de admin: mantener presionado (o tocar) abre el menú contextual, como en WhatsApp.
-    val press = if (actions.isEmpty()) Modifier else Modifier.combinedClickable(
-        onClick = { menu = true }, onClickLabel = stringResource(R.string.menu_more),
-        onLongClick = { haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true },
-        onLongClickLabel = stringResource(R.string.menu_more),
+    // Tocar abre la ficha (CH102); si hay acciones de admin, mantener presionado abre el menú contextual, como en WhatsApp.
+    // Sin ficha (onOpen null), tocar también abre el menú, como antes.
+    val press = if (actions.isEmpty() && onOpen == null) Modifier else Modifier.combinedClickable(
+        onClick = { if (onOpen != null) onOpen() else menu = true },
+        onClickLabel = stringResource(if (onOpen != null) R.string.person_view else R.string.menu_more),
+        onLongClick = if (actions.isEmpty()) null else ({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }),
+        onLongClickLabel = if (actions.isEmpty()) null else stringResource(R.string.menu_more),
     )
     Box {
     Row(Modifier.fillMaxWidth().then(press).heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}.testTag("person-${p.id}"), verticalAlignment = Alignment.CenterVertically) {

@@ -121,6 +121,8 @@ sealed interface ClientSignal {
 }
 
 private enum class RefreshOutcome { OK, UNAUTHORIZED, NETWORK }
+/** Reintentos de /auth/refresh ante un fallo transitorio; caben en la ventana de gracia del API (120 s). */
+private val REFRESH_RETRY_MS = longArrayOf(1_000, 3_000)
 
 /**
  * Cliente TieComs independiente de la interfaz (mismo comportamiento que
@@ -411,7 +413,9 @@ class TieComsClient(
 
     private suspend fun startInternal() {
         startRetryJob?.cancel()
-        if (secrets.get() == null) { handleSignedOut(); return }
+        // Keystore que no responde (p. ej. recién encendido): no es «sin sesión»; se reintenta como sin red.
+        val saved = try { secrets.get() } catch (e: SecretUnavailableException) { unreachable(); return }
+        if (saved == null) { handleSignedOut(); return }
         // Velocidad (1.7.0): con copia local se pinta ya la lista y los chats recientes; el servidor revalida detrás.
         if (s.data == null && !paintFromCache()) setState { copy(status = SessionStatus.LOADING) }
         when (refresh()) {
@@ -499,21 +503,35 @@ class TieComsClient(
 
     fun clearSso() = storage.set(SSO_KEY, null)
 
-    /** Refresco con vuelo único; rota el refresh token. */
+    /**
+     * Refresco con vuelo único; rota el refresh token. Solo un 400/401/403 del propio /auth/refresh cierra la sesión:
+     * sin red, timeout, 5xx (502 mientras el API se reinicia en un despliegue), 429 o un Keystore que no responde son
+     * NETWORK y se conserva todo. Ante esos fallos se reintenta enseguida ([REFRESH_RETRY_MS]): si el servidor alcanzó a
+     * rotar y la respuesta se perdió, el mismo refresh dentro de la ventana de gracia devuelve el mismo par; si se
+     * esperara a la próxima apertura de la app, el servidor lo vería como reuso (posible robo) y revocaría la sesión.
+     */
     private suspend fun refresh(): RefreshOutcome {
         refreshing?.let { return it.await() }
         val d = scope.async {
             val generation = sessionGeneration
-            val stored = secrets.get() ?: return@async RefreshOutcome.UNAUTHORIZED
-            val r = try {
-                http.exec("POST", "$AUTH_BASE_PATH/refresh", TcJson.encodeToString(RefreshBody.serializer(), RefreshBody(stored)))
-            } catch (e: NetworkException) { return@async RefreshOutcome.NETWORK }
-            requireSession(generation)
-            when {
-                r.ok -> { applyAuth(TcJson.decodeFromString(AuthResult.serializer(), r.body), refreshingSession = true); RefreshOutcome.OK }
-                r.code == 401 || r.code == 400 || r.code == 403 -> { accessToken = null; secrets.set(null); RefreshOutcome.UNAUTHORIZED }
-                else -> RefreshOutcome.NETWORK
+            var attempt = 0
+            while (true) {
+                val stored = try { secrets.get() } catch (e: SecretUnavailableException) { return@async RefreshOutcome.NETWORK }
+                    ?: return@async RefreshOutcome.UNAUTHORIZED
+                val r = try {
+                    http.exec("POST", "$AUTH_BASE_PATH/refresh", TcJson.encodeToString(RefreshBody.serializer(), RefreshBody(stored)))
+                } catch (e: NetworkException) { null }
+                requireSession(generation)
+                val auth = if (r != null && r.ok) runCatching { TcJson.decodeFromString(AuthResult.serializer(), r.body) }.getOrNull() else null
+                when {
+                    auth != null -> { applyAuth(auth, refreshingSession = true); return@async RefreshOutcome.OK }
+                    r != null && (r.code == 401 || r.code == 400 || r.code == 403) -> { accessToken = null; secrets.set(null); return@async RefreshOutcome.UNAUTHORIZED }
+                }
+                if (attempt >= REFRESH_RETRY_MS.size) return@async RefreshOutcome.NETWORK
+                delay(REFRESH_RETRY_MS[attempt++])
+                requireSession(generation)
             }
+            @Suppress("UNREACHABLE_CODE") RefreshOutcome.NETWORK
         }
         refreshing = d
         try { return d.await() } finally { if (refreshing === d) refreshing = null }
@@ -2691,6 +2709,36 @@ class TieComsClient(
     /** Anula la invitación: el enlace deja de servir. */
     suspend fun revokeInvitation(inv: PendingInvitationDTO) = withContext(dispatcher) {
         req("DELETE", "/${inv.scope}/${inv.scopeId}/invitations/${inv.id}", null, JsonElement.serializer()); Unit
+    }
+
+    /**
+     * PUT /organizations/:id/name { name } (CH102, «Configura tu empresa»): solo owner/admin de la empresa, 2–120
+     * caracteres. Luego recarga el bootstrap para que el nombre nuevo salga en todas partes.
+     */
+    suspend fun renameOrganization(orgId: String, name: String) = withContext(dispatcher) {
+        req("PUT", "/organizations/$orgId/name", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, JsonElement.serializer())
+        loadBootstrapInternal(); Unit
+    }
+
+    /**
+     * PUT /conversations/:id/name { name } (CH102): quien administra el grupo/interno (canManage) o cualquier miembro
+     * de un chat grupal, la misma regla que la foto del grupo; 2–120 caracteres. Deja el aviso group.renamed y recarga el bootstrap.
+     */
+    /**
+     * POST /organizations/:orgId/members/:userId/sign-out { reason } (CH102, ficha de persona): owner/admin de la empresa
+     * cierra todas las sesiones de alguien de su empresa con rol menor. Motivo opcional (≤300, queda en la auditoría).
+     * Devuelve cuántas sesiones se cerraron. 403 rol no menor, 404 no es de tu empresa, 400 tú mismo.
+     */
+    suspend fun signOutMember(orgId: String, userId: String, reason: String?): Int = withContext(dispatcher) {
+        val r = reason?.trim()?.take(300)?.takeIf { it.isNotEmpty() }
+        val res = req("POST", "/organizations/${enc(orgId)}/members/${enc(userId)}/sign-out",
+            buildJsonObject { put("reason", if (r == null) JsonNull else JsonPrimitive(r)) }, JsonElement.serializer())
+        ((res as? JsonObject)?.get("sessions") as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
+    }
+
+    suspend fun renameConversation(id: String, name: String) = withContext(dispatcher) {
+        req("PUT", "/conversations/$id/name", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, JsonElement.serializer())
+        loadBootstrapInternal(); Unit
     }
 
     /** POST /conversations/:id/archive (solo quien administra el grupo); luego refresca el snapshot. */

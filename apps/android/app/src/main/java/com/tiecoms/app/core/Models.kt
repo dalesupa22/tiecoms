@@ -113,6 +113,10 @@ data class PersonDTO(
     /** Horario de descanso (modo sueño); null = apagado o servidor viejo. */
     val sleep: SleepWindowDTO? = null,
     val availability: AvailabilityDTO? = null,
+    /** CH102 ficha de persona: teléfono, empresa escrita a mano y bio, si los completó (ausentes en servidores viejos). */
+    val phone: String? = null,
+    val company: String? = null,
+    val bio: String? = null,
 )
 
 @Serializable

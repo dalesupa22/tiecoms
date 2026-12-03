@@ -9,6 +9,12 @@ interface KeyValueStorage {
     fun clearPrefix(prefix: String)
 }
 
+/**
+ * El almacén seguro no pudo leerse ahora (Keystore ocupado o sin responder), pero el dato puede seguir ahí. Quien lo
+ * recibe lo trata como un fallo de red: nunca como «no hay sesión» (eso cerraba la sesión por un error pasajero).
+ */
+class SecretUnavailableException(cause: Throwable) : Exception(cause)
+
 /** Guarda el refresh token cifrado (en Android: clave AES del Android Keystore). */
 interface SecretStore {
     fun get(): String?

@@ -104,7 +104,11 @@ internal suspend fun createGroupInvite(
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-fun AddMembersScreen(conversationId: String, onBack: () -> Unit) {
+fun AddMembersScreen(
+    conversationId: String, onBack: () -> Unit,
+    /** CH102: "mine" abre con «De mi empresa» ya elegido (Invitar a mi equipo). */
+    initialKind: String? = null,
+) {
     val ctx = LocalContext.current
     val client = LocalClient.current
     val container = LocalContainer.current
@@ -132,7 +136,9 @@ fun AddMembersScreen(conversationId: String, onBack: () -> Unit) {
         val invitable = conv.workspaceId != null && conv.kind != "multi" && conv.kind != "direct"
         val canInvite = invitable && InviteRules.canInvite(data, conv)
         val kinds = remember(data, conv) { InviteRules.kinds(data, conv) }
-        val kind = kinds.firstOrNull { it.key == kindKey } ?: InviteRules.defaultKind(data, conv, kinds)
+        val kind = kinds.firstOrNull { it.key == kindKey }
+            ?: (if (initialKind == "mine") kinds.firstOrNull { it is InviteRules.Kind.Mine } else null)
+            ?: InviteRules.defaultKind(data, conv, kinds)
         val emailRow = if (canInvite) InviteRules.emailToInvite(data, query) else null
         val groupName = titleOf(ctx, conv, data)
         val myOrgId = data.me.primaryOrgId

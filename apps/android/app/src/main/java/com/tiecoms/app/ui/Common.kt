@@ -129,6 +129,7 @@ fun systemText(ctx: Context, body: String, author: String? = null): String {
     return when (str("k")) {
         "workspace.created" -> ctx.getString(R.string.sys_workspace_created, str("name"))
         "group.created" -> ctx.getString(R.string.sys_group_created, str("name"))
+        "group.renamed" -> ctx.getString(R.string.sys_group_renamed, str("name"))
         "members.added" -> ctx.getString(if (str("history") == "all") R.string.sys_members_added_all else R.string.sys_members_added, str("names"))
         "member.left" -> ctx.getString(R.string.sys_member_left, str("name"))
         "member.removed" -> ctx.getString(R.string.sys_member_removed, str("name"))

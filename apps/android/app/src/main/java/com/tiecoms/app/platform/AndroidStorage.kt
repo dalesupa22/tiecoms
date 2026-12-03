@@ -51,6 +51,12 @@ class KeystoreSecretStore(context: Context, private val entry: String = "rt", pr
         return gen.generateKey()
     }
 
+    /** Solo estos errores significan que el refresh guardado ya no se podrá leer nunca (borrarlo es lo correcto). */
+    private fun unrecoverable(e: Exception) = e is javax.crypto.AEADBadTagException ||
+        e is android.security.keystore.KeyPermanentlyInvalidatedException ||
+        e is java.security.UnrecoverableKeyException || e is IllegalArgumentException /* Base64 corrupto */ ||
+        e is IndexOutOfBoundsException /* blob truncado */
+
     @Synchronized
     override fun get(): String? {
         val blob = prefs.getString(entry, null) ?: return null
@@ -62,6 +68,12 @@ class KeystoreSecretStore(context: Context, private val entry: String = "rt", pr
             String(c.doFinal(raw.copyOfRange(12, raw.size)), Charsets.UTF_8)
         } catch (e: Exception) {
             if (failIfUnreadable) throw IllegalStateException("Saved operation could not be decrypted", e)
+            if (!unrecoverable(e)) {
+                // Error pasajero del Keystore (ocupado, recién encendido): el refresh sigue ahí. Antes se borraba y la
+                // sesión se cerraba sola; ahora se avisa como fallo transitorio y se reintenta.
+                Log.w("TieComs", "Keystore sin responder al leer la sesión: ${e.javaClass.simpleName}")
+                throw com.tiecoms.app.core.SecretUnavailableException(e)
+            }
             // Clave invalidada (restauración de respaldo, cambio de dispositivo): se pide login otra vez.
             Log.w("TieComs", "No se pudo descifrar la sesión guardada: ${e.javaClass.simpleName}")
             prefs.edit().remove(entry).commit()
@@ -133,6 +145,18 @@ class AppSettings(context: Context) {
     var textScale: Float
         get() = textScaleState.floatValue
         set(v) { val f = com.tiecoms.app.core.TextSize.sanitize(v); textScaleState.floatValue = f; prefs.edit().putFloat("textScale", f).apply() }
+    /**
+     * CH102 «Configura tu empresa» › «Ahora no»: espacios donde se ocultó la guía en este dispositivo.
+     * Observable para que la tarjeta se oculte a la vez en el chat y en Grupos.
+     */
+    private val setupHiddenState = androidx.compose.runtime.mutableStateOf(
+        com.tiecoms.app.core.CompanySetup.parseHidden(prefs.getString(com.tiecoms.app.core.CompanySetup.HIDDEN_KEY, null)))
+    val setupHidden: Set<String> get() = setupHiddenState.value
+    fun hideSetup(workspaceId: String) {
+        val raw = com.tiecoms.app.core.CompanySetup.hide(prefs.getString(com.tiecoms.app.core.CompanySetup.HIDDEN_KEY, null), workspaceId)
+        prefs.edit().putString(com.tiecoms.app.core.CompanySetup.HIDDEN_KEY, raw).apply()
+        setupHiddenState.value = com.tiecoms.app.core.CompanySetup.parseHidden(raw)
+    }
     var soundsEnabled: Boolean
         get() = prefs.getBoolean("sounds", true)
         set(v) { prefs.edit().putBoolean("sounds", v).apply() }

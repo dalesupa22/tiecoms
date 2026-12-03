@@ -228,6 +228,8 @@ fun ConversationScreen(
     /** Burbuja ya abierta: salto pedido por un aviso nuevo (seq o messageId) y un contador para repetirlo. */
     bubbleJump: Pair<Long?, String?>? = null,
     bubbleJumpKey: Int = 0,
+    /** CH102: «Invitar a mi equipo» abre «Agregar al grupo» con «De mi empresa» ya elegido. */
+    onAddMyTeam: (String) -> Unit = {},
 ) {
     // Fila de temas: a pantalla completa y en la burbuja; no en el panel de un sidechat.
     val showTopics = !embedded || bubble
@@ -254,6 +256,8 @@ fun ConversationScreen(
     }
 
     val conv = state.conversations[id]
+    // CH102 (docs/VIRALIDAD-EMPRESAS.md): hojas que abren la bienvenida de empresa y «Configura tu empresa».
+    val companyFlows = rememberCompanyFlows(onAddMyTeam)
     // Velocidad (1.7.0): tocar el chat → primer fotograma con mensajes (TcPerf).
     val perfEnteredAt = remember(id) { android.os.SystemClock.uptimeMillis() }
     val perfFromMemory = remember(id) { client.state.value.conversations[id]?.loaded == true }
@@ -946,6 +950,9 @@ fun ConversationScreen(
             })
             // Pendientes del árbol (1.6.6): «⑂ N sin leer en X conversaciones de este grupo · Ver».
             if (!embedded) TreeUnreadStrip(meta, data, onOpen = { t -> sideOpen = t })
+            // CH102 «Configura tu empresa»: arriba de los mensajes de un grupo de una relación que abrió otra empresa (plegada).
+            if (!embedded && meta.kind == "group" && conv?.loaded == true)
+                CompanySetupBanner(data, meta.workspaceId, companyFlows.actions, compact = true, modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp))
             if (readLoadFailed || readSaveFailed) Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp).testTag("readRetry"), verticalAlignment = Alignment.CenterVertically) {
                 Text(stringResource(if (readLoadFailed) R.string.read_load_failed else R.string.read_save_failed), Modifier.weight(1f), style = MaterialTheme.typography.labelMedium)
                 TextButton(onClick = {
@@ -1007,6 +1014,7 @@ fun ConversationScreen(
                             when (item) {
                                 is ChatItem.Day -> DaySeparator(dayText(ctx, item.date))
                                 is ChatItem.Msg -> if (item.m.kind == "system") SystemRow(item.m, rowData, state.events, openConvStable, onOpenIssue, onOpenEvent, canPost = canPostHere,
+                                    company = if (embedded) null else companyFlows.actions,
                                     animate = item.m.id in liveFx,
                                     // Reacciones en las tarjetas (1.7.13): mantener presionado abre la barra y los chips van debajo.
                                     react = if (embedded) null else CardReact(item.m.reactions.filter { me in it.userIds }.map { it.emoji }.toSet(), reactionActions,
@@ -1268,6 +1276,7 @@ fun ConversationScreen(
         })
     }
     voiceIssue?.let { (t, m) -> NewIssueDialog(id, m.id, t, onClose = { voiceIssue = null }, onCreated = onOpenIssue) }
+    CompanyFlowSheets(companyFlows, data, onOpen = { c -> if (c != id) onOpenConversation(c, null) })
     // El hilo nuevo se abre al lado, sin salir del chat (como un hilo de Slack).
     deriving?.let { m -> DeriveDialog(meta, m, onClose = { deriving = null }, onCreated = { cid -> sideOpen = cid }) }
     newIssue?.let { (_, m) -> NewIssueDialog(id, m?.id, m?.let { excerpt(quoteText(ctx, it)) } ?: "", onClose = { newIssue = null }, onCreated = onOpenIssue) }
@@ -1867,9 +1876,11 @@ internal fun SystemRow(
     cardActions: ((MessageDTO, String?) -> CardActions)? = null,
     /** Reacciones de las tarjetas de evento, tarea, correo y WhatsApp (1.7.13); null = sin reacciones. */
     react: CardReact? = null,
+    /** CH102: botones de las tarjetas de bienvenida de empresa (null = sin botones de flujo). */
+    company: CompanyActions? = null,
 ) {
     val key = if (react != null) com.tiecoms.app.core.Reactions.cardKey(m) else null
-    if (react == null || key == null) { SystemRowContent(m, data, events, onOpenConversation, onOpenIssue, onOpenEvent, canPost, animate, cardActions); return }
+    if (react == null || key == null) { SystemRowContent(m, data, events, onOpenConversation, onOpenIssue, onOpenEvent, canPost, animate, cardActions, company); return }
     // Correo y WhatsApp ya tienen su pulsación larga (responder, reenviar…): la barra va encima de ese menú.
     val mailCard = key == "mail.shared" || key == "wa.shared"
     var menu by remember(m.id) { mutableStateOf(false) }
@@ -1881,7 +1892,7 @@ internal fun SystemRow(
             .semantics { customActions = listOf(androidx.compose.ui.semantics.CustomAccessibilityAction(menuLabel) { menu = true; true }) }
             .testTag("cardReactable-${m.seq}")) {
             androidx.compose.runtime.CompositionLocalProvider(LocalCardReact provides if (mailCard && react.enabled) react else null) {
-                SystemRowContent(m, data, events, onOpenConversation, onOpenIssue, onOpenEvent, canPost, animate, cardActions)
+                SystemRowContent(m, data, events, onOpenConversation, onOpenIssue, onOpenEvent, canPost, animate, cardActions, company)
             }
             if (!mailCard) AnchoredMenu(menu, emptyList(), { menu = false }, header = {
                 QuickReactionBar(react.mine, react.actions, onPick = { e -> menu = false; react.onReact(e, e !in react.mine) }, onMore = { menu = false; react.onMore() })
@@ -1901,7 +1912,7 @@ val LocalCardReact = androidx.compose.runtime.staticCompositionLocalOf<CardReact
 private fun SystemRowContent(
     m: MessageDTO, data: BootstrapDTO, events: Map<String, com.tiecoms.app.core.CalendarEventDTO>,
     onOpenConversation: (String, Long?) -> Unit, onOpenIssue: (String) -> Unit, onOpenEvent: (String) -> Unit,
-    canPost: Boolean, animate: Boolean, cardActions: ((MessageDTO, String?) -> CardActions)?,
+    canPost: Boolean, animate: Boolean, cardActions: ((MessageDTO, String?) -> CardActions)?, company: CompanyActions?,
 ) {
     val ctx = LocalContext.current
     val chat = LocalChatColors.current
@@ -1924,6 +1935,10 @@ private fun SystemRowContent(
     com.tiecoms.app.core.Topics.cardIssueId(m)?.let { iid -> IssueChatCard(iid, m.authorId, data, canPost, onOpenIssue); return }
     // Un evento nuevo: tarjeta con fecha, «Unirse», quiénes van y responder ahí mismo.
     com.tiecoms.app.core.EventCards.cardEventId(m)?.let { eid -> EventChatCard(eid, m.authorId, data, onOpenEvent); return }
+    // CH102: la otra empresa llegó al grupo / grupo nuevo con otra empresa. Sin los campos nuevos, la línea de siempre.
+    val welcome = com.tiecoms.app.core.CompanySetup.payload(m)
+    com.tiecoms.app.core.CompanySetup.companyJoined(welcome)?.let { j -> CompanyWelcomeCard(m, j, data, canPost, company); return }
+    com.tiecoms.app.core.CompanySetup.groupWith(welcome)?.let { g -> GroupWelcomeCard(m, g, data, company); return }
     val p = systemPayload(m.body)
     // Los hilos no ensucian el chat: el aviso «se abrió un hilo» lo reemplaza el chip bajo su mensaje.
     if (p?.s("k") == "derived.from") return

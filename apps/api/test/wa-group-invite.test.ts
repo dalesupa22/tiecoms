@@ -118,6 +118,12 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect(same.json.created).toBe(false);
     expect(same.json.conversationId).toBe(g.json.conversationId);
     expect(same.json.company).toBe(company);
+    // Sin empresa detectada (nadie de Kiggu en chaggu aún): encuentra el grupo del mismo nombre en mis relaciones.
+    const jid4 = `120363${String(Math.floor(Math.random() * 1e9))}@g.us`;
+    await upsertChats(s, [{ jid: jid4, name: `🔐 Certificación ISO ${run} – Xertify`, isGroup: true }]);
+    const guess = await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid4)}/invite-link`, { token: host.token, body: {} });
+    expect(guess.json.created).toBe(false);
+    expect(guess.json.conversationId).toBe(g.json.conversationId);
     // Otro grupo con la misma empresa: grupo nuevo dentro de la MISMA relación (no un espacio nuevo).
     const other = await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid3)}/invite-link`, { token: host.token, body: { companyName: company } });
     expect(other.json.created).toBe(true);

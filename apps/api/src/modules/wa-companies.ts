@@ -361,9 +361,12 @@ export async function groupInviteLink(userId: string, accountId: string, jid: st
       workspaceId = input.workspaceId;
     } else {
       const company = (input.companyName?.trim() || '').slice(0, 120);
-      const rel = company.length >= 2 ? (await myRelationships(userId)).find((r) => sameName(r.company, company)) : undefined;
-      // Si en esa relación ya hay un grupo con el nombre del grupo de WhatsApp (o al revés), es ese.
-      const same = rel?.groups.find((g) => g.name && looseMatch(g.name, groupName));
+      const rels = await myRelationships(userId);
+      let rel = company.length >= 2 ? rels.find((r) => sameName(r.company, company)) : undefined;
+      // Si en esa relación ya hay un grupo con el nombre del grupo de WhatsApp (o al revés), es ese. Sin empresa
+      // detectada (nadie de la otra empresa está aún en chaggu), se busca ese grupo en todas mis relaciones.
+      let same = rel?.groups.find((g) => g.name && looseMatch(g.name, groupName));
+      if (!rel) for (const r of rels) { const g = r.groups.find((x) => x.name && looseMatch(x.name, groupName)); if (g) { rel = r; same = g; break; } }
       if (rel && same) target = { conversationId: same.conversationId, name: same.name, workspaceId: rel.workspaceId };
       else workspaceId = rel?.workspaceId ?? null;
       if (!workspaceId && !target) {

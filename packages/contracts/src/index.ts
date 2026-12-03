@@ -2074,6 +2074,8 @@ export const BookingCreateInput = z.object({
   name: z.string().trim().min(1).max(120),
   email: z.string().trim().toLowerCase().email().max(254),
   note: z.string().trim().max(2000).optional(),
+  /** Más personas invitadas por quien reserva (máx. 10): van al evento y reciben la confirmación. */
+  guests: z.array(z.string().trim().toLowerCase().email().max(254)).max(10).default([]),
   timezone: z.string().min(1).max(64).default('UTC'),
   lang: z.enum(['es', 'en']).default('es'),
   /** Campo trampa: las personas no lo ven ni lo llenan. */
@@ -2082,7 +2084,7 @@ export const BookingCreateInput = z.object({
 export const BookingRescheduleInput = z.object({ startsAt: z.iso.datetime({ offset: true }) });
 export interface BookingDTO {
   status: 'confirmed' | 'cancelled'; startsAt: string; endsAt: string; guestName: string; guestEmail: string; note: string;
-  joinUrl: string | null; hosts: BookingHostDTO[]; page: BookingPagePublicDTO;
+  guests: string[]; joinUrl: string | null; hosts: BookingHostDTO[]; page: BookingPagePublicDTO;
   /** Solo al crear: el enlace para cambiar o cancelar (no se puede recuperar después). */
   manageToken?: string;
 }
@@ -2125,7 +2127,7 @@ export const BookingPagePatch = z.object({
   hostIds: z.array(z.uuid()).min(1).max(12),
   active: z.boolean(),
 }).partial();
-export interface BookingHostBookingDTO { id: string; pageId: string; pageTitle: string; startsAt: string; endsAt: string; guestName: string; guestEmail: string; note: string; joinUrl: string | null; status: 'confirmed' | 'cancelled'; hostIds: string[] }
+export interface BookingHostBookingDTO { id: string; pageId: string; pageTitle: string; startsAt: string; endsAt: string; guestName: string; guestEmail: string; guests: string[]; note: string; joinUrl: string | null; status: 'confirmed' | 'cancelled'; hostIds: string[] }
 
 // ---------- Private notes and personal chat organization ----------
 export const NoteTagInput = z.object({ kind: z.enum(['label', 'conversation', 'issue']), label: z.string().trim().min(1).max(120), id: z.uuid().optional() }).refine((tag) => tag.kind === 'label' || !!tag.id, 'Falta la referencia');

@@ -2736,6 +2736,16 @@ class TieComsClient(
         ((res as? JsonObject)?.get("sessions") as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 0
     }
 
+    /**
+     * GET /announcements/active?platform=android&signedIn=0|1 (CH102 Comunicados, docs/COMUNICADOS.md): público, sin
+     * token. Devuelve el cuerpo tal cual para guardarlo como la última respuesta.
+     */
+    suspend fun activeAnnouncementsRaw(signedIn: Boolean): String = withContext(dispatcher) {
+        val r = http.exec("GET", "/announcements/active?platform=android&signedIn=${if (signedIn) 1 else 0}")
+        if (!r.ok) throw HttpApi.parseError(r)
+        r.body
+    }
+
     suspend fun renameConversation(id: String, name: String) = withContext(dispatcher) {
         req("PUT", "/conversations/$id/name", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, JsonElement.serializer())
         loadBootstrapInternal(); Unit

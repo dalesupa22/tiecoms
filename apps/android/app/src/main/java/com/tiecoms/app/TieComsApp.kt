@@ -107,6 +107,10 @@ class AppContainer(private val app: Application) {
     @Volatile var splashEndedAt = 0L
     /** Solo depuración: congela el splash animado en este segundo de la coreografía (capturas). */
     @Volatile var splashFreezeAt: Float? = null
+    /** Solo depuración (CH102 Comunicados): fuerza ese comunicado aunque ya se haya visto (`--es announcement <id>`). */
+    @Volatile var forceAnnouncementId: String? = null
+    /** Solo depuración: respuesta simulada de /announcements/active en base64 (`--es announcementMock <b64>`). */
+    @Volatile var announcementMock: String? = null
     /** Solo depuración: mantiene el splash del sistema en pantalla (capturas). */
     @Volatile var holdSystemSplash = false
 

@@ -35,7 +35,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -152,11 +151,8 @@ fun AppRoot() {
                 splash?.let { mode ->
                     SplashOverlay(mode, ready = status != SessionStatus.LOADING, cached = status == SessionStatus.READY && client.paintedFromCache) { container.splashMode.value = null }
                 }
-                // CH102 Intro navideña (1 dic – 6 ene, una vez al día): al abrir, cuando el splash ya se fue.
-                val xmasCtx = LocalContext.current
-                val xmasDue = remember { ChristmasGate.due(xmasCtx) }
-                var xmasDone by rememberSaveable { mutableStateOf(false) }
-                if (xmasDue && !xmasDone && splash == null && status != SessionStatus.LOADING) ChristmasIntro(onDone = { xmasDone = true })
+                // CH102 Comunicados (docs/COMUNICADOS.md): la escena o aviso vigente del panel, al abrir y ya sin splash.
+                AnnouncementHost(ready = splash == null && status != SessionStatus.LOADING, signedIn = status == SessionStatus.READY)
                 if (update is com.tiecoms.app.core.AppUpdate.Status.Required) UpdateRequiredScreen(update)
             }
         }

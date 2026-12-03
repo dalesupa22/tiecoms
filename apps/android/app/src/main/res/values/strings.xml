@@ -246,11 +246,9 @@
     <string name="person_phone">Phone</string>
     <string name="person_area">Department</string>
     <string name="person_bio">About</string>
-    <!-- CH102 Intro navideña (1 dic – 6 ene) -->
-    <string name="xmas_title">Merry Christmas</string>
-    <string name="xmas_sub">from all of us at chaggu ✨</string>
-    <string name="xmas_skip">Skip</string>
-    <string name="xmas_a11y">Merry Christmas from chaggu</string>
+    <!-- CH102 Comunicados (docs/COMUNICADOS.md) -->
+    <string name="ann_skip">Skip</string>
+    <string name="ann_a11y">Announcement from chaggu</string>
     <!-- CH102 Ficha de persona: cerrar su sesión (admin) -->
     <string name="person_security">Security</string>
     <string name="person_signout">Sign them out of all devices</string>

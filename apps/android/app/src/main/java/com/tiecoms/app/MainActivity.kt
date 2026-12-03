@@ -43,6 +43,11 @@ class MainActivity : ComponentActivity() {
             container.holdSystemSplash = intent?.getBooleanExtra("holdSystemSplash", false) == true
             container.splashFreezeAt = intent?.takeIf { it.hasExtra("splashFreeze") }?.getFloatExtra("splashFreeze", 0f)
             if (container.holdSystemSplash) system.setKeepOnScreenCondition { container.holdSystemSplash }
+            // CH102 Comunicados: `--es announcement <id>` fuerza uno (vista previa); `--es announcementMock <base64 JSON>` simula la respuesta.
+            container.forceAnnouncementId = intent?.getStringExtra("announcement")?.takeIf { it.isNotBlank() }
+            container.announcementMock = intent?.getStringExtra("announcementMock")?.let {
+                runCatching { String(android.util.Base64.decode(it, android.util.Base64.DEFAULT), Charsets.UTF_8) }.getOrNull()
+            }
         }
         system.setOnExitAnimationListener { v ->
             v.view.animate().alpha(0f).setDuration(150).withEndAction { v.remove() }.start()

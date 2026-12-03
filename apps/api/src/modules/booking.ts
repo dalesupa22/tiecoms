@@ -179,7 +179,7 @@ export async function slots(slug: string, fromIso: string, toIso: string): Promi
 
 // ---------- Reservar ----------
 interface BookingRow {
-  id: string; page_id: string; starts_at: Date; ends_at: Date; guest_name: string; guest_email: string; guest_note: string; guest_tz: string; lang: 'es' | 'en';
+  id: string; page_id: string; starts_at: Date; ends_at: Date; guest_name: string; guest_email: string; guest_note: string; guest_tz: string; lang: 'es' | 'en'; extra_guests: string[];
   organizer_id: string; host_ids: string[]; status: string; provider: CalendarProvider | null; external_id: string | null; join_url: string | null;
 }
 const lockHosts = async (c: Tx, ids: string[]) => { for (const id of [...ids].sort()) await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`booking:${id}`]); };
@@ -197,20 +197,23 @@ const slotTaken = () => new ApiError(409, 'slot_taken', 'Ese horario ya no está
 function bookingDTO(b: BookingRow, p: Page, pub: BookingPagePublicDTO, token?: string): BookingDTO {
   return {
     status: b.status === 'cancelled' ? 'cancelled' : 'confirmed', startsAt: new Date(b.starts_at).toISOString(), endsAt: new Date(b.ends_at).toISOString(),
-    guestName: b.guest_name, guestEmail: b.guest_email, note: b.guest_note, joinUrl: b.join_url,
+    guestName: b.guest_name, guestEmail: b.guest_email, guests: b.extra_guests ?? [], note: b.guest_note, joinUrl: b.join_url,
     hosts: p.hosts.filter((h) => b.host_ids.includes(h.id)).map(hostDTO), page: pub, ...(token ? { manageToken: token } : {}),
   };
 }
-const eventOf = (p: Page, b: { id: string; guest_name: string; guest_email: string; guest_note: string }, hosts: string[], startsAt: number, organizerId: string, joinUrl: string | null) => ({
+const eventOf = (p: Page, b: { id: string; guest_name: string; guest_email: string; guest_note: string; extra_guests?: string[] }, hosts: string[], startsAt: number, organizerId: string, joinUrl: string | null) => ({
   key: b.id, title: `${p.title}: ${b.guest_name}`, joinUrl,
   description: [joinUrl ? `Videollamada de chaggu: ${joinUrl}` : '', b.guest_note ? `Nota de ${b.guest_name}: ${b.guest_note}` : '', `Reservado en ${pageUrl(p.slug)}`].filter(Boolean).join('\n\n'),
   startsAt: iso(startsAt), endsAt: iso(startsAt + p.durationMin * MIN), timezone: p.timezone,
-  attendees: [{ email: b.guest_email, name: b.guest_name }, ...p.hosts.filter((h) => hosts.includes(h.id) && h.id !== organizerId).map((h) => ({ email: h.email, name: h.name }))],
+  attendees: [{ email: b.guest_email, name: b.guest_name }, ...(b.extra_guests ?? []).map((email) => ({ email, name: email })), ...p.hosts.filter((h) => hosts.includes(h.id) && h.id !== organizerId).map((h) => ({ email: h.email, name: h.name }))],
 });
 
-export async function book(slug: string, input: { startsAt: string; name: string; email: string; note?: string; timezone: string; lang: 'es' | 'en'; website?: string }): Promise<BookingDTO> {
+export async function book(slug: string, input: { startsAt: string; name: string; email: string; note?: string; guests?: string[]; timezone: string; lang: 'es' | 'en'; website?: string }): Promise<BookingDTO> {
   if (input.website) throw badRequest('Solicitud inválida'); // campo trampa
   const p = await pageBySlug(slug);
+  // Invitados extra: sin repetir, sin quien reserva ni quienes atienden (ellos ya van en el evento).
+  const skip = new Set([input.email.toLowerCase(), ...p.hosts.map((h) => h.email.toLowerCase())]);
+  const extraGuests = [...new Set((input.guests ?? []).map((g) => g.trim().toLowerCase()))].filter((g) => g && !skip.has(g)).slice(0, 10);
   const start = Date.parse(input.startsAt);
   if (!Number.isFinite(start)) throw badRequest('Horario inválido');
   const tz = validTz(input.timezone) ? input.timezone : 'UTC';
@@ -229,13 +232,13 @@ export async function book(slug: string, input: { startsAt: string; name: string
          FROM bookings WHERE lower(guest_email) = $1`, [input.email]);
     if (n.rows[0].active >= MAX_ACTIVE_PER_EMAIL || n.rows[0].recent >= MAX_PER_HOUR_PER_EMAIL) throw new ApiError(429, 'too_many_bookings', 'Ya tienes varias citas reservadas. Cancela alguna o espera un poco.');
     const { rows } = await c.query(
-      `INSERT INTO bookings (page_id, starts_at, ends_at, guest_name, guest_email, guest_note, guest_tz, lang, organizer_id, host_ids, status, manage_hash)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11) RETURNING id`,
-      [p.id, iso(start), iso(end), input.name, input.email, input.note ?? '', tz, input.lang, slot.organizerId, slot.hostIds, sha(token)]);
+      `INSERT INTO bookings (page_id, starts_at, ends_at, guest_name, guest_email, guest_note, guest_tz, lang, organizer_id, host_ids, status, manage_hash, extra_guests)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'pending',$11,$12) RETURNING id`,
+      [p.id, iso(start), iso(end), input.name, input.email, input.note ?? '', tz, input.lang, slot.organizerId, slot.hostIds, sha(token), extraGuests]);
     return rows[0].id as string;
   });
 
-  const row = { id, guest_name: input.name, guest_email: input.email, guest_note: input.note ?? '' };
+  const row = { id, guest_name: input.name, guest_email: input.email, guest_note: input.note ?? '', extra_guests: extraGuests };
   // La videollamada es una sala de chaggu, propia de esta cita; sin llamadas activas, Meet/Teams del proveedor.
   let roomId: string | null = null, joinUrl: string | null = null;
   try {
@@ -277,18 +280,20 @@ async function bookingByToken(token: string): Promise<{ b: BookingRow; p: Page }
 }
 
 function notifyGuest(kind: 'confirmed' | 'rescheduled' | 'cancelled', b: BookingRow, p: Page, pub: BookingPagePublicDTO, token: string) {
-  return trySendMail(bookingMail({
-    kind, lang: b.lang, to: b.guest_email, guestName: b.guest_name, title: pub.title, hosts: p.hosts.filter((h) => b.host_ids.includes(h.id)).map((h) => h.name),
-    startsAt: new Date(b.starts_at), endsAt: new Date(b.ends_at), timezone: validTz(b.guest_tz) ? b.guest_tz : p.timezone, joinUrl: b.join_url,
-    manageUrl: manageUrl(token), pageUrl: pageUrl(p.slug),
-  }));
+  const base = {
+    kind, lang: b.lang, title: pub.title, hosts: p.hosts.filter((h) => b.host_ids.includes(h.id)).map((h) => h.name),
+    startsAt: new Date(b.starts_at), endsAt: new Date(b.ends_at), timezone: validTz(b.guest_tz) ? b.guest_tz : p.timezone, joinUrl: b.join_url, pageUrl: pageUrl(p.slug),
+  };
+  // Las personas invitadas reciben lo mismo, sin el enlace para cambiar o cancelar (ese es solo de quien reservó).
+  for (const email of b.extra_guests ?? []) void trySendMail(bookingMail({ ...base, to: email, guestName: '', invitedBy: b.guest_name, manageUrl: '' }));
+  return trySendMail(bookingMail({ ...base, to: b.guest_email, guestName: b.guest_name, manageUrl: manageUrl(token) }));
 }
 
 /** gg le escribe directo a cada anfitrión: así se entera al instante de que alguien reservó, cambió o canceló. */
 async function notifyHosts(kind: 'confirmed' | 'rescheduled' | 'cancelled', b: BookingRow, p: Page, by: 'guest' | 'host' = 'guest') {
   const fmt = new Intl.DateTimeFormat('es-CO', { weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', timeZone: p.timezone, timeZoneName: 'short' });
   const when = fmt.format(new Date(b.starts_at));
-  const who = `${b.guest_name} (${b.guest_email})`;
+  const who = `${b.guest_name} (${b.guest_email})${b.extra_guests?.length ? ` y ${b.extra_guests.join(', ')}` : ''}`;
   const others = p.hosts.filter((h) => b.host_ids.includes(h.id));
   const lines = {
     confirmed: [`🗓️ ¡Nueva cita en «${p.title}»!`, `${who} reservó contigo ${when}.`],
@@ -454,7 +459,7 @@ export async function hostBookings(userId: string): Promise<BookingHostBookingDT
       ORDER BY b.starts_at LIMIT 200`, [userId]);
   return rows.map((b) => ({
     id: b.id, pageId: b.page_id, pageTitle: b.page_title, startsAt: new Date(b.starts_at).toISOString(), endsAt: new Date(b.ends_at).toISOString(),
-    guestName: b.guest_name, guestEmail: b.guest_email, note: b.guest_note, joinUrl: b.join_url, status: b.status === 'cancelled' ? 'cancelled' : 'confirmed', hostIds: b.host_ids,
+    guestName: b.guest_name, guestEmail: b.guest_email, guests: b.extra_guests ?? [], note: b.guest_note, joinUrl: b.join_url, status: b.status === 'cancelled' ? 'cancelled' : 'confirmed', hostIds: b.host_ids,
   }));
 }
 

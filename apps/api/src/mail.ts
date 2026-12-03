@@ -176,8 +176,11 @@ export function linkDigestMail(p: {
 export function bookingMail(p: {
   kind: 'confirmed' | 'rescheduled' | 'cancelled'; lang: MailLang; to: string; guestName: string; title: string; hosts: string[];
   startsAt: Date; endsAt: Date; timezone: string; joinUrl: string | null; manageUrl: string; pageUrl: string;
+  /** Para una persona invitada por quien reservó: otro saludo y sin enlace para cambiar o cancelar. */
+  invitedBy?: string;
 }): Mail {
   const en = p.lang === 'en';
+  const inv = p.invitedBy ? esc(p.invitedBy) : '';
   const first = esc(p.guestName.split(' ')[0] ?? p.guestName);
   const loc = en ? 'en-US' : 'es-CO';
   const part = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(loc, { timeZone: p.timezone, ...o }).format(p.startsAt);
@@ -193,12 +196,20 @@ export function bookingMail(p: {
     rescheduled: en ? `🔁 New time: ${p.title} · ${when}` : `🔁 Nuevo horario: ${p.title} · ${when}`,
     cancelled: en ? `Cancelled: ${p.title}` : `Cancelada: ${p.title}`,
   }[p.kind];
-  const headline = {
+  const headline = inv ? {
+    confirmed: en ? `${inv} invited you 🎉` : `${inv} te invitó 🎉`,
+    rescheduled: en ? 'New time 🔁' : 'Nuevo horario 🔁',
+    cancelled: en ? 'This meeting was cancelled' : 'Esta reunión fue cancelada',
+  }[p.kind] : {
     confirmed: en ? `You're in, ${first}! 🎉` : `¡Quedó agendada, ${first}! 🎉`,
     rescheduled: en ? `New time, ${first} 🔁` : `Nuevo horario, ${first} 🔁`,
     cancelled: en ? `Your booking was cancelled, ${first}` : `Tu cita fue cancelada, ${first}`,
   }[p.kind];
-  const sub = {
+  const sub = inv ? {
+    confirmed: en ? `${inv} booked a meeting with ${esc(who)} and added you. A calendar invite is on its way too.` : `${inv} agendó una reunión con ${esc(who)} y te agregó. También te llega la invitación a tu calendario.`,
+    rescheduled: en ? `The meeting ${inv} booked with ${esc(who)} moved. Here's the updated time.` : `La reunión que ${inv} agendó con ${esc(who)} cambió de horario. Aquí está el nuevo.`,
+    cancelled: en ? `${inv} cancelled the meeting with ${esc(who)}.` : `${inv} canceló la reunión con ${esc(who)}.`,
+  }[p.kind] : {
     confirmed: en ? `We saved your spot with ${esc(who)}. A calendar invite is on its way too.` : `Te guardamos el cupo con ${esc(who)}. También te llega la invitación a tu calendario.`,
     rescheduled: en ? `Your meeting with ${esc(who)} moved. Here's the updated time.` : `Tu reunión con ${esc(who)} cambió de horario. Aquí está el nuevo.`,
     cancelled: en ? 'No worries — you can pick another time whenever you want.' : 'Sin problema: puedes elegir otro horario cuando quieras.',
@@ -213,10 +224,10 @@ export function bookingMail(p: {
 <td style="padding:18px 20px"><div style="font-size:17px;font-weight:800;color:#17161F">${esc(p.title)}</div>
 <div style="font-size:14px;color:#4b4a55;margin-top:4px;text-transform:capitalize">${esc(weekday)} · ${esc(range)}</div>
 <div style="font-size:13px;color:#6b6a75;margin-top:2px">${en ? `${mins} min · with` : `${mins} min · con`} ${esc(who)}</div></td></tr></table>`;
-  const buttons = cancelled
+  const buttons = cancelled && inv ? '' : cancelled
     ? btn(en ? 'Book another time' : 'Reservar otro horario', p.pageUrl)
     : [p.joinUrl ? btn(en ? '🎥 Join the video call' : '🎥 Entrar a la videollamada', p.joinUrl) : '', btn(en ? 'Add to calendar' : 'Agregar al calendario', gcal, !p.joinUrl)].join('');
-  const manage = cancelled ? '' : `<p style="margin:6px 0 0;font-size:14px;color:#4b4a55">${en ? 'Plans changed?' : '¿Cambió el plan?'} <a href="${esc(p.manageUrl)}" style="color:#C73A1A;font-weight:700">${en ? 'Reschedule or cancel' : 'Cambiar horario o cancelar'}</a></p>`;
+  const manage = cancelled || inv ? '' : `<p style="margin:6px 0 0;font-size:14px;color:#4b4a55">${en ? 'Plans changed?' : '¿Cambió el plan?'} <a href="${esc(p.manageUrl)}" style="color:#C73A1A;font-weight:700">${en ? 'Reschedule or cancel' : 'Cambiar horario o cancelar'}</a></p>`;
   const html = `<!doctype html><html lang="${p.lang}"><body style="margin:0;background:#efece6;font-family:-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif">
 <div style="display:none;max-height:0;overflow:hidden;opacity:0">${esc(when)} · ${esc(who)}</div>
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#efece6;padding:28px 12px"><tr><td align="center">
@@ -227,9 +238,9 @@ export function bookingMail(p: {
 <p style="margin:0;font-size:16px;line-height:1.55;color:#4b4a55">${sub}</p>${card}
 <div>${buttons}</div>${manage}
 </td></tr>
-<tr><td style="padding:18px 32px 26px;border-top:1px solid #efece6;font-size:12px;line-height:1.6;color:#8a8994">${en ? 'Booked through' : 'Reservada con'} <a href="https://www.chaggu.com" style="color:#8a8994"><b>chaggu</b></a> — ${en ? 'where teams from different companies get things done together.' : 'donde equipos de distintas empresas trabajan juntos.'}<br>${en ? 'You got this because someone used your email to book a time.' : 'Te llega porque alguien usó tu correo para reservar este horario.'}</td></tr>
+<tr><td style="padding:18px 32px 26px;border-top:1px solid #efece6;font-size:12px;line-height:1.6;color:#8a8994">${en ? 'Booked through' : 'Reservada con'} <a href="https://www.chaggu.com" style="color:#8a8994"><b>chaggu</b></a> — ${en ? 'where teams from different companies get things done together.' : 'donde equipos de distintas empresas trabajan juntos.'}<br>${inv ? (en ? `You got this because ${inv} added your email to the booking.` : `Te llega porque ${inv} agregó tu correo a la cita.`) : en ? 'You got this because someone used your email to book a time.' : 'Te llega porque alguien usó tu correo para reservar este horario.'}</td></tr>
 </table></td></tr></table></body></html>`;
   const text = [headline.replace(/<[^>]+>/g, ''), '', p.title, `${en ? 'With' : 'Con'} ${who}`, when, ...(p.joinUrl && !cancelled ? ['', `${en ? 'Video call' : 'Videollamada'}: ${p.joinUrl}`] : []), '',
-    cancelled ? `${en ? 'Book another time' : 'Reservar otro horario'}: ${p.pageUrl}` : `${en ? 'Reschedule or cancel' : 'Cambiar o cancelar'}: ${p.manageUrl}`].join('\n');
-  return { to: [{ email: p.to, name: p.guestName }], subject, text, html, tags: [`booking-${p.kind}`] };
+    inv ? '' : cancelled ? `${en ? 'Book another time' : 'Reservar otro horario'}: ${p.pageUrl}` : `${en ? 'Reschedule or cancel' : 'Cambiar o cancelar'}: ${p.manageUrl}`].join('\n').trim();
+  return { to: [{ email: p.to, ...(p.guestName ? { name: p.guestName } : {}) }], subject, text, html, tags: [`booking-${p.kind}`] };
 }

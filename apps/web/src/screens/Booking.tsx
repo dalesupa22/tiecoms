@@ -185,6 +185,7 @@ function Done({ b, tz, title, onAnother }: { b: BookingDTO; tz: string; title: s
       <div className="bk-check" aria-hidden>✓</div>
       <h2 className="bk-h2 big">{title}</h2>
       <p className="muted">{t('bk.doneSub', { email: b.guestEmail })}</p>
+      {b.guests?.length ? <p className="muted small">{t('bk.guestsDone', { emails: b.guests.join(', ') })}</p> : null}
       <Summary b={b} tz={tz} />
       <div className="bk-actions">
         {b.joinUrl && <a className="bk-btn primary" href={b.joinUrl} target="_blank" rel="noreferrer">{t('bk.join')}</a>}
@@ -209,6 +210,8 @@ function BookPage({ slug }: { slug: string }) {
   const [name, setName] = useState(() => store.get(NAME_KEY));
   const [email, setEmail] = useState(() => store.get(EMAIL_KEY));
   const [note, setNote] = useState('');
+  const [guestsOpen, setGuestsOpen] = useState(false);
+  const [guestsText, setGuestsText] = useState('');
   const [trap, setTrap] = useState('');
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
@@ -221,10 +224,14 @@ function BookPage({ slug }: { slug: string }) {
   async function submit(e: FormEvent) {
     e.preventDefault();
     if (!slot || busy) return;
+    const guests = [...new Set(guestsText.split(/[\s,;]+/).map((g) => g.trim().toLowerCase()).filter(Boolean))];
+    const bad = guests.find((g) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(g));
+    if (bad) { setFormError(t('bk.guestsBad', { email: bad })); return; }
+    if (guests.length > 10) { setFormError(t('bk.guestsMax')); return; }
     setBusy(true); setFormError(null);
     store.set(NAME_KEY, name.trim()); store.set(EMAIL_KEY, email.trim());
     try {
-      setDone(await api<BookingDTO>(`/book/${encodeURIComponent(slug)}`, { method: 'POST', body: { startsAt: slot, name, email, note: note || undefined, timezone: tz, lang: getLang(), website: trap || undefined } }));
+      setDone(await api<BookingDTO>(`/book/${encodeURIComponent(slug)}`, { method: 'POST', body: { startsAt: slot, name, email, note: note || undefined, guests, timezone: tz, lang: getLang(), website: trap || undefined } }));
     } catch (err: any) {
       setFormError(errMsg(err));
       if (err?.code === 'slot_taken') setSlot(null);
@@ -233,7 +240,7 @@ function BookPage({ slug }: { slug: string }) {
 
   if (error) return <Shell><p role="alert" className="bk-error">{error}</p></Shell>;
   if (!page) return <Shell><p className="muted">…</p></Shell>;
-  if (done) return <Shell><Done b={done} tz={tz} title={t('bk.doneTitle')} onAnother={() => { setDone(null); setSlot(null); setNote(''); }} /></Shell>;
+  if (done) return <Shell><Done b={done} tz={tz} title={t('bk.doneTitle')} onAnother={() => { setDone(null); setSlot(null); setNote(''); setGuestsText(''); setGuestsOpen(false); }} /></Shell>;
   return (
     <Shell wide>
       <Info page={page} />
@@ -247,6 +254,9 @@ function BookPage({ slug }: { slug: string }) {
                 <button type="button" className="bk-link" onClick={() => setSlot(null)}>{t('bk.back')}</button></div>
               <label className="bk-field"><span>{t('bk.name')}</span><input required autoFocus maxLength={120} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} /></label>
               <label className="bk-field"><span>{t('bk.email')}</span><input required type="email" maxLength={254} autoComplete="email" value={email} onChange={(e) => setEmail(e.target.value)} /></label>
+              {guestsOpen
+                ? <label className="bk-field"><span>{t('bk.guests')}</span><textarea rows={2} autoFocus placeholder={t('bk.guestsPh')} value={guestsText} onChange={(e) => setGuestsText(e.target.value)} /><small className="muted">{t('bk.guestsHint')}</small></label>
+                : <button type="button" className="bk-link bk-add-guests" onClick={() => setGuestsOpen(true)}>{t('bk.addGuests')}</button>}
               <label className="bk-field"><span>{t('bk.note')}</span><textarea rows={3} maxLength={2000} placeholder={t('bk.notePh')} value={note} onChange={(e) => setNote(e.target.value)} /></label>
               <input className="bk-trap" tabIndex={-1} autoComplete="off" aria-hidden value={trap} onChange={(e) => setTrap(e.target.value)} name="website" />
               {formError && <div className="error" role="alert">{formError}</div>}

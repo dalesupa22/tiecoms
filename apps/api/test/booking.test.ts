@@ -193,6 +193,33 @@ describe('reservar', () => {
     expect((await call(`/book/${slugAll}`, { body: guest('4', t) })).json.error.code).toBe('slot_taken');
   });
 
+  it('quien reserva puede agregar invitados: van al evento y reciben el correo sin el enlace para cambiar', async () => {
+    const t = at(13, '10:00');
+    const g1 = `invitado1.${run}@guests-test.dev`, g2 = `invitado2.${run}@guests-test.dev`;
+    // Repetidos, mayúsculas, quien reserva y una anfitriona se descartan.
+    const r = await call(`/book/${slugAll}`, { body: guest('20', t, { guests: [g1, g1.toUpperCase(), g2, `tercero20.${run}@guests-test.dev`, a.email] }) });
+    expect(r.status).toBe(200);
+    expect(r.json.guests).toEqual([g1, g2]);
+    const ev = (await fakeEvents()).find((e) => e.attendees?.some((x: any) => x.email === `tercero20.${run}@guests-test.dev`));
+    expect(ev.attendees.map((x: any) => x.email)).toEqual(expect.arrayContaining([g1, g2]));
+    expect(ev.attendees.filter((x: any) => x.email === g1).length).toBe(1);
+    const inv = await eventually(() => mailsTo(g1), (m) => m.length >= 1);
+    expect(inv[0].subject).toContain('Confirmada');
+    expect(inv[0].htmlContent).toContain('Tercero 20 te invitó');
+    expect(inv[0].htmlContent).not.toContain(`/r/${r.json.manageToken}`);
+    expect(inv[0].htmlContent).toContain(r.json.joinUrl);
+    expect((await mailsTo(`tercero20.${run}@guests-test.dev`))[0].htmlContent).toContain(`/r/${r.json.manageToken}`);
+    // Quien atiende ve a los invitados en su lista.
+    const mine = await call('/booking/bookings', { token: b.token });
+    expect(mine.json.bookings.find((x: any) => x.guestEmail === `tercero20.${run}@guests-test.dev`).guests).toEqual([g1, g2]);
+    // Si se cancela, a los invitados también les llega.
+    expect((await call(`/booking/${r.json.manageToken}/cancel`, { body: {} })).status).toBe(200);
+    expect((await eventually(() => mailsTo(g2), (m) => m.length >= 2)).map((m) => m.subject).join('|')).toContain('Cancelada');
+    // Correos inválidos o más de 10: 400.
+    expect((await call(`/book/${slugAll}`, { body: guest('21', at(13, '11:00'), { guests: ['no-es-correo'] }) })).status).toBe(400);
+    expect((await call(`/book/${slugAll}`, { body: guest('21', at(13, '11:00'), { guests: Array.from({ length: 11 }, (_, i) => `g${i}.${run}@guests-test.dev`) }) })).status).toBe(400);
+  });
+
   it('rechaza el campo trampa, horarios fuera de agenda y el exceso de citas por correo', async () => {
     expect((await call(`/book/${slugRR}`, { body: guest('5', at(5, '10:00'), { website: 'http://spam' }) })).status).toBe(400);
     expect((await call(`/book/${slugRR}`, { body: guest('5', at(5, '20:00')) })).json.error.code).toBe('slot_taken');

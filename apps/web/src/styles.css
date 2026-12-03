@@ -2031,6 +2031,8 @@ body.is-resizing-row, body.is-resizing-row * { cursor: row-resize !important; us
 .bk-form { display: flex; flex-direction: column; gap: 14px; max-width: 460px; }
 .bk-field { display: flex; flex-direction: column; gap: 6px; }
 .bk-field > span { font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.bk-field > small { font-size: 12px; }
+.bk-add-guests { align-self: flex-start; font-weight: 700; }
 .bk-field input, .bk-field textarea { padding: 12px 14px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: 15px; resize: vertical; }
 .bk-field input:focus, .bk-field textarea:focus { outline: none; border-color: var(--orange); background: #fff; box-shadow: 0 0 0 3px #ffd9cf; }
 .bk-trap { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }

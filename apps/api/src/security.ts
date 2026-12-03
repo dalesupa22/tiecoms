@@ -43,6 +43,15 @@ export function normalizeInviteCode(raw: string): string | null {
 export const inviteCodeHash = (normalized: string) => sha256(`invite-code:${normalized}`);
 export const sha256 = (s: string) => createHash('sha256').update(s).digest();
 
+/**
+ * Refresh token siguiente al que se presenta: HMAC del anterior con una clave del servidor. Es impredecible sin el
+ * refresh vigente y sin el secreto, y repetible: un reintento (o una segunda pestaña) dentro de la ventana de gracia
+ * recibe el mismo par en vez de uno nuevo que deje huérfano al primero (modules/auth.ts › refresh).
+ */
+export function nextRefreshToken(current: string): string {
+  return createHmac('sha256', `refresh-rotation:${config.jwtSecret}`).update(current).digest('base64url');
+}
+
 const secret = new TextEncoder().encode(config.jwtSecret);
 
 export interface AccessClaims { sub: string; sid: string }

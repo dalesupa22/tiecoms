@@ -6,8 +6,16 @@ struct RootView: View {
     /// Splash solo en arranque en frío (este estado vive mientras viva el proceso).
     @State private var showSplash = !AppConfig.launchFlag("TCNoSplash")
     @State private var splashSeconds: Double?
-    /// CH102 Intro navideña: después del splash, una vez al día en temporada (Seasonal).
-    @State private var showXmas = false
+    /// CH102 Comunicados (docs/COMUNICADOS.md): después del splash, lo que mande el panel (escena o html).
+    @State private var announcement: ShownAnnouncement?
+    @State private var announcementAsked = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    enum ShownAnnouncement: Equatable {
+        case christmas(ChristmasParams)
+        case html(URL)
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -27,15 +35,22 @@ struct RootView: View {
                 LaunchSplashView(ready: store.status != .loading, short: store.launchedByLink, cached: store.paintedFromCache) { seconds in
                     splashSeconds = seconds
                     withAnimation(.easeOut(duration: 0.2)) { showSplash = false }
-                    maybeShowXmas()
+                    maybeShowAnnouncement()
                 }
                 .transition(.opacity)
                 .zIndex(1)
             }
-            if showXmas {
-                ChristmasIntroView { showXmas = false }
+            switch announcement {
+            case .christmas(let params):
+                ChristmasIntroView(params: params) { announcement = nil }
                     .environment(\.locale, L10n.locale)
                     .zIndex(1.2)
+            case .html(let url):
+                AnnouncementWebView(url: url) { announcement = nil }
+                    .environment(\.locale, L10n.locale)
+                    .zIndex(1.2)
+            case nil:
+                EmptyView()
             }
             // /llamada/<token>: encima de todo (con o sin sesión, también en el arranque en frío). Es una capa y no una
             // hoja: así no choca con otra pantalla presentada (la llamada en curso se minimiza al abrir el enlace).
@@ -49,14 +64,38 @@ struct RootView: View {
                 UpdateBlockedView(info: info) { updates.openUpdate() }.zIndex(2)
             }
         }
-        .onAppear { if !showSplash { maybeShowXmas() } }
+        .onAppear { if !showSplash { maybeShowAnnouncement() } }
     }
 
-    /// `-TCXmas YES` la fuerza (capturas); las pruebas (sin splash) y `-TCNoXmas YES` nunca la ven.
-    private func maybeShowXmas() {
-        if AppConfig.launchFlag("TCXmas") { showXmas = true; return }
-        guard !AppConfig.isRunningUnitTests, !AppConfig.launchFlag("TCNoSplash"), !AppConfig.launchFlag("TCNoXmas") else { return }
-        if Seasonal.takeIntro() { showXmas = true }
+    /// Al abrir (una vez por proceso): pide los comunicados vigentes y muestra el primero que toque.
+    /// `-TCAnnouncement <id>` fuerza ese (vista previa del panel); `-TCXmas YES`, la escena navideña de siempre sin
+    /// servidor. Las pruebas (unitarias o sin splash) y `-TCNoXmas YES` nunca ven nada.
+    private func maybeShowAnnouncement() {
+        guard !announcementAsked else { return }
+        announcementAsked = true
+        if AppConfig.launchFlag("TCXmas") { announcement = .christmas(.defaults); return }
+        let forced = AppConfig.launchValue("TCAnnouncement").flatMap { $0.isEmpty ? nil : $0 }
+        if forced == nil {
+            guard !AppConfig.isRunningUnitTests, !AppConfig.launchFlag("TCNoSplash"), !AppConfig.launchFlag("TCNoXmas") else { return }
+        }
+        let baseURL = store.api.baseURL
+        let signedIn = store.status == .ready
+        let dark = colorScheme == .dark, still = reduceMotion
+        Task {
+            let list = await AnnouncementsLoader.load(baseURL: baseURL, signedIn: signedIn)
+            let now = Date()
+            guard let a = AnnouncementPicker.pick(list, now: now, defaults: .standard, forcedId: forced) else { return }
+            let shown: ShownAnnouncement
+            if a.kind == .html, let frame = a.frameUrl,
+               let url = AnnouncementWebView.frameURL(baseURL: baseURL, frameUrl: frame, lang: L10n.lang, dark: dark, reducedMotion: still) {
+                shown = .html(url)
+            } else if let p = a.christmas {
+                shown = .christmas(p)
+            } else { return }
+            // Se marca como visto al empezar a mostrarlo (la vista previa forzada no cuenta).
+            if forced == nil { AnnouncementPicker.markSeen(a, now: now, defaults: .standard) }
+            announcement = shown
+        }
     }
 
     @ViewBuilder private var content: some View {

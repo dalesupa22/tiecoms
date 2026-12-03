@@ -4,7 +4,10 @@ import SwiftUI
 /// luna; Santa cruza en su trineo de derecha a izquierda, sube «Feliz Navidad» y tres pingüinos caminan sobre la nieve.
 /// Todo se dibuja aquí (Canvas + TimelineView), sin imágenes. Se cierra sola a los ~6,2 s, al tocar o con «Saltar».
 /// Con «Reducir movimiento», escena quieta con el mensaje por ~2,2 s.
+/// Comunicados (docs/COMUNICADOS.md): textos, duración, colores del cielo, estrellas, nieve, luna, trineo y pingüinos
+/// llegan del panel en `params`; los valores por defecto son la intro de siempre.
 struct ChristmasIntroView: View {
+    var params: ChristmasParams = .defaults
     var onDone: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var start = Date()
@@ -19,7 +22,7 @@ struct ChristmasIntroView: View {
         TimelineView(.animation(paused: still || leaving)) { tl in
             let t = still ? 30 : tl.date.timeIntervalSince(start)
             ZStack(alignment: .topTrailing) {
-                Canvas { ctx, size in XmasScene.draw(&ctx, size: size, t: t, still: still) }
+                Canvas { ctx, size in XmasScene.draw(&ctx, size: size, t: t, still: still, params: params) }
                     .ignoresSafeArea()
                 GeometryReader { geo in message(t: t, size: geo.size) }
                     .ignoresSafeArea()
@@ -36,18 +39,18 @@ struct ChristmasIntroView: View {
                 .accessibilityIdentifier("xmas.skip")
             }
         }
-        .background(Color(xmasHex: 0x08142B).ignoresSafeArea())
+        .background(Color(css: params.sky[2], fallback: Color(xmasHex: 0x08142B)).ignoresSafeArea())
         .contentShape(Rectangle())
         .onTapGesture { close() }
         .opacity(leaving || !appeared ? 0 : 1)
         .scaleEffect(leaving ? 1.02 : 1)
         .accessibilityElement(children: .contain)
-        .accessibilityLabel(L("xmas.a11y"))
+        .accessibilityLabel("\(params.title.text(L10n.lang)). \(params.subtitle.text(L10n.lang))")
         .accessibilityIdentifier("xmas.intro")
         .onAppear { withAnimation(.easeOut(duration: 0.6)) { appeared = true } }
         .task {
             start = Date()
-            try? await Task.sleep(for: .seconds(still ? 2.2 : 6.2))
+            try? await Task.sleep(for: .seconds(still ? 2.2 : Double(params.durationMs) / 1000))
             close()
         }
     }
@@ -58,11 +61,11 @@ struct ChristmasIntroView: View {
         let titleSize = min(max(size.width * 0.07, 36), 64)
         let subSize = min(max(size.width * 0.024, 14), 18)
         VStack(spacing: 10) {
-            Text(L("xmas.title"))
+            Text(params.title.text(L10n.lang))
                 .font(.system(size: titleSize, weight: .regular, design: .serif))
                 .foregroundStyle(.white)
                 .shadow(color: Color(red: 1, green: 220 / 255, blue: 140 / 255).opacity(0.45), radius: 12, y: 2)
-            Text(L("xmas.sub"))
+            Text(params.subtitle.text(L10n.lang))
                 .font(.system(size: subSize))
                 .foregroundStyle(Color(xmasHex: 0xCFE0FF))
         }
@@ -127,31 +130,35 @@ enum XmasScene {
 
     static func lerp(_ a: Double, _ b: Double, _ p: Double) -> Double { a + (b - a) * p }
 
-    static func draw(_ ctx: inout GraphicsContext, size: CGSize, t: Double, still: Bool) {
+    static func draw(_ ctx: inout GraphicsContext, size: CGSize, t: Double, still: Bool, params: ChristmasParams = .defaults) {
         let W = size.width, H = size.height
-        sky(&ctx, W, H)
-        stars(&ctx, W, H, t: t, still: still)
-        moon(&ctx, W, H)
-        flakes(&ctx, W, H, t: t, still: still)
-        sleigh(&ctx, W, H, t: t, still: still)
-        ground(&ctx, W, H, t: t, still: still)
+        sky(&ctx, W, H, colors: params.sky)
+        stars(&ctx, W, H, t: t, still: still, count: params.stars)
+        if params.moon { moon(&ctx, W, H) }
+        flakes(&ctx, W, H, t: t, still: still, count: params.snow)
+        if params.sleigh { sleigh(&ctx, W, H, t: t, still: still) }
+        ground(&ctx, W, H, t: t, still: still, penguins: params.penguins)
     }
 
-    private static func sky(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double) {
+    private static func sky(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, colors: [String]) {
         // radial-gradient(120% 80% at 50% 0%, #1d3b6b, #0f2347 45%, #08142b)
         var g = ctx
         let rx = 1.2 * W, ry = 0.8 * H
         g.translateBy(x: W / 2, y: 0)
         g.scaleBy(x: 1, y: ry / rx)
         g.fill(Path(CGRect(x: -W, y: -10, width: 2 * W, height: (H + 20) * rx / ry)),
-               with: .radialGradient(Gradient(stops: [.init(color: Color(xmasHex: 0x1D3B6B), location: 0),
-                                                      .init(color: Color(xmasHex: 0x0F2347), location: 0.45),
-                                                      .init(color: Color(xmasHex: 0x08142B), location: 1)]),
+               with: .radialGradient(Gradient(stops: [.init(color: color(colors, 0, 0x1D3B6B), location: 0),
+                                                      .init(color: color(colors, 1, 0x0F2347), location: 0.45),
+                                                      .init(color: color(colors, 2, 0x08142B), location: 1)]),
                                      center: .zero, startRadius: 0, endRadius: rx))
     }
 
-    private static func stars(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool) {
-        for i in 0..<46 {
+    private static func color(_ list: [String], _ i: Int, _ fallback: UInt32) -> Color {
+        i < list.count ? Color(css: list[i], fallback: Color(xmasHex: fallback)) : Color(xmasHex: fallback)
+    }
+
+    private static func stars(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool, count: Int) {
+        for i in 0..<max(count, 0) {
             let d = Double(i)
             let x = rand(d) * W, y = rand(d + 99) * 0.62 * H
             let s = 0.5 + rand(d + 7) * 1.2
@@ -188,8 +195,8 @@ enum XmasScene {
                                        center: CGPoint(x: rect.minX + d * 0.35, y: rect.minY + d * 0.35), startRadius: 0, endRadius: d * 0.8))
     }
 
-    private static func flakes(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool) {
-        for i in 0..<60 {
+    private static func flakes(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool, count: Int) {
+        for i in 0..<max(count, 0) {
             let d = Double(i)
             let dur = 5 + rand(d + 11) * 6
             let p = ((t + rand(d + 21) * 8).truncatingRemainder(dividingBy: dur)) / dur
@@ -304,7 +311,7 @@ enum XmasScene {
     private static let hillBack = SVGPath.parse("M0 70 Q 150 20 300 60 T 600 55 T 900 50 T 1200 60 V120 H0Z")
     private static let hillFront = SVGPath.parse("M0 90 Q 200 55 420 85 T 820 80 T 1200 88 V120 H0Z")
 
-    private static func ground(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool) {
+    private static func ground(_ ctx: inout GraphicsContext, _ W: Double, _ H: Double, t: Double, still: Bool, penguins count: Int) {
         let gh = max(0.26 * H, 150)
         let top = H - gh
         let fit = CGAffineTransform(translationX: 0, y: top).scaledBy(x: W / 1200, y: gh / 120)
@@ -315,7 +322,7 @@ enum XmasScene {
         let walk = still ? 0.3 * W : lerp(-200, min(0.78 * W, 900), p)
         let baseY = H - gh * 0.08
         let penguins: [(hat: Bool, scarf: Bool, delay: Double, scale: Double)] = [(true, false, 0, 1), (false, true, 0.35, 0.85), (false, false, 0.7, 0.7)]
-        for (i, pg) in penguins.enumerated() {
+        for (i, pg) in penguins.prefix(min(max(count, 0), 3)).enumerated() {
             var g = ctx
             // Cada uno ocupa 60 pt (+6 de espacio); se escala desde el centro de abajo.
             g.translateBy(x: walk + Double(i) * 66 + 30, y: baseY)

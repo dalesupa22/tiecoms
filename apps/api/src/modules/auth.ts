@@ -7,7 +7,7 @@ import { hashPassword, inviteCodeHash, nextRefreshToken, normalizeInviteCode, or
 import { claimedBy, emailDomain, isPublicDomain } from './domains.ts';
 import { mailEnabled, signupConfirmMail, trySendMail } from '../mail.ts';
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
-import { checkOrgInviteGroups, consumeOrgInvite, joinOrgInviteGroups, orgInviteGroupNames } from './workspaces.ts';
+import { acceptInvitation, checkOrgInviteGroups, consumeOrgInvite, groupLinkToken, joinOrgInviteGroups, orgInviteGroupNames } from './workspaces.ts';
 
 /**
  * Ventana en la que el refresh anterior sigue sirviendo: dos pestañas (o la app y su extensión) refrescando a la
@@ -52,7 +52,7 @@ export interface DomainProof { provider: 'google' | 'microsoft'; tenant: string 
  * garantiza Google Workspace o Microsoft Entra; sin él (registro con contraseña)
  * nunca se entra sola a una empresa ajena.
  */
-export async function placeNewUser(c: Tx, email: string, opts: { orgInviteToken?: string; orgName?: string; fallbackOrgName: string; proof?: DomainProof | null; /** Apple verifies an address, never control of its organization/domain. */ skipDomainPlacement?: boolean; /** Confirmó el correo con el enlace (registro con contraseña). */ emailProven?: boolean }) {
+export async function placeNewUser(c: Tx, email: string, opts: { orgInviteToken?: string; orgName?: string; fallbackOrgName: string; proof?: DomainProof | null; /** Apple verifies an address, never control of its organization/domain. */ skipDomainPlacement?: boolean; /** Confirmó el correo con el enlace (registro con contraseña). */ emailProven?: boolean; /** Llega con el enlace vigente de un grupo compartido. */ groupLink?: boolean }) {
   if (opts.orgInviteToken) {
     // Se une a una empresa existente: por enlace (token) o código; de un solo uso salvo `multi_use`, y puede exigir un correo.
     const code = normalizeInviteCode(opts.orgInviteToken);
@@ -69,7 +69,9 @@ export async function placeNewUser(c: Tx, email: string, opts: { orgInviteToken?
   if (corporate) {
     const owner = await claimedBy(c, domain);
     if (owner) {
-      if (owner.joinPolicy === 'auto' && (opts.proof || opts.emailProven)) return { orgId: owner.orgId, role: 'member' as OrgRole, inviteId: null, invite: null, via: 'domain' as const };
+      // Con el enlace de un grupo y el correo garantizado (confirmado o por Google/Microsoft) entra a la empresa de su
+      // dominio aunque esta pida invitación: el enlace es la invitación y su administrador la puede desactivar.
+      if ((owner.joinPolicy === 'auto' || opts.groupLink) && (opts.proof || opts.emailProven)) return { orgId: owner.orgId, role: 'member' as OrgRole, inviteId: null, invite: null, via: 'domain' as const };
       throw new ApiError(409, 'domain_claimed', `${owner.orgName} ya está en chaggu con el dominio ${domain}. Pide a su administrador que te invite.`, { orgName: owner.orgName, domain });
     }
   }
@@ -128,7 +130,8 @@ export async function signup(input: SignupInput, lang?: string): Promise<AuthRes
   const domain = emailDomain(input.email);
   // Correo personal: hay que crear una empresa (o traer invitación). Con uno corporativo basta el dominio.
   if (!input.orgInviteToken && !input.orgName && isPublicDomain(domain)) throw new ApiError(400, 'bad_request', 'Falta el nombre de la empresa', [{ path: 'orgName', message: 'org_required' }]);
-  if (!input.orgInviteToken && !isPublicDomain(domain) && mailEnabled()) await startSignupConfirmation(input, passwordHash, lang);
+  const groupLink = !input.orgInviteToken && !!(await groupLinkToken(pool, input.next));
+  if (!input.orgInviteToken && !isPublicDomain(domain) && mailEnabled()) await startSignupConfirmation(input, passwordHash, lang, groupLink);
   try {
     return await tx(async (c) => {
       const fallback = isPublicDomain(domain) ? '' : domain.split('.')[0]!.replace(/^./, (ch) => ch.toUpperCase());
@@ -153,21 +156,21 @@ const CONFIRM_PER_HOUR = 5;
  * Registro con contraseña y dominio corporativo: guarda la solicitud y manda el enlace. La cuenta todavía no
  * existe; siempre termina en 409 `email_confirm_sent` (las apps publicadas muestran el mensaje del servidor).
  */
-async function startSignupConfirmation(input: SignupInput, passwordHash: string, lang?: string): Promise<never> {
+async function startSignupConfirmation(input: SignupInput, passwordHash: string, lang?: string, groupLink = false): Promise<never> {
   const domain = emailDomain(input.email);
   const taken = await pool.query("SELECT 1 FROM users WHERE email = $1 AND kind = 'human'", [input.email]);
   if (taken.rowCount) throw conflict('Ya existe una cuenta con ese correo');
   const owner = await claimedBy(pool, domain);
-  if (owner && owner.joinPolicy !== 'auto') {
+  if (owner && owner.joinPolicy !== 'auto' && !groupLink) {
     throw new ApiError(409, 'domain_claimed', `${owner.orgName} ya está en chaggu con el dominio ${domain}. Pide a su administrador que te invite.`, { orgName: owner.orgName, domain });
   }
   const recent = await pool.query("SELECT count(*)::int AS n FROM signup_confirmations WHERE email = $1 AND created_at > now() - interval '1 hour'", [input.email]);
   if (recent.rows[0].n >= CONFIRM_PER_HOUR) throw new ApiError(429, 'too_many_requests', 'Ya te enviamos varios correos. Revisa tu bandeja (y el spam) o inténtalo en una hora.');
   const token = randomToken(24);
   await pool.query(
-    `INSERT INTO signup_confirmations (email, name, password_hash, title, org_name, lang, token_hash, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7, now() + make_interval(hours => $8))`,
-    [input.email, input.name, passwordHash, input.title ?? null, input.orgName ?? null, lang ?? null, sha256(token), CONFIRM_TTL_HOURS],
+    `INSERT INTO signup_confirmations (email, name, password_hash, title, org_name, lang, token_hash, expires_at, next_path)
+     VALUES ($1,$2,$3,$4,$5,$6,$7, now() + make_interval(hours => $8), $9)`,
+    [input.email, input.name, passwordHash, input.title ?? null, input.orgName ?? null, lang ?? null, sha256(token), CONFIRM_TTL_HOURS, input.next ?? null],
   );
   const en = lang?.startsWith('en');
   const sent = await trySendMail(signupConfirmMail({
@@ -204,15 +207,20 @@ export async function previewSignupConfirmation(token: string) {
  * persona del dominio creó la empresa, esta se suma a ella en vez de crear una segunda.
  */
 export async function confirmSignup(token: string, device: DeviceInfo): Promise<AuthResult> {
+  let link: string | null = null;
+  let newUserId = '';
+  let out: AuthResult;
   try {
-    return await tx(async (c) => {
+    out = await tx(async (c) => {
       const r = await confirmationRow(c, token);
       const used = await c.query('UPDATE signup_confirmations SET used_at = now() WHERE id = $1 AND used_at IS NULL', [r.id]);
       if (!used.rowCount) throw new ApiError(410, 'confirm_used', 'Este enlace ya se usó. Entra con tu correo y contraseña.');
       const domain = emailDomain(r.email);
       const fallback = domain.split('.')[0]!.replace(/^./, (ch: string) => ch.toUpperCase());
-      const place = await placeNewUser(c, r.email, { orgName: r.org_name ?? undefined, fallbackOrgName: fallback, emailProven: true });
+      link = await groupLinkToken(c, r.next_path);
+      const place = await placeNewUser(c, r.email, { orgName: r.org_name ?? undefined, fallbackOrgName: fallback, emailProven: true, groupLink: !!link });
       const userId = await insertUser(c, { email: r.email, name: r.name, passwordHash: r.password_hash, title: r.title, emailVerified: true }, place);
+      newUserId = userId;
       // Las demás solicitudes pendientes de ese correo ya no sirven.
       await c.query('UPDATE signup_confirmations SET used_at = now() WHERE email = $1 AND used_at IS NULL', [r.email]);
       const s = await createSession(c, userId, device);
@@ -223,6 +231,15 @@ export async function confirmSignup(token: string, device: DeviceInfo): Promise<
     if (e?.code === '23505') throw conflict('Ya existe una cuenta con ese correo');
     throw e;
   }
+  // Venía del enlace de un grupo: entra a ese grupo de una vez (si el enlace venció, queda en chaggu sin el grupo).
+  if (link) {
+    try {
+      const a = await acceptInvitation(newUserId, link, {});
+      const conv = a.conversationIds?.[0];
+      if (conv) return { ...out, next: `/c/${conv}` };
+    } catch { /* el enlace ya no sirve: la cuenta queda creada igual */ }
+  }
+  return out;
 }
 
 /**

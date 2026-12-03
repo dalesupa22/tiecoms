@@ -7,6 +7,7 @@
  *  1. La que quien mira le puso a mano (wa_contact_orgs).
  *  2. Si el número es el de una persona de chaggu (perfil), su empresa principal.
  */
+import { CreateGroupInput } from '@tiecoms/contracts';
 import type { OrgProfileDTO, WaGroupAgentDTO, WaGroupCompaniesDTO, WaGroupCompanyDTO, WaGroupPersonDTO, WaGroupTaskDTO, WaTaskStatus } from '@tiecoms/contracts';
 import { audit, pool, tx } from '../db.ts';
 import { badRequest, notFound } from '../errors.ts';
@@ -16,6 +17,8 @@ import { avatarUrl } from './profile.ts';
 import { ownChat, phoneLabel, whoSql } from './whatsapp.ts';
 import { visibleWaChatSql } from './wa-privacy.ts';
 import { OVERSIGHT_SCOPE } from './oversight-scope.ts';
+import { createGroup } from './groups.ts';
+import { createInvitation } from './workspaces.ts';
 
 /** Agentes de grupo que vienen (aún no disponibles: lista de espera). */
 export const GROUP_AGENTS: Omit<WaGroupAgentDTO, 'joined'>[] = [
@@ -282,4 +285,35 @@ export async function agentWaitlist(userId: string, agent: string, join: boolean
   else await pool.query('DELETE FROM agent_waitlist WHERE user_id = $1 AND agent_key = $2', [userId, agent]);
   const n = (await pool.query('SELECT count(DISTINCT COALESCE(org_id::text, user_id::text))::int AS n FROM agent_waitlist')).rows[0]?.n ?? 0;
   return { joined: join, waitlist: n };
+}
+
+/**
+ * CH102e «Invitar este grupo a chaggu»: un enlace para todas las personas del grupo de WhatsApp (14 días, varias
+ * personas). Usa el grupo de chaggu vinculado si es un grupo compartido donde participo; si no, crea uno con el
+ * nombre del grupo y lo vincula. Quien entra con el correo de su empresa queda en su empresa (ver placeNewUser).
+ */
+export async function groupInviteLink(userId: string, accountId: string, jid: string, lang: 'es' | 'en' = 'es') {
+  const chat = await ownChat(userId, accountId, jid);
+  if (!chat.is_group) throw badRequest('Ese chat no es un grupo');
+  let conversationId: string | null = null;
+  let workspaceId: string | null = null;
+  if (chat.linked_conversation_id) {
+    const r = await pool.query(
+      `SELECT c.id, c.workspace_id FROM conversations c JOIN workspaces w ON w.id = c.workspace_id AND NOT w.is_org_home AND w.archived_at IS NULL
+         JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL
+        WHERE c.id = $1 AND c.kind = 'group' AND c.archived_at IS NULL`, [chat.linked_conversation_id, userId]);
+    if (r.rows[0]) { conversationId = r.rows[0].id; workspaceId = r.rows[0].workspace_id; }
+  }
+  let created = false;
+  if (!conversationId) {
+    // Vinculado a un grupo interno (o a uno donde ya no estoy): no se toca ese vínculo, se pide desvincular.
+    if (chat.linked_conversation_id) throw badRequest('Este grupo está vinculado a un grupo de chaggu que no se puede compartir con otras empresas. Quita el vínculo y vuelve a intentarlo.');
+    const name = String(chat.name ?? '').trim().slice(0, 120) || 'Grupo de WhatsApp';
+    const g = await createGroup(userId, CreateGroupInput.parse({ name: name.length < 2 ? 'Grupo de WhatsApp' : name, target: { kind: 'company', companyName: name.length < 2 ? 'Grupo de WhatsApp' : name }, lang }));
+    conversationId = g.conversationId; workspaceId = g.workspaceId; created = true;
+    await pool.query('UPDATE wa_chats SET linked_conversation_id = $3 WHERE account_id = $1 AND jid = $2', [accountId, jid, conversationId]);
+  }
+  const link = await createInvitation(userId, workspaceId!, { role: 'member', conversationIds: [conversationId], expiresInDays: 14, history: 'all', lang, multiUse: true });
+  await tx((c) => audit(c, userId, 'wa.group_invite_link', { type: 'conversation', id: conversationId! }, { created }));
+  return { url: link.url, code: link.code, conversationId, created, expiresAt: link.expiresAt.toISOString() };
 }

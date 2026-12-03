@@ -51,6 +51,8 @@ export const SignupInput = z.object({
   /** …o se une a una existente con una invitación de empresa. */
   orgInviteToken: z.string().min(8).max(200).optional(),
   title: z.string().trim().max(120).optional(),
+  /** A dónde vuelve tras registrarse; si es el enlace de un grupo (/invite/…), al confirmar entra a ese grupo. */
+  next: z.string().max(400).regex(/^\/(?!\/)[^\s\\]*$/).optional(),
   device: DeviceInfo,
 });
 /** Sin empresa ni invitación solo con correo corporativo: se suma a la del dominio o la crea con su nombre (el API lo valida). */
@@ -289,6 +291,8 @@ export interface AuthResult {
   refreshToken?: string;
   sessionId: string;
   user: UserDTO;
+  /** Tras confirmar el registro desde el enlace de un grupo: la ruta de ese grupo. */
+  next?: string;
 }
 
 // ---------- Entidades ----------

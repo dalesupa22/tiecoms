@@ -11,6 +11,7 @@ import { z } from 'zod';
 import { Platform, type AuthResult, type SsoExchangeInput, type SsoProvider } from '@tiecoms/contracts';
 import { config } from '../config.ts';
 import { audit, pool, tx } from '../db.ts';
+import { groupLinkToken } from './workspaces.ts';
 import { ApiError, badRequest, unauthorized } from '../errors.ts';
 import { randomToken, sha256 } from '../security.ts';
 import { createSession, insertUser, placeNewUser, result, type DomainProof } from './auth.ts';
@@ -178,7 +179,7 @@ export async function callback(provider: SsoProvider, query: Record<string, stri
     const { payload } = await jwtVerify(idToken, def.jwks, { audience: def.clientId(), clockTolerance: 60 });
     if (payload.nonce !== flow.nonce) throw unauthorized('Nonce inválido');
     const identity = def.identity(payload);
-    const userId = await resolveUser(identity, { orgInviteToken: flow.org_invite_token ?? undefined, orgName: flow.org_name ?? undefined });
+    const userId = await resolveUser(identity, { orgInviteToken: flow.org_invite_token ?? undefined, orgName: flow.org_name ?? undefined, groupLink: !flow.org_invite_token && !!(await groupLinkToken(pool, flow.next_path)) });
     const code = randomToken(32);
     await pool.query(
       `INSERT INTO sso_codes (code_hash, user_id, provider, client_challenge, platform, expires_at)
@@ -194,7 +195,7 @@ export async function callback(provider: SsoProvider, query: Record<string, stri
 }
 
 /** Encuentra, vincula o crea a la persona detrás de la identidad externa. */
-export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?: string; orgName?: string }): Promise<string> {
+export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?: string; orgName?: string; groupLink?: boolean }): Promise<string> {
   // Modo de recuperación: solo usuarios preaprobados del Workspace controlado.
   // La verificación del email de Google por sí sola no garantiza que Google
   // sea autoridad del dominio de un correo corporativo de terceros.
@@ -249,7 +250,7 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
       if (restricted) throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
       const domain = emailDomain(id.email);
       const fallback = isPublicDomain(domain) ? id.name : domain.split('.')[0]!.replace(/^./, (ch) => ch.toUpperCase());
-      const place = await placeNewUser(c, id.email, { orgInviteToken: opts.orgInviteToken, orgName: opts.orgName, fallbackOrgName: fallback, proof: id.domainProof });
+      const place = await placeNewUser(c, id.email, { orgInviteToken: opts.orgInviteToken, orgName: opts.orgName, fallbackOrgName: fallback, proof: id.domainProof, groupLink: opts.groupLink });
       userId = await insertUser(c, { email: id.email, name: id.name, passwordHash: null, emailVerified: true }, place);
       await audit(c, userId, 'auth.sso_signup', { type: 'organization', id: place.orgId }, { provider: id.provider, via: place.via });
     }

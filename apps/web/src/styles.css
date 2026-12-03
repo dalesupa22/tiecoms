@@ -2931,3 +2931,14 @@ button.co-author:hover span { text-decoration: underline; }
 .co-agent-suggest { border: 1.5px dashed var(--line); background: none; border-radius: 12px; padding: 10px; font: inherit; font-size: 13px; color: var(--muted); cursor: pointer; }
 .co-agent-suggest:hover { border-color: #8e44ad; color: #8e44ad; }
 .co-gchip.is-here { border-style: dashed; cursor: default; background: color-mix(in srgb, var(--c, #25d366) 6%, var(--surface)); }
+
+/* CH102e Invitar a todo el grupo de WhatsApp a chaggu */
+.co-invite { margin: 4px 0 14px; padding: 12px; border-radius: 14px; border: 1px solid color-mix(in srgb, var(--accent, #e8590c) 35%, transparent);
+  background: color-mix(in srgb, var(--accent, #e8590c) 7%, transparent); display: grid; gap: 10px; }
+.co-invite-head { display: flex; gap: 10px; align-items: flex-start; }
+.co-invite-head > span:last-child { display: grid; gap: 2px; }
+.co-invite-ico { font-size: 20px; line-height: 1; }
+.co-invite-btn { justify-self: start; }
+.co-invite-link { display: flex; gap: 8px; align-items: center; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--surface, #fff); border: 1px solid var(--border, #e5e0d8); }
+.co-invite-link code { flex: 1; min-width: 0; font-size: 12px; }
+.co-invite-acts { display: flex; gap: 8px; flex-wrap: wrap; }

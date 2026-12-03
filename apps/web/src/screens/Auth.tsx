@@ -42,6 +42,7 @@ export function AuthScreen({ mode, after }: { mode: 'login' | 'signup'; after?: 
       if (mode === 'login') await client.login(f.email, f.password);
       else await client.signup({
         name: f.name, email: f.email, password: f.password, title: f.title || undefined,
+        ...(after && after.startsWith('/') && !after.startsWith('//') ? { next: after } : {}),
         ...(joining ? { orgInviteToken: orgToken } : f.orgName.trim() ? { orgName: f.orgName.trim() } : {}),
       });
       navigate(after ?? '/', true);
@@ -216,7 +217,7 @@ export function ConfirmSignupScreen({ token }: { token: string }) {
   // Se confirma con un toque (no al abrir): los antivirus del correo abren los enlaces solos.
   const confirm = () => {
     setBusy(true);
-    client.confirmSignup(token).then(() => navigate('/', true)).catch((e) => { setError(errorText(e)); setBusy(false); });
+    client.confirmSignup(token).then((r) => navigate(r?.next && r.next.startsWith('/c/') ? r.next : '/', true)).catch((e) => { setError(errorText(e)); setBusy(false); });
   };
   return (
     <div className="auth">

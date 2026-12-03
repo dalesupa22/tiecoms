@@ -556,7 +556,7 @@ export class TieComsClient {
     await this.afterLogin();
   }
 
-  async signup(input: { name: string; email: string; password: string; orgName?: string; orgInviteToken?: string; title?: string }) {
+  async signup(input: { name: string; email: string; password: string; orgName?: string; orgInviteToken?: string; title?: string; next?: string }) {
     const generation = ++this.sessionGeneration;
     this.refreshing = null;
     const res = await this.raw('/auth/signup', { method: 'POST', json: { ...input, device: await this.device() } }, false);
@@ -586,6 +586,8 @@ export class TieComsClient {
     await this.applyAuth(auth);
     this.assertSession(generation);
     await this.afterLogin();
+    /** Si venía del enlace de un grupo, la ruta de ese grupo. */
+    return { next: typeof auth.next === 'string' ? (auth.next as string) : null };
   }
 
   /**

@@ -4,7 +4,7 @@ import type {
   AcceptInvitationInput, AddMembersInput, CreateConversationInput, CreateInvitationInput, CreateWorkspaceInput, InvitationPreviewDTO,
 } from '@tiecoms/contracts';
 import { conversationAccess, workspaceAccess } from '../access.ts';
-import { audit, enqueueOutbox, pool, tx, type Tx } from '../db.ts';
+import { audit, enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { inviteCodeHash, normalizeInviteCode, randomInviteCode, randomToken, sha256 } from '../security.ts';
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
@@ -393,6 +393,21 @@ export async function createInvitation(userId: string, workspaceId: string, inpu
   });
   const mail = input.email ? await deliverInvitation('workspace', inv.id, inv.token) : null;
   return { ...inv, url: invitationUrl('workspace', inv.token), emailSent: mail?.status === 'sent', emailStatus: mail?.status ?? null };
+}
+
+/**
+ * CH102e Si `next` es el enlace vigente de un grupo compartido (/invite/<token>, para varias personas y sin correo),
+ * devuelve el token. Sirve para que quien se registra desde ese enlace entre a la empresa de su dominio y al grupo.
+ */
+export async function groupLinkToken(db: Db | Tx, next: string | null | undefined): Promise<string | null> {
+  const m = /^\/invite\/([^/?#]+)/.exec(next ?? '');
+  if (!m) return null;
+  let token: string;
+  try { token = decodeURIComponent(m[1]!); } catch { return null; }
+  const { rows } = await db.query(
+    `SELECT i.* FROM invitations i JOIN conversations c ON c.id = ANY(i.conversation_ids) AND c.kind = 'group' AND c.archived_at IS NULL
+      WHERE ${INVITE_MATCH} AND i.email IS NULL AND i.role <> 'guest' LIMIT 1`, inviteKeys(token));
+  return rows[0] && inviteValid(rows[0]) ? token : null;
 }
 
 /** El enlace trae el token; en la app también se puede escribir el código corto. Ambos se buscan por hash. */

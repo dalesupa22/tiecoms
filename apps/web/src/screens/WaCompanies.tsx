@@ -195,6 +195,23 @@ async function toggleTask(ctx: Ctx, id: string | undefined, done: boolean) {
 async function messageOnChaggu(userId: string) {
   try { const c = await client.openDirect(userId); navigate(`/c/${(c as { id: string }).id}`); } catch (e) { toast(errorText(e)); }
 }
+/** CH102e Enlace para invitar a todo el grupo (uno por grupo mientras la página esté abierta). */
+type GroupLink = { url: string; code: string | null; expiresAt: string };
+const groupLinks = new Map<string, Promise<GroupLink>>();
+function groupLink(ctx: Host): Promise<GroupLink> {
+  const k = `${ctx.accountId}:${ctx.jid}`;
+  let p = groupLinks.get(k);
+  if (!p) {
+    p = client.request<GroupLink>(`/whatsapp/chats/${ctx.accountId}/${encodeURIComponent(ctx.jid)}/invite-link`, { method: 'POST', json: { lang: locale().startsWith('en') ? 'en' : 'es' } })
+      .then((r) => { ctx.reload(); return r; });
+    p.catch(() => groupLinks.delete(k));
+    groupLinks.set(k, p);
+  }
+  return p;
+}
+const groupInviteText = (url: string) => tx(
+  `Los invito a seguir este grupo en chaggu (tareas, documentos y el chat en un solo lugar). Entren con el correo de su empresa y quedan con su empresa dentro del grupo: ${url}`,
+  `Join this group on chaggu (tasks, files and chat in one place). Sign in with your work email and you'll join with your company: ${url}`);
 const INVITE_TEXT = () => tx('Te escribo por chaggu, donde tenemos los grupos, las tareas y WhatsApp en un solo lugar: https://chaggu.com', 'Let’s talk on chaggu, where groups, tasks and WhatsApp live together: https://chaggu.com');
 
 function Avatar({ p, c, size = 32 }: { p: WaPerson; c: WaCompany | null; size?: number }) {
@@ -273,7 +290,14 @@ function PersonCard({ p, ctx }: { p: WaPerson; ctx: Ctx }) {
       {!p.me && <div className="co-acts">
         {p.onChaggu
           ? <Act primary icon="💬" label={tx('Escribir en chaggu', 'Message on chaggu')} onClick={() => { if (p.userId) void messageOnChaggu(p.userId); }} />
-          : <Act primary icon="✨" label={tx('Invitar a chaggu', 'Invite to chaggu')} onClick={() => openUrl(`https://wa.me/${digits(p.phone)}?text=${encodeURIComponent(INVITE_TEXT())}`)} />}
+          : <Act primary icon="✨" label={tx('Invitar a chaggu', 'Invite to chaggu')} onClick={() => {
+              // Con el enlace del grupo entra directo aquí y con su empresa; si falla, la invitación general.
+              const w = window.open('about:blank', '_blank');
+              groupLink(ctx).then((l) => groupInviteText(l.url), () => INVITE_TEXT()).then((text) => {
+                const url = `https://wa.me/${digits(p.phone)}?text=${encodeURIComponent(text)}`;
+                if (w) w.location.href = url; else openUrl(url);
+              });
+            }} />}
         {p.phone && <Act icon={<WaGlyph />} label={tx('WhatsApp privado', 'Private WhatsApp')} onClick={() => openUrl(`https://wa.me/${digits(p.phone)}`)} />}
         {p.phone && <Act icon="📞" label={tx('Llamar', 'Call')} onClick={() => { location.href = `tel:+${digits(p.phone)}`; }} />}
       </div>}
@@ -338,6 +362,7 @@ export function CompanyPanel({ onClose }: { onClose: () => void }) {
           );
         })}
       </div>
+      <GroupInvite />
       <div className="co-kicker">{tx('PARTICIPANTES', 'PARTICIPANTS')} · {d.people.length}</div>
       {groups.map(({ c, people }) => (
         <section key={c?.id ?? 'none'} className="co-group">
@@ -375,6 +400,42 @@ export function CompanyPanel({ onClose }: { onClose: () => void }) {
       <p className="small muted co-note">{tx('chaggu cruza cada número con tus contactos y empresas. Solo lo ves tú; no se envía nada a WhatsApp.',
         'chaggu matches each number with your contacts and companies. Only you see this; nothing is sent to WhatsApp.')}</p>
     </aside>
+  );
+}
+
+/** CH102e Invitar a todo el grupo de WhatsApp a su grupo en chaggu con un solo enlace. */
+function GroupInvite() {
+  const ctx = useContext(WaCompaniesContext)!;
+  const [link, setLink] = useState<GroupLink | null>(null);
+  const [busy, setBusy] = useState(false);
+  const missing = ctx.d.people.filter((p) => !p.me && !p.onChaggu).length;
+  const others = ctx.d.people.filter((p) => !p.me).length;
+  const make = async () => {
+    setBusy(true);
+    try { setLink(await groupLink(ctx)); } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
+  };
+  const copy = async () => { if (link && await copyText(groupInviteText(link.url))) toast(tx('Mensaje copiado: pégalo en el grupo', 'Message copied: paste it in the group')); };
+  return (
+    <section className="co-invite">
+      <div className="co-invite-head">
+        <span className="co-invite-ico">✨</span>
+        <span><b>{tx('Invita a todo el grupo a chaggu', 'Invite the whole group to chaggu')}</b>
+          <span className="small muted">{missing
+            ? tx(`${missing} de ${others} aún no están en chaggu. Con un enlace entran a este grupo y quedan con su empresa.`, `${missing} of ${others} aren't on chaggu yet. One link brings them into this group with their company.`)
+            : tx('Con un enlace entran a este grupo y quedan con su empresa.', 'One link brings them into this group with their company.')}</span></span>
+      </div>
+      {!link
+        ? <button className="btn primary co-invite-btn" disabled={busy} onClick={() => void make()}>{busy ? tx('Creando enlace…', 'Creating link…') : tx('Crear enlace del grupo', 'Create group link')}</button>
+        : <>
+          <div className="co-invite-link"><code className="ellipsis">{link.url}</code>{link.code && <span className="small muted">{tx('Código', 'Code')} {link.code}</span>}</div>
+          <div className="co-invite-acts">
+            <button className="btn primary" onClick={() => openUrl(`https://wa.me/?text=${encodeURIComponent(groupInviteText(link.url))}`)}>{tx('Enviar al grupo por WhatsApp', 'Send to the group on WhatsApp')}</button>
+            <button className="btn" onClick={() => void copy()}>{tx('Copiar mensaje', 'Copy message')}</button>
+          </div>
+          <p className="small muted" style={{ margin: 0 }}>{tx('Sirve 14 días para todas las personas del grupo. Quien entra con el correo de su empresa queda con su empresa; con un correo personal escribe el nombre de su empresa.',
+            'Valid for 14 days for everyone in the group. Work email: they join with their company; personal email: they type their company name.')}</p>
+        </>}
+    </section>
   );
 }
 

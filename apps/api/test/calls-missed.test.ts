@@ -111,16 +111,19 @@ describe('llamadas perdidas', () => {
   });
 
   it('llamada repetida (CH102): si vuelve a llamar antes de 3 minutos, la segunda vez sí le suena aunque descanse', async () => {
+    // Otra persona: la prueba anterior ya dejó una llamada silenciada de Ana hace menos de 3 minutos.
+    const caro = await signup('Caro', (await post(`/organizations/${ana.orgId}/invitations`, ana.token)).json.token);
+    const caroChat = (await post('/chats', caro.token, { userIds: [beto.id] })).json.id;
     expect((await put('/me/dnd', beto.token, { until: new Date(Date.now() + 3600_000).toISOString() })).status).toBe(200);
     const before = b.account.length;
-    const first = (await post(`/conversations/${chatId}/call`, ana.token, { kind: 'audio' })).json.call.id;
+    const first = (await post(`/conversations/${caroChat}/call`, caro.token, { kind: 'audio' })).json.call.id;
     await sleep(800);
     expect(b.account.slice(before).some((e) => e.type === 'call.ringing')).toBe(false);
-    await post(`/calls/${first}/end`, ana.token);
+    await post(`/calls/${first}/end`, caro.token);
     await sleep(300);
-    const second = (await post(`/conversations/${chatId}/call`, ana.token, { kind: 'audio' })).json.call.id;
+    const second = (await post(`/conversations/${caroChat}/call`, caro.token, { kind: 'audio' })).json.call.id;
     await waitFor(() => b.account.find((e) => e.type === 'call.ringing' && e.call?.id === second), 'call.ringing de la llamada repetida');
-    await post(`/calls/${second}/end`, ana.token);
+    await post(`/calls/${second}/end`, caro.token);
     await put('/me/dnd', beto.token, { until: null });
   });
 });

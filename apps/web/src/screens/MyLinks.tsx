@@ -143,7 +143,8 @@ function PageForm({ page, onClose, onSaved }: { page?: BookingPageDTO; onClose: 
 }
 
 // ---------- El panel ----------
-const when = (b: BookingHostBookingDTO) => new Date(b.startsAt).toLocaleString(locale(), { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+const day = (b: BookingHostBookingDTO) => new Date(b.startsAt).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
+const hour = (b: BookingHostBookingDTO) => new Date(b.startsAt).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
 
 export function MyLinks() {
   const me = useClient((s) => s.data?.me.id);
@@ -166,6 +167,8 @@ export function MyLinks() {
   const total = (rooms?.length ?? 0) + (pages?.length ?? 0);
   const upcoming = bookings.filter((b) => b.status === 'confirmed' && Date.parse(b.endsAt) > Date.now());
   const copy = (url: string) => void copyText(url).then(() => toast(t('links.copied')));
+  // Un solo aviso arriba si alguna de mis páginas no puede ofrecer horarios porque mi calendario no está conectado.
+  const needsCal = (pages ?? []).some((p) => p.hostsStatus.some((h) => h.id === me && h.calendar !== 'google' && h.calendar !== 'microsoft'));
 
   return (
     <section className="links-panel" aria-label={t('links.title')}>
@@ -176,7 +179,58 @@ export function MyLinks() {
       </button>
       {open && (
         <div className="links-body">
-          <div className="links-col">
+          {needsCal && (
+            <div className="links-connect" role="status">
+              <span className="grow">{t('links.connectHint')}</span>
+              <button className="btn small accent" onClick={() => navigate('/ajustes#reuniones')}>{t('links.connectCal')}</button>
+            </div>
+          )}
+          <div className="links-col links-wide">
+            <div className="row"><b className="grow">{t('links.pages')}</b><button className="btn small" onClick={() => openDialog((close) => <PageForm onClose={close} onSaved={load} />)}>{t('links.newPage')}</button></div>
+            <p className="small muted" style={{ margin: 0 }}>{t('links.pagesHint')}</p>
+            {(pages ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noPages')}</p>}
+            <div className="links-grid">
+              {(pages ?? []).map((p) => {
+                const mine = p.hostsStatus.some((h) => h.id === me);
+                return (
+                  <div key={p.id} className="links-item">
+                    <div className="row"><b className="grow ellipsis" title={p.title}>{p.title}</b>{!p.active && <span className="links-badge warn">off</span>}{p.upcoming > 0 && <span className="links-badge ok">{t('links.upcoming', { n: p.upcoming })}</span>}</div>
+                    <a className="url ellipsis" href={p.url} target="_blank" rel="noreferrer" title={p.url}>{p.url.replace(/^https?:\/\//, '')}</a>
+                    <div className="small muted">{p.mode === 'collective' ? t('links.collective') : t('links.roundRobin')} · {t('bk.minutes', { n: p.durationMin })}</div>
+                    <div className="badges">
+                      {p.hostsStatus.map((h) => <span key={h.id} className={`links-badge ${h.calendar === 'google' || h.calendar === 'microsoft' ? 'ok' : 'warn'}${h.id === me ? ' me' : ''}`} title={h.calendar === 'none' ? t('links.calNone') : h.calendar === 'reconnect' ? t('links.calReconnect') : t('links.calOk')}>
+                        {h.name.split(' ')[0]} {h.calendar === 'google' || h.calendar === 'microsoft' ? '✓' : '!'}</span>)}
+                    </div>
+                    <div className="links-actions">
+                      <button className="btn small" onClick={() => copy(p.url)}>{t('links.copy')}</button>
+                      {(p.ownerId === me || mine) && <button className="btn small ghost" onClick={() => openDialog((close) => <PageForm page={p} onClose={close} onSaved={load} />)}>{t('links.f.edit')}</button>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+          <div className="links-col links-wide">
+            <b>{t('links.bookings')}</b>
+            {bookings.length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noBookings')}</p>}
+            {bookings.map((b) => (
+              <div key={b.id} className={`links-item links-booking${b.status === 'cancelled' ? ' cancelled' : ''}`}>
+                <div className="when"><b>{day(b)}</b><span>{hour(b)}</span></div>
+                <div className="info">
+                  <b className="ellipsis">{b.guestName}</b>
+                  <span className="small muted ellipsis" title={b.guestEmail}>{b.pageTitle} · {b.guestEmail}</span>
+                  {b.note && <span className="small muted ellipsis" title={b.note}>“{b.note}”</span>}
+                </div>
+                {b.status === 'cancelled' ? <span className="links-badge">{t('links.cancelled')}</span> : (
+                  <div className="links-actions">
+                    {b.joinUrl && <a className="btn small primary" href={b.joinUrl} target="_blank" rel="noreferrer" aria-label={t('links.enter')}>🎥</a>}
+                    <button className="btn small ghost" onClick={() => { if (confirm(t('links.cancelBookingAsk', { name: b.guestName }))) void client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.cancelBooking')}</button>
+                  </div>
+                )}
+              </div>
+            ))}
+          </div>
+          <div className="links-col links-wide">
             <div className="row"><b className="grow">{t('links.rooms')}</b>{enabled && <button className="btn small" onClick={() => newRoomDialog()}>{t('links.newRoom')}</button>}</div>
             <p className="small muted" style={{ margin: 0 }}>{t('links.roomsHint')}</p>
             {(rooms ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.empty')}</p>}
@@ -189,46 +243,6 @@ export function MyLinks() {
                   <button className="btn small primary" onClick={() => void startRoom(r.id).catch((e) => toast(errorText(e)))}>🎥 {t('links.enter')}</button>
                   <button className="btn small ghost" onClick={() => { if (confirm(t('links.deleteAsk'))) void client.deleteRoom(r.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.delete')}</button>
                 </div>
-              </div>
-            ))}
-          </div>
-          <div className="links-col">
-            <div className="row"><b className="grow">{t('links.pages')}</b><button className="btn small" onClick={() => openDialog((close) => <PageForm onClose={close} onSaved={load} />)}>{t('links.newPage')}</button></div>
-            <p className="small muted" style={{ margin: 0 }}>{t('links.pagesHint')}</p>
-            {(pages ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noPages')}</p>}
-            {(pages ?? []).map((p) => {
-              const mine = p.hostsStatus.find((h) => h.id === me);
-              return (
-                <div key={p.id} className="links-item">
-                  <div className="row"><b className="grow ellipsis">{p.title}</b>{!p.active && <span className="links-badge warn">off</span>}{p.upcoming > 0 && <span className="links-badge ok">{t('links.upcoming', { n: p.upcoming })}</span>}</div>
-                  <span className="url">{p.url}</span>
-                  <div className="small muted">{p.mode === 'collective' ? t('links.collective') : t('links.roundRobin')} · {t('bk.minutes', { n: p.durationMin })}</div>
-                  <div className="badges">
-                    {p.hostsStatus.map((h) => <span key={h.id} className={`links-badge ${h.calendar === 'google' || h.calendar === 'microsoft' ? 'ok' : 'warn'}`} title={h.calendar === 'none' ? t('links.calNone') : h.calendar === 'reconnect' ? t('links.calReconnect') : t('links.calOk')}>
-                      {h.name.split(' ')[0]} {h.calendar === 'google' || h.calendar === 'microsoft' ? '✓' : '!'}</span>)}
-                  </div>
-                  <div className="links-actions">
-                    <button className="btn small" onClick={() => copy(p.url)}>{t('links.copy')}</button>
-                    <a className="btn small" href={p.url} target="_blank" rel="noreferrer">↗</a>
-                    {p.ownerId === me && <button className="btn small ghost" onClick={() => openDialog((close) => <PageForm page={p} onClose={close} onSaved={load} />)}>{t('links.f.edit')}</button>}
-                    {mine && mine.calendar !== 'google' && mine.calendar !== 'microsoft' && <button className="btn small accent" onClick={() => navigate('/ajustes#reuniones')}>{t('links.connectCal')}</button>}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-          <div className="links-col" style={{ gridColumn: '1 / -1' }}>
-            <b>{t('links.bookings')}</b>
-            {bookings.length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noBookings')}</p>}
-            {bookings.map((b) => (
-              <div key={b.id} className="links-item" style={{ flexDirection: 'row', alignItems: 'center', gap: 10, opacity: b.status === 'cancelled' ? 0.55 : 1 }}>
-                <span className="grow" style={{ minWidth: 0 }}><b>{when(b)}</b> · {b.guestName} <span className="muted small">({b.guestEmail})</span><span className="small muted" style={{ display: 'block' }}>{b.pageTitle}{b.note ? ` — ${b.note}` : ''}</span></span>
-                {b.status === 'cancelled' ? <span className="links-badge">{t('links.cancelled')}</span> : (
-                  <>
-                    {b.joinUrl && <a className="btn small primary" href={b.joinUrl} target="_blank" rel="noreferrer">🎥</a>}
-                    <button className="btn small ghost" onClick={() => { if (confirm(t('links.cancelBookingAsk', { name: b.guestName }))) void client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.cancelBooking')}</button>
-                  </>
-                )}
               </div>
             ))}
           </div>

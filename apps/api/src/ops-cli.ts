@@ -117,16 +117,19 @@ try {
     const hours: Record<string, [string, string][]> = Object.fromEntries([1, 2, 3, 4, 5].map((d) => [String(d), [['09:00', '12:00'], ['14:00', '17:00']] as [string, string][]]));
     const owner = await userId(a);
     const hostIds = await Promise.all((hostList ?? a).split(',').filter(Boolean).map((e) => userId(e.trim())));
-    const existing = (await myPages(owner)).find((p) => p.slug === b);
+    // Por slug (no por «mis páginas»: quien la creó puede no atenderla). Se actualiza a nombre de su dueño.
+    const found = (await pool.query('SELECT id, owner_id FROM booking_pages WHERE slug = $1', [b])).rows[0] as { id: string; owner_id: string } | undefined;
+    const existing = found ? { id: found.id, ownerId: found.owner_id } : undefined;
     const input = { slug: b, title: c, titleEn: titleEn || null, description: description ?? '', descriptionEn: descriptionEn || null, mode: mode as 'collective' | 'round_robin', durationMin: Number(minutes ?? 30), hours, hostIds };
     const orgId = orgName ? await orgOf(owner, orgName) : undefined;
-    const r = existing ? await updatePage(owner, existing.id, input) : await createPage(owner, BookingPageInput.parse(input), orgId);
+    const r = existing ? await updatePage(existing.ownerId, existing.id, input) : await createPage(owner, BookingPageInput.parse(input), orgId);
     if (orgId) await pool.query('UPDATE booking_pages SET org_id = $2 WHERE id = $1', [r.id, orgId]);
     console.log(JSON.stringify({ id: r.id, url: r.url, mode: r.mode, hosts: r.hostsStatus.map((h) => ({ email: h.email, calendar: h.calendar })), ready: r.ready }, null, 1));
   } else if (command === 'booking-status') {
-    const { rows } = await pool.query('SELECT DISTINCT owner_id FROM booking_pages');
-    const out = [];
-    for (const r of rows) for (const p of await myPages(r.owner_id)) out.push({ slug: p.slug, url: p.url, mode: p.mode, ready: p.ready, upcoming: p.upcoming, hosts: p.hostsStatus.map((h) => `${h.email}: ${h.calendar}`) });
+    // Cada página una vez, vista por cualquiera de quienes la atienden (una página sin anfitriones no ofrece horarios).
+    const { rows } = await pool.query('SELECT DISTINCT user_id FROM booking_page_hosts');
+    const out = [], seen = new Set<string>();
+    for (const r of rows) for (const p of await myPages(r.user_id)) if (!seen.has(p.id)) seen.add(p.id), out.push({ slug: p.slug, url: p.url, mode: p.mode, ready: p.ready, upcoming: p.upcoming, hosts: p.hostsStatus.map((h) => `${h.email}: ${h.calendar}`) });
     console.log(JSON.stringify(out, null, 1));
   } else if (command === 'app-version' && (a === 'mac' || a === 'windows')) {
     if (b) {

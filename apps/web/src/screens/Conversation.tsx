@@ -1,4 +1,5 @@
 import { scrollWithin } from '../scroll-within.ts';
+import { ChatSleigh } from '../seasonal.tsx';
 import { PaneSizeControl, type PaneSizing } from './PaneSizeControl.tsx';
 import { showDialogUntilClosed } from '../actions.tsx';
 import { LONG_TEXT_LIMIT, textFile } from '../rich-text.ts';
@@ -1037,6 +1038,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
 
         {placementFailed && <div className="error" role="alert">{t('chat.unreadLoadFailed')} <button className="link-btn" disabled={local?.loading} onClick={() => void retryUnreadHistory()}>{t('chat.retryUnread')}</button></div>}
         <div className="msgs-wrap">
+        <ChatSleigh />
         {/* El número es el de ahora (no el de al abrir): baja al leer y la píldora se va cuando no queda nada. */}
         {nav.lineAbove && entry && newLine != null && pendingHere > 0 && (
           <button className="jump-new" onClick={jumpToNewLine} aria-label={t('chat.jumpNew')} title={t('chat.jumpNew')}>{t('chat.newAbove', { n: pendingHere })}</button>

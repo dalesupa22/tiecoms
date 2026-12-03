@@ -7,7 +7,7 @@
  *   parent.postMessage({ type: 'chaggu:close' }, '*'), con «Saltar» o a los 30 s.
  * Respeta «reducir movimiento» y el apagado personal. Desarrollo: ?comunicado=navidad muestra la escena por defecto.
  */
-import { useEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore, type CSSProperties } from 'react';
 import { ChristmasParams, type AnnouncementDTO, type AnnouncementPlatform } from '@tiecoms/contracts';
 import { client } from './app-client.ts';
 import { getLang } from './i18n.ts';
@@ -30,7 +30,7 @@ const annPlatform = (): AnnouncementPlatform => typeof window !== 'undefined' &&
 
 /** ¿La persona apagó las animaciones de temporada? (Ajustes). */
 export function announcementsOff() { return read(OFF) === '1' || read(LEGACY_OFF) === '1'; }
-export function setAnnouncementsOff(off: boolean) { write(OFF, off ? '1' : '0'); if (off) document.documentElement.removeAttribute('data-xmas'); }
+export function setAnnouncementsOff(off: boolean) { write(OFF, off ? '1' : '0'); if (off) { document.documentElement.removeAttribute('data-xmas'); setSleighEvery(null); } }
 
 async function fetchActive(signedIn: boolean): Promise<AnnouncementDTO[]> {
   try {
@@ -44,6 +44,21 @@ async function fetchActive(signedIn: boolean): Promise<AnnouncementDTO[]> {
     // Sin red: la última respuesta, filtrada por sus fechas (la Navidad se ve aunque abra sin conexión).
     try { return (JSON.parse(read(CACHE) ?? '[]') as AnnouncementDTO[]).filter((a) => live(a) && (signedIn || a.signedOut)); } catch { return []; }
   }
+}
+
+/**
+ * Santa en el fondo del chat (param chatSleigh): cada cuántos segundos cruza, o null si no hay Navidad vigente que lo
+ * pida. En desarrollo, ?trineo=<segundos> lo fuerza para verlo sin esperar.
+ */
+let sleighEvery: number | null = null;
+const sleighSubs = new Set<() => void>();
+function setSleighEvery(v: number | null) { sleighEvery = v; sleighSubs.forEach((f) => f()); }
+try { const v = Number(new URLSearchParams(location.search).get('trineo')); if (import.meta.env.DEV && v > 0) sessionStorage.setItem('chaggu.ann.trineo', String(v)); } catch { /* sin almacenamiento */ }
+const devSleigh = () => { try { return Number(sessionStorage.getItem('chaggu.ann.trineo')) || null; } catch { return null; } };
+function chatSleighFrom(list: AnnouncementDTO[]) {
+  const a = list.find((x) => live(x) && x.kind === 'scene' && x.scene === 'christmas');
+  const p = a ? ChristmasParams.safeParse(a.params ?? {}).data : undefined;
+  return p?.chatSleigh ? p.chatSleighEveryS : null;
 }
 
 const DEV_CHRISTMAS: AnnouncementDTO = {
@@ -62,11 +77,12 @@ export function useAnnouncement(status: string) {
     if (asked.current || (status !== 'ready' && status !== 'anonymous')) return;
     asked.current = true;
     const f = forced();
-    if (f === 'navidad') { document.documentElement.setAttribute('data-xmas', ''); setCurrent(DEV_CHRISTMAS); return; }
-    if (announcementsOff()) return;
+    if (f === 'navidad') { document.documentElement.setAttribute('data-xmas', ''); setSleighEvery(devSleigh() ?? chatSleighFrom([DEV_CHRISTMAS])); setCurrent(DEV_CHRISTMAS); return; }
+    if (announcementsOff()) { if (devSleigh()) setSleighEvery(devSleigh()); return; }
     void fetchActive(status === 'ready').then((list) => {
       const hat = list.some((a) => live(a) && a.kind === 'scene' && a.scene === 'christmas' && (a.params as { logoHat?: boolean }).logoHat !== false);
       document.documentElement.toggleAttribute('data-xmas', hat);
+      setSleighEvery(devSleigh() ?? chatSleighFrom(list));
       const pick = f ? list.find((a) => a.id === f) ?? null : pickAnnouncement(list);
       if (pick && (f || dueAndMark(pick))) setCurrent(pick);
     });
@@ -101,6 +117,65 @@ function HtmlAnnouncement({ frameUrl, onDone }: { frameUrl: string; onDone: () =
       <iframe ref={ref} src={src} sandbox="allow-scripts" referrerPolicy="no-referrer" title="chaggu" />
       <button className="xmas-skip" onClick={close}>{getLang() === 'en' ? 'Skip' : 'Saltar'}</button>
     </div>
+  );
+}
+
+/**
+ * Capa detrás de los mensajes del chat abierto: de vez en cuando pasa una «visita» de Navidad, pequeña y tenue, sin
+ * recibir clics. Se turnan: Santa en trineo (arriba), un reno trotando abajo, Santa a media altura, pingüinos
+ * caminando y una nevada corta. La primera llega a los ~6 s de abrir el chat; luego cada chatSleighEveryS (±30 %),
+ * solo con la ventana a la vista. Con «reducir movimiento» no se muestra.
+ */
+const VISITS = ['sleigh', 'reindeer', 'sleigh-low', 'penguins', 'snow'] as const;
+type Visit = typeof VISITS[number];
+let visitTurn = 0;
+export function ChatSleigh() {
+  const every = useSyncExternalStore((f) => { sleighSubs.add(f); return () => { sleighSubs.delete(f); }; }, () => sleighEvery);
+  const [visit, setVisit] = useState<{ n: number; kind: Visit } | null>(null);
+  useEffect(() => {
+    if (!every || reducedMotion()) return;
+    let t: ReturnType<typeof setTimeout>;
+    const next = (ms: number) => { t = setTimeout(() => {
+      if (document.visibilityState === 'visible') { const n = visitTurn++; setVisit({ n, kind: VISITS[n % VISITS.length]! }); }
+      next(every * 1000 * (0.7 + Math.random() * 0.6));
+    }, ms); };
+    next(Math.min(6000, every * 1000));
+    return () => clearTimeout(t);
+  }, [every]);
+  if (!every || !visit) return null;
+  const done = (e: { target: EventTarget; currentTarget: EventTarget }) => { if (e.target === e.currentTarget) setVisit(null); };
+  const k = visit.kind;
+  return (
+    <div className="chat-sleigh" aria-hidden>
+      {(k === 'sleigh' || k === 'sleigh-low') && <div key={visit.n} className={`chat-sleigh-path${k === 'sleigh-low' ? ' low' : ''}`} onAnimationEnd={done}><Sleigh /></div>}
+      {k === 'reindeer' && <div key={visit.n} className="chat-visit chat-reindeer" onAnimationEnd={done}><LoneReindeer /></div>}
+      {k === 'penguins' && <div key={visit.n} className="chat-visit chat-penguins" onAnimationEnd={done}><Penguin hat delay={0} /><Penguin scarf delay={0.2} small /></div>}
+      {k === 'snow' && <div key={visit.n} className="chat-snow" onAnimationEnd={done}>
+        {Array.from({ length: 34 }, (_, i) => (
+          <span key={i} className="xmas-flake" style={{ left: `${rand(i + 500) * 100}%`, '--d': `${6 + rand(i + 31) * 5}s`, '--x': `${(rand(i + 9) - 0.5) * 60}px`, '--z': `${3 + rand(i + 13) * 4}px`, animationDelay: `${rand(i + 41) * 4}s` } as CSSProperties} />
+        ))}
+      </div>}
+    </div>
+  );
+}
+
+function LoneReindeer() {
+  return (
+    <svg viewBox="-4 -12 72 60" width="96" height="80">
+      <g className="xmas-reindeer">
+        <ellipse cx="24" cy="22" rx="22" ry="10" fill="#8a5a36" />
+        <path d="M40 16 l10 -12 l6 3 l-6 14z" fill="#8a5a36" />
+        <circle cx="54" cy="8" r="6" fill="#8a5a36" />
+        <circle cx="59" cy="9" r="2.6" fill="#ff3b30" />
+        <circle cx="52" cy="6" r="1" fill="#2a1a0e" />
+        <path d="M50 3 l-3 -9 M50 3 l3 -8 M47 -6 l-4 -2 M53 -5 l3 -4" stroke="#5a3a20" strokeWidth="1.8" strokeLinecap="round" />
+        <path d="M30 13 q4 4 10 2" stroke="#d8352a" strokeWidth="3" fill="none" strokeLinecap="round" />
+        <circle cx="36" cy="17" r="2" fill="#f2b632" />
+        <path className="leg a" d="M10 30 l-4 12 M18 31 l-1 12" stroke="#6b4428" strokeWidth="3" strokeLinecap="round" />
+        <path className="leg b" d="M32 30 l4 12 M38 29 l6 11" stroke="#6b4428" strokeWidth="3" strokeLinecap="round" />
+        <path d="M2 18 q-5 -2 -4 4" stroke="#8a5a36" strokeWidth="3" fill="none" strokeLinecap="round" />
+      </g>
+    </svg>
   );
 }
 

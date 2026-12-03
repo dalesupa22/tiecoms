@@ -2171,6 +2171,10 @@ export const ChristmasParams = z.object({
   penguins: z.number().int().min(0).max(3).default(3),
   /** Gorrito de Santa en el logo mientras la campaña esté vigente (web y escritorio). */
   logoHat: z.boolean().default(true),
+  /** Santa en trineo cruzando de vez en cuando el fondo del chat abierto (web y escritorio), sin tapar nada. */
+  chatSleigh: z.boolean().default(true),
+  /** Cada cuántos segundos cruza, más o menos (±30 %, solo con la ventana visible). */
+  chatSleighEveryS: z.number().int().min(20).max(3600).default(120),
 });
 export type ChristmasParams = z.infer<typeof ChristmasParams>;
 export const SCENE_PARAMS = { christmas: ChristmasParams } as const;

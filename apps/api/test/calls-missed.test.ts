@@ -60,6 +60,8 @@ describe('llamadas perdidas', () => {
     ana = await signup('Ana');
     beto = await signup('Beto', (await post(`/organizations/${ana.orgId}/invitations`, ana.token)).json.token);
     chatId = (await post('/chats', ana.token, { userIds: [beto.id] })).json.id;
+    // El descanso nocturno viene prendido (22:00–07:00 Bogotá): sin esto las pruebas dependen de la hora.
+    await call('/me/sleep', { token: beto.token, method: 'PUT', body: { on: false } });
     b = listen(beto.token);
     await b.ready;
   });

@@ -6,6 +6,8 @@ struct RootView: View {
     /// Splash solo en arranque en frío (este estado vive mientras viva el proceso).
     @State private var showSplash = !AppConfig.launchFlag("TCNoSplash")
     @State private var splashSeconds: Double?
+    /// CH102 Intro navideña: después del splash, una vez al día en temporada (Seasonal).
+    @State private var showXmas = false
 
     var body: some View {
         @Bindable var store = store
@@ -25,9 +27,15 @@ struct RootView: View {
                 LaunchSplashView(ready: store.status != .loading, short: store.launchedByLink, cached: store.paintedFromCache) { seconds in
                     splashSeconds = seconds
                     withAnimation(.easeOut(duration: 0.2)) { showSplash = false }
+                    maybeShowXmas()
                 }
                 .transition(.opacity)
                 .zIndex(1)
+            }
+            if showXmas {
+                ChristmasIntroView { showXmas = false }
+                    .environment(\.locale, L10n.locale)
+                    .zIndex(1.2)
             }
             // /llamada/<token>: encima de todo (con o sin sesión, también en el arranque en frío). Es una capa y no una
             // hoja: así no choca con otra pantalla presentada (la llamada en curso se minimiza al abrir el enlace).
@@ -41,6 +49,14 @@ struct RootView: View {
                 UpdateBlockedView(info: info) { updates.openUpdate() }.zIndex(2)
             }
         }
+        .onAppear { if !showSplash { maybeShowXmas() } }
+    }
+
+    /// `-TCXmas YES` la fuerza (capturas); las pruebas (sin splash) y `-TCNoXmas YES` nunca la ven.
+    private func maybeShowXmas() {
+        if AppConfig.launchFlag("TCXmas") { showXmas = true; return }
+        guard !AppConfig.isRunningUnitTests, !AppConfig.launchFlag("TCNoSplash"), !AppConfig.launchFlag("TCNoXmas") else { return }
+        if Seasonal.takeIntro() { showXmas = true }
     }
 
     @ViewBuilder private var content: some View {

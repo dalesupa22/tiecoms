@@ -181,7 +181,9 @@ final class APIClient {
         }
     }
 
-    var hasStoredSession: Bool { secrets.get() != nil }
+    /// Con el Keychain bloqueado (antes del primer desbloqueo) la sesión puede existir: se trata como guardada y el
+    /// refresh devuelve `.network` (la app reintenta al volver a primer plano) en vez de mostrar la pantalla de entrar.
+    var hasStoredSession: Bool { secrets.get() != nil || secrets.temporarilyUnavailable }
 
     func device() -> [String: Any] {
         ["deviceId": Prefs.deviceId, "name": String(AppConfig.deviceModelName.prefix(120)), "platform": "ios", "contract": Contract.version]
@@ -462,24 +464,43 @@ final class APIClient {
         if let rt = r.refreshToken { secrets.set(rt) }
     }
 
+    /// Reintentos de /auth/refresh ante un fallo transitorio; caben en la ventana de gracia del API (120 s).
+    nonisolated static let refreshRetryDelays: [UInt64] = [1_000_000_000, 3_000_000_000]
+
     /// Vuelo único: llamadas concurrentes esperan el mismo refresh.
+    /// Solo un 401/403 del propio refresh es `.unauthorized` (cierra la sesión). Sin red, timeout, 5xx (502 mientras el
+    /// API se reinicia en un despliegue), 429 o el Keychain bloqueado son `.network`: se conserva todo. Ante esos fallos
+    /// se reintenta enseguida: si el servidor rotó y la respuesta se perdió, el mismo refresh dentro de la ventana de
+    /// gracia devuelve el mismo par; esperar a la próxima apertura haría que el servidor lo viera como reuso y revocara.
     func refresh() async -> RefreshOutcome {
         if let refreshing { return await refreshing.value }
         let generation = requestGeneration
         let t = Task { @MainActor () -> RefreshOutcome in
-            guard let stored = self.secrets.get() else { return .unauthorized }
-            do {
-                let (data, res) = try await self.raw(AuthRoutes.refresh, method: "POST", json: ["refreshToken": stored], auth: false)
-                try self.requireGeneration(generation)
-                if res.statusCode == 401 || res.statusCode == 403 {
-                    self.accessToken = nil
-                    return .unauthorized
-                }
-                guard (200..<300).contains(res.statusCode), let r = try? JSONDecoder().decode(AuthResult.self, from: data) else { return .network }
-                self.apply(r)
-                return .ok
-            } catch {
-                return .network
+            // Si iOS suspende la app con el refresh en vuelo, el servidor rota pero la app no guarda el par nuevo:
+            // se pide tiempo para terminar (funciona también en la extensión de Compartir).
+            let finish = ExpiringActivity.begin("chaggu.refresh")
+            defer { finish() }
+            var attempt = 0
+            while true {
+                guard let stored = self.secrets.get() else { return self.secrets.temporarilyUnavailable ? .network : .unauthorized }
+                do {
+                    let (data, res) = try await self.raw(AuthRoutes.refresh, method: "POST", json: ["refreshToken": stored], auth: false)
+                    try self.requireGeneration(generation)
+                    if res.statusCode == 401 || res.statusCode == 403 {
+                        self.accessToken = nil
+                        return .unauthorized
+                    }
+                    if (200..<300).contains(res.statusCode), let r = try? JSONDecoder().decode(AuthResult.self, from: data) {
+                        self.apply(r)
+                        return .ok
+                    }
+                } catch is CancellationError {
+                    return .network
+                } catch {}
+                guard attempt < Self.refreshRetryDelays.count, (try? self.requireGeneration(generation)) != nil else { return .network }
+                try? await Task.sleep(nanoseconds: Self.refreshRetryDelays[attempt])
+                attempt += 1
+                guard (try? self.requireGeneration(generation)) != nil else { return .network }
             }
         }
         refreshing = t
@@ -511,5 +532,18 @@ final class APIClient {
     private func signedOut() {
         clearCredentials()
         onSignedOut?()
+    }
+}
+
+/// Tiempo extra para terminar algo corto si iOS manda la app (o la extensión) a segundo plano a mitad de camino.
+/// `performExpiringActivity` sirve en la app y en extensiones (UIApplication.shared no existe en estas).
+enum ExpiringActivity {
+    static func begin(_ reason: String) -> () -> Void {
+        let done = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            // expired = false: se nos da tiempo mientras este bloque no vuelva. true: el sistema lo retira; nada que hacer.
+            if !expired { _ = done.wait(timeout: .now() + 25) }
+        }
+        return { done.signal() }
     }
 }

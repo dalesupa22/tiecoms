@@ -563,7 +563,7 @@ struct ConversationView: View {
         }
         .sheet(isPresented: bind.addingToSide) { AddMembersSheet(conversationId: conversationId) }
         .sheet(item: Binding(get: { personCard.map(IdBox.init) }, set: { personCard = $0?.id })) { box in
-            PersonCardSheet(personId: box.id).presentationDetents([.height(300)])
+            PersonCardSheet(personId: box.id, conversationId: conversationId).presentationDetents([.medium, .large])
         }
         // Tocar una mención abre la ficha de la persona.
         // Para los `Text` con enlaces y las tarjetas, que usan `openURL` del sistema. Las burbujas leen `chatOpenURL`,
@@ -761,6 +761,8 @@ struct ConversationView: View {
                           onArchived: { sheet = .archivedTopics })
                 TreeUnreadStrip(conversationId: conversationId) { sheet = .treePending }
                 CallBanner(conversationId: conversationId)
+                // CH102: «Configura tu empresa» en los grupos de una relación que otra empresa abrió conmigo.
+                CompanySetupBanner(conversation: c)
                 if search.active { searchBar }
             }
             if let state, state.loaded {
@@ -1846,7 +1848,13 @@ struct ConversationView: View {
     @ViewBuilder
     private func systemCard(_ d: BootstrapDTO, _ c: ConversationDTO, _ m: MessageDTO) -> some View {
         // Tanda 1.7: «Es hoy», completada, vencida y comentarios también van como la tarjeta de su evento o tarea.
-        if let gp = GG.actions(m) {
+        if let w = WelcomeCards.company(m) {
+            // CH102: llegó la primera persona de otra empresa (docs/VIRALIDAD-EMPRESAS.md).
+            CompanyWelcomeCard(message: m, payload: w, canPost: c.canPost)
+        } else if let g = WelcomeCards.group(m) {
+            // CH102: el grupo recién creado con otra empresa.
+            GroupWelcomeCard(message: m, payload: g)
+        } else if let gp = GG.actions(m) {
             // gg como chat (docs/GG-CHAT.md): lo que gg dejó listo; solo quien lo pidió confirma.
             GgActionsRow(message: m, payload: gp)
         } else if let mk = MailChatKind.parse(m.systemPayload) {

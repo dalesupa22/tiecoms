@@ -12,6 +12,9 @@ struct ConversationDetailsView: View {
     @State private var confirmLeave = false
     @State private var choosePhoto = false
     @State private var confirmRemovePhoto = false
+    /// CH102: cambiar el nombre del grupo (mismo permiso que la foto).
+    @State private var renaming = false
+    @State private var newName = ""
 
     var body: some View {
         Group {
@@ -26,6 +29,16 @@ struct ConversationDetailsView: View {
                                 ConvIcon(d: d, c: c, size: 56)
                                 if c.kind == .internal { Image(systemName: "lock.fill") }
                                 Text(Naming.title(d, c)).font(.title3.weight(.semibold))
+                                if Self.canChangePhoto(c) {
+                                    Button {
+                                        newName = c.name ?? Naming.title(d, c)
+                                        renaming = true
+                                    } label: { Image(systemName: "pencil").font(.body.weight(.semibold)) }
+                                    .buttonStyle(.borderless)
+                                    .foregroundStyle(Theme.accentText)
+                                    .accessibilityLabel(L("group.rename"))
+                                    .accessibilityIdentifier("details.rename")
+                                }
                             }
                             if let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) {
                                 Text("\(L("chat.space")): \(ws.name)").font(.subheadline).foregroundStyle(Theme.textSecondary)
@@ -45,7 +58,7 @@ struct ConversationDetailsView: View {
                             }
                         }
                         .padding(.vertical, 4)
-                        .accessibilityElement(children: .combine)
+                        .accessibilityElement(children: .contain)
                     }
                     // CH028: los participantes a la vista, justo debajo del grupo (antes de silencio, foto y agenda);
                     // tocar a alguien abre su ficha con «Enviar mensaje».
@@ -112,7 +125,22 @@ struct ConversationDetailsView: View {
                 Task { do { try await store.removeConversationAvatar(conversationId); store.show(L("group.photoRemoved")) } catch { store.show(L10n.errorText(error)) } }
             }
         }
+        .alert(L("group.rename"), isPresented: $renaming) {
+            TextField(L("group.nameLabel"), text: $newName)
+                .accessibilityIdentifier("details.renameField")
+            Button(L("common.save")) { saveName() }
+            Button(L("common.cancel"), role: .cancel) {}
+        }
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    /// Guarda el nombre nuevo (PUT /conversations/:id/name) si cambió y tiene al menos 2 letras.
+    private func saveName() {
+        guard let n = AppStore.cleanGroupName(newName), n != store.meta(conversationId)?.name else { return }
+        Task {
+            do { try await store.renameConversation(conversationId, name: n); store.show(L("group.renamed")) }
+            catch { store.show(L10n.errorText(error)) }
+        }
     }
 }
 
@@ -328,7 +356,7 @@ private struct PersonRow: View {
         .onTapGesture { card = true }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("person.row.\(p.id)")
-        .sheet(isPresented: $card) { PersonCardSheet(personId: p.id).presentationDetents([.height(300)]) }
+        .sheet(isPresented: $card) { PersonCardSheet(personId: p.id, conversationId: conv?.id).presentationDetents([.medium, .large]) }
         .contextMenu {
             if canMessage {
                 Button { message() } label: { Label(L("people.sendMessage"), systemImage: "message") }

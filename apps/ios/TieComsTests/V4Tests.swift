@@ -263,6 +263,38 @@ final class V4Tests: XCTestCase {
         XCTAssertTrue(signedOut)
     }
 
+    /// Un 502 del refresh (API reiniciando, 2026-12-03 en producción) se reintenta enseguida: si el servidor alcanzó a
+    /// rotar, el mismo refresh dentro de la ventana de gracia recibe el mismo par. Nunca cierra la sesión.
+    @MainActor
+    func testRefreshRetriesTransientFailures() async throws {
+        MockURLProtocol.requests = []
+        MockURLProtocol.routes = ["/api/v1/auth/refresh": (502, "Bad Gateway")]
+        let secrets = MemorySecretStore()
+        secrets.set("rt-1")
+        let api = APIClient(baseURL: URL(string: "http://localhost:3043")!, secrets: secrets, session: MockURLProtocol.session())
+        let out = await api.refresh()
+        XCTAssertEqual(out, .network)
+        XCTAssertEqual(MockURLProtocol.requests.filter { $0.path == "/api/v1/auth/refresh" }.count, 1 + APIClient.refreshRetryDelays.count)
+        XCTAssertEqual(MockURLProtocol.requests.compactMap { $0.body["refreshToken"] as? String }, Array(repeating: "rt-1", count: 3), "reintenta con el mismo refresh")
+        XCTAssertEqual(secrets.get(), "rt-1")
+    }
+
+    /// Keychain bloqueado (push VoIP antes del primer desbloqueo tras reiniciar): no es «sin sesión».
+    @MainActor
+    func testLockedKeychainIsNotSignedOut() async throws {
+        final class LockedStore: SecretStore {
+            func get() -> String? { nil }
+            func set(_ value: String?) { XCTFail("no debe tocar la sesión guardada") }
+            var temporarilyUnavailable: Bool { true }
+        }
+        MockURLProtocol.requests = []
+        let api = APIClient(baseURL: URL(string: "http://localhost:3043")!, secrets: LockedStore(), session: MockURLProtocol.session())
+        XCTAssertTrue(api.hasStoredSession)
+        let out = await api.refresh()
+        XCTAssertEqual(out, .network)
+        XCTAssertTrue(MockURLProtocol.requests.isEmpty)
+    }
+
     /// 8-oct: un 301 del proxy en /issues llevó la petición a /issues/ sin Authorization (401) y la app cerraba
     /// la sesión aunque el refresh era válido. Con el refresh aceptado, el 401 de una ruta no cierra la sesión.
     @MainActor

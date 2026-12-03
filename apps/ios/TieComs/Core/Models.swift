@@ -172,6 +172,10 @@ struct PersonDTO: Codable, Equatable, Identifiable, Sendable {
     /// Su horario de descanso (`people[].sleep`), o nil si lo tiene apagado.
     var sleep: SleepWindow?
     var availability: AvailabilityDTO?
+    /// Datos de su perfil (CH102 ficha de persona): opcionales, servidores viejos no los mandan.
+    var phone: String?
+    var company: String?
+    var bio: String?
 
     init(id: String, name: String, kind: String = "human", orgId: String? = nil, avatarUrl: String? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.orgId = orgId; self.avatarUrl = avatarUrl; self.guest = false
@@ -190,6 +194,9 @@ struct PersonDTO: Codable, Equatable, Identifiable, Sendable {
         guest = c.v("guest", false)
         guestUntil = c.o("guestUntil")
         avatarUrl = c.o("avatarUrl")
+        phone = c.o("phone")
+        company = c.o("company")
+        bio = c.o("bio")
     }
 }
 

@@ -13,6 +13,9 @@ enum NewGroupPreset: Hashable {
     case company(String?)
     /// «Nuevo grupo aquí»: en este espacio.
     case workspace(String)
+    /// «Con otra empresa» con «Empresa nueva» ya elegida, desde mi empresa (nil = la principal).
+    /// CH102: «Invitar empresa» de «Configura tu empresa».
+    case newCompany(String?)
 }
 
 /// A quién invita la hoja «Invitar».
@@ -145,6 +148,7 @@ struct NewGroupSheet: View {
         case .none: break
         case .org(let id): forOther = false; orgId = id
         case .company(let key): forOther = true; if let key, rels.contains(where: { $0.id == key }) { relationKey = key }
+        case .newCompany(let id): forOther = true; relationKey = otherCompanyKey; orgId = id
         case .workspace(let id):
             fixedWs = id
             if let ws = d.workspaces.first(where: { $0.id == id }) {

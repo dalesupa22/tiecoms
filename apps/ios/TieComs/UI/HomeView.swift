@@ -93,6 +93,10 @@ struct HomeView: View {
                             .listRowSeparator(.hidden)
                             .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
                     }
+                    // CH102: «Configura tu empresa», una por relación que otra empresa abrió conmigo (docs/VIRALIDAD-EMPRESAS.md).
+                    if tab == .all && !searching && store.workspaceFilter == nil {
+                        CompanySetupList(setups: CompanySetups.all(d))
+                    }
                     if store.connection != .online {
                         ConnectionBanner(connection: store.connection)
                             .listRowBackground(Color.clear)

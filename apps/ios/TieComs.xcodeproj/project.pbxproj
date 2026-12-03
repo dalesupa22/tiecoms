@@ -160,6 +160,8 @@
 		2ED92AEF541416E0663D3499 /* CH029Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0E44090CBEF54419B32A2D93 /* CH029Tests.swift */; };
 		C0350A01C0350A01C0350A01 /* CH035Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0350F01C0350F01C0350F01 /* CH035Tests.swift */; };
 		C6C2DC564B1A6AA37BFBAA8F /* CH035Tanda2Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BFBAA8F87A6740CB7B05E57 /* CH035Tanda2Tests.swift */; };
+		5D20C000B80AB36FE0476886 /* CompanySetupTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8C7B8DB4946708E5EA7478 /* CompanySetupTests.swift */; };
+		A8E970BA0D6000C7DD6E692A /* SeasonalTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 779E1B2A06A0BC1747843716 /* SeasonalTests.swift */; };
 		C38C38C38C38C38C38C38C01 /* CH038Tests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38C38C38C38C38C38C38F01 /* CH038Tests.swift */; };
 		C38C38C38C38C38C38C38C02 /* CH038RingbackTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C38C38C38C38C38C38C38F02 /* CH038RingbackTests.swift */; };
 		7DB3F2DFD15EE86041C65551 /* CommunicationNotification.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1F1FB42FA08DF6BC0C3115C7 /* CommunicationNotification.swift */; };
@@ -295,8 +297,12 @@
 		EA8A077E06CDF9C22000AAC9 /* AppleSignInButton.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7BEC1607398F0B7ED5515442 /* AppleSignInButton.swift */; };
 		EAE45A159934152229C767F8 /* snd_brisa.caf in Resources */ = {isa = PBXBuildFile; fileRef = B0149835A8C3A80BEDE4AFE1 /* snd_brisa.caf */; };
 		ECE58ABB4A1CDE85CF61D735 /* AddMembersSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0EC9F09A4A7F9ADCC5DF67D /* AddMembersSheet.swift */; };
+		26B81CF40AC9D7CFAEEA3353 /* CompanyWelcomeViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A98A0CACA4799915C1251212 /* CompanyWelcomeViews.swift */; };
+		42EBBFB48BBB7854D78D7D30 /* ChristmasIntro.swift in Sources */ = {isa = PBXBuildFile; fileRef = F937429890DA9F24108B7FAD /* ChristmasIntro.swift */; };
 		EE00C59FB235D866D9880928 /* WaInboxGgTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 32C92B3EB6C2850260878BD8 /* WaInboxGgTests.swift */; };
 		EF621546096578B3B02FFF18 /* AddInvite.swift in Sources */ = {isa = PBXBuildFile; fileRef = E350A8EAD5807021812F01A5 /* AddInvite.swift */; };
+		3BDE445060A3E57D88608021 /* CompanySetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = 71A65C3E40A31E03AB5A5981 /* CompanySetup.swift */; };
+		ADE54307C7D24007B524DD84 /* Seasonal.swift in Sources */ = {isa = PBXBuildFile; fileRef = D491D100A11E2A51E3DE4D06 /* Seasonal.swift */; };
 		F04602AE06253AA51BFD919C /* WaInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0CA95BA2CA81B44116A36AA5 /* WaInbox.swift */; };
 		F0EB27FE06E76EE78C5A5313 /* IssuesViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 923D2E3C2F53E9B60B7EAF56 /* IssuesViews.swift */; };
 		F17E7872BB36796B42D1DDAF /* ScheduledViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = B4492FE6B8E74D3999B5AC89 /* ScheduledViews.swift */; };
@@ -594,6 +600,8 @@
 		0E44090CBEF54419B32A2D93 /* CH029Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CH029Tests.swift; sourceTree = "<group>"; };
 		C0350F01C0350F01C0350F01 /* CH035Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CH035Tests.swift; sourceTree = "<group>"; };
 		7BFBAA8F87A6740CB7B05E57 /* CH035Tanda2Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CH035Tanda2Tests.swift; sourceTree = "<group>"; };
+		8C8C7B8DB4946708E5EA7478 /* CompanySetupTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanySetupTests.swift; sourceTree = "<group>"; };
+		779E1B2A06A0BC1747843716 /* SeasonalTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SeasonalTests.swift; sourceTree = "<group>"; };
 		C38C38C38C38C38C38C38F01 /* CH038Tests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CH038Tests.swift; sourceTree = "<group>"; };
 		C38C38C38C38C38C38C38F02 /* CH038RingbackTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CH038RingbackTests.swift; sourceTree = "<group>"; };
 		B7568544A40900AFE4D73CA5 /* Sounds.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sounds.swift; sourceTree = "<group>"; };
@@ -630,8 +638,12 @@
 		DE7C763836C53E7EA9D3D6E3 /* NotificationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NotificationService.swift; sourceTree = "<group>"; };
 		DFB29A1A5F72FAF013E3473A /* ShareItems.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShareItems.swift; sourceTree = "<group>"; };
 		E0EC9F09A4A7F9ADCC5DF67D /* AddMembersSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddMembersSheet.swift; sourceTree = "<group>"; };
+		A98A0CACA4799915C1251212 /* CompanyWelcomeViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanyWelcomeViews.swift; sourceTree = "<group>"; };
+		F937429890DA9F24108B7FAD /* ChristmasIntro.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ChristmasIntro.swift; sourceTree = "<group>"; };
 		E17E26E6A0979009EE0DEC41 /* snd_acorde_m.caf */ = {isa = PBXFileReference; path = snd_acorde_m.caf; sourceTree = "<group>"; };
 		E350A8EAD5807021812F01A5 /* AddInvite.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddInvite.swift; sourceTree = "<group>"; };
+		71A65C3E40A31E03AB5A5981 /* CompanySetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CompanySetup.swift; sourceTree = "<group>"; };
+		D491D100A11E2A51E3DE4D06 /* Seasonal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Seasonal.swift; sourceTree = "<group>"; };
 		E416DB50231C5B045DE66D53 /* Capturas1714UITests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Capturas1714UITests.swift; sourceTree = "<group>"; };
 		E4842EF37BA97EFDD7E0A622 /* TieComs.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = TieComs.entitlements; sourceTree = "<group>"; };
 		E4E9802F016F0B0A5FD993D1 /* Attachments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Attachments.swift; sourceTree = "<group>"; };
@@ -728,6 +740,8 @@
 			isa = PBXGroup;
 			children = (
 				E350A8EAD5807021812F01A5 /* AddInvite.swift */,
+				71A65C3E40A31E03AB5A5981 /* CompanySetup.swift */,
+				D491D100A11E2A51E3DE4D06 /* Seasonal.swift */,
 				C0EE4F0835A244D173D5CE5E /* APIClient.swift */,
 				B6F41FDFCE489BF4B6CE0F29 /* AppleSignIn.swift */,
 				9FBBF6EF55B008956531AAC9 /* AppStore.swift */,
@@ -879,6 +893,8 @@
 			isa = PBXGroup;
 			children = (
 				E0EC9F09A4A7F9ADCC5DF67D /* AddMembersSheet.swift */,
+				A98A0CACA4799915C1251212 /* CompanyWelcomeViews.swift */,
+				F937429890DA9F24108B7FAD /* ChristmasIntro.swift */,
 				00A0096904EBC6C5EB1BA1A1 /* AgendaViews.swift */,
 				7BEC1607398F0B7ED5515442 /* AppleSignInButton.swift */,
 				6A577B2ED81F6A227F542212 /* AssistantViews.swift */,
@@ -1005,6 +1021,8 @@
 				0E44090CBEF54419B32A2D93 /* CH029Tests.swift */,
 				C0350F01C0350F01C0350F01 /* CH035Tests.swift */,
 				7BFBAA8F87A6740CB7B05E57 /* CH035Tanda2Tests.swift */,
+				8C8C7B8DB4946708E5EA7478 /* CompanySetupTests.swift */,
+				779E1B2A06A0BC1747843716 /* SeasonalTests.swift */,
 				C38C38C38C38C38C38C38F01 /* CH038Tests.swift */,
 				C38C38C38C38C38C38C38F02 /* CH038RingbackTests.swift */,
 				55C8B19C2103FA286D289157 /* ChatBarTests.swift */,
@@ -1298,7 +1316,11 @@
 			files = (
 				557557E2D14658FCBBB20E0E /* APIClient.swift in Sources */,
 				EF621546096578B3B02FFF18 /* AddInvite.swift in Sources */,
+				3BDE445060A3E57D88608021 /* CompanySetup.swift in Sources */,
+				ADE54307C7D24007B524DD84 /* Seasonal.swift in Sources */,
 				ECE58ABB4A1CDE85CF61D735 /* AddMembersSheet.swift in Sources */,
+				26B81CF40AC9D7CFAEEA3353 /* CompanyWelcomeViews.swift in Sources */,
+				42EBBFB48BBB7854D78D7D30 /* ChristmasIntro.swift in Sources */,
 				244A2B97C05B69418D6C313B /* AgendaViews.swift in Sources */,
 				7D64F9F1796899E79F79CA25 /* AppStore+Features.swift in Sources */,
 				23EECBF11CBD5A2CDE5515C3 /* AppStore+ReadTree.swift in Sources */,
@@ -1511,6 +1533,8 @@
 				2ED92AEF541416E0663D3499 /* CH029Tests.swift in Sources */,
 				C0350A01C0350A01C0350A01 /* CH035Tests.swift in Sources */,
 				C6C2DC564B1A6AA37BFBAA8F /* CH035Tanda2Tests.swift in Sources */,
+				5D20C000B80AB36FE0476886 /* CompanySetupTests.swift in Sources */,
+				A8E970BA0D6000C7DD6E692A /* SeasonalTests.swift in Sources */,
 				C38C38C38C38C38C38C38C01 /* CH038Tests.swift in Sources */,
 				C38C38C38C38C38C38C38C02 /* CH038RingbackTests.swift in Sources */,
 				87B86A5253581DFFC1523AB7 /* ChatBarTests.swift in Sources */,

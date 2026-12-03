@@ -11,6 +11,8 @@ struct AddMembersSheet: View {
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     let conversationId: String
+    /// Abrir ya en «De {mi empresa}» (CH102: «Invitar a mi equipo» desde la bienvenida y «Configura tu empresa»).
+    var preferMyOrg = false
     @State private var picked: [String] = []
     @State private var query = ""
     @State private var history = "now"
@@ -47,13 +49,21 @@ struct AddMembersSheet: View {
                             }
                         }
                     }
-                    .onAppear { if kind == nil { kind = AddInvite.defaultKind(d, c) } }
+                    .onAppear { if kind == nil { kind = initialKind(d, c) } }
                     .task { await loadPending(d, c) }
                     .sheet(item: $shareText) { s in ActivityView(items: [s.text]).presentationDetents([.medium, .large]) }
             } else {
                 ContentUnavailableView(L("chat.notFound"), systemImage: "lock.slash")
             }
         }
+    }
+
+    /// Tipo elegido al abrir: el de siempre, o «De {mi empresa}» si se pidió y existe ese chip.
+    private func initialKind(_ d: BootstrapDTO, _ c: ConversationDTO) -> InviteKind? {
+        if preferMyOrg, let mine = AddInvite.chips(d, c).first(where: { if case .myOrg = $0.kind { return true }; return false }) {
+            return mine.kind
+        }
+        return AddInvite.defaultKind(d, c)
     }
 
     @ViewBuilder

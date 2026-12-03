@@ -5,6 +5,12 @@ import Security
 protocol SecretStore: AnyObject {
     func get() -> String?
     func set(_ value: String?)
+    /// La última lectura falló por un motivo pasajero (Keychain bloqueado antes del primer desbloqueo tras reiniciar,
+    /// p. ej. cuando un push VoIP despierta la app): el dato puede seguir ahí. No es «sin sesión».
+    var temporarilyUnavailable: Bool { get }
+}
+extension SecretStore {
+    var temporarilyUnavailable: Bool { false }
 }
 
 /// Refresh token en el Keychain, solo en este dispositivo y tras el primer desbloqueo.
@@ -18,6 +24,9 @@ final class KeychainSecretStore: SecretStore {
     private static let legacyAccount = "refreshToken"
     private let account: String
     private let group: String?
+    /// Resultado de la última lectura (ver `temporarilyUnavailable`).
+    private var lastReadStatus: OSStatus = errSecSuccess
+    var temporarilyUnavailable: Bool { lastReadStatus == errSecInteractionNotAllowed }
 
     /// La sesión se guarda por servidor: cambiar de API (producción, 3043, otro puerto) nunca borra
     /// la sesión de otro. Producción usa la cuenta "refreshToken".
@@ -45,11 +54,14 @@ final class KeychainSecretStore: SecretStore {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecInteractionNotAllowed { lastReadStatus = status }
+        guard status == errSecSuccess, let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     func get() -> String? {
+        lastReadStatus = errSecSuccess
         if let group, let v = read(group: group) { return v }
         // Grupo no disponible cuando se guardó (se usó el Keychain propio de la app).
         if let local = read(group: nil) {

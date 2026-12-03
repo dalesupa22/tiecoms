@@ -6294,5 +6294,253 @@
   "err.apple_unavailable": [
     "El inicio con Apple no está disponible en este momento. Inténtalo de nuevo más tarde.",
     "Sign in with Apple is unavailable right now. Please try again later."
+  ],
+  "welcome.title": [
+    "¡Bienvenidos, {company}!",
+    "Welcome, {company}!"
+  ],
+  "welcome.titleMe": [
+    "¡Ya estás en el grupo!",
+    "You’re in the group!"
+  ],
+  "welcome.body": [
+    "{name} llegó de parte de {company}. Desde hoy {company} y {host} trabajan juntas aquí.",
+    "{name} joined on behalf of {company}. From today {company} and {host} work together here."
+  ],
+  "welcome.bodyMe": [
+    "{company} ya está conectada con {host}. Tienes tu propio espacio: invita a tu equipo y arma los grupos que necesites.",
+    "{company} is now connected with {host}. You have your own space: invite your team and set up the groups you need."
+  ],
+  "welcome.featsLabel": [
+    "Qué pueden hacer juntos",
+    "What you can do together"
+  ],
+  "welcome.featChat": [
+    "Conversar",
+    "Chat"
+  ],
+  "welcome.featTasks": [
+    "Tareas",
+    "Tasks"
+  ],
+  "welcome.featFiles": [
+    "Archivos",
+    "Files"
+  ],
+  "welcome.featCalls": [
+    "Llamadas",
+    "Calls"
+  ],
+  "welcome.wave": [
+    "Saludar a {name}",
+    "Say hi to {name}"
+  ],
+  "welcome.waved": [
+    "Saludaste",
+    "You said hi"
+  ],
+  "welcome.waveText": [
+    "¡Bienvenido, {name}! 👋 Qué bueno tener a {company} por aquí.",
+    "Welcome, {name}! 👋 Great to have {company} here."
+  ],
+  "gwelcome.title": [
+    "Grupo {name}",
+    "Group {name}"
+  ],
+  "gwelcome.body": [
+    "{name} abrió este grupo para que {host} y {with} trabajen juntas.",
+    "{name} opened this group so {host} and {with} can work together."
+  ],
+  "gwelcome.tipHistory": [
+    "Quienes lleguen de {with} verán todo lo que se hable aquí.",
+    "People joining from {with} will see everything said here."
+  ],
+  "gwelcome.tipInternal": [
+    "Lo que sea solo de {host}, en un grupo interno 🔒: la otra empresa no lo ve.",
+    "Anything just for {host} goes in an internal group 🔒: the other company can’t see it."
+  ],
+  "gwelcome.tipTasks": [
+    "Convierte cualquier mensaje en una tarea con responsable y fecha.",
+    "Turn any message into a task with an owner and a due date."
+  ],
+  "gwelcome.waiting": [
+    "Esperando a {with}",
+    "Waiting for {with}"
+  ],
+  "gwelcome.invite": [
+    "Invitar a {with}",
+    "Invite {with}"
+  ],
+  "setup.title": [
+    "Configura {org} en Chaggu",
+    "Set up {org} on Chaggu"
+  ],
+  "setup.sub": [
+    "Llegaste por {host}. Tu empresa tiene su propio espacio, gratis.",
+    "You came through {host}. Your company has its own space, free."
+  ],
+  "setup.rename": [
+    "Cambiar nombre",
+    "Rename"
+  ],
+  "setup.nameLabel": [
+    "Nombre de tu empresa",
+    "Your company name"
+  ],
+  "setup.renamed": [
+    "Nombre de la empresa actualizado",
+    "Company name updated"
+  ],
+  "setup.progress": [
+    "{n} de {total} pasos",
+    "{n} of {total} steps"
+  ],
+  "setup.hide": [
+    "Ahora no",
+    "Not now"
+  ],
+  "setup.team": [
+    "Invita a tu equipo de {org}",
+    "Invite your {org} team"
+  ],
+  "setup.teamHint": [
+    "Entran a tu empresa y a este grupo con un enlace o por correo.",
+    "They join your company and this group with a link or by email."
+  ],
+  "setup.teamBtn": [
+    "Invitar a mi equipo",
+    "Invite my team"
+  ],
+  "setup.group": [
+    "Crea otro grupo con {host}",
+    "Create another group with {host}"
+  ],
+  "setup.groupHint": [
+    "Uno por proyecto, cliente o tema. Lo administras tú.",
+    "One per project, client or topic. You manage it."
+  ],
+  "setup.groupBtn": [
+    "Nuevo grupo",
+    "New group"
+  ],
+  "setup.company": [
+    "Trae a otra empresa",
+    "Bring another company"
+  ],
+  "setup.companyHint": [
+    "Tus clientes y proveedores también trabajan mejor aquí. Para ellos es gratis.",
+    "Your clients and suppliers work better here too. It’s free for them."
+  ],
+  "setup.companyBtn": [
+    "Invitar empresa",
+    "Invite a company"
+  ],
+  "setup.showSteps": [
+    "Ver los {total} pasos",
+    "See all {total} steps"
+  ],
+  "setup.hideSteps": [
+    "Ocultar pasos",
+    "Hide steps"
+  ],
+  "group.nameLabel": [
+    "Nombre del grupo",
+    "Group name"
+  ],
+  "group.rename": [
+    "Cambiar nombre",
+    "Rename"
+  ],
+  "group.renamed": [
+    "Nombre del grupo actualizado",
+    "Group name updated"
+  ],
+  "person.admin": [
+    "Admin del grupo",
+    "Group admin"
+  ],
+  "person.area": [
+    "Área",
+    "Department"
+  ],
+  "person.bio": [
+    "Información personal",
+    "About"
+  ],
+  "person.call": [
+    "Llamar",
+    "Call"
+  ],
+  "person.guest": [
+    "Invitado externo",
+    "External guest"
+  ],
+  "person.inGroups": [
+    "Grupos en común",
+    "Groups in common"
+  ],
+  "person.local": [
+    "Hora local",
+    "Local time"
+  ],
+  "person.noProfile": [
+    "Aún no ha completado su perfil.",
+    "Hasn’t completed their profile yet."
+  ],
+  "person.phone": [
+    "Teléfono",
+    "Phone"
+  ],
+  "person.video": [
+    "Video",
+    "Video"
+  ],
+  "sys.group.renamed": [
+    "El grupo ahora se llama «{name}».",
+    "The group is now called “{name}”."
+  ],
+  "xmas.a11y": [
+    "Feliz Navidad de parte de chaggu",
+    "Merry Christmas from chaggu"
+  ],
+  "xmas.skip": [
+    "Saltar",
+    "Skip"
+  ],
+  "xmas.sub": [
+    "de parte de todo el equipo de chaggu ✨",
+    "from all of us at chaggu ✨"
+  ],
+  "xmas.title": [
+    "Feliz Navidad",
+    "Merry Christmas"
+  ],
+  "person.security": [
+    "Seguridad",
+    "Security"
+  ],
+  "person.signOutAll": [
+    "Cerrar su sesión en todos sus dispositivos",
+    "Sign them out of all devices"
+  ],
+  "person.signOutConfirm": [
+    "Sale de chaggu en celular, web y escritorio de inmediato. Podrá volver a entrar con su cuenta; si ya no debe tener acceso, sácalo de la empresa.",
+    "Signs them out of chaggu on mobile, web and desktop right away. They can sign back in with their account; if they should lose access, remove them from the company."
+  ],
+  "person.signOutDone": [
+    "Listo: sesión cerrada en {n} dispositivo(s)",
+    "Done: signed out of {n} device(s)"
+  ],
+  "person.signOutNow": [
+    "Cerrar sesión ahora",
+    "Sign out now"
+  ],
+  "person.signOutReason": [
+    "Motivo (queda en la auditoría)",
+    "Reason (kept in the audit log)"
+  ],
+  "person.signOutReasonPh": [
+    "Ej.: incumplimiento de políticas, equipo perdido…",
+    "E.g. policy violation, lost device…"
   ]
 }

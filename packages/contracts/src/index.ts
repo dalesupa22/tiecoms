@@ -2106,7 +2106,23 @@ export const BookingPageInput = z.object({
   hostIds: z.array(z.uuid()).min(1).max(12),
   active: z.boolean().default(true),
 });
-export const BookingPagePatch = BookingPageInput.partial();
+// Editar: solo cambia lo que llega. Sin `.default()` (en zod 4 un campo con valor por defecto lo rellena aunque sea
+// opcional, y cambiar el título reiniciaba zona, intervalo, aviso y «activa»; CH101).
+export const BookingPagePatch = z.object({
+  slug: BookingSlug,
+  title: z.string().trim().min(2).max(120), titleEn: z.string().trim().max(120).nullable(),
+  description: z.string().trim().max(1000), descriptionEn: z.string().trim().max(1000).nullable(),
+  mode: BookingMode,
+  durationMin: z.number().int().min(10).max(240),
+  bufferMin: z.number().int().min(0).max(120),
+  stepMin: z.number().int().min(5).max(240),
+  minNoticeMin: z.number().int().min(0).max(43200),
+  horizonDays: z.number().int().min(1).max(180),
+  timezone: z.string().min(1).max(64),
+  hours: BookingHours,
+  hostIds: z.array(z.uuid()).min(1).max(12),
+  active: z.boolean(),
+}).partial();
 export interface BookingHostBookingDTO { id: string; pageId: string; pageTitle: string; startsAt: string; endsAt: string; guestName: string; guestEmail: string; note: string; joinUrl: string | null; status: 'confirmed' | 'cancelled'; hostIds: string[] }
 
 // ---------- Private notes and personal chat organization ----------

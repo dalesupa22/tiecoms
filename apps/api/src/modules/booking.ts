@@ -383,8 +383,9 @@ async function adminDTO(p: Page): Promise<BookingPageDTO> {
 
 export async function myPages(userId: string): Promise<BookingPageDTO[]> {
   const { rows } = await pool.query(
-    `SELECT DISTINCT p.id, p.created_at FROM booking_pages p LEFT JOIN booking_page_hosts h ON h.page_id = p.id
-      WHERE p.owner_id = $1 OR h.user_id = $1 ORDER BY p.created_at`, [userId]);
+    // Solo las páginas donde la persona atiende: quien las creó sin atenderlas no las ve (pedido de Danny, CH101).
+    `SELECT p.id, p.created_at FROM booking_pages p JOIN booking_page_hosts h ON h.page_id = p.id
+      WHERE h.user_id = $1 ORDER BY p.created_at`, [userId]);
   const out: BookingPageDTO[] = [];
   for (const r of rows) { const p = await loadPage('id', r.id); if (p) out.push(await adminDTO(p)); }
   return out;
@@ -417,7 +418,8 @@ export async function createPage(userId: string, input: Input, orgId?: string): 
 export async function updatePage(userId: string, id: string, patch: Patch): Promise<BookingPageDTO> {
   const cur = await loadPage('id', id);
   if (!cur) throw notFound('Página de citas');
-  if (cur.ownerId !== userId) throw forbidden('Solo quien la creó puede cambiarla');
+  // La cambia quien la creó o cualquiera que la atiende (una página de equipo no se queda sin quién la edite).
+  if (cur.ownerId !== userId && !cur.hosts.some((h) => h.id === userId)) throw forbidden('Solo quien la creó o la atiende puede cambiarla');
   if (patch.slug && RESERVED.has(patch.slug)) throw badRequest('Ese nombre está reservado; elige otro');
   if (patch.timezone && !validTz(patch.timezone)) throw badRequest('Zona horaria inválida');
   if (patch.hours) checkHours(patch.hours);
@@ -445,7 +447,7 @@ export async function updatePage(userId: string, id: string, patch: Patch): Prom
 export async function hostBookings(userId: string): Promise<BookingHostBookingDTO[]> {
   const { rows } = await pool.query(
     `SELECT b.*, p.title AS page_title FROM bookings b JOIN booking_pages p ON p.id = b.page_id
-      WHERE b.status IN ('confirmed','cancelled') AND b.ends_at > now() - interval '1 day' AND (p.owner_id = $1 OR b.host_ids @> ARRAY[$1]::uuid[])
+      WHERE b.status IN ('confirmed','cancelled') AND b.ends_at > now() - interval '1 day' AND b.host_ids @> ARRAY[$1]::uuid[]
       ORDER BY b.starts_at LIMIT 200`, [userId]);
   return rows.map((b) => ({
     id: b.id, pageId: b.page_id, pageTitle: b.page_title, startsAt: new Date(b.starts_at).toISOString(), endsAt: new Date(b.ends_at).toISOString(),

@@ -20,6 +20,7 @@ Pedido de Danny (30-sep-2026): «la competencia de Calendly por chaggu», con `/
 
 ## Dónde se ve
 - **Público:** `https://calendar.chaggu.com/<nombre>` (mientras el dominio no esté listo, `https://app.chaggu.com/cita/<nombre>`). Responsive, es/en según el navegador.
+- **Quién ve qué:** en Mis enlaces cada persona ve **solo las páginas donde atiende** y solo sus citas (quien creó una página sin atenderla no la ve). La puede editar quien la creó o cualquiera que la atiende.
 - **Administración (web):** Agenda › **Mis enlaces**: crear y editar páginas (título, enlace, duración, modo, anfitriones, días y horas, zona, aviso mínimo, días hacia adelante), copiar el enlace, ver qué anfitriones tienen calendario conectado («Conectar mi calendario» lleva a Ajustes › Reuniones) y las próximas citas.
 - Por consola: `node ops.js booking-page <correo dueño> <slug> "<título>" <collective|round_robin> <minutos> <correos> ["<descripción>"]` (crea o actualiza) y `node ops.js booking-status`.
 
@@ -32,7 +33,7 @@ No hay permisos nuevos: se usa la conexión de **Ajustes › Reuniones** (Google
 - Dominio: DNS `calendar` (A → la IP del servidor, con proxy de Cloudflare; ya creado el 30-sep-2026) y `sudo tiecoms-cert add-chaggu calendar.chaggu.com` en el servidor para agregarlo al certificado. nginx ya lo sirve (mismo app y API que app.chaggu.com; la web reconoce el host `calendar.`).
 
 ## Pruebas
-`test/booking.test.ts` (API con MEETINGS_ENABLED, CALLS_ENABLED + CALLS_PROVIDER=fake, `test/fake-meetings.mjs` y `test/fake-brevo.mjs`; BOOKING_CACHE_MS=0): zonas y cambio de horario, páginas, horarios contra el calendario, reparto, carrera de dos personas, collective, anti-abuso, cambiar y cancelar, avisos de correo y de gg. Esto NO prueba OAuth ni la agenda real de Google.
+`test/booking.test.ts` (API con MEETINGS_ENABLED, CALLS_ENABLED + CALLS_PROVIDER=fake, `test/fake-meetings.mjs` y `test/fake-brevo.mjs`; BOOKING_CACHE_MS=0): zonas y cambio de horario, páginas, horarios contra el calendario, reparto, carrera de dos personas, collective, una misma persona en dos páginas (su personal y la del equipo: no se cruzan, ni con Google atrasado ni reservando a la vez), anti-abuso, cambiar y cancelar, avisos de correo y de gg. Esto NO prueba OAuth ni la agenda real de Google.
 
 ## Pendiente
 iOS y Android (por ahora solo web, como se pidió). Recordatorios antes de la cita y preguntas personalizadas.

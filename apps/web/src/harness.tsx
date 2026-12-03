@@ -364,6 +364,28 @@ if (q.has('nightly')) {
   (client as any).updateIssue = async (id: string, patch: any) => { const next = {...client.getState().issues[id], ...patch}; (client as any).set({ issues: {...client.getState().issues,[id]:next} }); return next; };
   ggThreads['c:general'] = [ggMsg('gg','Archivo «Certificados_Embolizacion_' + 'muy_largo_'.repeat(25) + '»\n' + 'Contenido de prueba que debe permanecer dentro del panel. '.repeat(20),{followUps:['¿Quieres revisar este mensaje muy largo con nombres sin espacios?','¿Ver disponibilidad?']})];
 }
+// Agenda › Mis enlaces (CH101): páginas de citas de ejemplo. /harness.html?to=/agenda  (?cal=1: con mi calendario conectado)
+{
+  const cal = q.get('cal') === '1' ? 'google' : 'none';
+  const h = (id: string, name: string, c = 'none') => ({ id, name, avatarUrl: null, email: `${id}@xertify.co`, calendar: id === 'danny' ? cal : c });
+  const page = (slug: string, title: string, mode: 'collective' | 'round_robin', durationMin: number, hosts: ReturnType<typeof h>[], upcoming = 0) => ({
+    id: slug, slug, title, titleEn: null, description: '', descriptionEn: null, durationMin, timezone: 'America/Bogota', orgName: 'Xertify', mode, minNoticeMin: 240, horizonDays: 30,
+    ready: hosts.some((x) => x.calendar !== 'none'), ownerId: 'danny', bufferMin: 0, stepMin: 30, active: true, upcoming,
+    hours: { 1: [['09:00', '17:00']], 2: [['09:00', '17:00']], 3: [['09:00', '17:00']], 4: [['09:00', '17:00']], 5: [['09:00', '17:00']] },
+    hosts: hosts.map(({ id, name }) => ({ id, name, avatarUrl: null })), hostsStatus: hosts, url: `https://calendar.chaggu.com/${slug}`,
+  });
+  (client as any).bookingPages = async () => [
+    page('xertifyfounders', 'Xertify Founders', 'collective', 30, [h('danny', 'Danny Suárez'), h('cesar', 'César', 'google'), h('felipe', 'Felipe Arenas')], 2),
+    page('xertifyit', 'Soporte IT Xertify', 'round_robin', 30, [h('harold', 'Harold Huertas', 'google'), h('fidel', 'Fidel Ramirez'), h('jimmy', 'Jimmy Alarcón'), h('felipe', 'Felipe Arenas'), h('danny', 'Danny Suárez')]),
+    page('dannypersonal', 'Reunión con Danny Suarez', 'collective', 30, [h('danny', 'Danny Suárez')], 1),
+  ];
+  (client as any).bookings = async () => [
+    { id: 'bk1', pageId: 'xertifyfounders', pageTitle: 'Xertify Founders', startsAt: iso(-26 * H), endsAt: iso(-26.5 * H), guestName: 'Persona de prueba', guestEmail: 'invitado@example.test', note: 'Quiero conocer el workshop', joinUrl: 'https://app.chaggu.com/sala/abc-defg-hij', status: 'confirmed', hostIds: ['danny', 'cesar', 'felipe'] },
+    { id: 'bk2', pageId: 'dannypersonal', pageTitle: 'Reunión con Danny Suarez', startsAt: iso(-50 * H), endsAt: iso(-50.5 * H), guestName: 'Otra persona', guestEmail: 'otra@example.test', note: '', joinUrl: null, status: 'confirmed', hostIds: ['danny'] },
+  ];
+  (client as any).myRooms = async () => [];
+  try { localStorage.setItem('chaggu.agenda.links', '1'); } catch { /* sin almacenamiento */ }
+}
 // Para las pruebas en el navegador: el cliente y la burbuja de mensaje nuevo.
 Object.assign(window, { __client: client, __bubble: showMessageBubble });
 history.replaceState(null, '', q.get('to') ?? '/');

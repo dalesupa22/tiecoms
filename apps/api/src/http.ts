@@ -22,6 +22,9 @@ import { config } from './config.ts';
 import { pool } from './db.ts';
 import { ApiError, notFound, unauthorized } from './errors.ts';
 import * as auth from './modules/auth.ts';
+import * as company from './modules/company.ts';
+import * as waCompanies from './modules/wa-companies.ts';
+import { AgentWaitlistInput, OrgMemberRoleInput, OrgProfileInput, WaGroupPersonInput } from '@tiecoms/contracts';
 import * as announcements from './modules/announcements.ts';
 import { AnnouncementInput, AnnouncementPlatform } from '@tiecoms/contracts';
 import * as sso from './modules/sso.ts';
@@ -606,6 +609,28 @@ export async function buildHttp() {
     priv.post('/api/v1/admin/announcements', async (req) => announcements.create(req.userId, AnnouncementInput.parse(req.body)));
     priv.put<{ Params: { id: string } }>('/api/v1/admin/announcements/:id', async (req) => announcements.update(req.userId, z.uuid().parse(req.params.id), AnnouncementInput.parse(req.body)));
     priv.delete<{ Params: { id: string } }>('/api/v1/admin/announcements/:id', async (req) => announcements.remove(req.userId, z.uuid().parse(req.params.id)));
+    // CH102 Administrar la empresa: personas, roles, invitaciones y perfil público.
+    priv.get<{ Params: { id: string } }>('/api/v1/organizations/:id/admin', async (req) => company.getAdmin(req.userId, z.uuid().parse(req.params.id)));
+    priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/profile', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
+      company.updateProfile(req.userId, z.uuid().parse(req.params.id), OrgProfileInput.parse(req.body)));
+    priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/logo', { bodyLimit: profile.MAX_AVATAR_BYTES, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      company.setLogo(req.userId, z.uuid().parse(req.params.id), req.body as Buffer));
+    priv.delete<{ Params: { id: string } }>('/api/v1/organizations/:id/logo', async (req) => company.removeLogo(req.userId, z.uuid().parse(req.params.id)));
+    priv.put<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/role', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
+      company.setMemberRole(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), OrgMemberRoleInput.parse(req.body).role));
+    priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/suspend', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      company.suspendMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), z.object({ reason: z.string().trim().max(300).nullish() }).parse(req.body ?? {}).reason ?? null));
+    priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/reactivate', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      company.reactivateMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId)));
+    // CH102 Empresas en un grupo de WhatsApp (para quien mira) y lista de espera de los agentes de grupo.
+    priv.get<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/companies', async (req) =>
+      waCompanies.groupCompanies(req.userId, z.uuid().parse(req.params.accountId), req.params.jid));
+    priv.put<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/people', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req) =>
+      waCompanies.setGroupPerson(req.userId, z.uuid().parse(req.params.accountId), req.params.jid, WaGroupPersonInput.parse(req.body)));
+    priv.post('/api/v1/agents/waitlist', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+      const b = AgentWaitlistInput.parse(req.body);
+      return waCompanies.agentWaitlist(req.userId, b.agent, b.join);
+    });
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/join-policy', async (req) => domains.setJoinPolicy(req.userId, z.uuid().parse(req.params.id), JoinPolicyInput.parse(req.body).joinPolicy));
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/conversations', async (req) =>
       ws.createConversation(req.userId, req.params.id, CreateConversationInput.parse(req.body)));

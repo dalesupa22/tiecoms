@@ -287,6 +287,7 @@ export async function createIssue(userId: string, conversationId: string, input:
       [a.workspaceId, conversationId, input.originMessageId ?? null, input.title, owner, requestedBy, input.dueDate ?? null, userId, parentId, visibility, visibleOrg, topicId, assignees, fieldsJson(mergeFields(null, applyColumns(await loadColumns(c, conversationId), input.fields)))],
     );
     const id: string = rows[0].id;
+    if (input.wa) await linkWaChat(c, userId, id, input.wa);
     if (input.attachmentIds) await setTaskAttachments(c, userId, id, conversationId, input.attachmentIds);
     if (visibility !== 'all') await addViewers(c, id, userId, [userId, ...assignees, ...(input.viewerIds ?? [])]);
     await c.query("INSERT INTO issue_events (issue_id, actor_id, kind, payload) VALUES ($1,$2,'created',$3)", [id, userId, JSON.stringify({ title: input.title, ownerId: owner, parentIssueId: parentId, visibility })]);
@@ -300,8 +301,15 @@ export async function createIssue(userId: string, conversationId: string, input:
   });
 }
 
+/** CH102: la tarea salió de un grupo de WhatsApp de quien la crea: queda en el panel de tareas de ese grupo. */
+async function linkWaChat(c: Tx, userId: string, issueId: string, wa: { accountId: string; jid: string }) {
+  const ok = await c.query('SELECT 1 FROM wa_accounts WHERE id = $1 AND user_id = $2 AND removed_at IS NULL', [wa.accountId, userId]);
+  if (!ok.rowCount) return;
+  await c.query('UPDATE issues SET wa_account_id = $2, wa_chat_jid = $3 WHERE id = $1', [issueId, wa.accountId, wa.jid]);
+}
+
 /** Asunto personal: sin conversación, privado para quien lo crea (y solo él puede ser responsable). */
-export async function createPersonalIssue(userId: string, input: { title: string; dueDate?: string | null }) {
+export async function createPersonalIssue(userId: string, input: { title: string; dueDate?: string | null; wa?: { accountId: string; jid: string } }) {
   return tx(async (c) => {
     const { rows } = await c.query(
       `INSERT INTO issues (workspace_id, conversation_id, title, owner_id, due_date, created_by, visibility, assignee_ids)
@@ -309,6 +317,7 @@ export async function createPersonalIssue(userId: string, input: { title: string
       [input.title, userId, input.dueDate ?? null],
     );
     const id: string = rows[0].id;
+    if (input.wa) await linkWaChat(c, userId, id, input.wa);
     await addViewers(c, id, userId, [userId]);
     await c.query("INSERT INTO issue_events (issue_id, actor_id, kind, payload) VALUES ($1,$2,'created',$3)", [id, userId, JSON.stringify({ title: input.title, personal: true })]);
     const dto = await load(c, id);

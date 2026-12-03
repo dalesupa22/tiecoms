@@ -66,7 +66,7 @@ export async function updateProfile(userId: string, input: { name?: string; titl
   return me;
 }
 
-function checkImage(body: Buffer) {
+export function checkImage(body: Buffer) {
   if (!Buffer.isBuffer(body) || !body.length) throw badRequest('Falta la imagen');
   if (body.length > MAX_AVATAR_BYTES) throw badRequest('La imagen pesa más de 3 MB');
   const img = sniffImage(body);
@@ -107,7 +107,7 @@ export async function removeAvatar(userId: string) {
 
 /** Las fotos son como en cualquier chat: quien tenga el id (que llega en /bootstrap) la ve. */
 export async function readAvatar(fileId: string) {
-  const { rows } = await pool.query("SELECT s3_key FROM files WHERE id = $1 AND purpose IN ('avatar', 'group_avatar') AND deleted_at IS NULL", [fileId]);
+  const { rows } = await pool.query("SELECT s3_key FROM files WHERE id = $1 AND purpose IN ('avatar', 'group_avatar', 'org_logo') AND deleted_at IS NULL", [fileId]);
   if (!rows[0]) throw notFound('Foto');
   return getObject(rows[0].s3_key);
 }

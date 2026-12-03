@@ -16,6 +16,8 @@ import { initTheme, setThemePreference } from './theme.ts';
 import './styles.css';
 
 const q = new URLSearchParams(location.search);
+// En el arnés no hay avisos reales: sin esto, la barra de avisos recarga la página y se sale del arnés.
+try { if (typeof Notification !== 'undefined') Object.defineProperty(Notification, 'permission', { get: () => 'granted' }); } catch { /* sin avisos */ }
 if (q.get('lang') === 'en' || q.get('lang') === 'es') setLang(q.get('lang') as 'en' | 'es');
 initTheme();
 const qt = q.get('theme');
@@ -212,10 +214,140 @@ const waChats = [
   waChat('g7@g.us', 'Viaje Cartagena 2026', 'amigos', { lastPreview: 'Tú: reservé el hotel', lastMessageAt: iso(3 * D), participants: 5 }),
   waChat('573005550001@s.whatsapp.net', 'Carla Rojas', 'clientes', { isGroup: false, participants: null, unread: 1, lastPreview: '¿Nos vemos mañana a las 10?', lastMessageAt: iso(10 * 60_000) }),
 ];
+// PROTOTIPO CH102: grupo de WhatsApp con tres empresas (logos, empresa junto a cada nombre y panel de participantes).
+waChats.unshift(waChat('g8@g.us', 'ISO 27001 · Kiggu', 'clientes', { unread: 3, lastPreview: 'Mónica: les comparto el plan de auditoría', lastMessageAt: iso(6 * 60_000), participants: 9 }));
+const svgLogo = (body: string) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">${body}</svg>`)}`;
+const ISO_CO = {
+  companies: [
+    { id: 'kiggu', name: 'Kiggu', color: '#0f9d76', domain: 'kiggu.co', verified: true, tagline: 'Pagos y fidelización para comercios de barrio', website: 'https://kiggu.co', industry: 'Fintech', city: 'Bogotá', size: '51–200 personas', founded: 2019, groupsInCommon: 2,
+      description: 'Kiggu ayuda a más de 12.000 tiendas y restaurantes a cobrar con QR, fidelizar a sus clientes con puntos y recibir crédito según sus ventas. Este año se certifica en ISO 27001 para trabajar con grandes cadenas.',
+      socials: [{ kind: 'linkedin', url: 'https://www.linkedin.com' }, { kind: 'instagram', url: 'https://www.instagram.com' }],
+      offers: [
+        { icon: '📱', name: 'Kiggu Pay', desc: 'Cobros con QR y link de pago, liquidación el mismo día.', tag: 'Más usado' },
+        { icon: '⭐', name: 'Puntos Kiggu', desc: 'Programa de fidelización con premios para tus clientes.' },
+        { icon: '💸', name: 'Crédito al comercio', desc: 'Capital de trabajo aprobado según tus ventas.' },
+        { icon: '📊', name: 'Panel de ventas', desc: 'Reportes diarios y alertas de inventario.' },
+      ], logoUrl: svgLogo('<rect width="64" height="64" rx="14" fill="#0f9d76"/><path d="M19 15v34M19 33l16-18M24 28l13 21" stroke="#fff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round" fill="none"/><circle cx="46" cy="44" r="5" fill="#ffd166"/>') },
+    { id: 'xertify', name: 'Xertify', color: '#2457d6', domain: 'xertify.co', mine: true, verified: true, tagline: 'Certificados digitales verificables y flujos de aprobación', website: 'https://xertify.co', industry: 'Software', city: 'Bogotá', size: '11–50 personas', founded: 2020, groupsInCommon: 14,
+      description: 'Xertify emite diplomas, certificados y credenciales digitales que cualquiera puede verificar, y automatiza los procesos institucionales con XertiFlow. Acompaña a Kiggu en su certificación ISO 27001.',
+      socials: [{ kind: 'linkedin', url: 'https://www.linkedin.com' }],
+      offers: [
+        { icon: '🎓', name: 'Certificados digitales', desc: 'Diplomas y credenciales verificables con un clic.' },
+        { icon: '🔁', name: 'XertiFlow', desc: 'Flujos de aprobación, firmas y documentos con IA.', tag: 'Nuevo' },
+        { icon: '💬', name: 'chaggu', desc: 'Chat entre empresas, WhatsApp y correo en un solo lugar.' },
+      ], logoUrl: svgLogo('<rect width="64" height="64" rx="14" fill="#14203d"/><path d="M18 18l28 28M46 18L18 46" stroke="#5b8cff" stroke-width="8" stroke-linecap="round"/><circle cx="32" cy="32" r="5" fill="#fff"/>') },
+    { id: 'normas', name: 'Normas Andinas', color: '#b4532a', domain: 'normasandinas.com', logoUrl: null, tagline: 'Auditoría y certificación de sistemas de gestión', website: 'https://normasandinas.com', industry: 'Consultoría', city: 'Medellín', size: '11–50 personas',
+      description: 'Firma de auditores certificados en ISO 27001, ISO 9001 e ISO 22301.' },
+  ],
+  people: [
+    { name: 'Danny Suárez', phone: '+57 300 111 2233', title: 'Dreamer', me: true, admin: true, companyId: 'xertify', onChaggu: true, messages: 1, lastAt: iso(72 * 60_000), email: 'danny@xertify.co' },
+    { name: 'Josué Salamanca', phone: '+57 310 445 1020', title: 'Seguridad de la información', companyId: 'xertify', onChaggu: true, messages: 1, lastAt: iso(60 * 60_000), groupsInCommon: 6, email: 'josue@xertify.co' },
+    { name: 'Mónica Ríos', phone: '+57 315 220 8891', title: 'Gerente de calidad', admin: true, companyId: 'kiggu', onChaggu: true, messages: 2, lastAt: iso(6 * 60_000), groupsInCommon: 2, email: 'monica@kiggu.co' },
+    { name: 'Felipe Arango', phone: '+57 301 778 4410', title: 'CTO', companyId: 'kiggu', messages: 1, lastAt: iso(41 * 60_000), groupsInCommon: 1 },
+    { name: 'Laura Peña', phone: '+57 312 909 1133', title: 'Infraestructura', companyId: 'kiggu' },
+    { name: 'Andrés Cuervo', phone: '+57 318 600 2041', title: 'Auditor líder ISO 27001', companyId: 'normas', messages: 1, lastAt: iso(80 * 60_000), email: 'acuervo@normasandinas.com' },
+    { name: 'Paola Mejía', phone: '+57 304 512 7788', title: 'Auditora', companyId: 'normas', messages: 1, lastAt: iso(33 * 60_000) },
+    { name: 'Ricardo', phone: '+57 320 155 6402', companyId: null, messages: 1, lastAt: iso(20 * 60_000) },
+    { name: '+57 311 402 9917', phone: '+57 311 402 9917', companyId: null },
+  ],
+};
+Object.assign(waChats.find((c) => c.jid === 'g8@g.us')!, { companies: ISO_CO.companies });
+// Rol de cada quien EN ESTE GRUPO (distinto de su cargo y de su rol en la empresa), grupos y tareas en común.
+const isoRoles: Record<string, string> = {
+  'Danny Suárez': 'Sponsor', 'Josué Salamanca': 'Responsable del SGSI', 'Mónica Ríos': 'Líder del proyecto', 'Felipe Arango': 'Responsable técnico',
+  'Laura Peña': 'Evidencias de infraestructura', 'Andrés Cuervo': 'Auditor líder', 'Paola Mejía': 'Auditora', 'Ricardo': 'Observador',
+};
+const G = (name: string, kind: 'wa' | 'chaggu', members: number, last: number) => ({ name, kind, members, lastAt: iso(last) });
+const isoCommon: Record<string, { groups: ReturnType<typeof G>[]; tasks: { title: string; status: 'open' | 'doing' | 'done'; due?: string; who: 'me' | 'them' | 'both' }[] }> = {
+  'Josué Salamanca': {
+    groups: [G('Equipo Xertify', 'chaggu', 9, 20 * 60_000), G('Seguridad · incidentes', 'chaggu', 4, 3 * H), G('Soporte UniAndes · credenciales', 'wa', 14, 45 * 60_000), G('Comité de cambios', 'chaggu', 6, D), G('Proveedores cloud', 'wa', 8, 3 * D), G('Auditoría interna 2026', 'chaggu', 5, 6 * D)],
+    tasks: [{ title: 'Actualizar inventario de activos', status: 'done', who: 'them' }, { title: 'Usuario de solo lectura en AWS para auditores', status: 'doing', due: iso(-D), who: 'them' }, { title: 'Revisar declaración de aplicabilidad', status: 'open', due: iso(-3 * D), who: 'both' }],
+  },
+  'Mónica Ríos': {
+    groups: [G('Kiggu × Xertify · integración', 'wa', 7, 2 * H), G('Comercial Kiggu', 'chaggu', 5, 2 * D)],
+    tasks: [{ title: 'Enviar plan de auditoría', status: 'doing', due: iso(-6 * H), who: 'them' }, { title: 'Confirmar fecha etapa 1 (martes 9)', status: 'open', due: iso(-2 * D), who: 'me' }, { title: 'Firmar acuerdo de confidencialidad', status: 'done', who: 'both' }],
+  },
+  'Felipe Arango': { groups: [G('Kiggu × Xertify · integración', 'wa', 7, 2 * H)], tasks: [{ title: 'Evidencia de cifrado en reposo (RDS/S3)', status: 'open', due: iso(-4 * D), who: 'them' }] },
+  'Andrés Cuervo': { groups: [], tasks: [{ title: 'Agenda de la reunión de apertura', status: 'open', due: iso(-5 * D), who: 'them' }] },
+  'Laura Peña': { groups: [], tasks: [{ title: 'Diagrama de red actualizado', status: 'open', due: iso(-4 * D), who: 'them' }] },
+};
+for (const p of ISO_CO.people as Record<string, unknown>[]) {
+  const n = p.name as string;
+  if (isoRoles[n]) p.groupRole = isoRoles[n];
+  if (isoCommon[n]) { p.commonGroups = isoCommon[n].groups; p.commonTasks = isoCommon[n].tasks; p.groupsInCommon = isoCommon[n].groups.length; }
+}
+// Lo que devuelve el API (OrgProfileDTO / WaGroupCompaniesDTO) a partir de los datos de muestra.
+const profileDTO = (c: any) => ({
+  id: c.id, name: c.name, mark: c.name.slice(0, 1), colorBg: c.color, colorFg: '#fff', logoUrl: c.logoUrl ?? null, color: c.color ?? null,
+  tagline: c.tagline ?? null, website: c.website ?? null, description: c.description ?? null, industry: c.industry ?? null, city: c.city ?? null,
+  size: c.size ?? null, founded: c.founded ?? null, offers: c.offers ?? [], verified: !!c.verified, domain: c.domain ?? null,
+});
+const isoDTO = () => ({
+  companies: ISO_CO.companies.map((c: any) => {
+    const gs = new Map<string, any>();
+    ISO_CO.people.filter((p: any) => p.companyId === c.id && !p.me).forEach((p: any) => (p.commonGroups ?? []).forEach((g: any, i: number) => { const k = g.name; const prev = gs.get(k); if (prev) prev.people++; else gs.set(k, { ...g, people: 1, ...(g.kind === 'wa' ? { accountId: 'wa1', jid: `g${i + 1}@g.us` } : { conversationId: 'internal' }) }); }));
+    // Como admin de Xertify: un grupo de la empresa con Kiggu donde no estoy (solo lectura).
+    if (c.id === 'kiggu') gs.set('admin-only', { name: 'Soporte Kiggu · Laura', kind: 'chaggu', members: 4, lastAt: iso(5 * H), people: 1, conversationId: 'internal', iAmMember: false });
+    return { ...profileDTO(c), onChaggu: true, mine: !!c.mine, groupsInCommon: gs.size, commonGroups: [...gs.values()].sort((a, b) => Number(a.iAmMember === false) - Number(b.iAmMember === false) || b.people - a.people) };
+  }),
+  people: ISO_CO.people.map((p: any) => ({
+    name: p.name, phone: p.phone, title: p.title ?? null, me: !!p.me, admin: !!p.admin, companyId: p.companyId, userId: p.onChaggu ? `u-${p.phone.slice(-4)}` : null,
+    onChaggu: !!p.onChaggu, email: p.email ?? null, avatarUrl: null, messages: p.messages ?? 0, lastAt: p.lastAt ?? null, groupRole: p.groupRole ?? null,
+    groupsInCommon: p.commonGroups?.length ?? 0, commonGroups: (p.commonGroups ?? []).map((g: any, i: number) => ({ ...g, ...(g.kind === 'wa' ? { accountId: 'wa1', jid: `g${i + 1}@g.us` } : { conversationId: 'internal' }) })),
+    commonTasks: (p.commonTasks ?? []).map((t: any, i: number) => ({ id: `ct-${i}`, ...t, due: t.due ?? null })),
+  })),
+  roles: (ISO_CO as any).roles, tasks: ((ISO_CO as any).tasks as any[]).map((t) => ({ ...t, ownerPhone: ISO_CO.people.find((p) => p.name === t.owner)?.phone ?? null, due: t.due ?? null, fromMsg: !!t.fromMsg })),
+  agents: ((ISO_CO as any).agents as any[]).map((a) => ({ ...a, joined: false })), waitlist: 7,
+});
+const am = (userId: string, name: string, email: string, title: string | null, role: 'owner' | 'admin' | 'member', min: number | null, status: 'active' | 'suspended' = 'active') =>
+  ({ userId, name, email, title, avatarUrl: null, role, status, joinedAt: iso(200 * D), lastActiveAt: min == null ? null : iso(min * 60_000) });
+const adminMembers = [
+  am('danny', 'Danny Suárez', 'danny@xertify.co', 'Dreamer', 'owner', 0), am('cesar', 'César Rincón', 'cesar@xertify.co', 'Gerente general', 'owner', 95),
+  am('josue', 'Josué Salamanca', 'josue@xertify.co', 'Seguridad de la información', 'admin', 12), am('liliana', 'Liliana García', 'liliana@xertify.co', 'Coordinadora comercial', 'admin', 240),
+  am('harold', 'Harold Díaz', 'harold@xertify.co', 'Desarrollador', 'member', 1), am('lorena', 'Lorena Tapias', 'lorena@xertify.co', 'Soporte', 'member', 33),
+  am('valentina', 'Valentina Padilla', 'valentina@xertify.co', 'Diseño', 'member', 60 * 26), am('diana', 'Diana De la Sancha', 'diana@xertify.co', 'Contabilidad', 'member', 60 * 72),
+  am('camilo', 'Camilo Ruiz', 'camilo@xertify.co', 'Practicante', 'member', 60 * 24 * 40, 'suspended'),
+];
+const adminInvites = [{ id: 'inv1', email: 'sergio@xertify.co', role: 'member' as const, createdAt: iso(2 * D), expiresAt: iso(-12 * D), invitedBy: 'Danny Suárez' }];
+Object.assign(ISO_CO, {
+  roles: ['Sponsor', 'Líder del proyecto', 'Responsable del SGSI', 'Responsable técnico', 'Auditor líder', 'Auditora', 'Evidencias de infraestructura', 'Observador'],
+  tasks: [
+    { id: 't1', title: 'Enviar plan de auditoría', status: 'doing', owner: 'Mónica Ríos', due: iso(-6 * H), fromMsg: true },
+    { id: 't2', title: 'Usuario de solo lectura en AWS para auditores', status: 'doing', owner: 'Josué Salamanca', due: iso(-D) },
+    { id: 't3', title: 'Confirmar fecha etapa 1 (martes 9)', status: 'open', owner: 'Danny Suárez', due: iso(-2 * D) },
+    { id: 't4', title: 'Evidencia de cifrado en reposo (RDS/S3)', status: 'open', owner: 'Felipe Arango', due: iso(-4 * D) },
+    { id: 't5', title: 'Diagrama de red actualizado', status: 'open', owner: 'Laura Peña', due: iso(-4 * D) },
+    { id: 't6', title: 'Agenda de la reunión de apertura', status: 'open', owner: 'Andrés Cuervo', due: iso(-5 * D) },
+    { id: 't7', title: 'Acta de la reunión de apertura', status: 'open', owner: 'Ricardo', due: iso(-7 * D), fromMsg: true },
+    { id: 't8', title: 'Actualizar inventario de activos', status: 'done', owner: 'Josué Salamanca', due: iso(2 * D) },
+    { id: 't9', title: 'Matriz de riesgos en la carpeta compartida', status: 'done', owner: 'Josué Salamanca', due: iso(D) },
+  ],
+  agents: [
+    { id: 'minutes', icon: '📝', name: 'Actas automáticas', desc: 'Escucha las llamadas y deja el acta con decisiones y responsables en el grupo.', eta: 'Enero' },
+    { id: 'tasks', icon: '🎯', name: 'Cazador de tareas', desc: 'Detecta compromisos en los mensajes («yo me encargo…») y los vuelve tareas con fecha.', eta: 'Enero', hot: true },
+    { id: 'digest', icon: '☀️', name: 'Resumen del día', desc: 'Cada mañana: qué se habló, qué quedó pendiente y quién está bloqueado.', eta: 'Febrero' },
+    { id: 'iso', icon: '🛡️', name: 'Copiloto ISO 27001', desc: 'Responde dudas de la norma, arma la lista de evidencias y avisa qué falta para la auditoría.', eta: 'Febrero' },
+    { id: 'followup', icon: '⏰', name: 'Seguimiento amable', desc: 'Recuerda por WhatsApp a quien tiene tareas vencidas, con el tono de tu empresa.', eta: 'Marzo' },
+  ],
+  waitlist: 347,
+});
+
+const isoMsgs = [
+  ['Mónica Ríos', 'Buenos días a todos 👋 Creamos este grupo para coordinar la auditoría ISO 27001 de Kiggu.', 95],
+  ['Andrés Cuervo', 'Buen día. Desde Normas Andinas proponemos la auditoría de etapa 1 el martes 9 a las 8:00 a.m.', 80],
+  [null, 'Perfecto, por Xertify vamos Josué y yo. Llevamos el inventario de activos actualizado.', 72],
+  ['Josué Salamanca', 'Ya está la matriz de riesgos en la carpeta compartida ✅', 60],
+  ['Felipe Arango', '¿Necesitan acceso a la consola de AWS para revisar los controles de cifrado?', 41],
+  ['Paola Mejía', 'Sí, con un usuario de solo lectura es suficiente.', 33],
+  ['Ricardo', 'Yo me encargo del acta de la reunión de apertura.', 20],
+  ['Mónica Ríos', 'Les comparto el plan de auditoría en un momento 📎', 6],
+].map(([author, body, min], i) => ({ id: `iso${i}`, fromMe: author === null, author, kind: 'text', body, sentAt: iso((min as number) * 60_000) }));
+
 // WhatsApp en la bandeja (docs/WA-BANDEJA-GG-CHAT.md): uno fijado y otro sin leer en Grupos, uno en DMs.
-Object.assign(waChats[0]!, { inboxPlace: 'groups', inboxPinnedAt: iso(D), accountStatus: 'connected' });
-Object.assign(waChats[1]!, { inboxPlace: 'groups', inboxPinnedAt: null, accountStatus: 'connected' });
-Object.assign(waChats[7]!, { inboxPlace: 'dms', inboxPinnedAt: null, accountStatus: q.get('waoff') ? 'logged_out' : 'connected' });
+Object.assign(waChats.find((c) => c.jid === 'g8@g.us')!, { inboxPlace: 'groups', inboxPinnedAt: iso(H), accountStatus: 'connected' });
+Object.assign(waChats.find((c) => c.jid === 'g1@g.us')!, { inboxPlace: 'groups', inboxPinnedAt: iso(D), accountStatus: 'connected' });
+Object.assign(waChats.find((c) => c.jid === 'g2@g.us')!, { inboxPlace: 'groups', inboxPinnedAt: null, accountStatus: 'connected' });
+Object.assign(waChats.find((c) => !c.isGroup)!, { inboxPlace: 'dms', inboxPinnedAt: null, accountStatus: q.get('waoff') ? 'logged_out' : 'connected' });
 data.waInbox = waChats.filter((c: any) => c.inboxPlace) as any;
 data.mailPins = [{ provider: 'google', threadKey: 'th-coop', messageId: 'm-coop', subject: 'Propuesta Coopcentral', from: { name: 'Jorge Pérez', email: 'jorge@coopcentral.com' }, date: iso(3 * H), mainPinnedAt: iso(H), mailPinnedAt: null }];
 // «gg de este chat» sin backend: un hilo por fuente y respuestas fijas (?consent=0 para ver el permiso).
@@ -317,6 +449,29 @@ async function annRequest(path: string, init: any) {
     for (const c of waChats) { const k = counts[c.category] ??= { total: 0, unread: 0 }; k.total++; if (c.unread) k.unread++; }
     return { chats: waChats.filter((c) => !cat || c.category === cat), categories: counts };
   }
+  // CH102 Administrar empresa (misma forma que GET /organizations/:id/admin del API).
+  if (/^\/organizations\/[^/]+\/admin$/.test(path)) return { myRole: 'owner', org: { ...profileDTO(ISO_CO.companies.find((c) => c.id === 'xertify')!), id: path.split('/')[2] }, members: adminMembers, invitations: adminInvites };
+  if (/^\/organizations\/[^/]+\/profile$/.test(path) && init.method === 'PUT') {
+    const x = ISO_CO.companies.find((c) => c.id === 'xertify')! as Record<string, unknown>;
+    Object.assign(x, init.json, { color: (init.json as any).color ?? x.color });
+    return { ...profileDTO(x as any), id: path.split('/')[2] };
+  }
+  if (/^\/organizations\/[^/]+\/members\/[^/]+\/role$/.test(path)) { const m = adminMembers.find((x) => x.userId === path.split('/')[4])!; m.role = (init.json as any).role; return { role: m.role }; }
+  if (/^\/organizations\/[^/]+\/members\/[^/]+\/suspend$/.test(path)) { adminMembers.find((x) => x.userId === path.split('/')[4])!.status = 'suspended'; return { status: 'suspended', sessions: 1 }; }
+  if (/^\/organizations\/[^/]+\/members\/[^/]+\/reactivate$/.test(path)) { adminMembers.find((x) => x.userId === path.split('/')[4])!.status = 'active'; return { status: 'active' }; }
+  if (/^\/organizations\/[^/]+\/members\/[^/]+\/sign-out$/.test(path)) return { sessions: 2 };
+  if (/^\/organizations\/[^/]+\/invitations$/.test(path) && init.method === 'POST') { const b = init.json as any; adminInvites.unshift({ id: `inv${Date.now()}`, email: b.email, role: b.role, createdAt: iso(0), expiresAt: iso(-14 * D), invitedBy: 'Danny Suárez' }); return { id: 'x', token: 'x', expiresAt: iso(-14 * D), emailSent: true, emailStatus: 'sent' }; }
+  if (/^\/organizations\/[^/]+\/invitations\/[^/]+(\/resend)?$/.test(path)) { if (init.method === 'DELETE') adminInvites.splice(adminInvites.findIndex((x) => x.id === path.split('/')[4]), 1); return { ok: true }; }
+  if (/\/whatsapp\/chats\/[^/]+\/g8%40g\.us\/people$/.test(path)) {
+    const b = init.json as any; const p = ISO_CO.people.find((x) => x.phone === b.phone) as any;
+    if (p && b.role !== undefined) p.groupRole = b.role ?? undefined;
+    if (p && b.companyId !== undefined) p.companyId = b.companyId;
+    return { ok: true };
+  }
+  if (path === '/agents/waitlist') return { joined: (init.json as any).join, waitlist: 7 };
+  if (/\/whatsapp\/chats\/[^/]+\/g8%40g\.us\/companies/.test(path)) return isoDTO();
+  if (/\/whatsapp\/chats\/.+\/companies/.test(path)) return { companies: [], people: [] };
+  if (/\/whatsapp\/chats\/[^/]+\/g8%40g\.us\/messages/.test(path)) return { messages: isoMsgs };
   if (/\/whatsapp\/chats\/.+\/messages/.test(path)) return { messages: waMsgs };
   if (path.startsWith('/whatsapp/chats/') && init.method === 'PATCH') {
     const jid = decodeURIComponent(path.split('/')[4]!);

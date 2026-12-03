@@ -27,6 +27,7 @@ import { AgendaScreen } from './screens/Calendar.tsx';
 import { ShareScreen } from './screens/Bring.tsx';
 import { WhatsAppScreen } from './screens/WhatsApp.tsx';
 import { WaChatScreen } from './screens/Panes.tsx';
+import { CompanyAdminScreen } from './screens/CompanyAdmin.tsx';
 import { MailScreen } from './screens/Mail.tsx';
 import { FilesScreen } from './screens/Files.tsx';
 import { DmsScreen, GroupsScreen, OversightScreen, ReadOnlyConversationScreen } from './screens/Groups.tsx';
@@ -126,6 +127,7 @@ export function App() {
       {route.name === 'oversight' && <OversightScreen key={route.id} orgId={route.id} />}
       {route.name === 'readonly' && <ReadOnlyConversationScreen key={route.id} id={route.id} />}
       {route.name === 'settings' && <SettingsScreen />}
+      {route.name === 'companyAdmin' && <CompanyAdminScreen key={route.id} orgId={route.id} />}
       {route.name === 'workspace' && <WorkspaceScreen key={route.id} id={route.id} />}
       {route.name === 'conversation' && <ConversationArea id={route.id} search={location.search} />}
       {route.name === 'grid' && <GridScreen />}

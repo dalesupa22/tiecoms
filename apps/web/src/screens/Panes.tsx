@@ -1,4 +1,5 @@
 import { PaneSizeControl } from './PaneSizeControl.tsx';
+import { AuthorName, CompanyPanel, CompanyStrip, FocusBar, WaCompaniesContext, useWaCompanies, useWaCompaniesState, useWaDim } from './WaCompanies.tsx';
 import { waAccounts } from '../wa-requests.ts';
 import { sortWaChats } from '../wa-chat-order.ts';
 import { AttachmentsView } from './Attachments.tsx';
@@ -288,6 +289,7 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
   useEffect(() => () => { if (sentRefresh.current) clearTimeout(sentRefresh.current); }, [active, accountId, jid]);
   useEffect(() => { if (stickToBottom.current) box.current?.scrollTo({ top: box.current.scrollHeight }); }, [messages]);
   const last = messages?.[messages.length - 1] ?? null;
+  const dim = useWaDim();
   // Soltar aquí un archivo de chaggu (Attachments.tsx): se crea un enlace para verlo y cae en la caja de responder.
   const [fileDraft, setFileDraft] = useState<{ link: FileLink; key: number } | null>(null);
   const [fileOver, setFileOver] = useState(false);
@@ -306,13 +308,14 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
   if (!visible) return null;
   return (
     <>
+      <FocusBar />
       <div className={`wa-msgs pane-wa ${fileOver ? 'is-file-over' : ''}`} ref={box} {...fileDrop} onScroll={(e) => { const el = e.currentTarget; stickToBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80; }}>
         {messages === null && <div className="hint">{t('common.loading')}</div>}
         {messages?.length === 0 && <div className="hint">{t('wa.noMessages')}</div>}
         {messages?.map((m) => {
           const bring = () => openWaDialog({ accountId, jid }, (close) => <WaShareDialog accountId={accountId} jid={jid} chatName={name} isGroup={isGroup} message={m} onClose={close} />);
           return (
-            <div key={m.id} className={`wa-msg ${m.fromMe ? 'me' : ''} ${gg?.selected.has(m.id) ? 'is-selected' : ''}`}
+            <div key={m.id} className={`wa-msg ${m.fromMe ? 'me' : ''} ${gg?.selected.has(m.id) ? 'is-selected' : ''} ${dim(m.author, m.fromMe) ? 'is-dim' : ''}`}
               // 2-oct-2026: se arrastra la burbuja entera (antes solo el ⠿, que casi no se encontraba). Copiar sigue en el menú.
               {...(mailOn ? { draggable: true, title: t('grid.carryMsgHint'), onDragStart: (e: React.DragEvent) => { setDrag(e, 'wamsg', { accountId, jid, messageId: m.id, chatName: name, text: m.body }, m.body.slice(0, 80)); e.dataTransfer.setDragImage(e.currentTarget as HTMLElement, 12, 12); } } : {})}
               {...waMenuProps({ accountId, jid }, () => [
@@ -322,7 +325,7 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
               ])}
               {...(gg ? { onMouseDown: (e: React.MouseEvent) => { if (e.shiftKey) e.preventDefault(); }, onClickCapture: (e: React.MouseEvent) => { if (e.shiftKey) { e.preventDefault(); e.stopPropagation(); gg.toggle(m); } } } : {})}>
               {gg && <button className={`msg-sel wa-sel ${gg.selected.has(m.id) ? 'on' : ''}`} aria-pressed={gg.selected.has(m.id)} aria-label={t('ggs.select')} title={t('ggs.selectHint')} onClick={(e) => { e.stopPropagation(); gg.toggle(m); }}>{gg.selected.has(m.id) ? '✓' : ''}</button>}
-              {!m.fromMe && isGroup && <div className={m.author ? 'wa-author' : 'wa-author unknown'}>{m.author ?? t('wa.someone')}</div>}
+              {!m.fromMe && isGroup && <div className={m.author ? 'wa-author' : 'wa-author unknown'}><AuthorName author={m.author} fallback={t('wa.someone')} /></div>}
               <div><RichText text={m.body} /></div>
               {m.media?.attachment && <AttachmentsView list={[m.media.attachment]} />}
               {m.media && m.media.status !== 'ready' && <div className="small muted" role="status">{m.media.status === 'pending' ? (locale().startsWith('en') ? 'Preparing attachment…' : 'Preparando adjunto…') : (locale().startsWith('en') ? 'Attachment unavailable' : 'Adjunto no disponible')}{m.media.status === 'failed' && <button className="link-btn" onClick={() => void client.request(`/whatsapp/media/${accountId}/${encodeURIComponent(jid)}/${encodeURIComponent(m.id)}`, { method: 'POST', json: {} }).then(load).catch((e) => toast(errorText(e)))}>{locale().startsWith('en') ? 'Retry' : 'Reintentar'}</button>}</div>}
@@ -395,7 +398,7 @@ function WaGgChat({ accountId, jid, name, isGroup, head, active = true }: { acco
   const host: GgHost = {
     // Solo cae en la caja si la cuenta puede responder desde chaggu; si no, se copia para pegarlo en WhatsApp.
     useDraft: (text) => { if (!hostValid()) return; if (canSend) setDraft({ text, key: Date.now() }); else void copyText(text).then(() => { if (hostValid()) toast(t('wa.copiedDraft')); }); },
-    task: (p) => { if (hostValid()) return showWaDialogUntilClosed({ accountId, jid }, (close) => <NewIssueDialog defaultTitle={p.title} defaultDue={p.due} onClose={close} />); },
+    task: (p) => { if (hostValid()) return showWaDialogUntilClosed({ accountId, jid }, (close) => <NewIssueDialog defaultTitle={p.title} defaultDue={p.due} wa={{ accountId, jid }} onClose={close} />); },
     reminder: (p) => { if (!hostValid()) return; return selfConversation().then((conv) => { if (hostValid() && conv) return showWaDialogUntilClosed({ accountId, jid }, (close) => <ReminderDialog conv={conv} defaultNote={`${name}: ${p.title}`} defaultDate={p.due} onClose={close} />); }).catch((e) => { if (hostValid()) toast(errorText(e)); }); },
   };
   const ask = (m: WaMessageDTO) => { if (!hostValid()) return; setQuotes((q) => (q.some((x) => x.id === m.id) ? q : [...q, { id: m.id, author: m.fromMe ? t('common.youShort') : m.author ?? t('wa.someone'), text: m.body.slice(0, 1000) }])); setOpen(true); };
@@ -438,19 +441,30 @@ export function WaChatScreen({ accountId, jid }: { accountId: string; jid: strin
   const name = chat?.name ?? jid.split('@')[0]!;
   const isGroup = chat?.isGroup ?? jid.endsWith('@g.us');
   const off = !!chat?.accountStatus && chat.accountStatus !== 'connected';
+  const { data: companies, reload: reloadCompanies } = useWaCompanies(accountId, jid);
+  const [coOpen, setCoOpen] = useState(() => typeof matchMedia !== 'function' || !matchMedia('(max-width: 820px)').matches);
+  const linked = chat?.linkedConversationId ?? undefined;
+  const coCtx = useWaCompaniesState(companies, () => setCoOpen(true), () => setCoOpen(false), {
+    accountId, jid, reload: reloadCompanies,
+    // Tarea del grupo: en el grupo de chaggu vinculado si lo hay; si no, donde elija (queda atada a este grupo).
+    newTask: (assigneeName) => { if (captureWaPrivacy(accountId, jid)()) void showWaDialogUntilClosed({ accountId, jid }, (close) => <NewIssueDialog conversationId={linked} defaultAssigneeName={assigneeName ?? null} wa={{ accountId, jid }} onClose={close} onCreated={() => reloadCompanies()} />); },
+  });
   if (!visible) return <div className="hint" role="status">{client.isWaChatVisible(accountId) ? waPrivacyUnavailable() : waPrivacySyncing()}</div>;
   return (
-    <div className="pane-typed wa-chat-screen">
+    <WaCompaniesContext.Provider value={coCtx}>
+    <div className={`pane-typed wa-chat-screen${companies && coOpen ? ' has-co' : ''}`}>
       <WaGgChat key={`${accountId}|${jid}`} accountId={accountId} jid={jid} name={name} isGroup={isGroup} head={(gg) => (
         <div className="pane-head conv-head">
           <button className="icon-btn" aria-label={t('common.back')} onClick={() => (history.length > 1 ? history.back() : navigate('/whatsapp'))}>‹</button>
-          <WaAvatar w={{ name, isGroup }} size={30} />
-          <div className="pane-title"><b className="ellipsis">{name}</b><span className="small muted ellipsis">{off ? t('wa.disconnected') : `WhatsApp${chat ? ` · ${chat.accountLabel}` : ''}`}</span></div>
+          <WaAvatar w={{ name, isGroup }} size={30} companies={companies?.companies} />
+          <div className="pane-title"><b className="ellipsis">{name}</b>{companies && !off ? <CompanyStrip d={companies} onOpen={() => setCoOpen((v) => !v)} /> : <span className="small muted ellipsis">{off ? t('wa.disconnected') : `WhatsApp${chat ? ` · ${chat.accountLabel}` : ''}`}</span>}</div>
           {gg}
           {chat && <button className="icon-btn" aria-label={t('menu.open')} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openWaMenuAt(chat, r.left, r.bottom + 4, chat.inboxPlace ? waInboxMenu(chat) : waMainListMenu(chat, setFetched)); }}>⋯</button>}
         </div>
       )} />
+      {companies && coOpen && <CompanyPanel onClose={() => setCoOpen(false)} />}
     </div>
+    </WaCompaniesContext.Provider>
   );
 }
 

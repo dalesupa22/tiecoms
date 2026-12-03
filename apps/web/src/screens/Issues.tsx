@@ -773,7 +773,9 @@ export function byUrgency(a: IssueDTO, b: IssueDTO) {
 }
 
 /** Sin conversationId (desde «＋ Crear») se elige el grupo o chat: donde escribo y no soy tercero, el más reciente primero. */
-export function NewIssueDialog({ conversationId, originMessageId, defaultTitle = '', defaultAssigneeName, defaultDue, topicId, onClose, onCreated }: {
+export function NewIssueDialog({ conversationId, originMessageId, defaultTitle = '', defaultAssigneeName, defaultDue, topicId, wa, onClose, onCreated }: {
+  /** CH102: creada desde un grupo de WhatsApp (queda en el panel de tareas del grupo). */
+  wa?: { accountId: string; jid: string };
   conversationId?: string; originMessageId?: string; defaultTitle?: string; topicId?: string | null; onClose: () => void; onCreated?: (i: IssueDTO) => void;
   /** Lo que propuso «gg de este chat»: el responsable por nombre (si está en el chat) y la fecha YYYY-MM-DD. */
   defaultAssigneeName?: string | null; defaultDue?: string | null;
@@ -798,8 +800,8 @@ export function NewIssueDialog({ conversationId, originMessageId, defaultTitle =
     setBusy(true); setError(null);
     try {
       const i = conv === PERSONAL_DEST
-        ? await client.createPersonalIssue({ title, dueDate: due || null })
-        : await client.createIssue(conv, { title, assigneeIds: assigneeIds.filter((uid) => members.some((p) => p.id === uid)), dueDate: due || null, originMessageId: originMessageId ?? null, ...(topicId && !originMessageId ? { topicId } : {}) });
+        ? await client.createPersonalIssue({ title, dueDate: due || null, ...(wa ? { wa } : {}) })
+        : await client.createIssue(conv, { title, assigneeIds: assigneeIds.filter((uid) => members.some((p) => p.id === uid)), dueDate: due || null, originMessageId: originMessageId ?? null, ...(topicId && !originMessageId ? { topicId } : {}), ...(wa ? { wa } : {}) });
       onCreated?.(i);
       onClose();
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }

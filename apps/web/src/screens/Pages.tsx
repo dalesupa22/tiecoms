@@ -331,6 +331,15 @@ export function SettingsScreen() {
         <SignOutButton />
       </div>
 
+      {/* PROTOTIPO CH102: administrar la empresa (personas, roles y perfil). Los miembros entran en lectura. */}
+      {d.organizations.filter((o) => o.id === d.me.primaryOrgId).map((o) => (
+        <button key={`adm-${o.id}`} className="card conv-card ca-entry" style={{ marginBottom: 24 }} onClick={() => navigate(`/empresa/${o.id}`)}>
+          <span style={{ fontSize: 22 }} aria-hidden>🏢</span>
+          <span className="grow"><b>{o.myRole === 'owner' || o.myRole === 'admin' ? (getLang() === 'en' ? `Manage ${o.name}` : `Administrar ${o.name}`) : (getLang() === 'en' ? `${o.name}: people and profile` : `${o.name}: personas y perfil`)}</b>
+            <span className="small muted" style={{ display: 'block' }}>{getLang() === 'en' ? 'People, roles and admins, and the company profile other companies see' : 'Personas, roles y administradores, y el perfil que ven las otras empresas'}</span></span>
+          <span className="muted">›</span>
+        </button>
+      ))}
       <div className="eyebrow" style={{ marginBottom: 10 }}>{t('join.title')}</div>
       <button className="card conv-card" style={{ marginBottom: 24 }} onClick={() => openDialog((close) => <JoinWithCodeDialog onClose={close} />)}>
         <span style={{ fontSize: 22 }} aria-hidden>⌗</span>

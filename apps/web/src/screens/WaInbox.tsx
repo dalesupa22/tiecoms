@@ -1,4 +1,5 @@
 import type { WaChatDTO } from '@tiecoms/contracts';
+import { CompanyLogo, type WaCompany } from './WaCompanies.tsx';
 import { client, useClient } from '../app-client.ts';
 import { errorText, t } from '../i18n.ts';
 import { toast, type MenuItem } from '../menu.tsx';
@@ -81,10 +82,13 @@ export function waMainListMenu(w: WaChatDTO, onChanged?: (c: WaChatDTO) => void)
 }
 
 /** Avatar con el logo verde de WhatsApp pequeño en la esquina inferior derecha. */
-export function WaAvatar({ w, size = 32 }: { w: Pick<WaChatDTO, 'name' | 'isGroup'>; size?: number }) {
+/** PROTOTIPO CH102: logos de las empresas del grupo (hoy solo los trae el arnés en `companies`). */
+type WithCompanies = { companies?: WaCompany[] };
+export function WaAvatar({ w, size = 32, companies }: { w: Pick<WaChatDTO, 'name' | 'isGroup'>; size?: number; companies?: WaCompany[] }) {
+  const cos = companies ?? (w as WithCompanies).companies;
   return (
-    <span className="wa-inbox-av" style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }} aria-hidden>
-      {w.isGroup ? '👥' : initials(w.name)}
+    <span className={`wa-inbox-av${cos?.length ? ' co-mosaic' : ''}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }} aria-hidden>
+      {cos?.length ? cos.slice(0, 4).map((c) => <CompanyLogo key={c.id} c={c} size={Math.round(size * (cos.length > 1 ? 0.5 : 0.9))} />) : w.isGroup ? '👥' : initials(w.name)}
       <span className="wa-inbox-badge"><WaIcon size={Math.max(12, Math.round(size * 0.45))} /></span>
     </span>
   );
@@ -111,7 +115,9 @@ export function WaRow({ w, active, preview = true }: { w: WaChatDTO; active: boo
             {pin}
             <span className="conv-time">{timeLabel(w.lastMessageAt)}</span>
           </span>
-          <span className="conv-org ellipsis">{sub}</span>
+          {(w as WithCompanies).companies?.length && !off
+            ? <span className="conv-org ellipsis co-row-orgs"><WaIcon size={11} /> {(w as WithCompanies).companies!.map((c) => <span key={c.id} className="co-row-org"><CompanyLogo c={c} size={12} />{c.name}</span>)}</span>
+            : <span className="conv-org ellipsis">{sub}</span>}
           <span className="conv-line">
             <span className="grow ellipsis conv-sub">{off ? '' : w.lastPreview ?? ''}</span>
             {count}

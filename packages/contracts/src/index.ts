@@ -346,6 +346,8 @@ export interface OrganizationDTO {
   colorFg: string;
   /** Solo presente en organizaciones donde el usuario es miembro. */
   myRole?: OrgRole;
+  /** CH102: logo subido por la empresa (si no, se usa la marca con iniciales). */
+  logoUrl?: string | null;
   /** none: sin verificar; idp: dominio confirmado por Google Workspace o Microsoft Entra; dns: registro TXT verificado. */
   verification?: 'none' | 'idp' | 'dns';
   verifiedDomain?: string | null;
@@ -360,6 +362,65 @@ export interface OrganizationDTO {
    */
   reactionActions?: boolean;
 }
+
+// ---------- CH102 Administrar la empresa y su perfil público ----------
+export interface OrgOfferDTO { icon: string; name: string; desc: string; tag?: string | null }
+/** Perfil público: lo ven las otras empresas en los grupos (de chaggu o de WhatsApp) que comparten. */
+export interface OrgProfileDTO {
+  id: string; name: string; mark: string; colorBg: string; colorFg: string; logoUrl: string | null;
+  color: string | null; tagline: string | null; website: string | null; description: string | null; industry: string | null;
+  city: string | null; size: string | null; founded: number | null; offers: OrgOfferDTO[]; verified: boolean; domain: string | null;
+}
+export interface OrgAdminMemberDTO {
+  userId: string; name: string; email: string | null; title: string | null; avatarUrl: string | null;
+  role: OrgRole; status: 'active' | 'suspended'; joinedAt: string; lastActiveAt: string | null;
+}
+export interface OrgAdminInviteDTO { id: string; email: string; role: OrgRole; createdAt: string; expiresAt: string; invitedBy: string | null }
+export interface OrgAdminDTO { org: OrgProfileDTO; myRole: OrgRole; members: OrgAdminMemberDTO[]; invitations: OrgAdminInviteDTO[] }
+export const OrgOfferInput = z.object({ icon: z.string().trim().max(8).default('•'), name: z.string().trim().min(1).max(60), desc: z.string().trim().max(200).default(''), tag: z.string().trim().max(24).nullish() });
+const optText = (n: number) => z.string().trim().max(n).nullish().transform((v) => (v ? v : null));
+export const OrgProfileInput = z.object({
+  name: z.string().trim().min(2).max(120).optional(),
+  tagline: optText(140), website: optText(200), description: optText(600), industry: optText(60), city: optText(60), size: optText(40),
+  founded: z.number().int().min(1800).max(2100).nullish(),
+  color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullish(),
+  offers: z.array(OrgOfferInput).max(12).optional(),
+});
+export type OrgProfileInput = z.infer<typeof OrgProfileInput>;
+export const OrgMemberRoleInput = z.object({ role: z.enum(['owner', 'admin', 'member']) });
+
+// ---------- CH102 Empresas en un grupo de WhatsApp ----------
+export type WaTaskStatus = 'open' | 'doing' | 'done';
+export interface WaGroupPersonDTO {
+  name: string; phone: string; title: string | null; me: boolean; admin: boolean; companyId: string | null;
+  /** Está en chaggu: su id (para escribirle o asignarle tareas). */
+  userId: string | null; onChaggu: boolean; email: string | null; avatarUrl: string | null;
+  messages: number; lastAt: string | null; groupRole: string | null;
+  groupsInCommon: number; commonGroups: { name: string; kind: 'wa' | 'chaggu'; members: number; lastAt: string | null; accountId?: string; jid?: string; conversationId?: string }[];
+  commonTasks: { id: string; title: string; status: WaTaskStatus; due: string | null; who: 'me' | 'them' | 'both' }[];
+}
+export interface WaGroupCompanyDTO extends OrgProfileDTO {
+  /** Empresa de chaggu (false = solo un nombre que alguien le puso a unos contactos). */
+  onChaggu: boolean; mine: boolean; groupsInCommon: number; logoUrl: string | null;
+  /** Otros grupos (WhatsApp y chaggu) que compartes con gente de esta empresa, del más activo al menos. */
+  /** iAmMember=false: grupo de mi empresa que veo por administrarla (se abre en solo lectura). */
+  commonGroups: { name: string; kind: 'wa' | 'chaggu'; members: number; lastAt: string | null; people: number; accountId?: string; jid?: string; conversationId?: string; iAmMember?: boolean }[];
+}
+export interface WaGroupTaskDTO { id: string; title: string; status: WaTaskStatus; owner: string | null; ownerPhone: string | null; due: string | null; fromMsg: boolean }
+export interface WaGroupAgentDTO { id: string; icon: string; name: string; desc: string; eta: string; hot?: boolean; joined: boolean }
+export interface WaGroupCompaniesDTO {
+  companies: WaGroupCompanyDTO[]; people: WaGroupPersonDTO[]; roles: string[];
+  tasks: WaGroupTaskDTO[]; agents: WaGroupAgentDTO[]; waitlist: number;
+}
+export const WaGroupPersonInput = z.object({
+  phone: z.string().regex(/^\+?[0-9 ]{6,20}$/),
+  role: z.string().trim().max(40).nullish(),
+  /** Empresa de chaggu (id) o nombre libre; null para quitarla. */
+  companyId: z.string().nullish(),
+  companyName: z.string().trim().min(2).max(80).nullish(),
+});
+export const AgentWaitlistInput = z.object({ agent: z.string().regex(/^[a-z0-9-]{2,40}$/), join: z.boolean().default(true) });
+
 
 export interface OrgDomainDTO {
   domain: string;
@@ -1478,10 +1539,12 @@ export const CreateIssueInput = z.object({
   topicId: z.uuid().nullable().optional(),
   /** Campos dinámicos (columnas propias). */
   fields: IssueFieldsInput.optional(),
+  /** CH102: creada desde un grupo de WhatsApp: queda en el panel de tareas de ese grupo. */
+  wa: z.object({ accountId: z.uuid(), jid: z.string().min(3).max(200) }).optional(),
 });
 /** POST /issues/:id/children: tarea derivada. Por defecto la ve solo mi empresa si en el chat hay más de una. */
 /** POST /issues: asunto personal (sin conversación, solo para mí). */
-export const CreatePersonalIssueInput = z.object({ title: z.string().trim().min(2).max(200), dueDate: isoDate.nullable().optional() });
+export const CreatePersonalIssueInput = z.object({ title: z.string().trim().min(2).max(200), dueDate: isoDate.nullable().optional(), wa: z.object({ accountId: z.uuid(), jid: z.string().min(3).max(200) }).optional() });
 export const CreateChildIssueInput = z.object({
   title: z.string().trim().min(2).max(200),
   /** Sidechat que salió del chat del asunto (si no, la tarea queda en el mismo chat). */

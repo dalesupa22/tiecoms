@@ -23,7 +23,7 @@ export function usePath() {
 
 export type Route =
   | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community' } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
-  | { name: 'oversight'; id: string } | { name: 'readonly'; id: string }
+  | { name: 'oversight'; id: string } | { name: 'readonly'; id: string } | { name: 'companyAdmin'; id: string }
   | { name: 'conversation'; id: string } | { name: 'workspace'; id: string } | { name: 'waChat'; accountId: string; jid: string }
   | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string };
 
@@ -54,6 +54,7 @@ export function parse(path: string): Route {
   if (a === 'grupos') return { name: 'groups' };
   if (a === 'dms') return { name: 'dms' };
   if (a === 'supervision' && b) return { name: 'oversight', id: b };
+  if (a === 'empresa' && b) return { name: 'companyAdmin', id: b };
   if (a === 'ver' && b) return { name: 'readonly', id: b };
   if (a === 'espacios') return { name: 'spaces' };
   if (a === 'participantes') return { name: 'people' };

@@ -163,7 +163,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
   ]);
   const [orgs, verified, [activeCall, missedCalls, waInbox, mailPins]] = await Promise.all([
     pool.query(
-      `SELECT o.id, o.name, o.mark, o.color_bg, o.color_fg, o.join_policy, o.reaction_actions, om.role AS my_role FROM organizations o
+      `SELECT o.id, o.name, o.mark, o.color_bg, o.color_fg, o.join_policy, o.reaction_actions, o.logo_file_id, om.role AS my_role FROM organizations o
          LEFT JOIN organization_memberships om ON om.org_id = o.id AND om.user_id = $2 WHERE o.id = ANY($1) ORDER BY o.name`,
       [[...orgIds], userId],
     ),
@@ -171,7 +171,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     extras,
   ]);
   const organizations: OrganizationDTO[] = orgs.rows.map((r) => ({
-    id: r.id, name: r.name, mark: r.mark, colorBg: r.color_bg, colorFg: r.color_fg, ...(r.my_role ? { myRole: r.my_role } : {}),
+    id: r.id, name: r.name, mark: r.mark, colorBg: r.color_bg, colorFg: r.color_fg, logoUrl: r.logo_file_id ? `/api/v1/avatars/${r.logo_file_id}` : null, ...(r.my_role ? { myRole: r.my_role } : {}),
     verification: verified.get(r.id)?.level ?? 'none', verifiedDomain: verified.get(r.id)?.domain ?? null,
     ...(['owner', 'admin'].includes(r.my_role) ? { joinPolicy: r.join_policy } : {}),
     ...(r.my_role ? { reactionActions: r.reaction_actions } : {}),

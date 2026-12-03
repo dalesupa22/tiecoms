@@ -1417,7 +1417,7 @@ export class TieComsClient {
     return i;
   }
   /** Asunto personal: sin conversación, solo lo veo yo. */
-  async createPersonalIssue(input: { title: string; dueDate?: string | null }) {
+  async createPersonalIssue(input: { title: string; dueDate?: string | null; wa?: { accountId: string; jid: string } }) {
     const i = await this.request<IssueDTO>('/issues', { method: 'POST', json: input });
     this.putIssues([i]);
     return i;
@@ -1440,7 +1440,7 @@ export class TieComsClient {
     this.putIssues([i]); this.recountIssues(i.conversationId);
     return i;
   }
-  async createIssue(conversationId: string, input: { title: string; assigneeIds?: string[]; attachmentIds?: string[]; ownerId?: string | null; dueDate?: string | null; originMessageId?: string | null; visibility?: IssueVisibility; viewerIds?: string[]; parentIssueId?: string | null; topicId?: string | null; fields?: Record<string, IssueFieldValue> }) {
+  async createIssue(conversationId: string, input: { title: string; assigneeIds?: string[]; attachmentIds?: string[]; ownerId?: string | null; dueDate?: string | null; originMessageId?: string | null; visibility?: IssueVisibility; viewerIds?: string[]; parentIssueId?: string | null; topicId?: string | null; fields?: Record<string, IssueFieldValue>; wa?: { accountId: string; jid: string } }) {
     const i = await this.request<IssueDTO>(`/conversations/${conversationId}/issues`, { method: 'POST', json: input });
     this.putIssues([i]); this.recountIssues(conversationId);
     return i;

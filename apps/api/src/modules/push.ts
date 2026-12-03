@@ -81,6 +81,12 @@ const sessionJoin = (providers: string) => `JOIN sessions s ON s.user_id = u.id 
 const ACTIVE_SESSION = sessionJoin("'apns', 'fcm'");
 /** Mensajes y reacciones también van a los navegadores (Web Push); el resto lo avisa la pestaña abierta. */
 const MESSAGE_SESSION = sessionJoin("'apns', 'fcm', 'webpush'");
+/**
+ * Llamadas (CH102): a quién suena ya lo decidió calls.ring() (No molestar/descanso, salvo la llamada repetida), así
+ * que aquí no se vuelve a filtrar por descanso. Van también a los navegadores: la llamada es el aviso máximo.
+ */
+const CALL_SESSION = `JOIN sessions s ON s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()
+  JOIN push_subscriptions ps ON ps.session_id = s.id AND ps.provider IN ('apns', 'fcm', 'apns_voip', 'webpush')`;
 
 /** No leídos de cada persona (conversaciones que puede leer y no tiene silenciadas): el globo del ícono. */
 async function badges(userIds: string[]): Promise<Map<string, number>> {
@@ -131,6 +137,8 @@ export function apnsPayload(n: Note, badge: number) {
     aps: {
       alert: { title: n.title, ...(n.subtitle ? { subtitle: n.subtitle } : {}), body: n.body },
       badge, sound: 'tc_notify.caf', 'thread-id': n.threadId, category: n.category, 'mutable-content': 1,
+      // Llamada en un iPhone sin PushKit: atraviesa los Modos de concentración que permitan avisos urgentes.
+      ...(n.category === 'TC_CALL' ? { 'interruption-level': 'time-sensitive' } : {}),
     },
     ...n.data,
   };
@@ -178,8 +186,10 @@ function logDelivery(t: Target, n: Note, r: PushResult, cleanup?: 'removed' | 'n
 /** Lo que recibe el service worker (sw.js): la notificación ya armada y a dónde lleva el clic. */
 export function webPushPayload(n: Note) {
   return {
-    title: n.title, body: n.subtitle ? `${n.subtitle}\n${n.body}` : n.body, tag: n.threadId,
+    title: n.title, body: n.subtitle ? `${n.subtitle}\n${n.body}` : n.body, tag: n.data.type === 'call' ? n.collapseId ?? n.threadId : n.threadId,
     path: n.data.conversationId ? `c/${n.data.conversationId}` : '', type: n.data.type, messageId: n.data.messageId ?? null,
+    // Llamada entrante: el navegador la deja fija en pantalla y vibra hasta que la atiendan (sw.js).
+    ...(n.data.type === 'call' ? { call: true } : {}),
   };
 }
 
@@ -199,15 +209,17 @@ async function deliver(targets: Target[], note: (t: Target) => Note) {
     const badge = counts.get(t.user_id) ?? 0;
     let r: PushResult;
     try {
+      const isCall = n.data.type === 'call';
       r = t.provider === 'webpush'
-        ? await sendWebPush(t.token, webPushPayload(n))
+        // Una llamada vieja no sirve: vence en 60 s y sale con urgencia alta.
+        ? await sendWebPush(t.token, webPushPayload(n), isCall ? { urgency: 'high', ttl: 60 } : {})
         : t.provider === 'apns_voip'
         ? await sendApns(t.token, t.environment, voipPayload(n), { collapseId: n.collapseId, voip: true })
         : t.provider === 'apns'
         ? await sendApns(t.token, t.environment, apnsPayload(n, badge), { collapseId: n.collapseId })
         // CH034: sin collapse_key. Con él, a un teléfono sin red o dormido FCM le guarda solo el último mensaje
         // de cada chat y a lo sumo 4 chats; el resto de avisos se perdía. La app ya agrupa por conversación.
-        : await sendFcm(t.token, fcmData(n, badge));
+        : await sendFcm(t.token, fcmData(n, badge), isCall ? { ttl: '60s' } : {});
     } catch (e: any) { r = { ok: false, invalidToken: false, error: String(e?.message ?? e) }; }
     if (!r.ok && r.invalidToken) {
       // Provider rejection is known; removal is not known until the DB confirms it.
@@ -574,7 +586,7 @@ export async function pushCall(p: { callId: string; userIds: string[]; callerNam
   if (!call || call.ended_at) return 0;
   const { rows: targets } = await pool.query<Target>(
     `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
-       FROM users u ${sessionJoin("'apns', 'fcm', 'apns_voip'")} WHERE u.id = ANY($1) AND u.disabled_at IS NULL
+       FROM users u ${CALL_SESSION} WHERE u.id = ANY($1) AND u.disabled_at IS NULL
         AND NOT (ps.provider = 'apns' AND EXISTS (SELECT 1 FROM push_subscriptions v WHERE v.session_id = s.id AND v.provider = 'apns_voip'))`,
     [p.userIds],
   );

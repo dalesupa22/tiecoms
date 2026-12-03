@@ -107,4 +107,18 @@ describe('llamadas perdidas', () => {
     expect(await missed()).toBe(1);
     await put('/me/dnd', beto.token, { until: null });
   });
+
+  it('llamada repetida (CH102): si vuelve a llamar antes de 3 minutos, la segunda vez sí le suena aunque descanse', async () => {
+    expect((await put('/me/dnd', beto.token, { until: new Date(Date.now() + 3600_000).toISOString() })).status).toBe(200);
+    const before = b.account.length;
+    const first = (await post(`/conversations/${chatId}/call`, ana.token, { kind: 'audio' })).json.call.id;
+    await sleep(800);
+    expect(b.account.slice(before).some((e) => e.type === 'call.ringing')).toBe(false);
+    await post(`/calls/${first}/end`, ana.token);
+    await sleep(300);
+    const second = (await post(`/conversations/${chatId}/call`, ana.token, { kind: 'audio' })).json.call.id;
+    await waitFor(() => b.account.find((e) => e.type === 'call.ringing' && e.call?.id === second), 'call.ringing de la llamada repetida');
+    await post(`/calls/${second}/end`, ana.token);
+    await put('/me/dnd', beto.token, { until: null });
+  });
 });

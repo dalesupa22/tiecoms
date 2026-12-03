@@ -3,6 +3,12 @@ import type { OrgInvitationPreviewDTO } from '@tiecoms/contracts';
 import { client, isDesktop, platform } from '../app-client.ts';
 import { errorText, t } from '../i18n.ts';
 import { asset, navigate, queryParam } from '../router.ts';
+import { connect as connectCalendar } from './Meetings.tsx';
+
+/** Con qué se entró (Google o Microsoft): al volver se ofrece conectar ese mismo calendario. */
+const SSO_PROVIDER = 'chaggu:sso-provider';
+const askKey = (userId: string) => `chaggu:cal-ask:${userId}`;
+const safe = <T,>(fn: () => T, fallback: T) => { try { return fn(); } catch { return fallback; } };
 
 export function AuthScreen({ mode, after }: { mode: 'login' | 'signup'; after?: string }) {
   const orgToken = new URLSearchParams(location.search).get('org') ?? undefined;
@@ -57,7 +63,7 @@ export function AuthScreen({ mode, after }: { mode: 'login' | 'signup'; after?: 
         next: after, ...(joining ? { orgInviteToken: orgToken } : mode === 'signup' ? { orgName: f.orgName.trim() } : {}),
         ...(isDesktop ? { redirectScheme: 'chaggu' as const } : {}),
       });
-      if (!isDesktop) { location.assign(url); return; }
+      if (!isDesktop) { safe(() => sessionStorage.setItem(SSO_PROVIDER, provider), undefined); location.assign(url); return; }
       // Escritorio: Google no deja entrar desde un WebView; se abre el navegador y vuelve por chaggu://auth/callback.
       await (window as any).__TAURI_INTERNALS__.invoke('plugin:opener|open_url', { url });
       setInfo(t('auth.ssoInBrowser'));
@@ -148,6 +154,8 @@ function MicrosoftMark() {
 /** Regreso de Google/Microsoft: /auth/sso?code=… o ?error=…&message=… */
 export function SsoReturnScreen() {
   const [error, setError] = useState<string | null>(null);
+  /** Después de entrar con Google o Microsoft se pide, una vez, acceso a ese calendario (citas sin cruces, eventos en su agenda). */
+  const [ask, setAsk] = useState<{ provider: 'google' | 'microsoft'; next: string } | null>(null);
   useEffect(() => {
     const code = queryParam('code');
     const next = queryParam('next');
@@ -156,8 +164,34 @@ export function SsoReturnScreen() {
     if (!code) { setError(t('err.sso_failed')); return; }
     // El código es de un solo uso: se quita de la barra de direcciones antes de canjearlo.
     history.replaceState(null, '', location.pathname);
-    client.ssoComplete(code).then(() => navigate(next && next.startsWith('/') && !next.startsWith('//') ? next : '/', true)).catch((e) => setError(errorText(e)));
+    const to = next && next.startsWith('/') && !next.startsWith('//') ? next : '/';
+    const provider = safe(() => sessionStorage.getItem(SSO_PROVIDER), null);
+    safe(() => sessionStorage.removeItem(SSO_PROVIDER), undefined);
+    client.ssoComplete(code).then(async () => {
+      const me = client.getState().data?.me.id;
+      if ((provider === 'google' || provider === 'microsoft') && me && !safe(() => localStorage.getItem(askKey(me)), null)) {
+        const c = (await client.meetingConnections().catch(() => [])).find((x) => x.provider === provider);
+        if (c?.available && c.status !== 'active') { setAsk({ provider, next: to }); return; }
+      }
+      navigate(to, true);
+    }).catch((e) => setError(errorText(e)));
   }, []);
+  if (ask) {
+    const name = ask.provider === 'google' ? 'Google Calendar' : 'Outlook';
+    const later = () => { const me = client.getState().data?.me.id; if (me) safe(() => localStorage.setItem(askKey(me), String(Date.now())), undefined); navigate(ask.next, true); };
+    return (
+      <div className="auth">
+        <div className="auth-card">
+          <img src={asset('/chaggu-logo-animado.svg')} alt="chaggu" width={220} height={96} />
+          <h2>{t('calAsk.title', { name })}</h2>
+          <p className="muted">{t('calAsk.body', { name })}</p>
+          <button className="btn primary" onClick={() => { const me = client.getState().data?.me.id; if (me) safe(() => localStorage.setItem(askKey(me), String(Date.now())), undefined); void connectCalendar(ask.provider); }}>{t('calAsk.allow', { name })}</button>
+          <button className="btn ghost" onClick={later}>{t('calAsk.later')}</button>
+          <p className="muted small">{t('calAsk.fine')}</p>
+        </div>
+      </div>
+    );
+  }
   return (
     <div className="auth">
       <div className="auth-card">

@@ -29,7 +29,7 @@ function useConnections() {
 }
 
 /** Abre el consentimiento del proveedor en otra pestaña; al volver, Ajustes › Reuniones confirma. */
-async function connect(p: MeetingProvider) {
+export async function connect(p: MeetingProvider) {
   const session = client.getSessionIdentity();
   try {
     const userId = client.getState().data?.me.id;

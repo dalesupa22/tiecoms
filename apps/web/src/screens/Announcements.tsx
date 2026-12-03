@@ -159,6 +159,8 @@ function Editor({ draft, onChange, onCancel, onSaved, onPreview }: {
         <label className="check"><input type="checkbox" checked={p.moon} onChange={(e) => setP({ moon: e.target.checked })} /> {tr('Luna', 'Moon')}</label>
         <label className="check"><input type="checkbox" checked={p.sleigh} onChange={(e) => setP({ sleigh: e.target.checked })} /> {tr('Santa en trineo', 'Santa\'s sleigh')}</label>
         <label className="check"><input type="checkbox" checked={p.logoHat} onChange={(e) => setP({ logoHat: e.target.checked })} /> {tr('Gorrito en el logo', 'Hat on the logo')}</label>
+        <label className="check"><input type="checkbox" checked={p.chatSleigh} onChange={(e) => setP({ chatSleigh: e.target.checked })} /> {tr('Visitas en el fondo del chat (Santa, reno, pingüinos, nieve)', 'Visitors in the chat background (Santa, reindeer, penguins, snow)')}</label>
+        {p.chatSleigh && <label className="check">{tr('cada', 'every')} <select value={p.chatSleighEveryS} onChange={(e) => setP({ chatSleighEveryS: +e.target.value })}>{[[45, '45 s'], [120, '2 min'], [300, '5 min'], [900, '15 min'], [1800, '30 min']].map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>}
         <label className="check">{tr('Pingüinos', 'Penguins')} <select value={p.penguins} onChange={(e) => setP({ penguins: +e.target.value })}>{[0, 1, 2, 3].map((n) => <option key={n} value={n}>{n}</option>)}</select></label>
         <button className="btn small" onClick={() => set({ params: ChristmasParams.parse({}) })}>{tr('Restablecer', 'Reset')}</button>
       </div>

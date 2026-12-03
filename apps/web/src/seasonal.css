@@ -79,3 +79,41 @@
 .ann-html { position: fixed; inset: 0; z-index: 10000; background: #000; animation: xmas-in .4s ease both; }
 .ann-html.is-leaving { animation: xmas-out .4s ease forwards; }
 .ann-html iframe { width: 100%; height: 100%; border: 0; display: block; background: transparent; }
+
+/* Santa cruzando el fondo del chat (ChatSleigh): detrás de los mensajes, tenue y sin recibir clics. */
+.chat-sleigh { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 0; }
+.msgs-wrap > .msgs { position: relative; z-index: 1; }
+.chat-sleigh-path { position: absolute; top: 14%; left: 0; width: 100%; opacity: .6; animation: chat-sleigh-fly 11s cubic-bezier(.4,.1,.5,.95) both; }
+.chat-sleigh-path.low { top: 46%; animation-name: chat-sleigh-fly-low; }
+.chat-sleigh .xmas-sleigh { width: 200px; filter: drop-shadow(0 3px 6px rgba(0,0,0,.18)); }
+@keyframes chat-sleigh-fly {
+  0% { transform: translate(calc(100cqw + 20px), 30px) rotate(-3deg); }
+  50% { transform: translate(45cqw, -12px) rotate(2deg); }
+  100% { transform: translate(-200px, 22px) rotate(-3deg); }
+}
+@keyframes chat-sleigh-fly-low {
+  0% { transform: translate(calc(100cqw + 20px), -10px) rotate(2deg); }
+  50% { transform: translate(50cqw, 24px) rotate(-2deg); }
+  100% { transform: translate(-200px, -14px) rotate(3deg); }
+}
+.chat-sleigh { container-type: size; }
+:root[data-theme="dark"] .chat-sleigh-path { opacity: .7; }
+@media (prefers-reduced-motion: reduce) { .chat-sleigh { display: none; } }
+/* Con un fondo personal (opaco) el trineo pasa por encima de los mensajes, más tenue, para que se vea. */
+.msgs-wrap:has(> .msgs:not([data-background="default"])) > .chat-sleigh { z-index: 2; }
+.msgs-wrap:has(> .msgs:not([data-background="default"])) .chat-sleigh-path { opacity: .35; }
+
+/* Otras visitas del chat: reno trotando abajo (de derecha a izquierda), pingüinos caminando (izquierda a derecha), nevada. */
+.chat-visit { position: absolute; bottom: 10px; left: 0; opacity: .6; }
+.chat-reindeer { animation: chat-trot 9s linear both; }
+.chat-reindeer svg { transform: scaleX(-1); }
+@keyframes chat-trot { from { transform: translateX(calc(100cqw + 20px)); } to { transform: translateX(-120px); } }
+.chat-penguins { display: flex; gap: 4px; align-items: flex-end; animation: chat-waddle-across 16s linear both; }
+.chat-penguins .xmas-penguin svg { width: 42px; height: 56px; }
+@keyframes chat-waddle-across { from { transform: translateX(-110px); } to { transform: translateX(calc(100cqw + 20px)); } }
+.chat-snow { position: absolute; inset: 0; animation: chat-snow-life 13s linear both; }
+.chat-snow .xmas-flake { background: #b9cde0; opacity: 0; animation: chat-flake var(--d) linear both; }
+@keyframes chat-flake { 0% { opacity: 0; transform: translate(0, 0); } 8% { opacity: .75; } 100% { opacity: .75; transform: translate(var(--x), 110cqh); } }
+:root[data-theme="dark"] .chat-snow .xmas-flake { background: #e8f0f8; }
+@keyframes chat-snow-life { 0%, 85% { opacity: 1; } 100% { opacity: 0; } }
+.msgs-wrap:has(> .msgs:not([data-background="default"])) .chat-visit { opacity: .35; }

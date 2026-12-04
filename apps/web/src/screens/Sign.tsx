@@ -7,6 +7,7 @@
  * estampa el PDF y responde en el hilo con el firmado.
  */
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { createPortal } from 'react-dom';
 import type { AttachmentDTO, SignatureDTO, SignInfoDTO, SignPlacementInput } from '@tiecoms/contracts';
 import { MAX_SAVED_SIGNATURES } from '@tiecoms/contracts';
 import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
@@ -228,7 +229,9 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
   const sigCount = marks.filter((m) => m.kind === 'signature' || m.kind === 'initials').length;
   const signed = a.signing ?? info?.signing ?? null;
 
-  return (
+  // Va directo a <body>: abierto desde un adjunto quedaba dentro de la lista de mensajes (.msgs, z-index 1) y el
+  // encabezado del chat y la caja de escribir se pintaban encima, tapando «Firma» y las demás herramientas (CH106).
+  return createPortal(
     <div className="pdf-sheet" role="dialog" aria-modal="true" aria-label={a.name}>
       <div className="pdf-bar">
         <button className="icon-btn" aria-label={t('common.close')} onClick={close}>×</button>
@@ -309,7 +312,8 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
       {sheet?.type === 'confirm' && (
         <ConfirmSign a={a} info={info} marks={marks} pages={sizes.length} onClose={() => setSheet(null)} onSigned={() => { setSheet(null); setMarks([]); onClose(); }} />
       )}
-    </div>
+    </div>,
+    document.body,
   );
 }
 

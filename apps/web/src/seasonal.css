@@ -68,12 +68,12 @@
 .xmas-intro.is-still .xmas-sleigh-path { transform: translate(30vw, 0); }
 .xmas-intro.is-still .xmas-penguins { transform: translateX(30vw); }
 
-/* Toque permanente durante la temporada: gorrito en el logo de la barra y un destello suave. */
+/* Toque permanente durante la temporada: un gorro en cada «g» del logo de la barra (verde en la blanca, rojo en la
+ * naranja). Va encima de la imagen del logo, con su misma caja (.rail-logo tiene 2px de relleno y el logo 30px). */
 :root[data-xmas] .rail-logo, :root[data-xmas] .nav-logo { position: relative; }
 :root[data-xmas] .rail-logo::after, :root[data-xmas] .nav-logo::after {
-  content: ''; position: absolute; top: -9px; right: -7px; width: 22px; height: 18px; pointer-events: none;
-  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 44 36'%3E%3Cpath d='M4 30 Q16 -6 38 14 L34 18 Q20 6 10 31z' fill='%23d8352a'/%3E%3Ccircle cx='37' cy='15' r='5' fill='%23fff'/%3E%3Crect x='2' y='27' width='22' height='7' rx='3.5' fill='%23fff' transform='rotate(-12 13 30)'/%3E%3C/svg%3E") no-repeat center / contain;
-  transform: rotate(18deg); }
+  content: ''; position: absolute; top: 2px; left: 2px; width: 30px; height: 30px; pointer-events: none;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1024 1024'%3E%3Cpath d='M415 275C390 120 280 60 180 90C120 110 85 170 80 240L115 250C120 200 140 170 170 160C160 200 165 240 175 275Z' fill='%231F8A4C'/%3E%3Ccircle cx='80' cy='250' r='36' fill='%23fff'/%3E%3Crect x='150' y='250' width='290' height='74' rx='37' fill='%23fff'/%3E%3Cpath d='M490 275C515 120 625 60 725 90C785 110 820 170 825 240L790 250C785 200 765 170 735 160C745 200 740 240 730 275Z' fill='%23C8202F'/%3E%3Ccircle cx='825' cy='250' r='36' fill='%23fff'/%3E%3Crect x='465' y='250' width='290' height='74' rx='37' fill='%23fff'/%3E%3C/svg%3E") no-repeat center / contain; }
 
 /* Comunicado «html»: iframe aislado a pantalla completa (docs/COMUNICADOS.md). */
 .ann-html { position: fixed; inset: 0; z-index: 10000; background: #000; animation: xmas-in .4s ease both; }

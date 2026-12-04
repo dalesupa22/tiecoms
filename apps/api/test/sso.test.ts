@@ -174,6 +174,44 @@ describeDb('flujo SSO con la base de pruebas', () => {
     await expect(sso.start('google', { platform: 'ios', code_challenge: challenge, code_challenge_method: 'S256', redirect_scheme: 'https' })).rejects.toThrow();
   });
 
+  it('con SIGNUP_INVITE_ONLY solo nacen cuentas con invitación; las existentes siguen entrando', async () => {
+    const domain = `uniandes-${run}.edu.co`;
+    const ms = (email: string, oid = randomUUID()) => ({ iss: `https://login.microsoftonline.com/${MS_TID}/v2.0`, tid: MS_TID, oid, email, xms_edov: true, name: 'James' });
+    // Antes de la pausa: la dueña crea la empresa.
+    const owner = await roundTrip('google', google(`duena@${domain}`, domain), { org_name: `Uniandes ${run}` });
+    const ownerAuth = await sso.exchange({ code: owner.target.searchParams.get('code')!, codeVerifier: owner.verifier, device: device('ios') });
+    const ownerOid = randomUUID();
+    const before = await roundTrip('microsoft', ms(`luisa.${run}@gmail.com`, ownerOid), { org_name: `Otra ${run}` });
+    expect(before.target.searchParams.get('code')).toBeTruthy();
+    process.env.SIGNUP_INVITE_ONLY = 'true';
+    try {
+      // Sin invitación: no se crea nada.
+      const paused = await roundTrip('microsoft', ms(`nadie.${run}@gmail.com`), { org_name: `Nueva ${run}` }, 'web');
+      expect(paused.target.searchParams.get('error')).toBe('signup_paused');
+      expect((await pool.query('SELECT 1 FROM users WHERE email = $1', [`nadie.${run}@gmail.com`])).rowCount).toBe(0);
+      // La cuenta que ya existía entra igual.
+      const back = await roundTrip('microsoft', ms(`luisa.${run}@gmail.com`, ownerOid));
+      expect(back.target.searchParams.get('code')).toBeTruthy();
+      // Con la invitación de la empresa (ligada a su correo) sí entra, a esa empresa.
+      const token = randomBytes(24).toString('base64url');
+      await pool.query(
+        `INSERT INTO org_invitations (token_hash, org_id, invited_by, email, expires_at)
+         VALUES (sha256($1::bytea), $2, $3, $4, now() + interval '1 day')`,
+        [Buffer.from(token), ownerAuth.user.primaryOrgId, ownerAuth.user.id, `james@${domain}`],
+      );
+      const other = await roundTrip('microsoft', ms(`intruso@${domain}`), { org: token }, 'web');
+      expect(other.target.searchParams.get('error')).toBeTruthy();
+      const invited = await roundTrip('microsoft', ms(`james@${domain}`), { org: token });
+      const auth = await sso.exchange({ code: invited.target.searchParams.get('code')!, codeVerifier: invited.verifier, device: device('ios') });
+      expect(auth.user.primaryOrgId).toBe(ownerAuth.user.primaryOrgId);
+      // Registro con contraseña sin invitación: pausado.
+      const { signup } = await import('../src/modules/auth.ts');
+      await expect(signup({ name: 'X', email: `x.${run}@gmail.com`, password: 'clave-segura-123', orgName: 'X', device: device('web') } as any)).rejects.toMatchObject({ code: 'signup_paused' });
+    } finally {
+      delete process.env.SIGNUP_INVITE_ONLY;
+    }
+  });
+
   it('el state debe volver al mismo navegador', async () => {
     const { challenge } = pkce();
     const { state } = await sso.start('google', { platform: 'ios', code_challenge: challenge, code_challenge_method: 'S256' });

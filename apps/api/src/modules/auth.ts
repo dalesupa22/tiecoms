@@ -44,6 +44,19 @@ export async function result(c: Db, userId: string, sessionId: string, refreshTo
   return { accessToken: access.token, accessExpiresAt: access.expiresAt, refreshToken, sessionId, user: await loadUser(c, userId) };
 }
 
+/**
+ * Pausa de altas públicas (`SIGNUP_INVITE_ONLY=true`): solo nace una cuenta nueva si trae la invitación de una
+ * empresa. Iniciar sesión con una cuenta existente (contraseña, Google, Microsoft, Apple) sigue funcionando.
+ */
+export function signupInviteOnly() {
+  return /^(1|true|yes)$/i.test((process.env.SIGNUP_INVITE_ONLY ?? '').trim());
+}
+export function assertSignupAllowed(orgInviteToken?: string | null) {
+  if (signupInviteOnly() && !orgInviteToken) {
+    throw new ApiError(503, 'signup_paused', 'El registro está temporalmente suspendido. Pide a tu empresa que te invite a chaggu.');
+  }
+}
+
 export interface DomainProof { provider: 'google' | 'microsoft'; tenant: string }
 
 /**
@@ -53,6 +66,7 @@ export interface DomainProof { provider: 'google' | 'microsoft'; tenant: string 
  * nunca se entra sola a una empresa ajena.
  */
 export async function placeNewUser(c: Tx, email: string, opts: { orgInviteToken?: string; orgName?: string; fallbackOrgName: string; proof?: DomainProof | null; /** Apple verifies an address, never control of its organization/domain. */ skipDomainPlacement?: boolean; /** Confirmó el correo con el enlace (registro con contraseña). */ emailProven?: boolean; /** Llega con el enlace vigente de un grupo compartido. */ groupLink?: boolean }) {
+  assertSignupAllowed(opts.orgInviteToken);
   if (opts.orgInviteToken) {
     // Se une a una empresa existente: por enlace (token) o código; de un solo uso salvo `multi_use`, y puede exigir un correo.
     const code = normalizeInviteCode(opts.orgInviteToken);
@@ -125,6 +139,7 @@ export async function insertUser(c: Tx, u: { email: string; name: string; passwo
 }
 
 export async function signup(input: SignupInput, lang?: string): Promise<AuthResult> {
+  assertSignupAllowed(input.orgInviteToken);
   const passwordHash = await hashPassword(input.password);
   // Correo corporativo sin invitación: la cuenta nace al confirmar el correo (docs/REGISTRO.md).
   const domain = emailDomain(input.email);

@@ -395,7 +395,14 @@ internal fun MainNav() {
                 }
                 // Sidechat de un chat que no puedo leer (colega que no está en el grupo): el sidechat a pantalla completa.
                 else if (p.side != null && data.conversations.any { it.id == p.side }) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.side) }
-                else uiScope.launch { container.toast(ctx.getString(R.string.no_access)) }
+                // CH109: la lista puede ir atrasada (chat o hilo recién creado, app que vuelve del segundo plano).
+                // Se pide una vez al servidor antes de decir «sin acceso»; si mientras tanto llegó otro enlace, gana ese.
+                else uiScope.launch {
+                    val fresh = runCatching { client.loadBootstrap() }.getOrNull()
+                    if (container.pendingLink.value != null) return@launch
+                    if (fresh?.conversations?.any { it.id == p.id } == true) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.id, p.seq, p.side, p.messageId, p.topicId) }
+                    else container.toast(ctx.getString(R.string.no_access))
+                }
             is DeepLink.Issue -> {
                 // Push «te asignó una tarea»: si está en un chat que leo (inChat), primero el chat y encima el asunto.
                 if (p.conversationId != null && data.conversations.any { it.id == p.conversationId }) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.conversationId) }
@@ -403,7 +410,12 @@ internal fun MainNav() {
             }
             is DeepLink.Workspace ->
                 if (data.workspaces.any { it.id == p.id }) nav.navigate("home?ws=${p.id}") { popUpTo(0) { inclusive = true } }
-                else uiScope.launch { container.toast(ctx.getString(R.string.err_not_found)) }
+                else uiScope.launch {
+                    val fresh = runCatching { client.loadBootstrap() }.getOrNull()
+                    if (container.pendingLink.value != null) return@launch
+                    if (fresh?.workspaces?.any { it.id == p.id } == true) nav.navigate("home?ws=${p.id}") { popUpTo(0) { inclusive = true } }
+                    else container.toast(ctx.getString(R.string.err_not_found))
+                }
             is DeepLink.Invite -> nav.navigate("invite/${p.token}") { launchSingleTop = true }
             is DeepLink.Screen -> when (p.name) {
                 DeepLinks.SCREEN_ISSUES -> tab("issues")

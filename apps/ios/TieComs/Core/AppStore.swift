@@ -1831,11 +1831,31 @@ final class AppStore {
         navigate(to: l)
     }
 
-    func navigate(to link: DeepLink) {
+    /// Enlace que espera una vuelta de `/bootstrap` antes de abrirse (ver `navigate(to:refreshed:)`). Otro enlace lo reemplaza.
+    @ObservationIgnored private var linkAwaitingRefresh: DeepLink?
+
+    /// CH109: la lista local puede ir atrasada (pintada desde la caché, o de vuelta del segundo plano sin el aviso
+    /// `scope.changed`): un chat o hilo recién creado aún no está. Antes de decir «no tienes acceso» se pide la lista
+    /// al servidor una vez; solo si sigue sin estar, sale el aviso.
+    func navigate(to link: DeepLink, refreshed: Bool = false) {
         guard status == .ready, let d = data else { pendingLink = link; return }
+        linkAwaitingRefresh = nil
+        func refreshThenRetry() -> Bool {
+            guard !refreshed else { return false }
+            linkAwaitingRefresh = link
+            let stamp = sessionStamp
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await self.loadBootstrap()
+                guard stamp == self.sessionStamp, self.linkAwaitingRefresh == link else { return }
+                self.navigate(to: link, refreshed: true)
+            }
+            return true
+        }
         switch link {
         case .conversation(let id):
             guard let c = d.conversations.first(where: { $0.id == id }) else {
+                if refreshThenRetry() { return }
                 alert = AppAlert(title: L("link.noAccess"), message: nil)
                 return
             }
@@ -1843,6 +1863,7 @@ final class AppStore {
             if c.kind.isChat { tab = .dms; dmsPath = [.conversation(id)] } else { tab = .home; homePath = [.conversation(id)] }
         case .workspace(let id):
             guard d.workspaces.contains(where: { $0.id == id }) else {
+                if refreshThenRetry() { return }
                 alert = AppAlert(title: L("link.noAccessSpace"), message: nil)
                 return
             }

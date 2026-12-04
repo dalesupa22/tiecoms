@@ -134,8 +134,11 @@ final class StoreSyncTests: XCTestCase {
         XCTAssertEqual(Naming.subtitle(d, store.meta("c1")!), "A · B")
     }
 
-    func testDeepLinkWithoutAccessShowsAlert() {
+    func testDeepLinkWithoutAccessShowsAlert() async throws {
+        // CH109: primero se refresca la lista; el aviso sale solo si después sigue sin estar.
         store.navigate(to: .conversation("no-es-mia"))
+        XCTAssertNil(store.alert)
+        for _ in 0..<100 where store.alert == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertNotNil(store.alert)
         XCTAssertTrue(store.homePath.isEmpty)
         store.alert = nil

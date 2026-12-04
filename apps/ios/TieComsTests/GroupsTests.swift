@@ -294,6 +294,25 @@ final class GroupsTests: XCTestCase {
         XCTAssertEqual(store.settingsPath, [.oversight("oA")])
         XCTAssertTrue(store.isGuest("x1"))
     }
+    /// CH109: el push de un chat o hilo recién creado llega antes que la lista. Se pide la lista y se abre; sin aviso.
+    @MainActor
+    func testNavigateToConversationMissingLocallyRefreshesThenOpens() async throws {
+        MockURLProtocol.routes = [:]
+        let store = AppStore(baseURL: URL(string: "https://mock.tiecoms.test")!, secrets: MemorySecretStore(), outbox: OutboxStore(directory: tempDir()), feedback: nil, session: MockURLProtocol.session())
+        let old = try boot()
+        store.seedForTesting(old)
+        var fresh = old
+        var nuevo = try XCTUnwrap(old.conversations.first { $0.id == "g1" })
+        nuevo.id = "nuevo"
+        fresh.conversations.append(nuevo)
+        MockURLProtocol.routes["/api/v1/bootstrap"] = (200, String(decoding: try JSONEncoder().encode(fresh), as: UTF8.self))
+        MockURLProtocol.routes["/api/v1/blocks"] = (200, #"{"userIds":[]}"#)
+        store.navigate(to: .conversation("nuevo"))
+        for _ in 0..<100 where store.homePath != [.conversation("nuevo")] { try await Task.sleep(nanoseconds: 20_000_000) }
+        XCTAssertEqual(store.homePath, [.conversation("nuevo")])
+        XCTAssertNil(store.alert)
+    }
+
 }
 
 /// docs/ADMINS-INTEGRACIONES.md §1: etiquetas «Admin»/«Bot» y qué acciones de admin ve cada quien.

@@ -529,13 +529,33 @@ function DrawPad({ kind, color, bind, onEmpty }: { kind: 'signature' | 'initials
   const pad = useRef<SignaturePad | null>(null);
   useEffect(() => {
     const c = canvas.current!;
-    const p = new SignaturePad(c, { minWidth: 1.2, maxWidth: 3.6, velocityFilterWeight: 0.6, penColor: `rgb(${INK_COLORS[color].join(',')})` });
+    // Trazo fluido: sin pausa entre puntos (throttle 0), puntos cercanos aceptados y grosor que cambia despacio.
+    const p = new SignaturePad(c, {
+      minWidth: 1, maxWidth: 3.2, velocityFilterWeight: 0.75, throttle: 0, minDistance: 1.5,
+      penColor: `rgb(${INK_COLORS[color].join(',')})`,
+    });
     pad.current = p;
+    // El navegador agrupa varios movimientos del mouse o del lápiz en un solo evento por cuadro; signature_pad
+    // (5.1.x) solo ve el último y la curva sale en tramos rectos. Se le pasan todos (getCoalescedEvents).
+    const sp = p as unknown as { _strokeUpdate: (ev: unknown) => void; _strokeMoveUpdate: (ev: unknown) => void };
+    const strokeUpdate = sp._strokeUpdate.bind(p);
+    sp._strokeMoveUpdate = (ev: any) => {
+      const pe = ev?.event as PointerEvent | undefined;
+      const list = typeof pe?.getCoalescedEvents === 'function' ? pe.getCoalescedEvents() : [];
+      if (list.length > 1) for (const ce of list) strokeUpdate({ event: pe, type: pe!.type, x: ce.clientX, y: ce.clientY, pressure: ce.pressure });
+      else strokeUpdate(ev);
+    };
+    let lastW = 0, lastH = 0;
     const fit = () => {
+      // Solo si cambió el tamaño: redibujar en cada aviso del ResizeObserver borraba y repintaba sin necesidad.
+      if (c.offsetWidth === lastW && c.offsetHeight === lastH) return;
+      lastW = c.offsetWidth; lastH = c.offsetHeight;
       const data = p.toData();
       const r = Math.max(window.devicePixelRatio || 1, 2);
       c.width = c.offsetWidth * r; c.height = c.offsetHeight * r;
-      c.getContext('2d')!.scale(r, r);
+      const ctx = c.getContext('2d')!;
+      ctx.scale(r, r);
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
       p.clear(); if (data.length) p.fromData(data);
     };
     fit();
@@ -559,7 +579,16 @@ function DrawPad({ kind, color, bind, onEmpty }: { kind: 'signature' | 'initials
       <canvas ref={canvas} />
       <span className="sig-line" aria-hidden />
       <span className="sig-pad-hint" aria-hidden>{t('sign.drawHere')}</span>
-      <button type="button" className="btn ghost small sig-clear" onClick={() => { pad.current?.clear(); onEmpty(true); }}>{t('sign.clear')}</button>
+      <div className="sig-clear row" style={{ gap: 2 }}>
+        <button type="button" className="btn ghost small" onClick={() => {
+          const p = pad.current;
+          if (!p) return;
+          const data = p.toData(); data.pop();
+          p.clear(); if (data.length) p.fromData(data);
+          onEmpty(p.isEmpty());
+        }}>{t('sign.undo')}</button>
+        <button type="button" className="btn ghost small" onClick={() => { pad.current?.clear(); onEmpty(true); }}>{t('sign.clear')}</button>
+      </div>
     </div>
   );
 }

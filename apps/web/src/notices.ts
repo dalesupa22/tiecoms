@@ -53,6 +53,8 @@ export function groupNoticeTitle(d: BootstrapDTO, c: ConversationDTO): string | 
  */
 /** Notificaciones del sistema de llamadas entrantes, para cerrarlas si contesto en otro dispositivo. */
 const callNotes = new Map<string, Notification>();
+/** Último aviso del sistema por chat (CH105): se cierra al llegar otro del mismo chat. */
+const chatNotes = new Map<string, Notification>();
 
 /**
  * CH093: en el escritorio, `Notification.permission` siempre dice 'granted' (lo simula Tauri) aunque macOS o Windows
@@ -101,12 +103,16 @@ export function handleNotice(n: ClientNotice) {
     if (hidden && canNotify && !deferred) {
       const group = conv ? groupNoticeTitle(d, conv) : null;
       const title = n.mentioned ? t('mention.mentionedYou', { name: who }) : null;
+      // CH105: etiqueta propia por mensaje; con la del chat macOS reemplazaba el aviso anterior sin mostrar nada.
+      const tag = `${n.conversationId}:${n.message.seq}`;
+      chatNotes.get(n.conversationId)?.close();
       const note = title
-        ? new Notification(title, { body: `${group ?? (conv ? conversationTitle(d, conv) : 'chaggu')}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
+        ? new Notification(title, { body: `${group ?? (conv ? conversationTitle(d, conv) : 'chaggu')}: ${body}`, tag, icon: `${BASE}/icon-192.png` })
         : group
-        ? new Notification(group, { body: `${who}: ${body}`, tag: n.conversationId, icon: `${BASE}/icon-192.png` })
+        ? new Notification(group, { body: `${who}: ${body}`, tag, icon: `${BASE}/icon-192.png` })
         // Directo: el título del chat es la misma persona; no repetir «Ana · Ana».
-        : new Notification(conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag: n.conversationId, icon: `${BASE}/icon-192.png` });
+        : new Notification(conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag, icon: `${BASE}/icon-192.png` });
+      chatNotes.set(n.conversationId, note);
       note.onclick = () => { window.focus(); navigate(`/c/${n.conversationId}?m=${n.message.seq}`); note.close(); };
       rememberDesktopNotice(n.conversationId, n.message.seq);
     }

@@ -46,13 +46,27 @@ async function receiveShare(request) {
 self.addEventListener('push', (e) => {
   let p = {};
   try { p = e.data ? e.data.json() : {}; } catch (err) { p = { title: 'chaggu', body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(p.title || 'chaggu', {
-    body: p.body || '', tag: p.tag || undefined, renotify: !!p.tag, icon: ROOT + 'icon-192.png', badge: ROOT + 'icon-192.png',
-    data: { path: p.path || '' },
+  e.waitUntil(showPush(p));
+});
+
+/**
+ * CH105: en macOS, Chrome reemplaza EN SILENCIO un aviso con la misma etiqueta que siga en el Centro de notificaciones
+ * (`renotify` no sirve allí): con la etiqueta = chat, después del primer mensaje ya no salía ningún aviso. Se cierra el
+ * aviso anterior de ese chat y el nuevo lleva una etiqueta propia, así macOS lo muestra.
+ */
+async function showPush(p) {
+  const group = p.tag || '';
+  if (group) {
+    const old = await self.registration.getNotifications().catch(() => []);
+    for (const n of old) if (n.tag === group || (n.data && n.data.group === group)) n.close();
+  }
+  await self.registration.showNotification(p.title || 'chaggu', {
+    body: p.body || '', tag: group ? `${group}:${Date.now()}` : undefined, icon: ROOT + 'icon-192.png', badge: ROOT + 'icon-192.png',
+    data: { path: p.path || '', group },
     // Llamada entrante (CH102): queda fija hasta que la atiendan o la cierren, y vibra como un teléfono.
     ...(p.call ? { requireInteraction: true, silent: false, vibrate: [500, 250, 500, 250, 500, 250, 500] } : {}),
-  }));
-});
+  });
+}
 
 // Clic: si ya hay una pestaña de chaggu, la trae al frente y abre el chat allí; si no, abre una nueva.
 self.addEventListener('notificationclick', (e) => {

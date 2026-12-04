@@ -1936,6 +1936,16 @@ struct ConversationView: View {
             Button { MessageCopy.write(MessageCopy.body(m.visibleBody, attachments: m.attachments), store: store) } label: { Label(L("copy.message"), systemImage: "doc.on.doc") }
                 .disabled(MessageCopy.body(m.visibleBody, attachments: m.attachments).isEmpty)
         }
+        // Mantener presionada una foto abre este menú (el de la burbuja tapa el de la foto): «Copiar imagen» va aquí.
+        if !m.viewOnce, m.deletedAt == nil {
+            let images = m.attachments.filter(\.isImage)
+            ForEach(images, id: \.id) { a in
+                Button { Task { await ImageClipboard.copy(a, store: store) } } label: {
+                    Label(images.count > 1 ? "\(L("copy.image")) · \(a.name)" : L("copy.image"), systemImage: "photo.on.rectangle")
+                }
+                .accessibilityIdentifier("menu.copyImage.\(a.id)")
+            }
+        }
         Button { UIPasteboard.general.string = "\(conversationLink(conversationId))?m=\(m.seq)"; store.show(L("toast.linkCopied")) } label: {
             Label(L("menu.copyLink"), systemImage: "link")
         }

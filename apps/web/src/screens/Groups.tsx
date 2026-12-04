@@ -112,7 +112,14 @@ export function buildGroupTree(d: BootstrapDTO, issues: Record<string, IssueDTO>
     }
   }
   const sorted = (xs: typeof list) => xs.sort((a, b) => byRank(rankOf(convsOfCompany(a)), rankOf(convsOfCompany(b))) || a.key.localeCompare(b.key));
-  const myOrgs = d.organizations.filter((o) => o.myRole);
+  // Mi empresa principal siempre primero (como en iOS y Android); las demás, las que tienen grupos antes que las vacías.
+  // Sin depender de la pestaña (Unread/Mentions), para que las secciones no salten de lugar.
+  const hasGroups = (id: string) => d.workspaces.some((w) => placeWorkspace(d, w).companyKey === `org:${id}`
+    && d.conversations.some((c) => c.workspaceId === w.id && (c.kind === 'group' || c.kind === 'internal')));
+  const myOrgs = d.organizations.filter((o) => o.myRole)
+    .map((o, i) => ({ o, i }))
+    .sort((a, b) => Number(b.o.id === d.me.primaryOrgId) - Number(a.o.id === d.me.primaryOrgId) || Number(hasGroups(b.o.id)) - Number(hasGroups(a.o.id)) || a.i - b.i)
+    .map((x) => x.o);
   const sections: GroupSection[] = myOrgs.map((o) => ({ key: `org:${o.id}`, kind: 'org', org: o, companies: list.filter((c) => c.section === 'org' && c.key === `org:${o.id}`) }));
   sections.push({ key: 'relations', kind: 'relations', org: null, companies: sorted(list.filter((c) => c.section === 'relations')) });
   const guest = sorted(list.filter((c) => c.section === 'guest'));

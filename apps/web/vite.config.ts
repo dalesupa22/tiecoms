@@ -45,8 +45,18 @@ function buildVersion(): Plugin {
   return { name: 'chaggu-version', generateBundle() { this.emitFile({ type: 'asset', fileName: 'version.json', source: JSON.stringify({ build: BUILD_ID }) }); } };
 }
 
+/**
+ * Arnés (solo `vite dev`): el arnés cambia la dirección a la de la pantalla que muestra, así que recargar caía en
+ * la app real y pedía iniciar sesión. Si esta pestaña viene del arnés (harness.tsx lo anota en sessionStorage),
+ * la app vuelve al arnés en la misma pantalla. Para ver la app real en esa pestaña: abrirla con ?sin-arnes.
+ */
+function harnessReload(): Plugin {
+  const script = `<script>try{if(/[?&]sin-arnes\\b/.test(location.search))sessionStorage.removeItem('chaggu.harness');else{var k=sessionStorage.getItem('chaggu.harness');if(k!=null)location.replace('/harness.html?'+k+(k?'&':'')+'to='+encodeURIComponent(location.pathname+location.search))}}catch(e){}</script>`;
+  return { name: 'chaggu-harness-reload', apply: 'serve', transformIndexHtml(html, ctx) { return ctx.filename.endsWith('/index.html') ? html.replace('<head>', `<head>${script}`) : html; } };
+}
+
 export default defineConfig({
-  plugins: [react(), pdfjsAssets(), buildVersion()],
+  plugins: [react(), pdfjsAssets(), buildVersion(), harnessReload()],
   define: { __BUILD_ID__: JSON.stringify(BUILD_ID) },
   // app.tiecoms.com, Tauri y Capacitor sirven la app en la raíz. VITE_BASE permite montarla bajo una ruta.
   base: process.env.VITE_BASE ?? '/',

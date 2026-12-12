@@ -28,6 +28,8 @@ import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationSubtitle
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
 import { historicalPerson, mayContactAuthor } from '../historical-author.ts';
 import { HistoricalAuthorBadge } from '../historical-author-badge.tsx';
+import { MascotCompanion, MascotGuide, MascotLiveRow } from '../mascot/concepts.tsx';
+import { MascotWorld } from '../mascot/World.tsx';
 import { AttachmentsView, DraftTray, pickFiles, useDrafts } from './Attachments.tsx';
 import { VoiceRecorder } from './Voice.tsx';
 import { MentionMirror, MessageText, backspaceToken, mentionsFor, mentionsMe, useMentionPicker, type MentionToken } from './Mentions.tsx';
@@ -1132,7 +1134,11 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             );
           })}
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
+          {/* CH097 (prototipo): gg escribe aquí como personaje. */}
+          {!embedded && local?.loaded && <MascotLiveRow d={d} conv={conv} messages={local.messages} />}
         </div>
+        {!embedded && local?.loaded && <MascotGuide d={d} conv={conv} messages={local.messages} onJump={jumpTo} onReply={(m) => { setReplyTo(m); input.current?.focus(); }} />}
+        {!embedded && local?.loaded && <MascotWorld d={d} conv={conv} messages={local.messages} topics={topics} topicsReady={topicsReady} onReply={(m) => { setReplyTo(m); input.current?.focus(); }} />}
         {(showJump || (pendingMentions.length > 0 && !nav.bottom)) && (
           <div className="jump-stack">
             {pendingMentions.length > 0 && !nav.bottom && (
@@ -1156,6 +1162,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           <QuickReplies onSend={(q) => { atBottom.current = true; void client.send(id, q); }} onAsk={() => setAdding(true)} />
         )}
         <div className="typing">{typers.length ? t(typers.length > 1 ? 'chat.typingMany' : 'chat.typingOne', { names: typers.join(', ') }) : ''}</div>
+        {!embedded && local?.loaded && conv.canPost && <MascotCompanion d={d} conv={conv} messages={local.messages} typing={!!text.trim()}
+          onDraft={(draft) => { setText(draft); input.current?.focus(); }} onReply={(m) => { setReplyTo(m); input.current?.focus(); }} />}
         <fieldset className="composer" disabled={longSending}>
           {privateReply && (
             <div className="reply-bar is-private">

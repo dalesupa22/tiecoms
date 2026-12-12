@@ -13,9 +13,14 @@ import { IssueDrawer } from './screens/Issues.tsx';
 import { client } from './app-client.ts';
 import { setLang } from './i18n.ts';
 import { initTheme, setThemePreference } from './theme.ts';
+import { GG_ID } from './ui.tsx';
+import { MascotProtoPanel } from './mascot/concepts.tsx';
+import { emitMascotEvent, onMascotEvent, setMascotConcept } from './mascot/proto.ts';
 import './styles.css';
 
 const q = new URLSearchParams(location.search);
+// Recargar esta pestaña vuelve al arnés con los mismos parámetros (vite.config.ts › harnessReload).
+try { const keep = new URLSearchParams(q); keep.delete('to'); sessionStorage.setItem('chaggu.harness', keep.toString()); } catch { /* sin almacenamiento: recargar cae en la app real */ }
 if (q.get('lang') === 'en' || q.get('lang') === 'es') setLang(q.get('lang') as 'en' | 'es');
 initTheme();
 const qt = q.get('theme');
@@ -114,13 +119,68 @@ const tm = [
   msg('temas', 'mateo', 'El reel del lanzamiento sale el lunes.', 90 * 60_000, { topicId: TP[3] }),
   msg('temas', 'laura', 'El abogado aprobó la cláusula 4 con un cambio.', 30 * 60_000, { topicId: TP[2] }),
 ];
+// Marketing (CH097): el grupo donde se prueban los conceptos del avatar animado. Leído hasta el 5:
+// quedan sin leer la mención de Laura, la pauta de Sofía y el reel de Andrés.
+seq = 0;
+const mk = [
+  msg('mkt', 'sofia', 'Equipo, arrancamos la campaña de enero. Aquí va el brief 👇', 26 * H, { attachments: [att('mk-brief', 'Brief campaña enero.pdf', 'application/pdf', 2_300_000)] }),
+  msg('mkt', 'andres', 'Listo. Hoy subo tres opciones de portada para el reel.', 25 * H),
+  msg('mkt', 'laura', 'El copy va en tono cercano, sin tecnicismos. ¿Les suena «Tu equipo y tus clientes, en un solo chat»?', 22 * H),
+  msg('mkt', 'sofia', 'Me gusta. Probémosla contra «Menos apps, más conversación» en los anuncios.', 20 * H, { reactions: [{ emoji: '👍', userIds: ['laura', 'andres'] }] }),
+  msg('mkt', 'andres', 'Subí las portadas a la carpeta. La 2 es la que mejor se lee en el celular.', 5 * H),
+  msg('mkt', 'laura', '@Danny Suárez ¿apruebas el copy del reel? Lo necesito antes del jueves para programarlo.', 3 * H, { mentions: [{ userId: 'danny', start: 0, length: 13 }] }),
+  msg('mkt', 'sofia', 'Pauta lista: 60 % Instagram y 40 % LinkedIn. Arrancamos el lunes.', 90 * 60_000, { reactions: [{ emoji: '🎉', userIds: ['laura', 'andres'] }] }),
+  msg('mkt', 'andres', 'El reel del lanzamiento quedó en 28 segundos.', 40 * 60_000),
+];
+// Ventas, Producto y Finanzas (CH097): un mensaje sin leer en cada uno que espera algo de Danny. Con Marketing
+// son los cuatro grupos por los que gg lleva el recorrido «mensaje por mensaje».
+seq = 0;
+const vt = [
+  msg('ventas', 'laura', 'Coopcentral pidió la propuesta ajustada para 800 usuarios.', 6 * H),
+  msg('ventas', 'carlos', 'Les mando la versión con el plan anual hoy en la tarde.', 5 * H),
+  msg('ventas', 'carlos', '@Danny Suárez ¿me confirmas el 15 % de descuento para Coopcentral? Quiero cerrar hoy.', 12 * 60_000, { mentions: [{ userId: 'danny', start: 0, length: 13 }] }),
+];
+seq = 0;
+const pr = [
+  msg('producto', 'andres', 'Subí los mockups del flujo de firma al Figma.', 8 * H),
+  msg('producto', 'vale', 'Vi los mockups, van muy bien. Mañana armo la demo.', 7 * H),
+  msg('producto', 'vale', 'Danny, ya quedó la demo del flujo nuevo. ¿La revisas antes del comité de las 4?', 8 * 60_000),
+];
+seq = 0;
+const fn = [
+  msg('finanzas', 'paula', 'Cerramos noviembre: todo conciliado menos AWS.', 26 * H),
+  msg('finanzas', 'paula', '@Danny Suárez falta tu aprobación de la factura de AWS de noviembre para pagarla el viernes.', 20 * 60_000, { mentions: [{ userId: 'danny', start: 0, length: 13 }] }),
+];
+// Campaña enero (CH097): un grupo con temas para la vista «Mundo». Leído hasta el 6; lo nuevo pasa en tres temas
+// (Reel, Pauta y Copy) y no trae preguntas para Danny, así el recorrido entre grupos no cambia. La mención de
+// Laura (6) ya está leída pero sigue sin respuesta.
+const CT = ['00000000-0000-4000-8000-0000000000c1', '00000000-0000-4000-8000-0000000000c2', '00000000-0000-4000-8000-0000000000c3'];
+const topicsCamp: TopicDTO[] = [
+  { id: CT[0]!, conversationId: 'camp', name: 'Reel', color: 'violet', icon: '🎬', position: 0, archivedAt: null, createdBy: 'sofia', createdAt: iso(3 * D) },
+  { id: CT[1]!, conversationId: 'camp', name: 'Copy', color: 'orange', icon: '✍️', position: 1, archivedAt: null, createdBy: 'sofia', createdAt: iso(3 * D) },
+  { id: CT[2]!, conversationId: 'camp', name: 'Pauta', color: 'green', icon: '💰', position: 2, archivedAt: null, createdBy: 'sofia', createdAt: iso(3 * D) },
+];
+seq = 0;
+const cp = [
+  msg('camp', 'sofia', 'Equipo, este es el grupo de la campaña de enero. Usemos los temas para no enredarnos.', 2 * D),
+  msg('camp', 'andres', 'Subí tres opciones de portada para el reel.', 26 * H, { topicId: CT[0] }),
+  msg('camp', 'laura', 'Propuesta de copy: «Tu equipo y tus clientes, en un solo chat».', 25 * H, { topicId: CT[1] }),
+  msg('camp', 'sofia', 'Me gusta. Probémosla contra «Menos apps, más conversación».', 24 * H, { topicId: CT[1] }),
+  msg('camp', 'carlos', 'Para la pauta tenemos 4 millones este mes.', 22 * H, { topicId: CT[2] }),
+  msg('camp', 'laura', '@Danny Suárez ¿cuál de los dos copys apruebas? Lo necesito antes del jueves.', 5 * H, { topicId: CT[1], mentions: [{ userId: 'danny', start: 0, length: 13 }] }),
+  msg('camp', 'andres', 'La portada 2 es la que mejor se lee en el celular.', 50 * 60_000, { topicId: CT[0] }),
+  msg('camp', 'vale', 'De acuerdo con la 2. Le pongo el logo nuevo y queda lista.', 44 * 60_000, { topicId: CT[0] }),
+  msg('camp', 'sofia', 'Pauta lista: 60 % Instagram y 40 % LinkedIn. Arrancamos el lunes.', 30 * 60_000, { topicId: CT[2], reactions: [{ emoji: '🎉', userIds: ['carlos', 'laura'] }] }),
+  msg('camp', 'laura', 'Dejé las dos versiones del copy en el documento para que las comparen.', 12 * 60_000, { topicId: CT[1] }),
+];
+const DEMO_GROUPS = ['mkt', 'ventas', 'producto', 'finanzas', 'camp'];
 
 const data: BootstrapDTO = {
   contract: 'dev', serverTime: new Date().toISOString(), features: { mail: true } as never,
   me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com' },
   organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14')],
   workspaces: [{ id: 'ws1', name: 'Lanzamiento · Estudio Norte', department: 'Portal de certificados', glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify', 'norte'], memberIds: ['danny', 'laura', 'mateo', 'ana'], myRole: 'lead', createdAt: iso(4 * D), pinnedAt: null },
-    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true }],
+    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura', 'sofia', 'andres', 'carlos', 'vale', 'paula'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true }],
   conversations: [
     conv({ id: 'general', name: 'General', pinnedAt: iso(D), memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: g.length, lastEventSeq: g.length, lastReadSeq: g.length - 1, unread: 1, unreadMentions: 1, lastMessagePreview: g[g.length - 1]!.body, openIssues: 2, linkCount: 6 }),
     conv({ id: 'diag', name: 'Diagnóstico · notificaciones duplicadas', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'], parentId: 'general', parentMessageId: 'general-m4', parentMessageSeq: 4, deriveKind: 'internal', deriveReason: 'Ana necesita saber si es el job o un reenvío', returnedAt: iso(5 * H), lastMessageSeq: dg.length, lastEventSeq: dg.length, lastReadSeq: dg.length }),
@@ -134,8 +194,15 @@ const data: BootstrapDTO = {
     conv({ id: 'dm-mateo', kind: 'direct', workspaceId: null, level: null, memberIds: ['danny', 'mateo'], lastMessageAt: iso(4 * H), lastMessagePreview: 'Nos vemos el viernes.' }),
     conv({ id: 'temas', name: 'Lanzamiento con temas', memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: tm.length, lastEventSeq: tm.length, lastReadSeq: 8, unread: 4, lastMessageAt: iso(30 * 60_000), lastMessagePreview: tm[tm.length - 1]!.body }),
     conv({ id: 'internal', name: 'Equipo interno', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'] }),
+    conv({ id: 'camp', workspaceId: 'wsx', name: 'Campaña enero', memberIds: ['danny', 'laura', 'sofia', 'andres', 'carlos', 'vale'], lastMessageSeq: cp.length, lastEventSeq: cp.length, lastReadSeq: 6, unread: 4, lastMessageAt: iso(12 * 60_000), lastMessagePreview: cp[cp.length - 1]!.body }),
+    conv({ id: 'ventas', workspaceId: 'wsx', name: 'Ventas', memberIds: ['danny', 'laura', 'carlos'], lastMessageSeq: vt.length, lastEventSeq: vt.length, lastReadSeq: 2, unread: 1, unreadMentions: 1, lastMessageAt: iso(12 * 60_000), lastMessagePreview: vt[vt.length - 1]!.body }),
+    conv({ id: 'producto', workspaceId: 'wsx', name: 'Producto', memberIds: ['danny', 'andres', 'vale'], lastMessageSeq: pr.length, lastEventSeq: pr.length, lastReadSeq: 2, unread: 1, lastMessageAt: iso(8 * 60_000), lastMessagePreview: pr[pr.length - 1]!.body }),
+    conv({ id: 'finanzas', workspaceId: 'wsx', name: 'Finanzas', memberIds: ['danny', 'sofia', 'paula'], lastMessageSeq: fn.length, lastEventSeq: fn.length, lastReadSeq: 1, unread: 1, unreadMentions: 1, lastMessageAt: iso(20 * 60_000), lastMessagePreview: fn[fn.length - 1]!.body }),
+    conv({ id: 'mkt', workspaceId: 'wsx', name: 'Marketing', pinnedAt: iso(2 * H), memberIds: ['danny', 'laura', 'sofia', 'andres'], lastMessageSeq: mk.length, lastEventSeq: mk.length, lastReadSeq: 5, unread: 3, unreadMentions: 1, lastMessageAt: iso(40 * 60_000), lastMessagePreview: mk[mk.length - 1]!.body }),
   ],
-  people: [person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
+  people: [person('carlos', 'Carlos Mejía', 'xertify', 'Ventas'), person('vale', 'Valentina Ríos', 'xertify', 'Producto'), person('paula', 'Paula Ortiz', 'xertify', 'Finanzas'),
+    person('sofia', 'Sofía Marín', 'xertify', 'Marketing'), person('andres', 'Andrés Peña', 'xertify', 'Diseño'), { ...person(GG_ID, 'gg', null, 'Asistente'), kind: 'agent' as const },
+    person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
 };
 const issue = (i: Partial<IssueDTO> & { id: string; title: string }): IssueDTO => ({
   workspaceId: 'ws1', conversationId: 'general', originMessageId: null, originMessageSeq: null, status: 'open', waitingOnOrgId: null, ownerId: 'danny', requestedBy: null,
@@ -171,6 +238,11 @@ const reminders = [
     dec: { messages: [], lastEventSeq: 0, hasMore: false, loaded: true, loading: false },
     side1: { messages: sd, lastEventSeq: sd.length, hasMore: false, loaded: true, loading: false },
     temas: { messages: tm, lastEventSeq: tm.length, hasMore: false, loaded: true, loading: false },
+    mkt: { messages: mk, lastEventSeq: mk.length, hasMore: false, loaded: true, loading: false },
+    camp: { messages: cp, lastEventSeq: cp.length, hasMore: false, loaded: true, loading: false },
+    ventas: { messages: vt, lastEventSeq: vt.length, hasMore: false, loaded: true, loading: false },
+    producto: { messages: pr, lastEventSeq: pr.length, hasMore: false, loaded: true, loading: false },
+    finanzas: { messages: fn, lastEventSeq: fn.length, hasMore: false, loaded: true, loading: false },
     'dm-ana': { messages: dm, lastEventSeq: dm.length, hasMore: false, loaded: true, loading: false },
   },
 });
@@ -252,7 +324,57 @@ const gifItems = [['#3b6ea8', 'gato', 300, 220], ['#a8553b', 'perro', 300, 300],
 const memeItems = [['#444', 'Drake', 2], ['#555', 'Distracted', 3], ['#666', 'Success Kid', 2], ['#777', 'Two Buttons', 2]].map(([bg, label, boxes], i) => ({
   id: `memegen:${i}`, provider: 'memegen', title: String(label), previewUrl: gifImg(String(bg), String(label), 400, 400), url: gifImg(String(bg), String(label), 400, 400), width: 400, height: 400, attribution: null, sourceUrl: null, boxCount: Number(boxes),
 }));
+const nextSeq = (cid: string) => Math.max(0, ...(client.getState().conversations[cid]?.messages ?? []).map((m) => m.seq)) + 1;
+/** Un mensaje que «llega» a un chat ya cargado (CH097): lo usa el prototipo del avatar animado. */
+const pushMessage = (cid: string, authorId: string, body: string, extra: Partial<MessageDTO> = {}) => {
+  const local = client.getState().conversations[cid];
+  if (!local?.loaded) return;
+  const n = nextSeq(cid);
+  const m: MessageDTO = { id: `${cid}-x${n}`, conversationId: cid, seq: n, authorId, clientMessageId: null, kind: 'text', body, replyTo: null, mergedFrom: null, forwarded: null, createdAt: new Date().toISOString(), editedAt: null, deletedAt: null, ...extra };
+  (client as any).setConv(cid, { messages: [...local.messages, m], lastEventSeq: n });
+  (client as any).bumpMeta(m);
+};
+const INCOMING: [string, string, Partial<MessageDTO>][] = [
+  ['sofia', '@Danny Suárez ¿publicamos hoy a las 5 o esperamos tu visto bueno?', { mentions: [{ userId: 'danny', start: 0, length: 13 }] }],
+  ['andres', 'Ya quedó la portada 2 con el logo nuevo.', {}],
+  ['laura', '¡Aprobaron el presupuesto de la pauta! 🎉', {}],
+  ['sofia', '¿Alguien tiene las métricas del reel anterior?', {}],
+];
+const INCOMING_CAMP: [string, string, Partial<MessageDTO>][] = [
+  ['carlos', 'Con ese presupuesto alcanzamos unas 40 mil personas.', { topicId: CT[2] }],
+  ['sofia', '¡Quedó aprobada la portada 2! 🎉', { topicId: CT[0], reactions: [{ emoji: '🎉', userIds: ['andres', 'vale'] }] }],
+  ['vale', '@Danny Suárez ¿publicamos el reel hoy a las 5 o esperamos tu visto bueno?', { topicId: CT[0], mentions: [{ userId: 'danny', start: 0, length: 13 }] }],
+  ['andres', 'Yo voto por «Menos apps, más conversación».', { topicId: CT[1] }],
+];
+let incomingAt = 0;
+onMascotEvent((e) => {
+  const open = /^\/c\/([^/?#]+)/.exec(location.pathname)?.[1] ?? 'mkt';
+  if (e.type === 'gg-say') pushMessage(e.convId, GG_ID, e.text);
+  if (e.type === 'simulate-incoming') {
+    const cid = e.convId ?? open;
+    // En el grupo con temas cada mensaje cae en su tema (en «Mundo», ese personaje camina hasta allá).
+    const list = cid === 'camp' ? INCOMING_CAMP : INCOMING;
+    const [who, body, extra] = list[incomingAt++ % list.length]!;
+    pushMessage(cid, who, body, extra);
+  }
+});
 (client as any).request = async (path: string, init: any = {}) => {
+  const sent = /^\/conversations\/([^/]+)\/messages$/.exec(path);
+  if (sent && init.method === 'POST') {
+    const cid = sent[1]!, n = nextSeq(cid), j = init.json;
+    return { message: { id: `${cid}-s${n}`, conversationId: cid, seq: n, authorId: 'danny', clientMessageId: j.clientMessageId, kind: 'text', body: j.body, replyTo: j.replyTo ?? null, mergedFrom: null, forwarded: j.forwarded ?? null,
+      createdAt: new Date().toISOString(), editedAt: null, deletedAt: null, ...(j.mentions ? { mentions: j.mentions } : {}), ...(j.topicId ? { topicId: j.topicId } : {}) } };
+  }
+  // Los grupos de la demo abren sin errores: sin temas, fijados, tareas ni eventos (lo demás del arnés sigue igual).
+  if (path === '/me/personal-preferences') return { sections: [], conversations: {}, issues: { view: 'board', grouping: 'group' }, ...(init.json ?? {}) };
+  const demo = DEMO_GROUPS.find((g) => path.includes(`/conversations/${g}/`) || path.endsWith(`conversationId=${g}`));
+  if (demo && path.endsWith('/topics') && !init.method) return { topics: demo === 'camp' ? topicsCamp : [] };
+  if (demo && path.endsWith('/pins')) return { messages: [] };
+  if (demo && path.startsWith('/issues?')) return { issues: [] };
+  if (demo && path.startsWith('/events?')) return { events: [] };
+  if (demo && path.startsWith(`/conversations/${demo}/events?`)) return { events: [], resetRequired: false, lastEventSeq: nextSeq(demo) - 1 };
+  const read = /^\/conversations\/([^/]+)\/read$/.exec(path);
+  if (read && init.method === 'POST') return { lastReadSeq: init.json?.seq ?? 0, unreadMentions: 0 };
   if (path.startsWith('/gifs/search') || path.startsWith('/gifs/trending')) return { provider: 'openverse', items: gifItems, next: null, poweredBy: { label: 'Wikimedia Commons · Openverse', url: 'https://openverse.org' } };
   if (path.startsWith('/memes/templates')) return { provider: 'memegen', items: memeItems, next: null, poweredBy: { label: 'memegen.link · código abierto', url: 'https://memegen.link' } };
   if (/^\/conversations\/[^/]+\/gifs$/.test(path) && init.method === 'POST') return { attachment: att(`gif-${Date.now()}`, 'gato.gif', 'image/gif', 90_000), attribution: 'GIF: «gato» · Ana · CC BY-SA 4.0 · Wikimedia Commons (vía Openverse)' };
@@ -336,6 +458,7 @@ const memeItems = [['#444', 'Drake', 2], ['#555', 'Distracted', 3], ['#666', 'Su
       : { workspaceId: null, canManageAll: true, folders: [fo('f1', 'Contratos', null), fo('f2', '2026', 'f1'), fo('f3', 'Facturas', null)],
           files: [fi('a1', 'Propuesta Estudio Norte.pdf', null, 'application/pdf', 812_000), fi('a2', 'Contrato marco.docx', 'f2', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 96_000), fi('a3', 'Notas.txt', null, 'text/plain', 1_200)] };
   }
+  console.debug('[arnés] sin simular:', init.method ?? 'GET', path);
   throw new Error('arnés sin backend');
 };
 // Nightly regression fixtures are deliberately isolated from production and real recipients.
@@ -366,8 +489,22 @@ if (q.has('nightly')) {
 }
 // Para las pruebas en el navegador: el cliente y la burbuja de mensaje nuevo.
 Object.assign(window, { __client: client, __bubble: showMessageBubble });
+// Avatar animado (CH097): ?avatar=a|b|c|d|off elige el concepto al abrir; el panel lo cambia en vivo.
+const qa = q.get('avatar');
+if (qa === 'a' || qa === 'b' || qa === 'c' || qa === 'd' || qa === 'off') {
+  setMascotConcept(qa);
+  // En la demo no estorban la barra de avisos ni el aviso suelto que el arnés lanza al arrancar («Nota descartada»).
+  document.documentElement.classList.add('proto-avatar', 'proto-boot');
+  setTimeout(() => document.documentElement.classList.remove('proto-boot'), 6000);
+}
 history.replaceState(null, '', q.get('to') ?? '/');
-createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
+// La vista de los tres conceptos (avatares.html) trae cada uno en un marco, sin panel (?panel=0), y le pide
+// desde afuera «que llegue un mensaje». Solo se atiende a páginas de este mismo equipo.
+addEventListener('message', (e) => {
+  if (!/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(e.origin) || e.data?.type !== 'chaggu-avatar') return;
+  if (e.data.do === 'incoming') emitMascotEvent({ type: 'simulate-incoming', convId: null });
+});
+createRoot(document.getElementById('root')!).render(<StrictMode><App />{q.get('panel') !== '0' && <MascotProtoPanel />}</StrictMode>);
 // ?ring=audio|video: el aviso de llamada entrante (CH038).
 const ring = q.get('ring');
 if (ring === 'audio' || ring === 'video') setTimeout(() => showIncomingCall({ id: 'k1', conversationId: 'general', kind: ring, startedBy: 'laura', startedAt: new Date().toISOString(), activeUserIds: ['laura'], guests: [] } as any, 'Laura Gómez', ring === 'video' ? 'Estudio Norte - General' : null), 300);

@@ -5,6 +5,9 @@ import type { BootstrapDTO, ConversationDTO, OrganizationDTO, PersonDTO } from '
 import { attachmentSummaryText, locale, systemText, t } from './i18n.ts';
 import { apiUrl } from './app-client.ts';
 import { companyLine, companyOf } from './quick-search.ts';
+import { BuddyAvatar } from './mascot/Buddy.tsx';
+import { MascotAvatar } from './mascot/Mascot.tsx';
+import { useMascotConcept } from './mascot/proto.ts';
 
 export function initials(name: string) {
   // Solo palabras que empiezan con letra o número: «Laura (cliente)» → LC, no «L(».
@@ -60,11 +63,15 @@ export const isGgChat = (c: ConversationDTO) => c.kind === 'direct' && c.memberI
 
 export function Avatar({ person, org, size = 34 }: { person?: PersonDTO | null; org?: OrganizationDTO | null; size?: number }) {
   useMinuteClock();
+  const mascot = useMascotConcept(); // CH097 (prototipo): en «gg vivo», gg es el personaje animado
   const availability = person?.availability;
   const mode = availability?.until && Date.parse(availability.until) <= Date.now() ? null : availability?.mode;
   const en = locale().startsWith('en');
   const states: Record<string, [string, string]> = { available: ['🟢', en ? 'Available' : 'Disponible'], busy: ['🔴', en ? 'Busy' : 'Ocupado'], focus: ['🎯', en ? 'Focus' : 'Concentración'], dnd: ['🌙', en ? 'Do not disturb' : 'No molestar'], rest: ['🛌', en ? 'Rest' : 'Descanso'] };
   const badge = mode ? states[mode] : null;
+  if (person?.id === GG_ID && (mascot === 'b' || mascot === 'd')) return <MascotAvatar size={size} />;
+  // En «Mundo» cada persona sin foto es su personaje, también en la vista de chat.
+  if (mascot === 'd' && person?.kind === 'human' && !person.avatarUrl) return <BuddyAvatar id={person.id} color={personColor(person.id)} size={size} />;
   if (person?.id === GG_ID) return <span className="avatar gg-avatar" style={{ width: size, height: size }}><img src={asset('/gg-mark.svg')} alt="gg" draggable={false} /></span>;
   // Sin foto: iniciales sobre el color estable de la persona. Sin insignia de empresa: el nombre
   // de la empresa ya va escrito junto a la persona y la letra suelta («x») confundía.

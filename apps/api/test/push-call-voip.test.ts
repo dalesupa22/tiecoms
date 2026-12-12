@@ -37,12 +37,17 @@ describe('push de llamada entrante', () => {
     expect([token, env]).toEqual(['VOIP', 'production']);
     expect(opts).toMatchObject({ voip: true, collapseId: 'call-call' });
     expect(payload).toEqual({ type: 'call', callId: 'call', conversationId: 'chat', kind: 'audio', callerName: 'Danny', subtitle: null });
-    expect(mocks.fcm).toHaveBeenCalledWith('FCM', expect.objectContaining({ type: 'call', callId: 'call', category: 'TC_CALL' }));
-    // La sesión con VoIP no recibe además el aviso normal; DND y modo sueño se respetan igual.
+    expect(mocks.fcm).toHaveBeenCalledWith(
+      'FCM',
+      expect.objectContaining({ type: 'call', callId: 'call', category: 'TC_CALL' }),
+      { ttl: '60s' },
+    );
+    // La sesión con VoIP no recibe además el aviso normal.
     expect(targetsSql).toMatch(/'apns_voip'/);
     expect(targetsSql).toMatch(/NOT \(ps\.provider = 'apns' AND EXISTS/);
-    expect(targetsSql).toMatch(/dnd_until/);
-    expect(targetsSql).toMatch(/tiecoms_sleeping/);
+    // ring() decide a quién llamar, incluida la segunda llamada durante el descanso (calls-missed.test.ts).
+    expect(mocks.query).toHaveBeenCalledWith(expect.stringContaining('u.id = ANY($1)'), [['b', 'c']]);
+    expect(targetsSql).not.toMatch(/dnd_until|tiecoms_sleeping/);
   });
 
   it('los avisos de mensajes nunca usan el token VoIP', async () => {

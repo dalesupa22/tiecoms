@@ -129,6 +129,26 @@ class PushDeliveryTest {
         container.notifier.cancel(conversation)
     }
 
+    @Test fun remoteReadShrinksTheSystemBadgeAndOnlyClearsTheConfirmedNotification() {
+        val context = InstrumentationRegistry.getInstrumentation().targetContext
+        val client = context.container.client.value
+        val manager = context.getSystemService(NotificationManager::class.java)
+        fun notice() = manager.activeNotifications.firstOrNull { it.id == "notice-race".hashCode() }?.notification
+        for (seq in 2..3) {
+            socket!!.send("""42["conv.event",{"conversationId":"notice-race","eventSeq":$seq,"type":"message.created","message":{"id":"badge-$seq","conversationId":"notice-race","seq":$seq,"authorId":"peer","body":"Badge $seq","createdAt":"2099-01-01T00:00:00Z"}}]""")
+            waitUntil("Notification $seq") { notice()?.number == seq - 1 }
+        }
+        fun read(seq: Int, rev: Int) {
+            socket!!.send("""42["account.event",{"conversationId":"notice-race","type":"read.updated","seq":$seq,"readRevision":$rev,"unreadMentions":0}]""")
+        }
+        read(2, 3)
+        waitUntil("Reading on another client updates counters and preserves message 3") {
+            client.badge() == 1 && notice()?.number == 1
+        }
+        read(3, 4)
+        waitUntil("All read, no stale system notification") { client.badge() == 0 && notice() == null }
+    }
+
     @Test fun socketAndFcmInEitherOrderProduceOneNotificationAndOneLine() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         val container = context.container

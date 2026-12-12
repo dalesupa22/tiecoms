@@ -706,7 +706,7 @@ data class IssueEventDTO(
 @Serializable data class CalendarPage(val events: List<CalendarEventDTO> = emptyList())
 @Serializable data class PinsResult(val messageIds: List<String> = emptyList())
 @Serializable data class PinnedMessages(val messages: List<MessageDTO> = emptyList())
-@Serializable data class ReadResult(val lastReadSeq: Long = 0, val readRevision: Long? = null)
+@Serializable data class ReadResult(val lastReadSeq: Long = 0, val readRevision: Long? = null, val unreadMentions: Int? = null)
 @Serializable data class IdResult(val id: String = "")
 @Serializable data class AdminIdsResult(val adminIds: List<String> = emptyList())
 @Serializable data class ReturnSuggestion(val summary: String = "", val source: String = "fallback")

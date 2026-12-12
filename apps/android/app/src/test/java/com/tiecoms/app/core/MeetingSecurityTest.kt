@@ -79,7 +79,7 @@ class MeetingSecurityTest {
             val c = f.client; c.login("a@test", "test")
             val entered = CountDownLatch(3); val release = CountDownLatch(1)
             f.custom = { r, _ ->
-                if ((r.path == "/api/v1/issues" || r.path == "/api/v1/meetings/connections") && r.getHeader("authorization") == "Bearer a") {
+                if ((r.requestUrl?.encodedPath == "/api/v1/issues" || r.path == "/api/v1/meetings/connections") && r.getHeader("authorization") == "Bearer a") {
                     entered.countDown(); check(release.await(10, TimeUnit.SECONDS))
                     MockResponse().setBody(when {
                         r.path == "/api/v1/meetings/connections" -> """{"connections":[{"provider":"google","accountEmail":"private@a.test"}]}"""

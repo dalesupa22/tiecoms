@@ -302,7 +302,7 @@ class AppContainer(private val app: Application) {
                 val open = if (origin != null) "chaggu://c/$origin?side=${p.conversationId}" else null
                 notifier.showConversation(p.conversationId, listOf(p.title, p.subtitle).filter { it.isNotBlank() }.joinToString(" · "), true,
                     p.authorId?.takeIf { it.isNotBlank() } ?: author, author, p.body, cachedPushAvatar(p.authorAvatarUrl),
-                    silent = !settings.soundsEnabled, badge = p.badge, messageId = p.messageId, openUri = open)
+                    silent = !settings.soundsEnabled, badge = p.badge, messageId = p.messageId, seq = p.seq, openUri = open)
             }
             "message", "mention" -> {
                 val isGroup = p.subtitle.isNotBlank()
@@ -497,6 +497,11 @@ class AppContainer(private val app: Application) {
         if (client.value !== origin) return
         when (sig) {
             is ClientSignal.WaPrivacyChanged -> voice.stopWhatsApp(sig.accountId, sig.jids, sig.reset)
+            is ClientSignal.SyncBadges -> scope.launch(Dispatchers.IO) {
+                origin.withNoticeSession(sig.generation) {
+                    if (client.value === origin) runCatching { notifier.syncRead(origin.state.value, origin.badge(), openConversationId) }
+                }
+            }
             is ClientSignal.Sent -> sounds.play(Sound.SEND)
             is ClientSignal.Incoming -> {
                 val m = sig.message

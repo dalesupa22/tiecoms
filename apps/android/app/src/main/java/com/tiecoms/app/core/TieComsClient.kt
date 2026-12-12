@@ -104,6 +104,7 @@ sealed interface ClientSignal {
     /** El servidor confirmó un mensaje propio. */
     data class Sent(val message: MessageDTO) : ClientSignal
     data class SignedOut(val generation: Long) : ClientSignal
+    data class SyncBadges(val generation: Long) : ClientSignal
     /** Recordatorio vencido (evento de cuenta `reminder.due`). */
     data class ReminderDue(val reminder: ReminderDTO) : ClientSignal
     /** Reunión nueva, movida o cancelada por otra persona, en vivo. kind: created | moved | cancelled */
@@ -248,12 +249,27 @@ class TieComsClient(
     private var flushJob: Job? = null
     private var bootstrapJob: Job? = null
     private var startRetryJob: Job? = null
-    private val readJobs = HashMap<String, Job>()
+    private data class ReadTarget(val from: Long, val through: Long)
+    private val readJobs = HashMap<String, Deferred<Unit>>()
+    private val queuedReads = HashMap<String, ReadTarget>()
+    private var badgeJob: Job? = null
+    /** A read-tree operation can change 200 cursors. Ask Android for active notifications once per burst. */
+    private fun syncBadges() {
+        if (badgeJob?.isActive == true) return
+        badgeJob = scope.launch {
+            delay(100)
+            _signals.emit(ClientSignal.SyncBadges(noticeGeneration))
+        }
+    }
     private val readIntents = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private fun nextReadIntent(id: String): Long = readIntents.merge(id, 1L, Long::plus)!!
-    private fun applyReadCursor(id: String, seq: Long, revision: Long?, intent: Long? = null, legacyDecrease: Boolean = false) {
+    private fun applyReadCursor(id: String, seq: Long, revision: Long?, intent: Long? = null, legacyDecrease: Boolean = false, unreadMentions: Int? = null) {
         if (revision == null && intent != null && readIntents[id] != intent) return
-        patchMeta(id) { ReadTree.applyCursor(this, seq, revision, legacyDecrease) }
+        val previous = meta(id) ?: return
+        val updated = ReadTree.applyCursor(previous, seq, revision, legacyDecrease, unreadMentions)
+        if (previous == updated) return
+        patchMeta(id) { updated }
+        if (updated.lastReadSeq > previous.lastReadSeq) syncBadges()
     }
     private val catchingUp = HashSet<String>()
     private var flushing = false
@@ -390,7 +406,7 @@ class TieComsClient(
         if (myId != null && nextOwner != null && myId != nextOwner) {
             // Shared chat IDs must not retain the previous account's authorized history or drafts.
             socket.stop(); flushJob?.cancel(); prefetchJob?.cancel(); bootstrapJob?.cancel()
-            readJobs.values.forEach { it.cancel() }; readJobs.clear(); readIntents.clear()
+            readJobs.values.forEach { it.cancel() }; readJobs.clear(); queuedReads.clear(); readIntents.clear()
             paintedFromCache = false; live = false
             _state.value = ClientState(status = SessionStatus.LOADING)
         }
@@ -555,7 +571,7 @@ class TieComsClient(
         val me = s.data?.me?.id
         socket.stop()
         flushJob?.cancel(); bootstrapJob?.cancel(); startRetryJob?.cancel()
-        readJobs.values.forEach { it.cancel() }; readJobs.clear(); readIntents.clear()
+        readJobs.values.forEach { it.cancel() }; readJobs.clear(); queuedReads.clear(); readIntents.clear()
         accessToken = null
         authenticatedOwner = null
         secrets.set(null)
@@ -634,12 +650,7 @@ class TieComsClient(
         setState {
             val current = this.data?.conversations?.associateBy { it.id }.orEmpty()
             val merged = sorted.copy(conversations = sorted.conversations.map { incoming ->
-                val existing = current[incoming.id]
-                if (existing?.readRevision != null && existing.readRevision > (incoming.readRevision ?: -1))
-                    incoming.copy(lastReadSeq = existing.lastReadSeq, readRevision = existing.readRevision,
-                        unread = maxOf(0L, incoming.lastMessageSeq - maxOf(existing.lastReadSeq, incoming.historyFromSeq)).toInt(),
-                        unreadMentions = if (existing.lastReadSeq >= incoming.lastMessageSeq) 0 else existing.unreadMentions)
-                else incoming
+                ReadTree.mergeSnapshot(current[incoming.id], incoming)
             })
             val privacy = if (privacyRevision == waPrivacy.revision) waPrivacy.accept(merged.waInbox) else waPrivacy
             val rows = if (privacyRevision == privacy.revision) merged.waInbox else this.data?.waInbox.orEmpty()
@@ -655,6 +666,7 @@ class TieComsClient(
             val keep = sorted.myActiveCall?.takeIf { !it.ended }?.id
             setState { copy(calls = calls.mapValues { (_, c) -> if (c != null && c.id != keep && !c.myDevices.isNullOrEmpty()) c.copy(myDevices = emptyList()) else c }) }
         }
+        syncBadges()
         restoreMeetingAttempts(sorted.me.id)
         sorted.me.sleep?.let { rememberSleep(it); syncSleepTz(it) }
         return s.data ?: sorted
@@ -767,7 +779,7 @@ class TieComsClient(
             is AccountEvent.ReadUpdated -> {
                 val c = meta(e.conversationId) ?: return
                 if (e.readRevision == null && c.readRevision == null && e.seq > c.lastReadSeq) nextReadIntent(c.id)
-                applyReadCursor(c.id, e.seq, e.readRevision)
+                applyReadCursor(c.id, e.seq, e.readRevision, unreadMentions = e.unreadMentions)
             }
             is AccountEvent.ReminderDue -> {
                 setState { copy(reminders = (reminders.filter { it.id != e.reminder.id } + e.reminder).sortedBy { it.remindAt }) }
@@ -971,6 +983,28 @@ class TieComsClient(
         }
     }
 
+    /** One writer per chat. Already observed rows belong to the session, even after leaving the screen. */
+    internal suspend fun markViewportRead(id: String, from: Long, through: Long, generation: Long) = withContext(dispatcher) {
+        requireSession(generation)
+        if ((meta(id)?.lastReadSeq ?: return@withContext) !in from until through) return@withContext
+        queuedReads[id] = ReadTarget(from, through)
+        val writer = readJobs[id]?.takeIf { it.isActive } ?: scope.async {
+            try {
+                while (generation == sessionGeneration) {
+                    val next = queuedReads.remove(id) ?: break
+                    if ((meta(id)?.lastReadSeq ?: break) < next.from) break
+                    markRead(id, next.through)
+                }
+            } finally {
+                if (generation == sessionGeneration && readJobs[id] === coroutineContext[Job]) {
+                    queuedReads.remove(id)
+                    readJobs.remove(id)
+                }
+            }
+        }.also { readJobs[id] = it }
+        writer.await()
+    }
+
     /** Only the visible contiguous prefix; local counters change after server acknowledgement. */
     suspend fun markRead(id: String, throughSeq: Long) = withContext(dispatcher) {
         val c = meta(id) ?: return@withContext
@@ -983,7 +1017,7 @@ class TieComsClient(
         // Old API may acknowledge with {}; newer API returns its authoritative cursor and revision.
         val result = if ((payload as? JsonObject)?.containsKey("lastReadSeq") == true)
             TcJson.decodeFromJsonElement(ReadResult.serializer(), payload) else ReadResult(seq)
-        applyReadCursor(id, result.lastReadSeq, result.readRevision, intent)
+        applyReadCursor(id, result.lastReadSeq, result.readRevision, intent, unreadMentions = result.unreadMentions)
     }
 
     /** Aviso de escritura: como máximo uno cada 2 s. */
@@ -1497,7 +1531,8 @@ class TieComsClient(
     suspend fun markUnread(conversationId: String, seq: Long) = withContext(dispatcher) {
         val generation = sessionGeneration
         val intent = nextReadIntent(conversationId)
-        readJobs[conversationId]?.cancel()
+        queuedReads.remove(conversationId)
+        readJobs.remove(conversationId)?.cancel()
         val r = req("POST", "/conversations/$conversationId/unread", buildJsonObject { put("seq", JsonPrimitive(seq)) }, ReadResult.serializer())
         if (generation != sessionGeneration) return@withContext
         applyReadCursor(conversationId, r.lastReadSeq, r.readRevision, intent, legacyDecrease = true)

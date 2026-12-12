@@ -131,7 +131,6 @@ import com.tiecoms.app.ui.theme.LocalChatColors
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.coroutineScope
 import androidx.compose.foundation.gestures.awaitEachGesture
@@ -355,7 +354,6 @@ fun ConversationScreen(
     val listState = rememberLazyListState()
     val atBottom by remember { derivedStateOf { listState.firstVisibleItemIndex <= 1 } }
     val me = data.me.id
-    val readProgress = remember(id, me) { com.tiecoms.app.core.ReadProgress() }
     var readLoadFailed by remember(id) { mutableStateOf(false) }
     var readSaveFailed by remember(id) { mutableStateOf(false) }
     var readRetry by remember(id) { mutableIntStateOf(0) }
@@ -387,7 +385,9 @@ fun ConversationScreen(
     val topicCounts = remember(conv?.messages) { com.tiecoms.app.core.Topics.counts(conv?.messages.orEmpty()) }
     // Sin leer por banderita (clave "" = sin tema, el número de «General»), con lo leído en vivo.
     val readNow = maxOf(meta.lastReadSeq, meta.historyFromSeq)
-    val topicUnread = remember(conv?.messages, readNow, activeTopicIds, me) { com.tiecoms.app.core.Topics.unread(conv?.messages.orEmpty(), activeTopicIds, readNow, me) }
+    val topicUnread = remember(conv?.messages, readNow, activeTopicIds, me) {
+        if (activeTopicIds.isEmpty()) emptyMap() else com.tiecoms.app.core.Topics.unread(conv?.messages.orEmpty(), activeTopicIds, readNow, me)
+    }
     val itemsNow by androidx.compose.runtime.rememberUpdatedState(items)
     // «Seguir el final»: solo cambia con la lista quieta. Si llega un mensaje durante la animación de otro
     // (mi envío y la respuesta inmediata), atBottom daría falso a mitad de camino y dejaría de seguir.
@@ -397,7 +397,11 @@ fun ConversationScreen(
     val mentionQueue = remember(id) { androidx.compose.runtime.mutableStateListOf<Long>() }
     /** Último seq cuando la persona dejó el final; lo que llegue de otros después va en el globo del ⌄. */
     var awaySeq by remember(id) { mutableStateOf<Long?>(null) }
-    val newWhileAway = remember(awaySeq, conv?.messages, state.blockedUserIds, me) { awaySeq?.let { from -> conv?.messages.orEmpty().count { it.seq > from && it.authorId != me && it.authorId !in state.blockedUserIds } } ?: 0 }
+    val newWhileAway = remember(awaySeq, conv?.messages, state.blockedUserIds, me, readNow) {
+        val from = maxOf(awaySeq ?: return@remember 0, readNow)
+        conv?.messages.orEmpty().asReversed().asSequence().takeWhile { it.seq > from }
+            .count { it.authorId != me && it.authorId !in state.blockedUserIds }
+    }
     /** CH035: ids ya cargados (incluye autores bloqueados): una cita fuera de aquí se puede ir a buscar. */
     val loadedIds = remember(conv?.messages) { conv?.messages.orEmpty().mapTo(HashSet()) { it.id } }
     val byId = remember(conv?.messages, state.blockedUserIds) { (conv?.messages ?: emptyList()).filter { it.authorId !in state.blockedUserIds }.associateBy { it.id } }
@@ -595,8 +599,7 @@ fun ConversationScreen(
             }
             // Menciones sin leer que no quedaron a la vista: el botón «@» salta a ellas.
             if (c != null && entry.third > 0) {
-                val visible = listState.layoutInfo.visibleItemsInfo.map { it.key }.toSet()
-                val seen = itemsNow.filterIsInstance<ChatItem.Msg>().filter { it.key in visible }.map { it.m.seq }.toSet()
+                val seen = listState.layoutInfo.visibleSeqs(itemsNow)
                 mentionQueue.addAll(com.tiecoms.app.core.ChatNav.unreadMentionSeqs(c.messages, entry.first, me).filter { it !in mentionQueue && it !in seen })
             }
             positioned = true; follow = atBottom
@@ -661,9 +664,9 @@ fun ConversationScreen(
         vis.isNotEmpty() && listState.firstVisibleItemIndex * (vis.sumOf { it.size } / vis.size) + listState.firstVisibleItemScrollOffset > info.viewportSize.height
     } }
     /** La línea de no leídos quedó por encima de la vista (píldora «↑ N nuevos»). */
-    val dividerAbove by remember { derivedStateOf {
-        val idx = itemsNow.indexOfFirst { it is ChatItem.NewDivider }
-        idx >= 0 && (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < idx
+    val dividerIndex = remember(items) { items.indexOfFirst { it is ChatItem.NewDivider } }
+    val dividerAbove by remember(listState, dividerIndex) { derivedStateOf {
+        dividerIndex >= 0 && (listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: Int.MAX_VALUE) < dividerIndex
     } }
     // Notas de voz en orden cronológico: al terminar una, sigue la siguiente (SPEC-v4 §F).
     val voiceOrder = remember(conv?.messages) { conv?.messages.orEmpty().sortedBy { it.seq }.filter { it.deletedAt == null }.flatMap { it.attachments.filter { a -> a.isVoice } } }
@@ -689,10 +692,8 @@ fun ConversationScreen(
         else if (positioned && awaySeq == null) awaySeq = client.state.value.conversations[id]?.messages?.lastOrNull()?.seq ?: 0
     }
     // Una mención que ya se ve en pantalla deja de contar para el botón «@».
-    LaunchedEffect(listState, id) {
-        snapshotFlow { listState.layoutInfo.visibleItemsInfo.map { it.key } }.collect { keys ->
-            if (mentionQueue.isEmpty() || !positioned) return@collect
-            val seen = itemsNow.filterIsInstance<ChatItem.Msg>().filter { it.key in keys }.map { it.m.seq }.toSet()
+    if (mentionQueue.isNotEmpty() && positioned) LaunchedEffect(listState, id) {
+        snapshotFlow { listState.layoutInfo.visibleSeqs(itemsNow) }.collect { seen ->
             mentionQueue.removeAll { it in seen }
         }
     }
@@ -705,30 +706,6 @@ fun ConversationScreen(
                 if (total > 0 && last >= total - 3 && c?.hasMore == true && !c.loading && !client.loadOlder(id)) readLoadFailed = true
             }
     }
-    LaunchedEffect(id, positioned, lifecycleState, conv?.loaded, conv?.messages, meta.lastReadSeq, readRetry) {
-        if (!positioned || conv?.loaded != true || !lifecycleState.isAtLeast(Lifecycle.State.RESUMED)) return@LaunchedEffect
-        snapshotFlow {
-            val layout = listState.layoutInfo
-            layout.visibleItemsInfo.filter { it.offset + it.size > layout.viewportStartOffset + 8 && it.offset < layout.viewportEndOffset - 8 }.map { it.key }.toSet()
-        }.collectLatest { keys ->
-            // Scrolling/jumping past a row is not reading it. Wait until the viewport settles.
-            delay(350)
-            val st = client.state.value
-            val current = client.meta(id) ?: return@collectLatest
-            val loaded = st.conversations[id]?.messages.orEmpty()
-            val visible = itemsNow.filterIsInstance<ChatItem.Msg>().filter { it.key in keys }.map { it.m.seq }.toSet()
-            val seq = readProgress.observe(current.lastReadSeq, current.historyFromSeq, loaded, visible, me, st.blockedUserIds)
-            if (seq > current.lastReadSeq) {
-                try { client.markRead(id, seq); readSaveFailed = false }
-                catch (e: Exception) {
-                    if (e is kotlinx.coroutines.CancellationException) throw e
-                    readSaveFailed = true
-                }
-            }
-        }
-    }
-
-
     LaunchedEffect(searchNav.current?.message?.id) { searchNav.current?.let { jumpTo(it.message.seq) } }
     LaunchedEffect(conv?.loaded) { if (conv?.loaded == true && openMax == null) openMax = conv.messages.maxOfOrNull { it.seq } ?: 0L }
     LaunchedEffect(conv?.messages, openMax) {
@@ -856,6 +833,12 @@ fun ConversationScreen(
     var sideAdd by remember { mutableStateOf(false) }
     var sideReturn by remember { mutableStateOf(false) }
     val showPanel = sideMeta != null && !embedded && !sideMin
+    ChatRead(client, id, me, listState, items,
+        active = positioned && conv?.loaded == true && lifecycleState.isAtLeast(Lifecycle.State.RESUMED) &&
+            viewer == null && pdfViewer == null && (!showPanel || wide),
+        cursor = meta.lastReadSeq, last = meta.lastMessageSeq, retry = readRetry,
+    ) { readSaveFailed = it }
+
     // Teléfono: con la hoja a medias, el ancla queda visible en la mitad de arriba (se desplaza el chat de fondo).
     LaunchedEffect(showPanel, wide, sideMeta?.parentMessageId, items.size) {
         if (!showPanel || wide) return@LaunchedEffect
@@ -1064,7 +1047,7 @@ fun ConversationScreen(
                     Modifier.align(Alignment.BottomCenter).padding(bottom = 12.dp))
                 if (conv?.loaded == true && items.isNotEmpty()) {
                     // Píldora «↑ N nuevos»: la línea de no leídos quedó arriba; tocar salta a ella.
-                    val pertinentUnread = if (shownFilter == com.tiecoms.app.core.Topics.ALL || topics.isEmpty()) meta.unread else topicUnread[shownFilter ?: ""] ?: 0
+                    val pertinentUnread = if (shownFilter == com.tiecoms.app.core.Topics.ALL || activeTopicIds.isEmpty()) meta.unread else topicUnread[shownFilter ?: ""] ?: 0
                     if (dividerAbove && pertinentUnread > 0) {
                         val pillCd = stringResource(R.string.jump_new)
                         Surface(

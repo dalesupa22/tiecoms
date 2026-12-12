@@ -82,19 +82,33 @@ object ReadTree {
     /** Tope del contrato (MarkTreeReadInput: 1..200). */
     const val MAX_ITEMS = 200
 
-    /**
-     * Metadatos tras marcar hasta [seq]: el cursor nunca retrocede y lo que llegó después del seq enviado sigue
-     * contando. Las menciones se limpian solo si ya no queda nada por leer.
-     */
     /** Server revision orders deliberate unread, viewport ACKs and socket events together. */
-    fun applyCursor(c: ConversationDTO, seq: Long, revision: Long?, legacyDecrease: Boolean = false): ConversationDTO {
+    fun applyCursor(c: ConversationDTO, seq: Long, revision: Long?, legacyDecrease: Boolean = false, unreadMentions: Int? = null): ConversationDTO {
         if (revision != null) {
             if (revision <= (c.readRevision ?: -1)) return c
         } else if (c.readRevision != null) return c // A revision-less response cannot overwrite modern state.
         val read = if (revision != null || legacyDecrease) seq else maxOf(c.lastReadSeq, seq)
         return c.copy(lastReadSeq = read, readRevision = revision ?: c.readRevision,
             unread = maxOf(0L, c.lastMessageSeq - maxOf(read, c.historyFromSeq)).toInt(),
-            unreadMentions = if (read >= c.lastMessageSeq) 0 else c.unreadMentions)
+            unreadMentions = if (read >= c.lastMessageSeq) 0 else unreadMentions?.coerceAtLeast(0) ?: c.unreadMentions)
+    }
+
+    /** An older bootstrap can arrive after a socket update, even at the same read revision. */
+    fun mergeSnapshot(existing: ConversationDTO?, incoming: ConversationDTO): ConversationDTO {
+        if (existing == null || existing.historyFromSeq != incoming.historyFromSeq) return incoming
+        val oldRev = existing.readRevision ?: -1L
+        val newRev = incoming.readRevision ?: -1L
+        val keepCursor = oldRev > newRev || (oldRev == newRev && existing.lastReadSeq > incoming.lastReadSeq)
+        val keepTail = existing.lastMessageSeq > incoming.lastMessageSeq
+        if (!keepCursor && !keepTail) return incoming
+        val cursor = if (keepCursor) existing else incoming
+        val tail = if (keepTail) existing else incoming
+        val read = maxOf(cursor.lastReadSeq, incoming.historyFromSeq)
+        return incoming.copy(lastReadSeq = cursor.lastReadSeq, readRevision = cursor.readRevision,
+            lastMessageSeq = tail.lastMessageSeq, lastMessageAt = tail.lastMessageAt,
+            lastMessagePreview = tail.lastMessagePreview, lastHumanPreview = tail.lastHumanPreview,
+            unread = (tail.lastMessageSeq - read).coerceAtLeast(0).toInt(),
+            unreadMentions = if (read >= tail.lastMessageSeq) 0 else existing.unreadMentions)
     }
 
     fun applyRead(c: ConversationDTO, seq: Long): ConversationDTO {

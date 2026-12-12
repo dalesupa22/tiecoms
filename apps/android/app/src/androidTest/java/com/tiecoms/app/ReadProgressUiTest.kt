@@ -1,6 +1,7 @@
 package com.tiecoms.app
 
 import androidx.activity.ComponentActivity
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.test.*
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -33,7 +34,11 @@ class ReadProgressUiTest {
 
     @After fun close() { if (::client.isInitialized) client.close(); server.shutdown() }
 
-    @Test fun failedUnreadPageRetainsCursorThenLoadsAllPagesAndJumpDoesNotMarkSkippedMessages() {
+    private val showingChat = androidx.compose.runtime.mutableStateOf(true)
+    private val releaseRead = java.util.concurrent.CountDownLatch(1)
+    @Volatile private var holdFirstRead = false
+
+    private fun openChat() {
         val messages = (1L..300L).map { MessageDTO(id = "read-$it", conversationId = "read-qa", seq = it,
             authorId = "other", body = "Synthetic pending message $it", createdAt = "2026-09-28T10:00:00Z") }
         server.dispatcher = object : Dispatcher() {
@@ -51,7 +56,8 @@ class ReadProgressUiTest {
                     }
                     path == "/api/v1/conversations/read-qa/read" -> {
                         reads += TcJson.parseToJsonElement(r.body.readUtf8()).jsonObject["seq"]!!.jsonPrimitive.long
-                        "{}"
+                        if (holdFirstRead && reads.size == 1) check(releaseRead.await(10, java.util.concurrent.TimeUnit.SECONDS))
+                        """{"lastReadSeq":${reads.last()},"readRevision":${reads.size},"unreadMentions":0}"""
                     }
                     path == "/api/v1/blocks" -> """{"userIds":[]}"""
                     path == "/api/v1/reminders" -> """{"reminders":[]}"""
@@ -69,11 +75,55 @@ class ReadProgressUiTest {
         server.start()
         client = TieComsClient(server.url("/").toString().trimEnd('/'), "Local read UI", MemoryStorage(), MemorySecretStore(), OkHttpClient.Builder().retryOnConnectionFailure(false).build())
         runBlocking { client.login("reader@example.test", "synthetic") }
+        compose.runOnUiThread {
+            // Match MainActivity: otherwise the default adjustPan lifts the entire chat behind the status bar.
+            compose.activity.enableEdgeToEdge()
+            compose.activity.window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+        }
         compose.setContent {
             CompositionLocalProvider(LocalClient provides client, LocalContainer provides compose.activity.container) {
-                TieComsTheme { ConversationScreen("read-qa", onBack = {}, onDetails = {}, onOpenConversation = { _, _ -> }, onOpenIssue = {}, onOpenEvent = {}, onTrazo = {}) }
+                TieComsTheme { if (showingChat.value) ConversationScreen("read-qa", onBack = {}, onDetails = {}, onOpenConversation = { _, _ -> }, onOpenIssue = {}, onOpenEvent = {}, onTrazo = {}) }
             }
         }
+    }
+
+    @Test fun scrollWhileReadIsInFlightKeepsAckAndAdvancesTheBadge() {
+        failOlder = false
+        holdFirstRead = true
+        try {
+            openChat()
+            compose.waitUntil(15_000) { reads.isNotEmpty() }
+            val first = reads.first()
+            assertTrue(first in 1L..30L)
+            assertEquals(300, client.badge())
+            compose.onNodeWithTag("messages").performScrollToIndex(300 - first.toInt() - 2)
+            compose.waitForIdle()
+            compose.onNodeWithTag("msg-${first + 2}").assertIsDisplayed()
+            // The exposure uses monotonic uptime, the Compose test scheduler controls delay().
+            val shownAt = android.os.SystemClock.uptimeMillis()
+            compose.waitUntil(2_500) { android.os.SystemClock.uptimeMillis() - shownAt >= 600 }
+            compose.mainClock.advanceTimeBy(400)
+            compose.waitForIdle()
+            assertEquals("Only one POST while its ACK is pending", 1, reads.size)
+            // Exit while the older POST is still pending. The latest observed prefix must survive navigation.
+            compose.runOnUiThread { showingChat.value = false }
+            compose.waitForIdle()
+            compose.onNodeWithTag("messages").assertDoesNotExist()
+            releaseRead.countDown()
+            compose.waitUntil(8_000) { client.meta("read-qa")!!.lastReadSeq >= first + 2 }
+            val current = client.meta("read-qa")!!
+            assertTrue(current.lastReadSeq >= first + 2)
+            assertEquals(300 - current.lastReadSeq.toInt(), current.unread)
+            assertEquals(current.unread, client.badge())
+            assertTrue("The first ACK must not be lost or repeated", reads.zipWithNext().all { (a, b) -> b > a })
+            assertTrue("Unread rows remain pending after leaving", client.badge() > 200)
+        } finally {
+            releaseRead.countDown()
+        }
+    }
+
+    @Test fun failedUnreadPageRetainsCursorThenLoadsAllPagesAndJumpDoesNotMarkSkippedMessages() {
+        openChat()
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("readRetry").fetchSemanticsNodes().isNotEmpty() }
         compose.waitForIdle()
         assertTrue("No read until all pages needed for the unread frontier load", reads.isEmpty())
@@ -105,6 +155,8 @@ class ReadProgressUiTest {
             return visible
         }
         compose.waitUntil(5000) { imeVisible() }
+        compose.waitForIdle()
+        ins.uiAutomation.takeScreenshot()?.let { bitmap -> java.io.File(ins.targetContext.getExternalFilesDir(null), "reader-keyboard.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
         val firstPending = client.meta("read-qa")!!.lastReadSeq + 1
         compose.onNodeWithTag("jumpNew").assertIsDisplayed().performTouchInput { click() }
         compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("msg-$firstPending").assertIsDisplayed() }.isSuccess }

@@ -5,7 +5,7 @@ package com.tiecoms.app.core
  * y las menciones a mí sin leer para el botón «@». Sin servidor: solo con los mensajes cargados.
  */
 object ChatNav {
-    private fun countable(m: MessageDTO, me: String) = m.authorId != me && m.deletedAt == null
+    private fun countable(m: MessageDTO, me: String) = m.authorId != me && m.deletedAt == null && !ReadProgress.isThreadMarker(m)
 
     /**
      * Seq del primer mensaje no leído de otra persona después de un prefijo continuo desde [lastReadSeq].
@@ -26,7 +26,8 @@ object ChatNav {
                  blocked: Set<String> = emptySet()): Position {
         if (unread <= 0) return Position.Ready(null)
         var cursor = floor
-        for (message in messages.filter { it.seq > floor }) {
+        for (message in messages) {
+            if (message.seq <= floor) continue
             if (message.seq != cursor + 1) return Position.Incomplete
             cursor = message.seq
             if (countable(message, me) && message.authorId !in blocked) return Position.Ready(message.seq)

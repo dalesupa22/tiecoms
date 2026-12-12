@@ -12,6 +12,14 @@ App nativa en Kotlin + Jetpack Compose (Material 3). No usa WebView ni Capacitor
 | Marca | **Chaggu** desde 1.6.0 (antes TieComs). Cambia solo lo visible: nombre, textos, dominios, ícono, splash y colores (tinta `#17161F`, mandarina `#FF5A36`, papel `#F6F3EC`). Se publica como app nueva: `applicationId` `com.chaggu.app` y esquema propio `chaggu://` (el SSO pide `redirect_scheme=chaggu`), para convivir con la app TieComs instalada. Lo demás interno se mantiene: `namespace`/paquetes Kotlin `com.tiecoms.app`, clave de subida `tiecoms-upload`, proyecto Firebase `tiecoms`, headers `x-tiecoms-*`, claves de SharedPreferences, IDs de canales y nombres de sonidos. |
 | Toolchain | Gradle 8.14.3 (wrapper), AGP 8.13.2, Kotlin 2.3.21 y JDK 17 |
 
+## CH114 · Lectura mientras se desplaza el chat
+
+- Android registra la permanencia de cada mensaje visible durante 350 ms. Desplazar la lista no reinicia el reloj de las filas que siguen a la vista. Un salto sobre mensajes pendientes conserva el hueco. El indicador interno de hilo y los mensajes eliminados no bloquean el avance.
+- La sesión confirma las lecturas en orden y agrupa las que llegan durante una petición. Salir del chat permite que termine la confirmación pendiente. El número en el chat y las menciones cambian con la respuesta del servidor o el evento de otra sesión.
+- Android retira los avisos identificables que ya se leyeron y actualiza en silencio el número de los que quedan. Conserva las burbujas del sistema y los avisos cuyo mensaje todavía no puede identificar. El lanzador decide si muestra un número o un punto en el icono.
+
+Para probar con servidor simulado, ejecutar `./gradlew :app:testDebugUnitTest`. En un emulador aislado, correr `ReadProgressUiTest`, `PushDeliveryTest` y `RecomposicionUiTest` con AndroidJUnitRunner. Cubren el teclado, la paginación, el salto sobre mensajes pendientes, la salida con una respuesta demorada, los avisos de Android y el coste de actualizar un chat. El servicio de Firebase se simula dentro del proceso.
+
 ## Entrega 1.7.5 (44): orden de los temas y abrir en el tema del mensaje
 
 - **Fila de temas** (`Topics.rowOrder` / `rowKeys`): «General», «Todo», los temas con no leídos para mí (en el orden guardado) y luego el resto en el orden guardado; sin repetidos. Al leerse, el tema vuelve a su lugar. El arrastre sigue sobre el orden guardado (`Topics.ordered`). Los no leídos salen de los mensajes del cliente (seq > leído, de otra persona, texto, no borrado).

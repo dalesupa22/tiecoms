@@ -33,7 +33,7 @@ sealed interface ConversationEvent {
 
 sealed interface AccountEvent {
     data class ScopeChanged(val reason: String) : AccountEvent
-    data class ReadUpdated(val conversationId: String, val seq: Long, val readRevision: Long? = null) : AccountEvent
+    data class ReadUpdated(val conversationId: String, val seq: Long, val readRevision: Long? = null, val unreadMentions: Int? = null) : AccountEvent
     data class ReminderDue(val reminder: ReminderDTO) : AccountEvent
     /** Aviso de reunión (SPEC-v4 §E): empieza en [minutes] minutos (10). */
     data class EventSoon(val event: CalendarEventDTO, val minutes: Int) : AccountEvent
@@ -118,7 +118,7 @@ fun decodeAccountEvent(el: JsonElement): AccountEvent {
         "scope.changed" -> AccountEvent.ScopeChanged(o.str("reason") ?: "")
         "read.updated" -> {
             val c = o.str("conversationId"); val s = o.long("seq")
-            if (c != null && s != null) AccountEvent.ReadUpdated(c, s, o.long("readRevision")) else AccountEvent.Unknown(type)
+            if (c != null && s != null) AccountEvent.ReadUpdated(c, s, o.long("readRevision"), o.long("unreadMentions")?.toInt()) else AccountEvent.Unknown(type)
         }
         "reminder.due" -> obj(o, "reminder", ReminderDTO.serializer())?.takeIf { it.id.isNotEmpty() }?.let { AccountEvent.ReminderDue(it) } ?: AccountEvent.Unknown(type)
         "event.soon" -> obj(o, "event", CalendarEventDTO.serializer())?.takeIf { it.id.isNotEmpty() }

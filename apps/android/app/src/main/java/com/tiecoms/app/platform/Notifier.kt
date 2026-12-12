@@ -44,6 +44,8 @@ class Notifier(private val context: Context) {
         const val EXTRA_CONVERSATION = "conversationId"
         const val KEY_REPLY = "reply"
         private const val HISTORY = 6
+        private const val MESSAGE_ID = "com.chaggu.messageId"
+        private const val MESSAGE_SEQ = "com.chaggu.messageSeq"
     }
 
     private val soundUri: Uri = Uri.parse("${ContentResolver.SCHEME_ANDROID_RESOURCE}://${context.packageName}/${R.raw.tc_notify}")
@@ -184,6 +186,7 @@ class Notifier(private val context: Context) {
             .setCategory(NotificationCompat.CATEGORY_MESSAGE)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setNumber(badge)
+            .addExtras(android.os.Bundle().apply { putString(MESSAGE_ID, messageId); putLong(MESSAGE_SEQ, seq ?: 0L) })
             .setAutoCancel(true)
             .setOnlyAlertOnce(false)
             .setSilent(silent)
@@ -225,6 +228,32 @@ class Notifier(private val context: Context) {
     private fun notify(id: Int, n: android.app.Notification): Boolean = try {
         NotificationManagerCompat.from(context).notify(id, n); true
     } catch (_: SecurityException) { Log.w("TieComs", "Sin permiso de notificaciones"); false }
+
+    /** Called after a confirmed read (also on another device). Keep newer pushes and Android bubbles. */
+    fun syncRead(state: com.tiecoms.app.core.ClientState, badge: Int, openId: String?) = ledger.cancel {
+        val data = state.data ?: return@cancel
+        val manager = context.getSystemService(NotificationManager::class.java)
+        for (entry in manager.activeNotifications) {
+            val n = entry.notification
+            val chatId = n.shortcutId ?: continue
+            if (entry.id != chatId.hashCode() || chatId == openId || n.category != NotificationCompat.CATEGORY_MESSAGE) continue
+            if (Build.VERSION.SDK_INT >= 29 && n.flags and android.app.Notification.FLAG_BUBBLE != 0) continue
+            val c = data.conversations.firstOrNull { it.id == chatId } ?: continue
+            val messageId = n.extras.getString(MESSAGE_ID)
+            // Older FCM payloads only carry the message id. Never dismiss an unidentifiable newer push.
+            val seq = n.extras.getLong(MESSAGE_SEQ).takeIf { it > 0 }
+                ?: c.lastHumanPreview?.takeIf { it.messageId == messageId }?.seq
+                ?: state.conversations[chatId]?.messages?.lastOrNull { it.id == messageId }?.seq ?: continue
+            if (seq <= c.lastReadSeq) {
+                manager.cancel(entry.id)
+                history.remove(chatId)
+            } else if (seq <= c.lastMessageSeq && n.number != badge) {
+                val updated = android.app.Notification.Builder.recoverBuilder(context, n)
+                    .setOnlyAlertOnce(true).setNumber(badge).build()
+                notify(entry.id, updated)
+            }
+        }
+    }
 
     fun cancel(conversationId: String) = ledger.cancel {
         NotificationManagerCompat.from(context).cancel(conversationId.hashCode())

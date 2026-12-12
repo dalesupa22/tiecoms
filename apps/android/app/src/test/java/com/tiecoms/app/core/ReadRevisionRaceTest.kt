@@ -77,4 +77,21 @@ class ReadRevisionRaceTest {
         assertEquals(21L, TcJson.decodeFromString(ReadResult.serializer(), """{"lastReadSeq":2,"readRevision":21}""").readRevision)
         assertEquals(21L, TcJson.decodeFromString(ReadTreeResult.serializer(), """{"marked":[{"conversationId":"c","lastReadSeq":2,"readRevision":21}]}""").marked.single().readRevision)
     }
+
+    @Test fun `partial read applies server mention count and does not resurrect old counters`() {
+        val event = decodeAccountEvent(TcJson.parseToJsonElement("""{"type":"read.updated","conversationId":"c","seq":8,"readRevision":3,"unreadMentions":0}""")) as AccountEvent.ReadUpdated
+        val ack = TcJson.decodeFromString(ReadResult.serializer(), """{"lastReadSeq":8,"readRevision":3,"unreadMentions":0}""")
+        assertEquals(0, event.unreadMentions)
+        assertEquals(event.unreadMentions, ack.unreadMentions)
+        val before = ConversationDTO(lastMessageSeq = 10, lastReadSeq = 2, unread = 8, unreadMentions = 1, readRevision = 2)
+        val current = ReadTree.applyCursor(before, event.seq, event.readRevision, unreadMentions = event.unreadMentions)
+        assertEquals(0, current.unreadMentions)
+        assertEquals(2, current.unread)
+        assertEquals(current, ReadTree.mergeSnapshot(current, before.copy(readRevision = 3)))
+        assertEquals(current, ReadTree.mergeSnapshot(current, before.copy(lastMessageSeq = 7)))
+        val manualUnread = before.copy(readRevision = 4)
+        assertEquals(manualUnread, ReadTree.mergeSnapshot(current, manualUnread))
+        val newer = current.copy(lastMessageSeq = 11, unread = 3)
+        assertEquals(newer, ReadTree.mergeSnapshot(newer, current))
+    }
 }

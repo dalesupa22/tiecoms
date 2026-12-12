@@ -441,7 +441,7 @@ export function GgConsentBanner() {
 }
 
 /** Mensaje de sistema {k:'gg.actions'}: las tarjetas de lo que gg dejó listo, y respuestas rápidas. Solo quien lo pidió confirma. */
-export function GgActionsRow({ messageId, conversationId, p }: { messageId: string; conversationId: string; p: { forUserId: string; actions: AssistantActionDTO[]; suggestions?: string[] } }) {
+export function GgActionsRow({ seq, messageId, conversationId, p }: { seq: number; messageId: string; conversationId: string; p: { forUserId: string; actions: AssistantActionDTO[]; suggestions?: string[] } }) {
   const d = useClient((s) => s.data)!;
   const mine = p.forUserId === d.me.id;
   const [local, setLocal] = useState<Record<string, Partial<AssistantActionDTO>>>({});
@@ -464,7 +464,7 @@ export function GgActionsRow({ messageId, conversationId, p }: { messageId: stri
   };
   const say = (text: string) => void client.send(conversationId, text).catch(toastError);
   return (
-    <div className="msg-card-row gg-actions">
+    <div id={`msg-${conversationId}-${seq}`} className="msg-card-row gg-actions">
       {list.map((a) => (mine
         ? <ActionCard key={a.id} a={a} onRun={run} onUndo={undo} onDiscard={() => void discard(a)} onOpen={(to) => navigate(to)} onRedo={() => say(t('ai.redoAsk'))} />
         : <div key={a.id} className="ai-card small muted">{t('gg.forOther', { name: personById(d, p.forUserId)?.name.split(' ')[0] ?? '' })}: {a.target} · {a.text}</div>))}

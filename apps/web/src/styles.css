@@ -300,6 +300,9 @@ a:hover { color: var(--accent-ink); }
 .composer-box { display: flex; gap: 8px; align-items: flex-end; border: 1px solid var(--line); background: var(--card); border-radius: 14px; padding: 6px 6px 6px 12px; }
 .composer-box:focus-within { border-color: var(--accent); background: var(--surface); }
 .composer textarea { flex: 1; border: 0; background: transparent; resize: none; outline: none; padding: 8px 0; max-height: min(180px, 30vh); min-height: 24px; overflow-y: auto; font-size: 15px; line-height: 1.4; }
+@media (max-width: 860px) and (pointer: coarse) {
+  .composer textarea { font-size: 16px; max-height: 152px; overscroll-behavior-y: contain; touch-action: pan-y pinch-zoom; }
+}
 .send { width: 40px; height: 40px; border-radius: 10px; border: 0; background: var(--ink); color: var(--paper); font-size: 16px; flex: none; }
 .send:disabled { background: var(--paper-3); color: var(--faint); }
 .panel { border-left: 1px solid var(--line); background: var(--paper-2); overflow: auto; padding: calc(16px + var(--safe-t)) 16px 24px; display: flex; flex-direction: column; gap: 16px; }

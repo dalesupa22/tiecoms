@@ -70,6 +70,26 @@ describe('refresh y cierre de sesión', () => {
     expect(c.getState().status).toBe('ready');
   });
 
+  it('los paneles en caché esperan la renovación inicial sin duplicar consultas ni recibir 401', async () => {
+    const { c } = makeClient();
+    c.accessToken = null;
+    let resume!: (value: Response) => void;
+    const pending = new Promise<Response>((resolve) => { resume = resolve; });
+    const fetcher = vi.fn(async (url: string, init: RequestInit) => {
+      if (url.endsWith('/auth/refresh')) return pending;
+      expect(init.headers).toMatchObject({ authorization: 'Bearer A' });
+      return json(200, {});
+    });
+    vi.stubGlobal('fetch', fetcher);
+    const restoring = c.refresh();
+    const requests = ['/events', '/topics', '/pins'].map((path) => c.request(path));
+    await Promise.resolve();
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    resume(json(200, auth()));
+    await Promise.all([restoring, ...requests]);
+    expect(fetcher).toHaveBeenCalledTimes(4);
+  });
+
   it('peticiones simultáneas comparten un único refresh', async () => {
     const { c } = makeClient();
     let refreshes = 0;

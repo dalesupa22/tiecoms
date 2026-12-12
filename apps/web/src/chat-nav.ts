@@ -42,3 +42,43 @@ export function isReadTransparentMessage(m: { kind: string; body: string }): boo
   if (m.kind !== 'system') return false;
   try { return JSON.parse(m.body)?.k === 'derived.from'; } catch { return false; }
 }
+
+/** Las filas directas de .msgs están apiladas verticalmente, incluidas las de día y las tarjetas.
+ * Buscar el primer borde en pantalla evita medir todo el historial en cada desplazamiento.
+ * Se usan los hijos del panel: una conversación también puede estar abierta en otra vista. */
+export function visibleMessageSeqs(
+  rows: ArrayLike<{ id: string; getBoundingClientRect(): { top: number; bottom: number } }>,
+  conversationId: string, top: number, bottom: number,
+): number[] {
+  if (bottom <= top) return [];
+  let start = 0, end = rows.length;
+  while (start < end) {
+    const mid = (start + end) >>> 1;
+    // Un widget oculto (display:none) devuelve [0, 0] en cualquier posición.
+    // Su caja no está ordenada: solo se puede decidir con la siguiente fila real.
+    let index = mid;
+    let rect = rows[index]!.getBoundingClientRect();
+    while (rect.bottom <= rect.top && ++index < end) rect = rows[index]!.getBoundingClientRect();
+    if (index === end || rect.bottom > top) end = mid;
+    else start = index + 1;
+  }
+  const prefix = `msg-${conversationId}-`;
+  const visible: number[] = [];
+  for (let i = start; i < rows.length; i++) {
+    const row = rows[i]!;
+    const rect = row.getBoundingClientRect();
+    if (rect.top >= bottom) break;
+    if (rect.bottom <= top || rect.bottom <= rect.top || !row.id.startsWith(prefix)) continue;
+    const seq = Number(row.id.slice(prefix.length));
+    if (Number.isSafeInteger(seq) && seq > 0) visible.push(seq);
+  }
+  return visible;
+}
+
+/** El botón de bajar cuenta lo recién llegado que sigue pendiente, no lo que ya vi al desplazarme. */
+export function unreadWhileAway(awayAt: number, read: number, last: number, unread: number, seen: ReadonlySet<number>): number {
+  const from = Math.max(awayAt, read);
+  let count = last - from;
+  for (const seq of seen) if (seq > from && seq <= last) count--;
+  return Math.max(0, Math.min(count, unread));
+}

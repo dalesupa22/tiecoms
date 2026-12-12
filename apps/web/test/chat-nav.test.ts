@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstUnread, readThroughVisible, isReadTransparentMessage } from '../src/chat-nav.ts';
+import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway } from '../src/chat-nav.ts';
 describe('long unread history', () => {
   it('keeps requiring older pages beyond the former three-page limit', () => {
     for (const first of [451, 401, 351, 301, 251, 201, 151, 101, 51]) expect(firstUnread([{ seq: first }], 0, 500, true)).toBe('older');
@@ -24,4 +24,50 @@ it('only the thread marker is transparent, never an ordinary system or user mess
   expect(isReadTransparentMessage({kind: 'system', body: '{"k":"derived.from"}'})).toBe(true);
   expect(isReadTransparentMessage({kind: 'text', body: '{"k":"derived.from"}'})).toBe(false);
   expect(isReadTransparentMessage({kind: 'system', body: '{"k":"issue.created"}'})).toBe(false);
+});
+
+describe('lectura progresiva en pantalla', () => {
+  const row = (id: string, top: number, bottom: number) => ({ id, getBoundingClientRect: () => ({ top, bottom }) });
+
+  it('excluye bordes, separadores, widgets ocultos y filas de otro panel', () => {
+    const rows = [
+      row('msg-dm-ana-1', 0, 10), row('new-dm-ana', 10, 14), row('msg-dm-ana-2', 14, 20),
+      row('msg-dm-ana-3', 0, 0), row('msg-dm-ana-4', 20, 20), row('msg-dm-bob-5', 20, 30),
+      row('msg-dm-ana-6', 30, 80), row('msg-dm-ana-7', 80, 90),
+    ];
+    expect(visibleMessageSeqs(rows, 'dm-ana', 10, 80)).toEqual([2, 6]);
+    expect(visibleMessageSeqs(rows, 'dm-ana', 32, 39)).toEqual([6]);
+    expect(visibleMessageSeqs(rows, 'dm-ana', 31, 31)).toEqual([]);
+    expect(visibleMessageSeqs([], 'dm-ana', 0, 600)).toEqual([]);
+  });
+
+  it('coincide con la geometría de todo el historial midiendo solo una fracción de sus filas', () => {
+    let measurements = 0, y = 0;
+    const boxes = Array.from({ length: 1000 }, (_, i) => {
+      const id = i % 13 ? `msg-a-${i + 1}` : '';
+      if (i % 31 === 0) return { id, top: 0, bottom: 0 };
+      const top = y;
+      y += i % 17 ? 30 + i % 87 : 0;
+      return { id, top, bottom: y };
+    });
+    const rows = boxes.map((b) => ({ id: b.id, getBoundingClientRect: () => { measurements++; return b; } }));
+    for (let top = 0; top < y; top += 431) {
+      measurements = 0;
+      const expected = boxes.filter((b) => b.id && b.top < top + 600 && b.bottom > top && b.bottom > b.top)
+        .map((b) => Number(b.id.slice('msg-a-'.length)));
+      expect(visibleMessageSeqs(rows, 'a', top, top + 600)).toEqual(expected);
+      expect(measurements).toBeLessThan(50);
+    }
+  });
+
+  it('el globo descuenta las lecturas locales por tema y las confirmadas en otra ventana', () => {
+    const seen = new Set<number>();
+    expect(unreadWhileAway(10, 8, 15, 7, seen)).toBe(5);
+    expect(readThroughVisible(8, seen, [13, 14])).toBe(8);
+    expect(unreadWhileAway(10, 8, 15, 5, seen)).toBe(3);
+    const through = readThroughVisible(12, seen, []);
+    expect(through).toBe(14);
+    expect(unreadWhileAway(10, through, 15, 1, seen)).toBe(1);
+    expect(unreadWhileAway(10, 15, 15, 0, seen)).toBe(0);
+  });
 });

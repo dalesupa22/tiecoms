@@ -7,6 +7,7 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { client } from './app-client.ts';
+import { badgeWriter } from './badge.ts';
 import { navigate } from './router.ts';
 import { pendingOf } from './screens/Shell.tsx';
 import { currentTheme, subscribeTheme, themePreference } from './theme.ts';
@@ -63,20 +64,20 @@ export async function initDesktop() {
 
   const win = getCurrentWindow();
   const mac = navigator.userAgent.includes('Mac');
-  let shown = -1;
-  let lastUnread = 0;
+  const syncDock = badgeWriter((n) => win.setBadgeCount(n > 0 ? n : undefined));
+  let lastUnread = -1;
   const update = () => {
     const d = client.getState().data;
     const unread = d ? d.conversations.reduce((n, c) => n + pendingOf(c), 0) : 0;
     // Windows no tiene globo en el ícono: la barra de tareas parpadea cuando llega algo nuevo con la ventana en segundo plano.
-    if (!mac && unread > lastUnread && !document.hasFocus()) void win.requestUserAttention(2).catch(() => {});
+    if (!mac && unread > 0 && unread > lastUnread && !document.hasFocus()) void win.requestUserAttention(2).catch(() => {});
+    if (unread === lastUnread) return;
     lastUnread = unread;
-    if (unread === shown || !mac) return;
-    shown = unread;
-    void win.setBadgeCount(unread > 0 ? unread : undefined).catch(() => {});
+    if (mac) void syncDock(unread);
   };
   client.subscribe(update);
   update();
+  if (mac) window.addEventListener('focus', () => { void syncDock(lastUnread); });
 
   // Sin el menú nativo del WebView («Atrás / Recargar»): donde la app no pone el suyo, no sale nada. Se deja en
   // campos de texto y con texto seleccionado (copiar, pegar, revisar ortografía).

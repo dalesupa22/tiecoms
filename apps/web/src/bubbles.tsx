@@ -1,6 +1,7 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
 import { platform, useClient } from './app-client.ts';
 import { pendingOf } from './home-order.ts';
+import { badgeWriter } from './badge.ts';
 import { t } from './i18n.ts';
 import { navigate } from './router.ts';
 import { Avatar } from './ui.tsx';
@@ -72,6 +73,11 @@ export function flashTitle(text: string | null) {
 }
 const titleNow = () => (titleFlash && flashOn ? titleFlash : null);
 
+const syncAppBadge = badgeWriter((n) => {
+  const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
+  return n > 0 ? nav.setAppBadge?.(n) : nav.clearAppBadge?.();
+});
+
 export function useTabBadge() {
   const n = useClient((s) => (s.data?.conversations ?? []).reduce((k, c) => k + (pendingOf(c) > 0 || (c.unreadMentions ?? 0) > 0 ? 1 : 0), 0));
   const flash = useSyncExternalStore((l) => { titleListeners.add(l); return () => titleListeners.delete(l); }, titleNow);
@@ -79,8 +85,12 @@ export function useTabBadge() {
     document.title = flash ?? (n > 0 ? `(${n > 99 ? '99+' : n}) chaggu` : 'chaggu');
   }, [n, flash]);
   useEffect(() => {
-    const nav = navigator as Navigator & { setAppBadge?: (n?: number) => Promise<void>; clearAppBadge?: () => Promise<void> };
-    try { void (n > 0 ? nav.setAppBadge?.(n) : nav.clearAppBadge?.())?.catch(() => {}); } catch {}
+    // El Dock de Tauri tiene su propio contador de mensajes en desktop.ts.
+    if (platform === 'macos' || platform === 'windows') return;
+    const sync = () => { void syncAppBadge(n); };
+    sync();
+    window.addEventListener('focus', sync);
+    return () => window.removeEventListener('focus', sync);
   }, [n]);
   useEffect(() => () => { document.title = 'chaggu'; }, []);
 }

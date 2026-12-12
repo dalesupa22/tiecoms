@@ -91,7 +91,7 @@ describe('optimistic markRead', () => {
       expect(client.getState().data!.conversations[0]).toMatchObject({ lastReadSeq: 10, unread: 0, readRevision: 3 });
     } finally { vi.useRealTimers(); }
   });
-  it('partial read keeps mentions and asks for a snapshot when the server fails', async () => {
+  it('partial read keeps mentions and reconciles after bounded retries on 503', async () => {
     vi.useFakeTimers();
     try {
       vi.stubGlobal('fetch', vi.fn(async () => json({ error: { code: 'unavailable', message: 'retry' } }, 503)));
@@ -99,8 +99,12 @@ describe('optimistic markRead', () => {
       const boot = vi.spyOn(client as any, 'loadBootstrap').mockResolvedValue(undefined);
       client.markRead('root', 6);
       expect(client.getState().data!.conversations[0]).toMatchObject({ lastReadSeq: 6, unread: 4, unreadMentions: 1 });
-      await vi.advanceTimersByTimeAsync(400 + 250 + 50);
-      expect(boot).toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(400);
+      expect(boot).not.toHaveBeenCalled();
+      expect(client.getState().data!.conversations[0]).toMatchObject({ lastReadSeq: 6, unread: 4, unreadMentions: 1 });
+      await vi.advanceTimersByTimeAsync(1000 + 2000 + 4000 + 250);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(boot).toHaveBeenCalledTimes(1);
     } finally { vi.useRealTimers(); }
   });
 });

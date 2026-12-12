@@ -27,6 +27,15 @@ const whenIdle = (fn: () => void) => {
 /** GET repetidos (misma ruta) dentro de esta ventana devuelven la misma respuesta. */
 const SHARED_TTL_MS = 10_000;
 
+interface PendingRead {
+  generation: number;
+  confirmed: number; // Cursor real antes de pintar avances locales.
+  seq: number;
+  retries: number;
+  timer?: ReturnType<typeof setTimeout>;
+  sending?: boolean;
+}
+
 export interface PendingMessage {
   clientMessageId: string;
   conversationId: string;
@@ -300,6 +309,7 @@ export class TieComsClient {
   }
   /** Tras ver mensajes por delante del cursor: la lista, las pestañas y el título bajan ya. */
   refreshSeenAhead(id: string) {
+    if (this.isUnreadHeld(id)) return;
     const c = this.state.data?.conversations.find((x) => x.id === id);
     if (!c) return;
     const unread = this.unreadAfter(id, c.lastMessageSeq, c.lastReadSeq, c.historyFromSeq);
@@ -421,6 +431,13 @@ export class TieComsClient {
       if (privacy?.scopes.some((s) => s.jid && !this.isWaChatVisible(s.accountId, s.jid))) throw new ApiRequestError(404, 'wa_private', 'Chat de WhatsApp no disponible.');
     };
     assertPrivacy();
+    // La vista en caché ya puede pedir temas, eventos y mensajes. Reutilizar
+    // el refresh de arranque evita una ronda de 401 y reenvíos por cada recurso.
+    if (!this.accessToken && this.state.data && this.refreshing) {
+      const ready = await this.refreshing;
+      this.assertSession(generation);
+      if (!ready) throw new ApiRequestError(this.refreshNetworkError ? 503 : 401, 'session_unavailable', 'No se pudo reanudar la sesión.');
+    }
     if (this.accessToken && Date.now() > this.accessExp - 30_000) await this.refresh();
     this.assertSession(generation);
     assertPrivacy();
@@ -509,8 +526,9 @@ export class TieComsClient {
     // Pinta de inmediato con lo último que se vio en este dispositivo; el bootstrap real lo reemplaza enseguida.
     const cached = await this.readBootCache();
     if (generation !== this.sessionGeneration) return;
-    if (cached && generation === this.sessionGeneration) this.set({ status: 'ready', data: { ...cached.data, waInbox: [] } });
-    const refreshed = await this.refresh();
+    const restoring = this.refresh();
+    if (cached) this.set({ status: 'ready', data: { ...cached.data, waInbox: [] } });
+    const refreshed = await restoring;
     if (generation !== this.sessionGeneration) return;
     if (refreshed) {
       try { await this.afterLogin(); } catch (e) {
@@ -533,7 +551,7 @@ export class TieComsClient {
     if (typeof window !== 'undefined') {
       window.addEventListener('online', () => this.resync());
       document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') { this.hiddenAt = Date.now(); this.flushPersist(); return; }
+        if (document.visibilityState !== 'visible') { this.hiddenAt = Date.now(); this.flushReads(); this.flushPersist(); return; }
         const away = this.hiddenAt ? Date.now() - this.hiddenAt : Infinity;
         this.hiddenAt = 0;
         // Con el socket conectado los eventos siguieron llegando: un cambio de pestaña corto no necesita el
@@ -702,8 +720,9 @@ export class TieComsClient {
     if (this.bootstrapTimer) clearTimeout(this.bootstrapTimer);
     if (this.flushTimer) clearTimeout(this.flushTimer);
     this.bootstrapTimer = null; this.flushTimer = null;
-    for (const timer of this.readTimers.values()) clearTimeout(timer);
-    this.readTimers.clear();
+    for (const id of this.pendingReads.keys()) this.cancelRead(id);
+    this.unreadHolds.clear();
+    this.seenAheadByConv.clear();
     if (this.persistTimer) clearTimeout(this.persistTimer);
     this.persistTimer = null; this.bootDirty = false; this.dirtyConvs.clear(); this.sharedGets.clear(); this.needsLogin = false; this.lastBootstrapAt = 0;
     this.state = { status: 'anonymous', connection: 'offline', data: null, conversations: {}, pending: [], typing: {}, issues: {}, taskInbox: [], pins: {}, topics: {}, reminders: [], scheduled: [], events: {}, mails: {}, waRevision: 0, driveRevision: 0, calls: {} };
@@ -757,29 +776,50 @@ export class TieComsClient {
     if (this.state.data?.me.id === data.me.id) {
       const current = new Map(this.state.data.conversations.map((c) => [c.id, c]));
       data.conversations = data.conversations.map((c) => {
-        const newer = current.get(c.id);
-        if (!newer || (newer.readRevision ?? 0) <= (c.readRevision ?? 0)) return c;
-        return { ...c, lastReadSeq: newer.lastReadSeq, readRevision: newer.readRevision,
-          unreadMentions: newer.unreadMentions,
-          unread: this.unreadAfter(c.id, c.lastMessageSeq, newer.lastReadSeq, c.historyFromSeq) };
-      });
-      // Lo ya visto por delante del cursor sigue sin contar tras un bootstrap de la misma sesión.
-      data.conversations = data.conversations.map((c) => {
+        const local = current.get(c.id);
+        if (!local) return c;
+        // Un mensaje recibido por socket mientras se descargaba la lista sigue
+        // pendiente aunque el snapshot aún no lo incluya. Nunca recuperar un chat revocado.
+        if (local.lastMessageSeq > c.lastMessageSeq && c.historyFromSeq === local.historyFromSeq) {
+          c = { ...c, lastMessageSeq: local.lastMessageSeq, lastMessageAt: local.lastMessageAt,
+            lastMessagePreview: local.lastMessagePreview, lastHumanPreview: local.lastHumanPreview,
+            lastEventSeq: Math.max(c.lastEventSeq, local.lastEventSeq),
+            unread: this.unreadAfter(c.id, local.lastMessageSeq, c.lastReadSeq, c.historyFromSeq) };
+        }
+        if ((local.readRevision ?? 0) > (c.readRevision ?? 0)) {
+          c = { ...c, lastReadSeq: local.lastReadSeq, readRevision: local.readRevision,
+            unreadMentions: local.unreadMentions,
+            unread: this.unreadAfter(c.id, c.lastMessageSeq, local.lastReadSeq, c.historyFromSeq) };
+        } else {
+          const pending = this.pendingReads.get(c.id);
+          const confirmed = pending?.confirmed ?? local.lastReadSeq;
+          if (c.lastReadSeq < confirmed && (c.readRevision ?? 0) > (local.readRevision ?? 0)) {
+            this.holdUnread(c.id);
+          } else if (pending && c.lastReadSeq >= pending.seq) {
+            this.cancelRead(c.id);
+          } else if (pending) {
+            pending.confirmed = Math.max(confirmed, c.lastReadSeq);
+            c = { ...c, lastReadSeq: pending.seq, unreadMentions: pending.seq >= c.lastMessageSeq ? 0 : c.unreadMentions };
+          }
+        }
+        // Lo ya visto por delante del cursor sigue sin contar tras un bootstrap de la misma sesión.
         const unread = Math.min(c.unread, this.unreadAfter(c.id, c.lastMessageSeq, c.lastReadSeq, c.historyFromSeq));
         return unread === c.unread ? c : { ...c, unread };
       });
     }
+    const allowed = new Set(data.conversations.map((c) => c.id));
+    for (const id of this.pendingReads.keys()) {
+      if (!allowed.has(id) || this.state.data?.me.id !== data.me.id) this.cancelRead(id);
+    }
     this.lastBootstrapAt = Date.now();
     if (waEpoch === this.waPrivacyEpoch) this.authorizeWaChats(data.waInbox ?? []);
     data.waInbox = (data.waInbox ?? []).filter((chat) => this.isWaChatVisible(chat.accountId, chat.jid));
-    this.set({ data, dndLocalOnly });
-    if (data.myActiveCall) this.putCall(data.myActiveCall);
-    this.bootDirty = true; this.schedulePersist();
-    // Conversaciones que ya no están en mi alcance: se purgan de la caché local.
-    const allowed = new Set(data.conversations.map((c) => c.id));
+    // No exponer ni repintar un estado intermedio con conversaciones revocadas.
     const kept: Record<string, ConversationState> = {};
     for (const [id, s] of Object.entries(this.state.conversations)) if (allowed.has(id)) kept[id] = s;
-    this.set({ conversations: kept });
+    this.set({ data, dndLocalOnly, conversations: kept });
+    if (data.myActiveCall) this.putCall(data.myActiveCall);
+    this.bootDirty = true; this.schedulePersist();
     return data;
   }
 
@@ -920,10 +960,7 @@ export class TieComsClient {
     if (e.type === 'read.updated') {
       if (e.readRevision === undefined) this.scheduleBootstrap();
       else {
-        // Otro dispositivo lo marcó como no leído (el cursor retrocede): aquí, con el chat abierto, no se vuelve a leer solo.
-        const cur = this.state.data?.conversations.find((x) => x.id === e.conversationId);
-        if (cur && e.seq < cur.lastReadSeq) this.holdUnread(e.conversationId);
-        this.applyConfirmedRead(e.conversationId,e.seq,e.readRevision,e.unreadMentions);
+        this.applyConfirmedRead(e.conversationId, e.seq, e.readRevision, e.unreadMentions);
       }
     }
   }
@@ -940,14 +977,17 @@ export class TieComsClient {
     // En vivo llega igual para todos: conservo mi respuesta programada (solo la ve quien la programó).
     if (e.type === 'mail.updated') this.putMail({ ...e.email, scheduledReply: e.email.status === 'scheduled' ? this.state.mails[e.email.id]?.scheduledReply ?? null : null, webLink: this.state.mails[e.email.id]?.webLink ?? null });
     if (e.type === 'call.updated') this.putCall(e.call);
-    if (e.type === 'message.created' && e.message.authorId !== this.state.data?.me.id && e.message.kind === 'text' && !dndActive(this.state)) {
+    if (e.type === 'message.created' && e.message.seq > Math.max(meta.lastReadSeq, meta.lastMessageSeq) && e.message.authorId !== this.state.data?.me.id && e.message.kind === 'text' && !dndActive(this.state)) {
       const muted = isActiveUntil(meta.mutedUntil);
       const mentioned = mentionsUser(e.message, this.state.data?.me.id);
       if (!muted || (mentioned && !isMutedForever(meta.mutedUntil))) this.opts.onNotice?.({ kind: 'message', conversationId: e.conversationId, message: e.message, mentioned, muted });
     }
-    if (e.type === 'message.created') this.bumpMeta(e.message);
+    if (e.type === 'message.created' && e.message.seq > meta.lastMessageSeq) {
+      this.bumpMeta(e.message, local?.loaded ? undefined : e.eventSeq);
+      if (!local?.loaded) return;
+    }
     if (!local?.loaded) {
-      this.patchConversationMeta(e.conversationId, { lastEventSeq: Math.max(meta.lastEventSeq, e.eventSeq) });
+      if (e.eventSeq > meta.lastEventSeq) this.patchConversationMeta(e.conversationId, { lastEventSeq: e.eventSeq });
       return;
     }
     if (e.eventSeq <= local.lastEventSeq) return; // duplicado de transporte
@@ -955,12 +995,13 @@ export class TieComsClient {
     this.applyEvent(e);
   }
 
-  private bumpMeta(m: MessageDTO) {
+  private bumpMeta(m: MessageDTO, eventSeq?: number) {
     const c = this.state.data?.conversations.find((x) => x.id === m.conversationId);
     if (!c || m.seq <= c.lastMessageSeq) return;
     const mine = m.authorId === this.state.data?.me.id;
     const lastReadSeq = mine && m.seq === c.lastMessageSeq + 1 && Math.max(c.lastReadSeq, c.historyFromSeq) >= c.lastMessageSeq ? m.seq : c.lastReadSeq;
     const patch: Partial<ConversationDTO> = {
+      ...(eventSeq !== undefined ? { lastEventSeq: Math.max(c.lastEventSeq, eventSeq) } : {}),
       lastMessageSeq: m.seq, lastMessageAt: m.createdAt, lastMessagePreview: m.viewOnce ? '①' : m.body.slice(0, 140), lastReadSeq,
       // La lista ordena y previsualiza por el último mensaje de una persona (activityOf): se actualiza aquí, no solo en
       // el bootstrap. Sin esto, escribirle a alguien no lo subía en «Recientes» hasta recargar (igual que Android).
@@ -1202,37 +1243,70 @@ export class TieComsClient {
     } catch { if (generation === this.sessionGeneration) this.setConv(id, { loading: false }); return false; }
   }
 
-  private readTimers = new Map<string, ReturnType<typeof setTimeout>>();
-  /**
-   * Chats marcados como no leídos a mano: el chat abierto no los vuelve a marcar leídos (lo que ya está en
-   * pantalla contaría como visto) hasta que la persona lo abra otra vez (releaseUnreadHold al montar el chat).
-   */
+  private pendingReads = new Map<string, PendingRead>();
+  // Marcar no leído a mano inhibe la lectura automática hasta reabrir el chat.
   private unreadHolds = new Set<string>();
+  isUnreadHeld(id: string) { return this.unreadHolds.has(id); }
   releaseUnreadHold(id: string) { this.unreadHolds.delete(id); }
   private holdUnread(id: string) {
     this.unreadHolds.add(id);
-    clearTimeout(this.readTimers.get(id));
-    this.readTimers.delete(id);
+    this.cancelRead(id);
     this.seenAheadByConv.delete(`${this.state.data?.me.id ?? ''}:${id}`);
   }
+  private cancelRead(id: string) {
+    clearTimeout(this.pendingReads.get(id)?.timer);
+    this.pendingReads.delete(id);
+  }
   markRead(id: string, visibleThrough: number) {
-    if (this.unreadHolds.has(id)) return;
+    if (this.isUnreadHeld(id)) return;
     const c = this.state.data?.conversations.find((x) => x.id === id);
     const seq = Math.min(visibleThrough, c?.lastMessageSeq ?? 0);
     if (!c || seq <= c.lastReadSeq) return;
-    const generation = this.sessionGeneration;
-    // Optimista: los contadores (lista, pestañas, temas, dock) bajan ya, no 400 ms + red después; al cambiar de chat
-    // no se quedan con el número viejo. Sin tocar readRevision: la confirmación del servidor (o un bootstrap si falla) manda.
+    // Agrupar sin reiniciar el plazo en cada fila. Solo un envío en vuelo por chat.
+    const pending = this.pendingReads.get(id);
+    if (pending) pending.seq = seq;
+    else {
+      const next: PendingRead = { generation: this.sessionGeneration, confirmed: c.lastReadSeq, seq, retries: 0 };
+      this.pendingReads.set(id, next);
+      next.timer = setTimeout(() => void this.sendRead(id, next), 400);
+    }
     this.patchConversationMeta(id, { lastReadSeq: seq, unread: this.unreadAfter(id, c.lastMessageSeq, seq, c.historyFromSeq), ...(seq >= c.lastMessageSeq ? { unreadMentions: 0 } : {}) });
-    clearTimeout(this.readTimers.get(id));
-    this.readTimers.set(id, setTimeout(() => {
-      this.readTimers.delete(id);
-      if (generation !== this.sessionGeneration) return;
-      void this.request<{ lastReadSeq: number; readRevision?: number; unreadMentions?: number }>(`/conversations/${id}/read`, { method: 'POST', json: { seq } })
-        .then((result) => { if (generation===this.sessionGeneration) this.applyConfirmedRead(id,result.lastReadSeq,result.readRevision,result.unreadMentions); })
-        // Si el servidor no lo guardó, el snapshot devuelve el cursor real (y los no leídos vuelven a contar).
-        .catch(() => { if (generation===this.sessionGeneration) this.scheduleBootstrap(); });
-    }, 400));
+  }
+  private flushReads() {
+    for (const [id, pending] of this.pendingReads) {
+      if (!pending.sending && !pending.retries) void this.sendRead(id, pending, true);
+    }
+  }
+  private async sendRead(id: string, pending: PendingRead, keepalive = false) {
+    const active = () => this.pendingReads.get(id) === pending && pending.generation === this.sessionGeneration;
+    if (!active() || pending.sending) return;
+    clearTimeout(pending.timer);
+    pending.sending = true;
+    const seq = pending.seq;
+    try {
+      const r = await this.request<{ lastReadSeq: number; readRevision?: number; unreadMentions?: number }>(
+        `/conversations/${id}/read`, { method: 'POST', json: { seq }, keepalive, signal: AbortSignal.timeout?.(15_000) });
+      if (!active()) return;
+      this.applyConfirmedRead(id, r.lastReadSeq, r.readRevision, r.unreadMentions);
+      if (!active()) return;
+      if (pending.seq <= seq) {
+        // El servidor limitó el cursor o la respuesta ya fue superada.
+        this.cancelRead(id);
+        this.scheduleBootstrap();
+        return;
+      }
+      pending.retries = 0;
+    } catch (error) {
+      if (!active()) return;
+      if ((error instanceof ApiRequestError && error.permanent) || ++pending.retries > 3) {
+        this.cancelRead(id);
+        this.scheduleBootstrap();
+        return;
+      }
+    }
+    pending.sending = false;
+    const delay = pending.retries ? 1000 * 2 ** (pending.retries - 1) : 400;
+    pending.timer = setTimeout(() => void this.sendRead(id, pending), delay);
   }
 
   typing(conversationId: string) {
@@ -1538,11 +1612,23 @@ export class TieComsClient {
   private applyConfirmedRead(id: string, seq: number, readRevision?: number, unreadMentions?: number) {
     const c = this.state.data?.conversations.find((x) => x.id === id);
     if (!c) return;
-    if (readRevision!==undefined && readRevision<(c.readRevision ?? 0)) return;
-    const lastReadSeq = readRevision!==undefined ? seq : Math.max(c.lastReadSeq,seq);
-    // unreadMentions viene del servidor (≥ 2026-10-07): la «@» se quita al leer la mención aunque haya más mensajes.
-    const mentions = unreadMentions !== undefined ? { unreadMentions } : lastReadSeq >= c.lastMessageSeq ? { unreadMentions: 0 } : {};
-    this.patchConversationMeta(id, { ...(readRevision!==undefined ? {readRevision} : {}), lastReadSeq, unread: this.unreadAfter(id, c.lastMessageSeq, lastReadSeq, c.historyFromSeq), ...mentions });
+    if (readRevision !== undefined && readRevision < (c.readRevision ?? 0)) return;
+    const pending = this.pendingReads.get(id);
+    const confirmed = pending?.confirmed ?? c.lastReadSeq;
+    // Un eco del socket puede ir detrás del cursor optimista. Solo una revisión
+    // NUEVA por debajo de lo ya confirmado es un «no leído» de otro dispositivo.
+    const rewind = readRevision !== undefined && readRevision > (c.readRevision ?? 0) && seq < confirmed;
+    if (rewind) this.holdUnread(id);
+    else if (pending) {
+      if (seq >= pending.seq) this.cancelRead(id);
+      else pending.confirmed = Math.max(confirmed, seq);
+    }
+    const lastReadSeq = rewind ? seq : Math.max(c.lastReadSeq, seq);
+    const mentions = lastReadSeq >= c.lastMessageSeq ? 0 : (seq === lastReadSeq ? unreadMentions : undefined) ?? c.unreadMentions;
+    const unread = this.unreadAfter(id, c.lastMessageSeq, lastReadSeq, c.historyFromSeq);
+    const revision = readRevision ?? c.readRevision;
+    if (revision === c.readRevision && lastReadSeq === c.lastReadSeq && mentions === c.unreadMentions && unread === c.unread) return;
+    this.patchConversationMeta(id, { readRevision: revision, lastReadSeq, unread, unreadMentions: mentions });
   }
   private patchPreviewIfLast(m: MessageDTO) {
     const c = this.state.data?.conversations.find((x) => x.id === m.conversationId);
@@ -2328,9 +2414,10 @@ export class TieComsClient {
 }
 
 function upsertMessage(list: MessageDTO[], m: MessageDTO): MessageDTO[] {
+  // Las secuencias son inmutables. Para el caso habitual no recorrer el historial buscando duplicados.
+  if (!list.length || list[list.length - 1]!.seq < m.seq) return [...list, m];
   const i = list.findIndex((x) => x.id === m.id);
   if (i >= 0) { const copy = list.slice(); copy[i] = m; return copy; }
-  if (!list.length || list[list.length - 1]!.seq < m.seq) return [...list, m];
   return [...list, m].sort((a, b) => a.seq - b.seq);
 }
 

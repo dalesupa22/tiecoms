@@ -50,7 +50,7 @@ import { ConversationIssues, IssueChatCard, IssueDrawer, NewIssueDialog, isClose
 import { DeriveDialog, LineageBar, MergedCard } from './Lineage.tsx';
 import { ChatBar, ThreadChip, threadsOf } from './ChatBar.tsx';
 import { AddMembersDialog } from './Dialogs.tsx';
-import { firstUnread, readThroughVisible, isReadTransparentMessage } from '../chat-nav.ts';
+import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway } from '../chat-nav.ts';
 import { IntegrationsPanel } from './Integrations.tsx';
 import { TopicDock, TopicTag, activeTopicIdsNow, openTopicMenu, topicMenu, useTopics } from './Topics.tsx';
 import { ChatSearchBar, Notice17Row, ViewOnceBubble, parseNotice, useRefPicker } from './Chat17.tsx';
@@ -78,8 +78,6 @@ type Row =
 
 const draftKey = (id: string) => `tiecoms:draft:${id}`;
 const excerpt = (s: string, n = 90) => s.replace(/\s+/g, ' ').trim().slice(0, n);
-/** Mensajes vistos por delante del cursor de lectura, por persona y chat: viven en el cliente (la lista los descuenta). */
-const seenAheadFor = (id: string): Set<number> => client.seenAhead(id);
 
 /** Panel dentro de la vista en paralelo (Split.tsx): activo = el del URL; count = cuántos hay abiertos. */
 export interface PaneProps { size?: PaneSizing; active: boolean; count: number; onClose: () => void; onOnly: () => void; pinned?: boolean; onPin?: () => void; onTint?: (anchor: HTMLElement) => void; onCollapse?: () => void }
@@ -174,33 +172,39 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const loadingUnread = useRef(false);
   const [placementFailed, setPlacementFailed] = useState(false);
   const [placementStep, setPlacementStep] = useState(0);
-  const observedRead = useRef(baseRead);
-  // Vistos por delante del cursor (p. ej. leyendo un tema con pendientes de otro antes). Vive fuera del componente:
-  // al cambiar de chat y volver no se pierden, y las banderitas de temas los descuentan.
-  const visibleRead = useRef(seenAheadFor(id));
+  // El cliente comparte los vistos entre paneles y reemplaza el conjunto al marcar «no leído» a mano.
+  const visibleRead = client.seenAhead(id);
   const [seenTick, setSeenTick] = useState(0);
   const justPlaced = useRef(false);
   // Posición respecto al final: lejos (más de una pantalla), abajo, y si la línea de nuevos quedó arriba.
   const [nav, setNav] = useState({ far: false, bottom: !entry, lineAbove: false });
   // Mensajes que llegaron mientras la persona estaba arriba: se cuentan desde el último seq que vio abajo.
   const awaySeq = useRef<number | null>(entry ? client.getState().data?.conversations.find((x) => x.id === id)?.lastMessageSeq ?? null : null);
-  const [mentionsSeen, setMentionsSeen] = useState<Set<number>>(() => new Set());
   const atBottom = useRef(!entry);
   const prevHeight = useRef(0);
   const prevFirst = useRef<number | null>(null);
   const input = useRef<HTMLTextAreaElement>(null);
-  // Altura de la caja de escribir: crece con el texto hasta un tope (30 % de la pantalla visible, máx. 180 px, para que
-  // un mensaje largo no se coma la conversación, sobre todo con el teclado del celular) y vuelve a una línea al enviar
-  // o vaciar. Se recalcula cada vez que cambia el texto, venga de donde venga (escribir, pegar, enviar, borrador).
+  // En el teléfono caben hasta seis líneas y el resto se desplaza dentro del campo.
+  // Conserva la posición al editar en medio y ajusta el tope al abrir/cerrar el teclado.
   useLayoutEffect(() => {
     const el = input.current;
     if (!el) return;
-    if (!text) { el.style.height = ''; return; }
-    el.style.height = 'auto';
-    const view = window.visualViewport?.height ?? window.innerHeight;
-    const cap = Math.max(72, Math.min(180, Math.round(view * 0.3)));
-    el.style.height = `${Math.min(cap, el.scrollHeight)}px`;
-  }, [text]);
+    if (!text) { el.style.height = ''; el.scrollTop = 0; return; }
+    const resize = () => {
+      const view = window.visualViewport?.height ?? window.innerHeight;
+      const mobile = matchMedia('(max-width: 860px) and (pointer: coarse)').matches;
+      const cap = Math.max(72, mobile ? Math.min(152, Math.round(view * 0.42)) : Math.min(180, Math.round(view * 0.3)));
+      const previous = el.scrollTop;
+      const atEnd = el.selectionStart === el.value.length && document.activeElement === el;
+      el.style.height = 'auto';
+      const height = el.scrollHeight;
+      el.style.height = `${Math.min(cap, height)}px`;
+      el.scrollTop = atEnd ? height : previous;
+    };
+    resize();
+    window.visualViewport?.addEventListener('resize', resize);
+    return () => window.visualViewport?.removeEventListener('resize', resize);
+  }, [text, conv?.canPost]);
   // Un hilo o sidechat abierto al lado recibe el cursor: se escribe ahí sin tocar el chat principal.
   useEffect(() => { if (embedded) requestAnimationFrame(() => input.current?.focus()); }, [embedded ? id : null]);
   const sideAnchorFor = () => replyTo ?? [...(local?.messages ?? [])].reverse().find((m) => m.kind === 'text' && !m.deletedAt && !!m.body) ?? null;
@@ -421,16 +425,38 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   }, [local?.messages]);
   // Sin leer por tema (y sin tema, clave ''), con lo leído en vivo: el número junto a cada banderita.
   const readNow = Math.max(conv?.lastReadSeq ?? 0, conv?.historyFromSeq ?? 0);
+  const pendingMentions = useMemo(() => (local?.messages ?? [])
+    .filter((m) => m.seq > readNow && !visibleRead.has(m.seq) && !m.deletedAt && mentionsMe(d, m)).map((m) => m.seq),
+    [local?.messages, readNow, d.me.id, visibleRead, seenTick]);
+  // Los marcadores sin fila no impiden avanzar. No parsear eventos de todo el chat en cada scroll.
+  const transparent = useMemo(() => (local?.messages ?? []).filter((m) =>
+    m.kind === 'system' && (isReadTransparentMessage(m) || (messageFeed === 'messages' && isTaskActivity(m) && !revealed.has(m.seq)))
+  ).map((m) => m.seq), [local?.messages, messageFeed, revealed]);
   const topicUnread = useMemo(() => {
-    const seen = visibleRead.current;
     const msgs = local?.messages ?? [];
-    return topicUnreadCounts(seen.size ? msgs.filter((m) => !seen.has(m.seq)) : msgs, readNow, d?.me.id, activeTopicIds);
-  }, [local?.messages, readNow, activeTopicIds, seenTick]);
+    return topicUnreadCounts(visibleRead.size ? msgs.filter((m) => !visibleRead.has(m.seq)) : msgs, readNow, d?.me.id, activeTopicIds);
+  }, [local?.messages, readNow, d.me.id, activeTopicIds, visibleRead, seenTick]);
   // CH028: lo pendiente en lo que veo (la píldora «↑ N nuevos» ya no cuenta los otros temas) y el siguiente tema con pendientes.
   const topicView = !activeTopicIds.size || showAll ? TOPIC_ALL : activeFilter ?? '';
   const pendingHere = pendingInView(topicUnread, topicView);
   const nextTopic = useMemo(() => (embedded || !activeTopicIds.size ? null : nextTopicWithPending(orderTopicsForDock(topics, topicUnread), topicUnread, topicView)),
     [embedded, activeTopicIds, topics, topicUnread, topicView]);
+
+  // Un solo cálculo por cuadro, siempre sobre el DOM que React terminó de pintar.
+  const navRef = useRef(updateNav);
+  useLayoutEffect(() => { navRef.current = updateNav; });
+  const navFrame = useRef<number | null>(null);
+  const blockedByDialog = useRef<MutationObserver | null>(null);
+  const scheduleNav = () => {
+    if (navFrame.current != null) return;
+    navFrame.current = requestAnimationFrame(() => { navFrame.current = null; navRef.current(); });
+  };
+  useLayoutEffect(() => () => {
+    blockedByDialog.current?.disconnect();
+    blockedByDialog.current = null;
+    if (navFrame.current != null) cancelAnimationFrame(navFrame.current);
+    navFrame.current = null;
+  }, [id]);
 
   // Mantiene la vista abajo al llegar mensajes, y la posición al cargar historial antiguo.
   useLayoutEffect(() => {
@@ -455,13 +481,20 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     const key = (e: globalThis.KeyboardEvent) => {
       if (['PageUp', 'PageDown', 'Home', 'End', 'ArrowUp', 'ArrowDown', ' '].includes(e.key) && !(e.target as HTMLElement | null)?.closest?.('textarea, input, [contenteditable]')) mark();
     };
-    const pin = () => { if (atBottom.current && !placing.current && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight; };
+    const pin = () => {
+      if (atBottom.current && !placing.current && el.scrollHeight - el.scrollTop - el.clientHeight > 1) el.scrollTop = el.scrollHeight;
+      scheduleNav();
+    };
     const ro = new ResizeObserver(pin);
-    const watched = new Set<Element>();
-    const watch = () => { for (const c of Array.from(el.children)) if (!watched.has(c)) { watched.add(c); ro.observe(c); } };
     ro.observe(el);
-    watch();
-    const mo = new MutationObserver(() => { watch(); pin(); });
+    for (const row of el.children) ro.observe(row);
+    const mo = new MutationObserver((changes) => {
+      for (const change of changes) {
+        for (const row of change.removedNodes) if (row instanceof Element) ro.unobserve(row);
+        for (const row of change.addedNodes) if (row instanceof Element) ro.observe(row);
+      }
+      pin();
+    });
     mo.observe(el, { childList: true });
     el.addEventListener('wheel', mark, { passive: true });
     el.addEventListener('touchmove', mark, { passive: true });
@@ -483,18 +516,25 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     scrollWithin(scroller.current, el, 'vertical', 'center');
   });
 
+  // El cuerpo puede llegar después del contador. Cambiar de tema o mostrar un panel también
+  // cambia lo visible sin que necesariamente ocurra un evento de scroll.
   useEffect(() => {
-    if (conv && conv.unread > 0 && local?.loaded && !placing.current && document.visibilityState === 'visible') updateNav();
-  }, [conv?.lastMessageSeq, conv?.unread, local?.loaded, id]);
-  // Escritorio (Tauri): cerrar la ventana la esconde y la página queda «hidden»; lo que llegó entretanto no se marcaba
-  // al volver hasta mover el scroll. Al volver la ventana al frente se recalcula lo que está a la vista.
-  const navRef = useRef(updateNav);
-  navRef.current = updateNav;
+    if (local?.loaded && !placing.current) scheduleNav();
+  }, [id, rows, readNow, conv?.lastMessageSeq, conv?.unread, local?.loaded, topicsReady, sideId, ggOpen, search]);
   useEffect(() => {
-    const back = () => { if (document.visibilityState === 'visible' && !placing.current) requestAnimationFrame(() => navRef.current()); };
+    const back = () => { if (document.visibilityState === 'visible') scheduleNav(); };
     document.addEventListener('visibilitychange', back);
     window.addEventListener('focus', back);
-    return () => { document.removeEventListener('visibilitychange', back); window.removeEventListener('focus', back); };
+    window.addEventListener('pageshow', back);
+    window.visualViewport?.addEventListener('resize', back);
+    window.visualViewport?.addEventListener('scroll', back);
+    return () => {
+      document.removeEventListener('visibilitychange', back);
+      window.removeEventListener('focus', back);
+      window.removeEventListener('pageshow', back);
+      window.visualViewport?.removeEventListener('resize', back);
+      window.visualViewport?.removeEventListener('scroll', back);
+    };
   }, [id]);
 
   // Locate every pending page; a failed page never turns into a successful jump to the end.
@@ -518,7 +558,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     atBottom.current = true;
     const el = scroller.current;
     if (el) el.scrollTop = el.scrollHeight;
-    updateNav();
+    scheduleNav();
   }, [local?.loaded, local?.loading, local?.messages, placementFailed, placementStep, topicsReady]);
   async function retryUnreadHistory() {
     if (loadingUnread.current || local?.loading) return;
@@ -536,11 +576,11 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     if (!justPlaced.current || newLine == null) return;
     justPlaced.current = false;
     scrollWithin(scroller.current, document.getElementById(`new-${id}`), 'vertical', 'start');
-    updateNav();
+    scheduleNav();
   }, [newLine]);
 
   /** Recalcula la posición (tras cada scroll): abajo o lejos, línea de nuevos arriba, menciones ya vistas y marcar leído. */
-  function updateNav() {
+  function updateNav(explicitEnd = false) {
     const el = scroller.current;
     if (!el || !el.getClientRects().length || el.closest('[hidden]')) return;
     if (new URLSearchParams(location.search).has('provider')) return;
@@ -558,36 +598,45 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     const lineAbove = !!line && line.getBoundingClientRect().bottom < box.top;
     const far = dist > el.clientHeight;
     setNav((n) => (n.far === far && n.bottom === bottom && n.lineAbove === lineAbove ? n : { far, bottom, lineAbove }));
-    // Una mención cuenta como vista cuando su mensaje entra en pantalla.
-    const seen: number[] = [];
-    if (!placing.current) for (const seq of pendingMentionsRef.current) {
-      const r = document.getElementById(`msg-${id}-${seq}`)?.getBoundingClientRect();
-      if (r && r.top < box.bottom && r.bottom > box.top) seen.push(seq);
+    if (placing.current || justPlaced.current || !local?.loaded || !topicsReady || scrollToSeq.current != null ||
+        document.visibilityState !== 'visible' || !document.hasFocus() || client.isUnreadHeld(id)) return;
+    if (!embedded && (sideId || ggOpen) && matchMedia('(max-width: 860px)').matches) return;
+    const viewport = window.visualViewport;
+    const top = Math.max(box.top, viewport?.offsetTop ?? 0);
+    const bottomEdge = Math.min(box.bottom, (viewport?.offsetTop ?? 0) + (viewport?.height ?? window.innerHeight));
+    if (top >= bottomEdge || box.width <= 0 || box.right <= 0 || box.left >= window.innerWidth) return;
+    const meta = client.getState().data?.conversations.find((x) => x.id === id);
+    if (!meta) return;
+    const from = Math.max(meta.lastReadSeq, meta.historyFromSeq);
+    if (from >= meta.lastMessageSeq) return;
+    // El comunicado a pantalla completa y los diálogos no cambian el foco de la ventana.
+    // Observar su cierre solo si realmente están tapando mensajes pendientes.
+    if (blockedByDialog.current) return;
+    const dialog = document.getElementsByClassName('xmas-intro')[0] ?? document.getElementsByClassName('ann-html')[0]
+      ?? document.getElementsByClassName('modal')[0];
+    if (dialog && !dialog.contains(el)) {
+      const observer = new MutationObserver(() => {
+        if (dialog.isConnected) return;
+        observer.disconnect();
+        blockedByDialog.current = null;
+        scheduleNav();
+      });
+      blockedByDialog.current = observer;
+      observer.observe(document.body, { childList: true, subtree: true });
+      return;
     }
-    if (seen.length) setMentionsSeen((s0) => { const n = new Set(s0); seen.forEach((x) => n.add(x)); return n; });
-    if (!placing.current && document.visibilityState === 'visible') {
-      const current = client.getState();
-      const meta = current.data?.conversations.find((x) => x.id === id);
-      const visible = (current.conversations[id]?.messages ?? []).filter((m) => {
-        if (isReadTransparentMessage(m) || (messageFeed === 'messages' && isTaskActivity(m) && !revealed.has(m.seq))) return true;
-        const rect = document.getElementById(`msg-${id}-${m.seq}`)?.getBoundingClientRect();
-        return !!rect && rect.top < box.bottom && rect.bottom > box.top;
-      }).map((m) => m.seq);
-      const seenBefore = visibleRead.current.size;
-      observedRead.current = readThroughVisible(Math.max(observedRead.current, meta?.lastReadSeq ?? 0, meta?.historyFromSeq ?? 0), visibleRead.current, visible);
-      // Al final del chat con la vista completa («Todo», o sin temas) se marca leído hasta el último mensaje
-      // (docs/GRUPOS.md › «Navegar un chat largo»). Con un tema o «General» elegido no: lo de otros temas sigue pendiente.
-      const lastLoaded = current.conversations[id]?.messages.at(-1)?.seq ?? 0;
-      if (bottom && !activeFilter && !generalOnly && lastLoaded > observedRead.current) {
-        observedRead.current = lastLoaded;
-        visibleRead.current.clear();
-      }
-      if (visibleRead.current.size !== seenBefore) setSeenTick((n) => n + 1);
-      client.markRead(id, observedRead.current);
-      if (visibleRead.current.size !== seenBefore || visibleRead.current.size) client.refreshSeenAhead(id);
-    }
+    const seen = client.seenAhead(id);
+    const before = seen.size;
+    // Solo el botón «Ir al final»/Fin en la vista completa acepta el historial cargado.
+    // El anclaje al fondo, un salto a una mención o estar a 60 px del final no equivalen a verlo.
+    const visible = explicitEnd && bottom && !activeFilter && !generalOnly
+      ? local.messages.map((m) => m.seq)
+      : visibleMessageSeqs(el.children, id, top, bottomEdge).concat(transparent);
+    const through = readThroughVisible(from, seen, visible);
+    if (through > from) client.markRead(id, through);
+    else if (seen.size !== before) client.refreshSeenAhead(id);
+    if (seen.size !== before) setSeenTick((n) => n + 1);
   }
-  const pendingMentionsRef = useRef<number[]>([]);
   const scrollToBottom = () => {
     const el = scroller.current;
     if (!el) return;
@@ -595,7 +644,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     atBottom.current = true;
     awaySeq.current = null;
     el.scrollTo({ top: el.scrollHeight, behavior: 'instant' });
-    requestAnimationFrame(updateNav);
+    navRef.current(true);
     setNav((n) => ({ ...n, far: false, bottom: true }));
   };
   // Web: Fin o ⌥↓ / Alt+↓ con el foco fuera del compositor baja al final.
@@ -628,13 +677,11 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
 
   const onScroll = () => {
     const el = scroller.current!;
-    updateNav();
+    scheduleNav();
     if (el.scrollTop < 120 && local?.hasMore && !local.loading && !placing.current) void client.loadOlder(id);
   };
-  // Menciones a mí sin leer (desde lo leído al abrir) que aún no pasaron por la pantalla: botón «@».
-  const pendingMentions = (local?.messages ?? []).filter((m) => m.seq > baseRead && !m.deletedAt && mentionsMe(d, m) && !mentionsSeen.has(m.seq)).map((m) => m.seq);
-  pendingMentionsRef.current = pendingMentions;
-  const newWhileAway = awaySeq.current != null && !nav.bottom ? Math.max(0, conv.lastMessageSeq - awaySeq.current) : 0;
+  const newWhileAway = awaySeq.current != null && !nav.bottom
+    ? unreadWhileAway(awaySeq.current, readNow, conv.lastMessageSeq, conv.unread, visibleRead) : 0;
   const showJump = nav.far || newWhileAway > 0;
   const jumpToMention = () => {
     const seq = pendingMentions[0];
@@ -644,7 +691,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   /** «Siguiente: Tema (n) →»: cambia al tema y deja a la vista su primer pendiente. */
   const goNextTopic = () => {
     if (!nextTopic) return;
-    const seq = firstPendingIn(local?.messages ?? [], readNow, d.me.id, activeTopicIds, nextTopic.id, visibleRead.current);
+    const seq = firstPendingIn(local?.messages ?? [], readNow, d.me.id, activeTopicIds, nextTopic.id, visibleRead);
     if (nextTopic.id && seq != null) { jumpTo(seq); return; }
     setTopicFilter(nextTopic.id || null);
     if (seq != null) setTimeout(() => document.getElementById(`msg-${id}-${seq}`)?.scrollIntoView({ block: 'center' }), 60);
@@ -1433,7 +1480,7 @@ function SystemRow({ m, onIssue, canPost, live, cardActions }: { m: MessageDTO; 
   const d = useClient((s) => s.data)!;
   // gg: lo que dejó listo (tarjetas para confirmar) y respuestas rápidas (docs/GG-CHAT.md).
   if (m.body.startsWith('{"k":"gg.actions"')) {
-    try { const g = JSON.parse(m.body); return <GgActionsRow key={m.id} messageId={m.id} conversationId={m.conversationId} p={g} />; } catch { return null; }
+    try { const g = JSON.parse(m.body); return <GgActionsRow key={m.id} seq={m.seq} messageId={m.id} conversationId={m.conversationId} p={g} />; } catch { return null; }
   }
   // Correo y WhatsApp traídos al chat (docs/CORREO.md): mensaje de quien lo trajo + tarjeta.
   let px: any = null;

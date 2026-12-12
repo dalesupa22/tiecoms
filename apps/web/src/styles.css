@@ -582,6 +582,8 @@ a.btn { text-decoration: none; color: inherit; } a.btn.primary { color: var(--pa
   .wa-panel { position: static; max-height: none; }
   .wa-msgs { max-height: 60vh; }
 }
+.teams-logo, .teams-av { background: #5b5fc7 !important; color: #fff !important; font-weight: 800; display: inline-grid; place-items: center; }
+.teams-pill { background: #5b5fc7; color: #fff; }
 .wa-chat { display: flex; align-items: center; gap: 8px; padding: 4px 10px 4px 4px; }
 .wa-chat.active { border-color: var(--ink); }
 .wa-chat.unread b { font-weight: 800; }

@@ -1,5 +1,6 @@
 import { callsEnabled, missedCount, myActiveCall } from './calls.ts';
 import { mailEnabled } from './mailbox.ts';
+import { teamsEnabled } from './teams.ts';
 import { CONTRACT_VERSION, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO, type WorkspaceDTO } from '@tiecoms/contracts';
 import { pool } from '../db.ts';
 import { loadUser } from './auth.ts';
@@ -177,7 +178,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     ...(r.my_role ? { reactionActions: r.reaction_actions } : {}),
   }));
 
-  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, features: { calls: callsEnabled(), mail: mailEnabled() }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
+  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, features: { calls: callsEnabled(), mail: mailEnabled(), teams: teamsEnabled() }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
 }
 
 function legacyAttachmentPreview(list: { contentType: string; name: string }[]) {

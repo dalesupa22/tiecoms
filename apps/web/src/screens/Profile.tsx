@@ -210,6 +210,7 @@ export function openAccountMenu(anchor: HTMLElement) {
     { label: t('nav.files'), icon: '▣', onSelect: () => navigate('/archivos') },
     ...(client.getState().data?.features?.mail ? [{ label: t('nav.mail'), icon: '✉', onSelect: () => navigate('/correo') }] : []),
     { label: t('nav.whatsapp'), icon: '✆', onSelect: () => navigate('/whatsapp') },
+    ...(client.getState().data?.features?.teams ? [{ label: 'Microsoft Teams', icon: 'T', onSelect: () => navigate('/teams') }] : []),
     { label: t('settings.language'), icon: '🌐', hint: pref ? (pref === 'es' ? 'ES' : 'EN') : getLang().toUpperCase(),
       items: langs.map(([v, label]) => ({ label, icon: pref === v ? '✓' : '', onSelect: () => setLang(v) })) },
     { label: t('theme.title'), icon: '◐', hint: t(`theme.${themePreference()}`),

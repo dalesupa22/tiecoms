@@ -1,12 +1,12 @@
 import type { MeetingProvider } from '@tiecoms/contracts';
 
 const KEY = 'chaggu:meeting-proof';
-type Proof = { provider: MeetingProvider; userId: string; verifier: string; createdAt: number };
+type Proof = { provider: MeetingProvider | 'teams'; userId: string; verifier: string; createdAt: number };
 type Store = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
 const encode = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
 /** The browser that began the operation must also receive the callback receipt. */
-export async function prepareMeetingProof(storage: Store, userId: string, provider: MeetingProvider, stillOwns: () => boolean = () => true) {
+export async function prepareMeetingProof(storage: Store, userId: string, provider: MeetingProvider | 'teams', stillOwns: () => boolean = () => true) {
   const verifier = encode(crypto.getRandomValues(new Uint8Array(32)));
   const challenge = encode(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier))));
   if (!stillOwns()) throw new Error('Session changed');

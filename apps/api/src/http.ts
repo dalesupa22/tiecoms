@@ -1,6 +1,6 @@
 import { CalendarSlotsInput,CalendarConfirmInput,calendarSlots,confirmCalendar } from './modules/gg-calendar.ts';
 import { readWaMedia,retryWaMedia } from './modules/wa-media.ts';
-import { AvailabilityInput, MailPinInput, PersonalPreferencesPatchInput, TaskInboxSeenInput } from '@tiecoms/contracts';
+import { AvailabilityInput, MailPinInput, PersonalPreferencesPatchInput, TaskInboxSeenInput, TeamsChatPatchInput, TeamsSendInput } from '@tiecoms/contracts';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -46,6 +46,7 @@ import * as reminders from './modules/reminders.ts';
 import * as meetings from './modules/meetings.ts';
 import * as booking from './modules/booking.ts';
 import * as mailbox from './modules/mailbox.ts';
+import * as teams from './modules/teams.ts';
 import * as scheduled from './modules/scheduled.ts';
 import * as wa from './modules/whatsapp.ts';
 import * as profile from './modules/profile.ts';
@@ -232,6 +233,11 @@ export async function buildHttp() {
     if (mailbox.isMailState(req.query.state)) {
       reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
       return reply.redirect(await mailbox.finishConnect(req.query, MailProvider.parse(req.params.provider)), 302);
+    }
+    // Conectar Teams también: state `teams_`.
+    if (teams.isTeamsState(req.query.state) && req.params.provider === 'microsoft') {
+      reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
+      return reply.redirect(await teams.finishConnect(req.query), 302);
     }
     if (meetings.isMeetingState(req.query.state)) {
       reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
@@ -841,6 +847,31 @@ export async function buildHttp() {
       return mailbox.startConnect(req.userId, MailProvider.parse(req.params.provider), { platform: b.platform, redirectScheme: b.redirectScheme, proofChallenge: b.proofChallenge });
     });
     priv.delete<{ Params: { provider: string } }>('/api/v1/mail/connections/:provider', async (req) => mailbox.disconnect(req.userId, MailProvider.parse(req.params.provider)));
+    // Microsoft Teams (docs/TEAMS.md): chats y mensajes en vivo desde Graph con la cuenta de cada persona.
+    const teamsLimit = { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } };
+    const chatParam = (id: string) => teams.validChatId(decodeURIComponent(id));
+    priv.get('/api/v1/teams/connection', async (req, reply) => { reply.header('cache-control', 'no-store'); return teams.connection(req.userId); });
+    priv.post('/api/v1/teams/connect', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      const b = MeetingConnectInput.parse(req.body ?? {});
+      return teams.startConnect(req.userId, { platform: b.platform, redirectScheme: b.redirectScheme, proofChallenge: b.proofChallenge });
+    });
+    priv.post('/api/v1/teams/connect/confirm', async (req, reply) => { reply.header('cache-control', 'no-store'); return teams.confirmConnect(req.userId, MeetingConfirmInput.parse(req.body)); });
+    priv.delete('/api/v1/teams/connection', async (req) => teams.disconnect(req.userId));
+    priv.get<{ Querystring: { page?: string; fresh?: string } }>('/api/v1/teams/chats', teamsLimit, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return teams.listChats(req.userId, req.query.page ? z.string().max(2000).parse(req.query.page) : null, req.query.fresh === '1');
+    });
+    priv.get<{ Params: { chatId: string }; Querystring: { before?: string } }>('/api/v1/teams/chats/:chatId/messages', teamsLimit, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return teams.listMessages(req.userId, chatParam(req.params.chatId), req.query.before ? z.string().max(2000).parse(req.query.before) : null);
+    });
+    priv.post<{ Params: { chatId: string } }>('/api/v1/teams/chats/:chatId/messages', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return teams.send(req.userId, chatParam(req.params.chatId), TeamsSendInput.parse(req.body).text);
+    });
+    priv.post<{ Params: { chatId: string } }>('/api/v1/teams/chats/:chatId/read', teamsLimit, async (req) => teams.markRead(req.userId, chatParam(req.params.chatId)));
+    priv.patch<{ Params: { chatId: string } }>('/api/v1/teams/chats/:chatId', async (req) => teams.updatePrefs(req.userId, chatParam(req.params.chatId), TeamsChatPatchInput.parse(req.body)));
     priv.get('/api/v1/mail/unread', mailLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailbox.unreadCount(req.userId); });
     priv.get('/api/v1/mail/messages', mailLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailbox.listMail(req.userId, MailListQuery.parse(req.query), (req.query as any)?.fresh === '1'); });
     priv.get<{ Params: { provider: string; id: string } }>('/api/v1/mail/messages/:provider/:id', mailLimit, async (req, reply) => {

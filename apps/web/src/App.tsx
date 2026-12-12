@@ -26,6 +26,7 @@ import { TrazoScreen } from './screens/Lineage.tsx';
 import { AgendaScreen } from './screens/Calendar.tsx';
 import { ShareScreen } from './screens/Bring.tsx';
 import { WhatsAppScreen } from './screens/WhatsApp.tsx';
+import { TeamsScreen } from './screens/Teams.tsx';
 import { WaChatScreen } from './screens/Panes.tsx';
 import { CompanyAdminScreen } from './screens/CompanyAdmin.tsx';
 import { MailScreen } from './screens/Mail.tsx';
@@ -115,6 +116,7 @@ export function App() {
       {route.name === 'agenda' && <AgendaScreen />}
       {route.name === 'share' && <ShareScreen />}
       {route.name === 'whatsapp' && <WhatsAppScreen />}
+      {route.name === 'teams' && <TeamsScreen />}
       {route.name === 'waChat' && <WaChatScreen key={`${route.accountId}|${route.jid}`} accountId={route.accountId} jid={route.jid} />}
       {route.name === 'files' && <FilesScreen />}
       {route.name === 'saved' && <SavedLinksScreen />}

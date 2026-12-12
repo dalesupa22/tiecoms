@@ -936,6 +936,29 @@ export interface EventCommentDTO {
 }
 export const EventCommentInput = z.object({ body: z.string().trim().min(1).max(4000) });
 
+// ---------- Microsoft Teams (docs/TEAMS.md) ----------
+/** Conexión de Teams de la persona (una por persona; cuenta de trabajo o escuela). */
+export interface TeamsConnectionDTO {
+  available: boolean; unavailableReason: string | null; status: 'none' | 'active' | 'reconnect';
+  accountEmail: string | null; displayName: string | null;
+}
+/** Chat de Teams leído en vivo de Microsoft Graph (no se guarda). */
+export interface TeamsChatDTO {
+  id: string; kind: 'oneOnOne' | 'group' | 'meeting'; title: string; members: string[]; memberCount: number;
+  lastMessageAt: string | null; lastPreview: string | null; lastFromMe: boolean; unread: boolean; webUrl: string | null; hidden: boolean;
+  /** Bandeja de chaggu (como WhatsApp): null = solo en la pantalla Teams. */
+  inboxPlace: 'groups' | 'dms' | null; inboxPinnedAt: string | null;
+}
+export interface TeamsMessageDTO {
+  id: string; author: string | null; fromMe: boolean; body: string; sentAt: string; edited: boolean; deleted: boolean; system: boolean;
+  attachments: { name: string; url: string | null }[];
+}
+export const TeamsSendInput = z.object({ text: z.string().trim().min(1).max(4000) });
+export const TeamsChatPatchInput = z.object({
+  title: z.string().max(200).optional(), kind: z.enum(['oneOnOne', 'group', 'meeting']).optional(),
+  inboxPlace: z.enum(['groups', 'dms', 'auto']).nullable().optional(), inboxPinned: z.boolean().optional(),
+});
+
 // ---------- Correo en el chat (docs/CORREO.md) ----------
 /** Proveedor de correo: Gmail (google) u Outlook (microsoft). */
 export const MailProvider = z.enum(['google', 'microsoft']);
@@ -1226,7 +1249,7 @@ export interface BootstrapDTO {
   conversations: ConversationDTO[];
   people: PersonDTO[];
   /** Funciones que el servidor tiene prendidas (aditivo: clientes viejos lo ignoran). */
-  features?: { calls: boolean; mail?: boolean };
+  features?: { calls: boolean; mail?: boolean; teams?: boolean };
   /** Id de gg (participante bot): su chat es el directo con este id; «Tú» es el directo con uno mismo. */
   assistantId?: string;
   /** 1.7.1: la llamada en la que estoy desde algún dispositivo (con myDevices), o null. Ausente = servidor anterior. */

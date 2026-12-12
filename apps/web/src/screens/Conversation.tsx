@@ -50,6 +50,9 @@ import { AddMembersDialog } from './Dialogs.tsx';
 import { firstUnread, readThroughVisible, isReadTransparentMessage } from '../chat-nav.ts';
 import { IntegrationsPanel } from './Integrations.tsx';
 import { TopicDock, TopicTag, activeTopicIdsNow, openTopicMenu, topicMenu, useTopics } from './Topics.tsx';
+import { GroupCover, GroupCoverTabs, useGroupCover } from './GroupCover.tsx';
+import { ActaBar, ActaCard, ActaFeed, ActaRoleChip, ActaSheet, useActa } from './ActaViva.tsx';
+import { ACTA_MSG_ID } from './group-cover-demo.ts';
 import { ChatSearchBar, Notice17Row, ViewOnceBubble, parseNotice, useRefPicker } from './Chat17.tsx';
 import { backspaceRef, refsFor, viewOnceAllowed, type RefToken } from '../chat17.ts';
 import { markAgain } from '../perf.ts';
@@ -83,6 +86,9 @@ export interface PaneProps { size?: PaneSizing; active: boolean; count: number; 
 export function ConversationScreen({ id, embedded, pane, search }: { id: string; embedded?: { onClose: () => void; anchor?: MessageDTO | null; onSeeAnchor?: () => void }; pane?: PaneProps; search?: string }) {
   const d = useClient((s) => s.data)!;
   const conv = d.conversations.find((c) => c.id === id);
+  // Portada del grupo (CH098, prototipo): solo existe en desarrollo y en el grupo de ejemplo del arnés.
+  const cover = useGroupCover(id, !!embedded);
+  const acta = useActa(id, !!embedded);
   const local = useClient((s) => s.conversations[id]);
   const pendingAll = useClient((s) => s.pending);
   const typing = useClient((s) => s.typing[id]);
@@ -940,7 +946,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   return (
     <div ref={setHost} style={zoom !== 1 && !embedded ? { zoom } : undefined} className={`conv ${panel || sideConv || ggShown ? '' : 'no-panel'} ${sideConv ? 'has-side' : ''} ${ggShown ? 'has-gg' : ''} ${embedded ? 'is-embedded' : ''}`}>
       {sideConv && <SideConnector host={host} anchorId={sideConv.parentMessageId} color={personColor(sideAnchor?.authorId ?? sideConv.memberIds[0])} />}
-      <section className={`conv-main ${dropping ? 'is-dropping' : ''}`}
+      <section className={`conv-main ${dropping ? 'is-dropping' : ''} ${cover?.open ? 'cover-open' : ''}`}
         // Archivos del sistema soltados en cualquier parte del chat: mismo flujo que «+» (drafts.add).
         // Solo con «Files» en dataTransfer.types: los arrastres internos (chats a paneles, temas) no activan la capa.
         onDragOver={(e) => {
@@ -1006,6 +1012,10 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             </ChatHeaderPopover>
           </div>
         </header>
+        {cover && <GroupCoverTabs cover={cover} />}
+        {cover?.open && <GroupCover cover={cover} meId={d.me.id} />}
+        {acta && <ActaBar meId={d.me.id} />}
+        {acta && <ActaSheet meId={d.me.id} />}
         {!embedded && <div className="chat-header-topics"><TopicDock conv={conv} list={topics} filter={showAll && activeTopicIds.size ? TOPIC_ALL : activeFilter} onFilter={(x) => { setTopicFilter(x); atBottom.current = true; requestAnimationFrame(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }); }} counts={topicCounts} unread={topicUnread} /></div>}
         {searching && <ChatSearchBar conv={conv} scroller={scroller} onJump={jumpTo} onClose={() => { setSearching(false); input.current?.focus(); }} />}
         {!isSide && <CallBanner conversationId={id} />}
@@ -1080,6 +1090,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                             onClick={(e) => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, personMenu(author)); }}>{author.name}</button>
                         : <span className="msg-author" style={conv.kind !== 'direct' && author ? { color: personInk(author.id) } : undefined}>{author?.name ?? t('chat.formerParticipant')}</span>}
                       <HistoricalAuthorBadge value={historical} authorId={m.authorId} language={locale()} />
+                      {acta && author && <ActaRoleChip personId={author.id} meId={d.me.id} />}
                       <span className="msg-org">{org?.name ?? (author?.guest ? t('common.guest') : '')}</span>
                       <span className="msg-time">{new Date(m.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
                       {pinned.has(m.id) && <span className="msg-time">📌</span>}
@@ -1104,7 +1115,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                         onKeyDown={(e) => { if (e.key === 'Escape') setEditing(null); if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); void saveEdit(); } }} />
                       <div className="row small"><span className="muted grow">{t('edit.hint')}</span><button className="btn ghost small" onClick={() => setEditing(null)}>{t('common.cancel')}</button><button className="btn primary small" onClick={saveEdit}>{t('edit.save')}</button></div>
                     </div>
-                  ) : m.viewOnce && !m.deletedAt ? <ViewOnceBubble m={m} /> : (
+                  ) : acta && m.id === ACTA_MSG_ID ? <ActaCard meId={d.me.id} /> : m.viewOnce && !m.deletedAt ? <ViewOnceBubble m={m} /> : (
                     ((m.displayBody ?? m.body) || m.deletedAt || !m.attachments?.length) && <div className={`msg-body ${!m.deletedAt && isJumbo(m.body) ? 'is-jumbo' : ''}`}>{m.deletedAt ? <i className="muted">{t('chat.deleted')}</i> : m.kind === 'text' ? <MessageText d={d} body={m.displayBody ?? m.body} mentions={m.mentions} refs={m.refs} /> : m.body}{m.editedAt && !m.deletedAt && <span className="msg-edited"> {t('msg.edited')}</span>}</div>
                   )}
                   {!m.deletedAt && !m.viewOnce && !!m.attachments?.length && <AttachmentsView list={m.attachments} conversationId={conv.canPost ? id : undefined} onCreateIssue={canOpenIssues ? (title) => setNewIssue({ origin: m, title }) : undefined} />}
@@ -1131,6 +1142,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               </div>
             );
           })}
+          {acta && <ActaFeed />}
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
         </div>
         {(showJump || (pendingMentions.length > 0 && !nav.bottom)) && (

@@ -13,6 +13,7 @@ import { IssueDrawer } from './screens/Issues.tsx';
 import { client } from './app-client.ts';
 import { setLang } from './i18n.ts';
 import { initTheme, setThemePreference } from './theme.ts';
+import { COVER_VARIANT } from './screens/group-cover-demo.ts';
 import './styles.css';
 
 const q = new URLSearchParams(location.search);
@@ -115,12 +116,32 @@ const tm = [
   msg('temas', 'laura', 'El abogado aprobó la cláusula 4 con un cambio.', 30 * 60_000, { topicId: TP[2] }),
 ];
 
+// Portada del grupo (CH098, prototipo): el grupo del kickoff ISO 27001, entre tres empresas. /harness.html?to=/c/iso27001
+const ISO_TEAM = [
+  person('harold', 'Harold Huertas', 'xertify', 'Líder'), person('fidel', 'Fidel Ramírez', 'xertify', 'Tecnología'), person('felipe', 'Felipe Arenas', 'xertify', 'Operaciones'), person('lorena', 'Lorena Huertas', 'xertify', ''),
+  person('juansebastian', 'Juan Sebastián González', 'kiggu', 'Comercial'), person('juana', 'Juana Carrillo', 'kiggu', 'Proyecto y seguimiento'),
+  person('santiago', 'Santiago Naranjo', 'cloudseguro', 'Líder del proceso'), person('german', 'Germán Realpe', 'cloudseguro', ''), person('mafe', 'María Fernanda Laverde', 'cloudseguro', ''),
+];
+const ISO_IDS = ['danny', ...ISO_TEAM.map((p) => p.id)];
+seq = 0;
+const isoMsgs = COVER_VARIANT === 4 ? [
+  // «Acta viva»: el acta es el segundo mensaje de Juana (ACTA_MSG_ID = iso27001-m2) y se pinta como tarjeta.
+  msg('iso27001', 'juana', 'Gracias a todos por el kickoff de hoy 🙌 Les dejo el acta; cada quien marque lo suyo.', 3 * H + 2 * 60_000),
+  msg('iso27001', 'juana', 'Acta del kickoff ISO 27001', 3 * H + 60_000, { reactions: [{ emoji: '🙌', userIds: ['harold', 'santiago', 'fidel'] }, { emoji: '👍', userIds: ['juansebastian'] }] }),
+  msg('iso27001', 'santiago', 'Perfecto. Apenas Harold suba la documentación arrancamos la revisión.', 2 * H + 30 * 60_000),
+  msg('iso27001', 'harold', 'Hoy en la tarde subo lo del año pasado y los procesos.', H + 50 * 60_000),
+  msg('iso27001', 'fidel', '¿Alguien ya creó la carpeta de Drive? En el acta sigue sin persona.', 25 * 60_000),
+] : [
+  msg('iso27001', 'danny', 'Dejé el resumen del kickoff en la portada del grupo. Próxima sesión: jueves 10 de diciembre, 2:30 p. m.', 2 * H),
+];
+
 const data: BootstrapDTO = {
   contract: 'dev', serverTime: new Date().toISOString(), features: { mail: true } as never,
   me: { id: 'danny', name: 'Danny Suárez', kind: 'human', title: 'Líder técnico', area: null, primaryOrgId: 'xertify', email: 'danny@demo.tiecoms.com' },
-  organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14')],
+  organizations: [org('xertify', 'Xertify', 'X', '#dcd0f2', '#3b2a5a', true), org('norte', 'Estudio Norte', 'EN', '#e8d5a8', '#4a3a14'), org('kiggu', 'Kiggu', 'K', '#FDE8CF', '#8A4B0B'), org('cloudseguro', 'Cloudseguro', 'CS', '#D3EEF0', '#0A5F67')],
   workspaces: [{ id: 'ws1', name: 'Lanzamiento · Estudio Norte', department: 'Portal de certificados', glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify', 'norte'], memberIds: ['danny', 'laura', 'mateo', 'ana'], myRole: 'lead', createdAt: iso(4 * D), pinnedAt: null },
-    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true }],
+    { id: 'wsx', name: 'Xertify', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify'], memberIds: ['danny', 'laura'], myRole: 'lead', createdAt: iso(9 * D), pinnedAt: null, isOrgHome: true },
+    { id: 'wsiso', name: 'ISO 27001', department: null, glyph: null, owningOrgId: 'xertify', organizationIds: ['xertify', 'kiggu', 'cloudseguro'], memberIds: ISO_IDS, myRole: 'member', createdAt: iso(3 * H), pinnedAt: null }],
   conversations: [
     conv({ id: 'general', name: 'General', pinnedAt: iso(D), memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: g.length, lastEventSeq: g.length, lastReadSeq: g.length - 1, unread: 1, unreadMentions: 1, lastMessagePreview: g[g.length - 1]!.body, openIssues: 2, linkCount: 6 }),
     conv({ id: 'diag', name: 'Diagnóstico · notificaciones duplicadas', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'], parentId: 'general', parentMessageId: 'general-m4', parentMessageSeq: 4, deriveKind: 'internal', deriveReason: 'Ana necesita saber si es el job o un reenvío', returnedAt: iso(5 * H), lastMessageSeq: dg.length, lastEventSeq: dg.length, lastReadSeq: dg.length }),
@@ -134,8 +155,9 @@ const data: BootstrapDTO = {
     conv({ id: 'dm-mateo', kind: 'direct', workspaceId: null, level: null, memberIds: ['danny', 'mateo'], lastMessageAt: iso(4 * H), lastMessagePreview: 'Nos vemos el viernes.' }),
     conv({ id: 'temas', name: 'Lanzamiento con temas', memberIds: ['danny', 'laura', 'mateo', 'ana'], lastMessageSeq: tm.length, lastEventSeq: tm.length, lastReadSeq: 8, unread: 4, lastMessageAt: iso(30 * 60_000), lastMessagePreview: tm[tm.length - 1]!.body }),
     conv({ id: 'internal', name: 'Equipo interno', kind: 'internal', level: null, internalOrgId: 'xertify', memberIds: ['danny', 'laura'] }),
+    conv({ id: 'iso27001', workspaceId: 'wsiso', name: 'ISO 27001', memberIds: ISO_IDS, lastMessageSeq: isoMsgs.length, lastEventSeq: isoMsgs.length, lastReadSeq: isoMsgs.length, lastMessagePreview: isoMsgs[isoMsgs.length - 1]!.body }),
   ],
-  people: [person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
+  people: [...ISO_TEAM, person('danny', 'Danny Suárez', 'xertify', 'Líder técnico'), person('laura', 'Laura Gómez', 'xertify', 'Soporte'), person('mateo', 'Mateo Rivas', 'norte', 'Director de proyectos'), { ...person('ana', 'Ana Torres', 'norte', 'Coordinadora'), sleep: { start: `${String((new Date().getHours() + 23) % 24).padStart(2, '0')}:00`, end: `${String((new Date().getHours() + 7) % 24).padStart(2, '0')}:00`, tz: Intl.DateTimeFormat().resolvedOptions().timeZone } }],
 };
 const issue = (i: Partial<IssueDTO> & { id: string; title: string }): IssueDTO => ({
   workspaceId: 'ws1', conversationId: 'general', originMessageId: null, originMessageSeq: null, status: 'open', waitingOnOrgId: null, ownerId: 'danny', requestedBy: null,
@@ -172,6 +194,7 @@ const reminders = [
     side1: { messages: sd, lastEventSeq: sd.length, hasMore: false, loaded: true, loading: false },
     temas: { messages: tm, lastEventSeq: tm.length, hasMore: false, loaded: true, loading: false },
     'dm-ana': { messages: dm, lastEventSeq: dm.length, hasMore: false, loaded: true, loading: false },
+    iso27001: { messages: isoMsgs, lastEventSeq: isoMsgs.length, hasMore: false, loaded: true, loading: false },
   },
 });
 // WhatsApp de ejemplo: la personal conectada y la Business esperando el QR.

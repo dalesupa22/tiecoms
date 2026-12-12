@@ -1,0 +1,139 @@
+/* «Acta viva» (CH098, variante 4 del prototipo). Usa los colores de la app: sirve en claro y oscuro. */
+
+.acta-av { display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; font-weight: 800; flex: none; }
+.acta-eyebrow { font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--accent); }
+
+/* Anillo de avance */
+.acta-ring { flex: none; }
+.acta-ring-bg { fill: none; stroke: var(--line); stroke-width: 3.5; }
+.acta-ring-fg { fill: none; stroke: var(--accent); stroke-width: 3.5; stroke-linecap: round; transition: stroke-dashoffset .4s ease; }
+.acta-ring text { font: 800 9.5px var(--sans); fill: var(--ink); }
+
+/* ── Barra fija bajo el encabezado ── */
+.acta-bar { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 14px; border: 0; border-bottom: 1px solid var(--line); background: var(--card); color: var(--ink); text-align: left; cursor: pointer; font: inherit; }
+@media (hover: hover) { .acta-bar:hover { background: var(--paper); } }
+.acta-bar-text { display: flex; flex-direction: column; min-width: 0; flex: 1; line-height: 1.25; }
+.acta-bar-text b { font-size: 14px; }
+.acta-bar-text > span { font-size: 12.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.acta-bar-text em { font-style: normal; font-weight: 800; color: var(--accent); }
+.acta-bar-text em.is-ok { color: var(--ink-2); font-weight: 600; }
+.acta-bar-text i { font-style: normal; font-weight: 700; color: var(--amber-strong); }
+.acta-bar-go { font-size: 22px; color: var(--ink-2); line-height: 1; }
+
+/* ── Tarjeta en el chat ── */
+.acta-card { margin-top: 4px; max-width: 460px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 14px 14px 10px; display: flex; flex-direction: column; gap: 8px; box-shadow: 0 1px 0 var(--line); }
+.acta-card-top { display: flex; align-items: center; gap: 8px; }
+.acta-card-top .acta-eyebrow { flex: 1; }
+.acta-orgs { display: inline-flex; gap: 3px; }
+.acta-orgs i { width: 9px; height: 9px; border-radius: 3px; }
+.acta-card h3 { margin: 0; font-family: var(--serif); font-weight: 400; font-size: 25px; line-height: 1.08; letter-spacing: -.01em; }
+.acta-progress { height: 6px; border-radius: 99px; background: var(--line); overflow: hidden; }
+.acta-progress i { display: block; height: 100%; background: var(--accent); border-radius: 99px; transition: width .4s ease; min-width: 6px; }
+.acta-progress-label { font-size: 12.5px; color: var(--ink-2); }
+.acta-progress-label b { color: var(--ink); }
+.acta-more { border: 0; background: none; padding: 4px 0; color: var(--accent); font: inherit; font-size: 13px; font-weight: 700; text-align: left; cursor: pointer; }
+.acta-card-foot { display: flex; align-items: center; gap: 8px; border-top: 1px solid var(--line); padding-top: 8px; }
+.acta-faces { display: inline-flex; }
+.acta-faces .acta-av { box-shadow: 0 0 0 2px var(--card); }
+.acta-faces .acta-av + .acta-av { margin-left: -6px; }
+
+/* ── Pendientes ── */
+.acta-tasks { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.acta-task { display: flex; align-items: flex-start; gap: 10px; padding: 9px 0; border-top: 1px solid var(--line); }
+.acta-tasks.is-compact .acta-task:first-child { border-top: 0; }
+.acta-task.is-mine .acta-task-title { font-weight: 700; }
+.acta-check { flex: none; width: 22px; height: 22px; margin-top: 1px; border-radius: 7px; border: 1.5px solid var(--ink-2); background: transparent; color: #fff; font-size: 13px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; padding: 0; transition: background .15s, border-color .15s, transform .15s; }
+.acta-check:active { transform: scale(.88); }
+.acta-check[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); }
+.acta-task-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.acta-task-title { font-size: 14px; line-height: 1.3; }
+.acta-task.is-done .acta-task-title { color: var(--ink-2); text-decoration: line-through; text-decoration-color: var(--line); }
+.acta-task-meta { display: flex; flex-wrap: wrap; gap: 4px 8px; font-size: 12px; color: var(--ink-2); align-items: center; }
+.acta-who { display: inline-flex; align-items: center; gap: 5px; font-weight: 700; color: var(--ink); }
+.acta-who > i { width: 8px; height: 8px; border-radius: 3px; }
+.acta-who.is-btn { border: 0; background: none; padding: 1px 0; font: inherit; font-weight: 700; cursor: pointer; }
+.acta-who.is-btn.acta-nobody { padding: 0 8px; }
+.acta-caret { font-size: 9px; color: var(--ink-2); margin-left: 1px; }
+.acta-nobody .acta-caret { color: var(--amber-strong); }
+.acta-nobody {font-weight: 800; color: var(--amber-strong); background: var(--amber-bg); border: 1px solid var(--amber-line); border-radius: 99px; padding: 0 8px; }
+.acta-due { font-weight: 600; }
+.acta-wait { color: var(--amber-strong); font-weight: 600; }
+.acta-take { flex: none; border: 1px solid var(--accent); color: var(--accent); background: transparent; border-radius: 99px; padding: 4px 11px; font: inherit; font-size: 12.5px; font-weight: 800; cursor: pointer; }
+@media (hover: hover) { .acta-take:hover { background: var(--accent); color: #fff; } }
+.acta-take:active { background: var(--accent); color: #fff; }
+
+/* ── Rol junto al nombre ── */
+.acta-role { display: inline-flex; align-items: center; font-size: 11px; font-weight: 700; color: var(--ink-2); background: var(--paper); border: 1px solid var(--line); border-radius: 99px; padding: 0 8px; line-height: 18px; white-space: nowrap; }
+.acta-role.is-empty { border-style: dashed; color: var(--accent); background: transparent; cursor: pointer; font-family: inherit; }
+
+/* ── Líneas del acta en el chat ── */
+.acta-line { display: flex; align-items: center; gap: 8px; margin: 6px auto; width: fit-content; max-width: 94%; padding: 6px 12px; border-radius: 14px; background: var(--card); border: 1px solid var(--line); font-size: 12.5px; line-height: 1.3; color: var(--ink-2); animation: acta-pop .3s ease; }
+.acta-line .link-btn { flex: none; white-space: nowrap; }
+.acta-line b { color: var(--ink); }
+.acta-line-dot { flex: none; width: 20px; height: 20px; border-radius: 50%; background: var(--paper); border: 1px solid var(--line); color: var(--ink); font-size: 11px; font-weight: 900; display: inline-flex; align-items: center; justify-content: center; }
+.acta-line-dot.is-done { background: var(--accent); border-color: var(--accent); color: #fff; }
+/* Cerrar sin estado hover: en iPhone el hover se «pega» y obliga a tocar dos veces. */
+.acta-close { flex: none; width: 34px; height: 34px; border: 0; border-radius: 50%; background: var(--card); color: var(--ink-2); font-size: 20px; line-height: 1; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+@media (hover: hover) { .acta-close:hover { color: var(--ink); } }
+
+/* ── Hoja ── */
+.acta-scrim { position: fixed; inset: 0; z-index: 390; background: var(--scrim); display: flex; align-items: flex-end; justify-content: center; animation: acta-fade .18s ease; }
+.acta-sheet { width: 100%; max-width: 560px; height: 66dvh; background: var(--paper); color: var(--ink); border-radius: 22px 22px 0 0; display: flex; flex-direction: column; box-shadow: 0 -12px 40px var(--shadow); transition: height .28s cubic-bezier(.2, .8, .2, 1), transform .28s cubic-bezier(.2, .8, .2, 1); animation: acta-up .3s cubic-bezier(.2, .8, .2, 1); }
+.acta-sheet.is-full { height: calc(100dvh - max(44px, env(safe-area-inset-top))); }
+.acta-sheet.is-dragging { transition: none; }
+.acta-grab { flex: none; display: flex; justify-content: center; padding: 8px 0 4px; cursor: grab; touch-action: none; }
+.acta-grab i { width: 38px; height: 5px; border-radius: 99px; background: var(--line); }
+.acta-sheet-head { flex: none; display: flex; align-items: flex-start; gap: 10px; padding: 2px 12px 10px 18px; border-bottom: 1px solid var(--line); }
+.acta-sheet-body { flex: 1; overflow: auto; padding: 14px 18px 20px; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; }
+.acta-sheet-body h2 { margin: 0; font-weight: 400; font-size: 30px; line-height: 1.06; letter-spacing: -.01em; }
+.acta-scope { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.acta-sheet-body h2 { margin-top: -4px; }
+.acta-sheet-body h4 { margin: 14px 0 0; font-size: 11px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-2); }
+.acta-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.acta-stats > div { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 10px; display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.acta-stats b { font-family: var(--serif); font-weight: 400; font-size: 30px; line-height: 1; }
+.acta-stats b small { font-size: 16px; color: var(--ink-2); }
+.acta-stats span { font-size: 11.5px; color: var(--ink-2); line-height: 1.2; }
+.acta-filter { display: flex; gap: 4px; background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 3px; margin-top: 4px; position: sticky; top: -14px; z-index: 1; }
+.acta-filter button { flex: 1; border: 0; background: transparent; border-radius: 9px; padding: 7px 4px; font: inherit; font-size: 12.5px; font-weight: 700; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.acta-filter button.on { background: var(--ink); color: var(--paper); }
+.acta-empty { padding: 18px 0; text-align: center; color: var(--ink-2); }
+.acta-team { display: flex; flex-direction: column; gap: 10px; }
+.acta-team-org { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 8px 12px; }
+.acta-team-name { display: flex; align-items: center; gap: 7px; font-size: 12.5px; font-weight: 800; padding: 2px 0 4px; }
+.acta-team-name i { width: 9px; height: 9px; border-radius: 3px; }
+.acta-team-row { display: flex; align-items: center; gap: 9px; padding: 5px 0; font-size: 13.5px; min-width: 0; }
+.acta-dates { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.acta-dates li { display: grid; grid-template-columns: 110px 1fr; gap: 10px; padding: 7px 0; border-top: 1px solid var(--line); font-size: 13px; }
+.acta-dates li:first-child { border-top: 0; }
+.acta-dates b { font-weight: 800; }
+.acta-sheet-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 10px 14px calc(10px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line); background: var(--card); }
+.acta-next { display: flex; flex-direction: column; min-width: 0; line-height: 1.2; }
+.acta-next b { font-size: 13.5px; }
+.acta-next span { font-size: 12px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* Escritorio: panel a la derecha, el chat sigue a la vista. */
+@media (min-width: 861px) {
+  .acta-scrim { justify-content: flex-end; align-items: stretch; background: rgba(0, 0, 0, .14); }
+  .acta-sheet, .acta-sheet.is-full { height: 100%; max-width: 440px; border-radius: 0; border-left: 1px solid var(--line); animation: acta-left .25s cubic-bezier(.2, .8, .2, 1); }
+  .acta-grab { display: none; }
+  .acta-sheet-head { padding-top: 16px; }
+}
+.acta-scrim.is-top { z-index: 395; }
+.acta-sheet.acta-choice { height: auto; max-height: 78dvh; }
+.acta-choice-title { display: block; font-size: 16px; margin-bottom: 2px; }
+.acta-choice-row { width: 100%; border: 0; background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; border-radius: 10px; padding: 8px 6px; margin: 0 -6px; width: calc(100% + 12px); }
+.acta-choice-row:hover, .acta-choice-row:active { background: var(--paper); }
+@media (min-width: 861px) {
+  .acta-scrim.is-top { justify-content: center; align-items: center; }
+  .acta-sheet.acta-choice { height: auto; max-height: 80vh; max-width: 420px; border-radius: 18px; border-left: 0; animation: acta-fade .18s ease; }
+}
+.acta-share { flex: none; border: 1px solid var(--line); background: var(--card); color: var(--ink); border-radius: 99px; padding: 5px 12px; font: inherit; font-size: 12.5px; font-weight: 700; cursor: pointer; margin-top: 2px; }
+
+@keyframes acta-fade { from { opacity: 0; } }
+@keyframes acta-up { from { transform: translateY(100%); } }
+@keyframes acta-left { from { transform: translateX(100%); } }
+@keyframes acta-pop { from { opacity: 0; transform: translateY(6px); } }
+@media (prefers-reduced-motion: reduce) {
+  .acta-sheet, .acta-scrim, .acta-line { animation: none; transition: none; }
+}

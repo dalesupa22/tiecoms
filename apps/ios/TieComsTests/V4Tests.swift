@@ -60,7 +60,15 @@ final class V4Tests: XCTestCase {
         XCTAssertEqual(AttachmentRules.mimeType(for: URL(fileURLWithPath: "/x/plan.pdf")), "application/pdf")
         XCTAssertEqual(AttachmentRules.icon("image/png", "a.png"), "photo")
         XCTAssertEqual(AttachmentRules.icon("application/octet-stream", "a.pdf"), "doc.richtext")
-        XCTAssertTrue(LocalAttachment(name: "big.bin", contentType: "application/octet-stream", data: Data(count: 25 * 1024 * 1024 + 1)).tooBig)
+        XCTAssertEqual(AttachmentRules.maxLargeBytes, 150 * 1024 * 1024)
+        func file(_ bytes: Int) -> LocalAttachment {
+            LocalAttachment(name: "big.bin", contentType: "application/octet-stream", data: Data(count: bytes))
+        }
+        XCTAssertFalse(file(AttachmentRules.maxBytes).isLarge)
+        XCTAssertTrue(file(AttachmentRules.maxBytes + 1).isLarge)
+        XCTAssertFalse(file(AttachmentRules.maxBytes + 1).tooBig)
+        XCTAssertFalse(file(AttachmentRules.maxLargeBytes).tooBig)
+        XCTAssertTrue(file(AttachmentRules.maxLargeBytes + 1).tooBig)
         let big = UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 1200)).image { ctx in
             UIColor.systemOrange.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1200))
         }

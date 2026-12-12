@@ -127,8 +127,13 @@ final class V10IssueTasksTests: XCTestCase {
         let small = LocalAttachment(name: "a.txt", contentType: "text/plain", data: Data([1]))
         XCTAssertNil(TaskAttachmentRules.problem(existing: 19, adding: [small]))
         XCTAssertNotNil(TaskAttachmentRules.problem(existing: 20, adding: [small]), "máximo 20 por tarea")
-        let big = LocalAttachment(name: "big.mov", contentType: "video/quicktime", data: Data(count: AttachmentRules.maxBytes + 1))
-        XCTAssertEqual(TaskAttachmentRules.problem(existing: 0, adding: [big]), L("att.tooBig", ["name": "big.mov"]))
+        func problem(_ bytes: Int) -> String? {
+            let video = LocalAttachment(name: "big.mov", contentType: "video/quicktime", data: Data(count: bytes))
+            return TaskAttachmentRules.problem(existing: 0, adding: [video])
+        }
+        XCTAssertNil(problem(AttachmentRules.maxBytes + 1))
+        XCTAssertNil(problem(AttachmentRules.maxLargeBytes))
+        XCTAssertEqual(problem(AttachmentRules.maxLargeBytes + 1), L("att.tooBigLarge", ["name": "big.mov"]))
         XCTAssertEqual(TaskAttachmentRules.title(fromFileName: "Contrato_Nestlé 2026.pdf"), "Contrato Nestlé 2026")
         XCTAssertEqual(TaskAttachmentRules.title(fromFileName: ".pdf"), ".pdf")
     }

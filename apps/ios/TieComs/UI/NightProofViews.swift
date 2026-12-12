@@ -81,13 +81,13 @@ struct NightProofView: View {
 
 /// Runs the real conversation/container against an in-process transport. No account or network is used.
 private struct ComposerConversationProof: View {
-    @State private var proofStore: AppStore
     @State private var metrics = ""
     @State private var keyboardFrame = CGRect.null
     @State private var shown = true
     private let timer = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
     static let longDraft = (1...100).map { "Línea \($0): borrador QA 👋" }.joined(separator: "\n")
-    init() {
+    // Un único escenario por lanzamiento. Reconstruir la vista no debe sembrar otra sesión ni borrar el borrador.
+    private static let proofStore: AppStore = {
         let base = URL(string: "https://composer-fixture.invalid")!
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ComposerProofTransport.self]
@@ -97,8 +97,8 @@ private struct ComposerConversationProof: View {
         store.ggSide.available = AppConfig.launchFlag("TCProofGg")
         store.seedForTesting(bootstrap, conversations: ["qa-composer-chat": ConversationState(messages: messages, lastEventSeq: 2, hasMore: false, loaded: true)])
         if !AppConfig.launchFlag("TCComposerResume"), let url = DraftStorage.url(server: base.absoluteString, account: "qa-composer", conversation: "qa-composer-chat") { try? FileManager.default.removeItem(at: url) }
-        _proofStore = State(initialValue: store)
-    }
+        return store
+    }()
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -118,7 +118,7 @@ private struct ComposerConversationProof: View {
                 }.font(.system(size: 12)).dynamicTypeSize(.medium).padding(4)
                 Text(metrics).font(.system(size: 9, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("proof.metrics")
                 if shown { ConversationView(conversationId: "qa-composer-chat") } else { Spacer() }
-            }.environment(proofStore)
+            }.environment(Self.proofStore)
         }.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             keyboardFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .null
         }.onReceive(timer) { _ in

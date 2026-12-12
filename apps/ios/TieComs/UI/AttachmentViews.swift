@@ -581,7 +581,7 @@ struct AttachButton: View {
                                     Button { chooseAction { formatting.apply(item.command) } } label: {
                                         Label(L(item.label), systemImage: item.symbol)
                                     }
-                                    .disabled(!formatting.available.contains(item.command))
+                                    .disabled(!formatting.canApply(item.command))
                                     .accessibilityIdentifier("composer.format." + item.command)
                                 }
                             } label: { tileLabel(L("composer.format"), "textformat", Theme.ink) }

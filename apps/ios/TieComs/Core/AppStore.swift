@@ -796,6 +796,7 @@ final class AppStore {
         status = .anonymous
         connection = .offline
         data = nil
+        scheduleBadge()
         conversations = [:]
         pending = []
         typing = [:]
@@ -829,7 +830,9 @@ final class AppStore {
         // A bootstrap begun before a newer read/unread event must not lower its revision.
         for index in d.conversations.indices {
             let id = d.conversations[index].id
-            if let current = meta(id), readRevision(id) > (d.conversations[index].readRevision ?? -1) {
+            let incoming = d.conversations[index].readRevision ?? -1
+            let known = readRevision(id)
+            if let current = meta(id), known > incoming || (known == incoming && current.lastReadSeq > d.conversations[index].lastReadSeq) {
                 d.conversations[index].lastReadSeq = current.lastReadSeq
                 d.conversations[index].readRevision = current.readRevision
                 d.conversations[index].unread = max(0, d.conversations[index].lastMessageSeq - max(current.lastReadSeq, d.conversations[index].historyFromSeq))
@@ -995,9 +998,13 @@ final class AppStore {
             scheduleBootstrap()
             // Grupos nuevos o invitaciones aceptadas: sus asuntos abiertos van bajo cada grupo.
             Task { await loadOpenIssues() }
-        case .readUpdated(let id, let seq, let revision):
+        case .readUpdated(let id, let seq, let revision, let unreadMentions):
             if revision == nil, readRevision(id) >= 0 { scheduleBootstrap(); return }
-            _ = applyConfirmedRead(id, seq: seq, revision: revision, legacyRevision: readRevision(id))
+            if applyConfirmedRead(id, seq: seq, revision: revision, legacyRevision: readRevision(id), unreadMentions: unreadMentions),
+               seq >= (meta(id)?.lastMessageSeq ?? Int.max) {
+                readFailures.remove(id)
+                AppFeedback.shared.clearNotifications(conversationId: id)
+            }
         case .reminderDue(let r):
             reminders = (reminders.filter { $0.id != r.id } + [r]).sorted { $0.remindAt < $1.remindAt }
             remindersDue += 1
@@ -1338,10 +1345,11 @@ final class AppStore {
     var badgeCount: Int { Naming.unreadCount(data?.conversations ?? []) }
 
     func scheduleBadge() {
-        badgeTask?.cancel()
+        guard badgeTask == nil else { return }
         badgeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let self else { return }
+            self.badgeTask = nil
             try? await UNUserNotificationCenter.current().setBadgeCount(self.status == .ready ? self.badgeCount : 0)
         }
     }
@@ -1522,38 +1530,39 @@ final class AppStore {
         readTasks[id]?.cancel(); readTasks[id] = nil; readTargets[id] = nil
     }
 
-    /// Debounce candidates without moving the local cursor until the server confirms this exact sequence.
+    /// Agrupa filas sin reiniciar el reloj al desplazarse. Hay a lo sumo una petición por chat en curso
+    /// y una secuencia pendiente. El globo cambia solo tras la confirmación HTTP o del socket.
     func markRead(_ id: String, upTo: Int? = nil) {
         guard let c = meta(id) else { return }
         let target = min(upTo ?? c.lastMessageSeq, c.lastMessageSeq)
         guard target > max(c.lastReadSeq, readTargets[id] ?? 0) else { return }
-        let stamp = sessionStamp
         readTargets[id] = target
-        readTasks[id]?.cancel()
+        guard readTasks[id] == nil else { return }
+        let stamp = sessionStamp
         readTasks[id] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if stamp == self.sessionStamp, self.readTargets[id] == target { self.readTargets[id] = nil; self.readTasks[id] = nil }
+                if stamp == self.sessionStamp, !Task.isCancelled { self.readTargets[id] = nil; self.readTasks[id] = nil }
             }
-            do {
-                try await Task.sleep(nanoseconds: 400_000_000)
-                try self.requireSession(stamp)
-                let priorRevision = self.readRevision(id)
-                let result: LastRead = try await self.api.request("/conversations/\(id)/read", method: "POST", json: ["seq": target])
-                try self.requireSession(stamp)
-                let confirmed = result.lastReadSeq ?? target
-                let previous = self.meta(id)?.lastReadSeq ?? confirmed
-                guard self.applyConfirmedRead(id, seq: confirmed, revision: result.readRevision, legacyRevision: priorRevision) else { return }
-                let newlySeenMentions = (self.conversations[id]?.messages ?? []).filter {
-                    $0.seq > previous && $0.seq <= confirmed && $0.deletedAt == nil && MentionText.mentionsMe($0.mentions, me: stamp.userId ?? "", authorId: $0.authorId)
-                }.count
-                self.patchMeta(id) {
-                    if confirmed < $0.lastMessageSeq { $0.unreadMentions = max(0, $0.unreadMentions - newlySeenMentions) }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled, stamp == self.sessionStamp, let target = self.readTargets[id],
+                      let conversation = self.meta(id), target > conversation.lastReadSeq else { return }
+                do {
+                    let priorRevision = self.readRevision(id)
+                    let result: LastRead = try await self.api.request("/conversations/\(id)/read", method: "POST", json: ["seq": target])
+                    try self.requireSession(stamp)
+                    let confirmed = result.lastReadSeq ?? target
+                    if self.applyConfirmedRead(id, seq: confirmed, revision: result.readRevision,
+                                               legacyRevision: priorRevision, unreadMentions: result.unreadMentions) {
+                        self.readFailures.remove(id)
+                        if confirmed >= (self.meta(id)?.lastMessageSeq ?? Int.max) { AppFeedback.shared.clearNotifications(conversationId: id) }
+                    }
+                } catch {
+                    guard !Task.isCancelled, stamp == self.sessionStamp else { return }
+                    if target > (self.meta(id)?.lastReadSeq ?? Int.max) { self.readFailures.insert(id) }
                 }
-                self.readFailures.remove(id)
-                if confirmed >= (self.meta(id)?.lastMessageSeq ?? Int.max) { AppFeedback.shared.clearNotifications(conversationId: id) }
-            } catch {
-                if stamp == self.sessionStamp, !Task.isCancelled { self.readFailures.insert(id) }
+                guard (self.readTargets[id] ?? 0) > target else { return }
             }
         }
     }
@@ -1898,6 +1907,9 @@ final class AppStore {
             if status == .unreachable { Task { await start() } }
             return
         }
+        // APNs puede haber cambiado el globo mientras la app estaba en segundo plano. Al volver
+        // rápidamente, el socket sigue conectado y la resincronización no siempre pide el bootstrap.
+        scheduleBadge()
         // Antes de `reconnectNow`: interesa si el socket seguía conectado al volver.
         let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
         backgroundedAt = nil

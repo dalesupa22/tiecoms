@@ -477,6 +477,7 @@ struct ConversationView: View {
             snapshotUnread()
             // Un hilo o sidechat abierto al lado recibe el cursor.
             store.openConversationId = conversationId
+            markReadIfVisible()
             // A los 15 min la grabación se detiene sola: se envía lo grabado (pasa por el permiso de IA).
             recorder.onAutoStop = { if let r = recorder.finish() { sendVoice(r.data, r.durationMs, r.waveform) } }
             let id = conversationId
@@ -578,7 +579,9 @@ struct ConversationView: View {
             else if url.scheme == "chaggu-ref", let id = url.host { openRef(id) }
             else { UIApplication.shared.open(url) }
         })
-        .onChange(of: sidePanel) { _, v in if v == nil { store.openConversationId = conversationId } }
+        .onChange(of: sidePanel) { _, v in
+            if v == nil { store.openConversationId = conversationId; markReadIfVisible() }
+        }
         .confirmationDialog(L("safety.blockConfirm"), isPresented: Binding(get: { blockUserId != nil }, set: { if !$0 { blockUserId = nil } }), titleVisibility: .visible) {
             Button(L("safety.block"), role: .destructive) {
                 if let id = blockUserId { act(toast: L("safety.blocked")) { try await store.setUserBlocked(id, blocked: true) } }
@@ -1083,7 +1086,12 @@ struct ConversationView: View {
                 guard let seq = store.jumpTo[conversationId] else { return }
                 let pause = UUID()
                 readPauseID = pause
-                defer { if readPauseID == pause { readPauseID = nil } }
+                defer {
+                    if readPauseID == pause {
+                        readPauseID = nil
+                        if !Task.isCancelled { markReadIfVisible() }
+                    }
+                }
                 // Si ya está en memoria no hay nada que esperar de la red ni del historial (CH035): solo un cuadro para que
                 // la lista aplique el filtro de tema. Si hubo que cargarlo, la espera de siempre a que se maquete.
                 let known = store.conversations[conversationId]?.messages.contains { $0.seq == seq } == true
@@ -1144,8 +1152,13 @@ struct ConversationView: View {
             }
             .onAppear { positionFromMemory(); markReadIfVisible() }
             .onChange(of: store.meta(conversationId)?.lastReadSeq) { old, new in
-                if let old, let new, new < old {
+                guard let old, let new else { return }
+                if new < old {
                     track.seenSeqs = []; unreadSnap = .init(lastReadSeq: new, unread: store.meta(conversationId)?.unread ?? 0)
+                } else if new > old {
+                    track.seenSeqs = track.seenSeqs.filter { $0 > new }
+                    // Otro dispositivo puede haber cerrado el hueco hasta las filas ya visibles.
+                    markReadIfVisible()
                 }
             }
             .onChange(of: scenePhase) { _, p in if p == .active { markReadIfVisible() } }
@@ -1346,9 +1359,12 @@ struct ConversationView: View {
         guard scenePhase == .active, store.openConversationId == conversationId else { return }
         snapshotUnread()
         guard positioned, readPauseID == nil, readingSession == store.sessionStamp else { return }
-        track.seenSeqs.formUnion(track.visibleSeqs)
         guard let c = store.meta(conversationId), let state = store.conversations[conversationId] else { return }
-        let cursor = ChatNav.visibleReadCursor(state.messages, after: max(c.lastReadSeq, c.historyFromSeq), seen: track.seenSeqs, me: store.me?.id ?? "")
+        let floor = max(c.lastReadSeq, c.historyFromSeq)
+        guard c.lastMessageSeq > floor else { return }
+        track.seenSeqs.formUnion(track.visibleSeqs.lazy.filter { $0 > floor })
+        let cursor = ChatNav.visibleReadCursor(state.messages, after: floor, seen: track.seenSeqs,
+                                               me: store.me?.id ?? "", blocked: store.blockedUserIds)
         if cursor > c.lastReadSeq { store.markRead(conversationId, upTo: cursor) }
     }
 
@@ -2160,7 +2176,7 @@ struct ConversationView: View {
                         }
                     }
                     .background(RoundedRectangle(cornerRadius: 20).fill(Theme.background))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.textSecondary.opacity(0.25)))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.textSecondary.opacity(0.25)).allowsHitTesting(false))
                 }
                 // Compositor vacío: micrófono (mantener pulsado para grabar). Con texto o adjuntos: enviar.
                 if editing == nil && !commenting && trimmed.isEmpty && staged.isEmpty && stagedGifs.isEmpty && !uploading && pendingVoice == nil && failedVoice == nil && recorder.state != .locked {

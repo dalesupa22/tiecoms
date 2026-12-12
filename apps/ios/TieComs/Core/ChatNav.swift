@@ -41,11 +41,17 @@ enum ChatNav {
     enum PositionError: Error { case historyGap }
 
     /// A numeric read cursor cannot skip an unseen row, even after jumping to a mention or the bottom.
-    static func visibleReadCursor(_ messages: [MessageDTO], after cursor: Int, seen: Set<Int>, me: String) -> Int {
+    static func visibleReadCursor(_ messages: [MessageDTO], after cursor: Int, seen: Set<Int>, me: String, blocked: Set<String> = []) -> Int {
+        // El historial está ordenado por seq. No recorrer miles de filas ya leídas en cada cambio de visibilidad.
+        var lo = 0, hi = messages.count
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2
+            if messages[mid].seq <= cursor { lo = mid + 1 } else { hi = mid }
+        }
         var result = cursor
-        for m in messages where m.seq > cursor {
+        for m in messages[lo...] {
             guard m.seq == result + 1 else { break }
-            guard seen.contains(m.seq) || m.isSystem || m.deletedAt != nil || m.authorId == me else { break }
+            guard seen.contains(m.seq) || m.isSystem || m.deletedAt != nil || m.authorId == me || blocked.contains(m.authorId) else { break }
             result = m.seq
         }
         return result

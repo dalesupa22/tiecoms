@@ -222,3 +222,30 @@ extension ComposerMarkedTextTests {
         XCTAssertEqual(legacy.text, "hola")
     }
 }
+
+extension ComposerMarkedTextTests {
+    func testSixLinesAndTypingDoesNotRebuildFormatMenu() async throws {
+        let model = ComposerProbe()
+        let (window, editor) = try await hosted(model)
+        defer { editor.resignFirstResponder(); window.isHidden = true }
+        editor.insertText((1...6).map { "Línea \($0)" }.joined(separator: "\n"))
+        try await settle(window)
+        let height = editor.bounds.height
+        XCTAssertGreaterThanOrEqual(height, RichText.baseFont().lineHeight * 6 + editor.textContainerInset.top + editor.textContainerInset.bottom - 1)
+        editor.insertText(String(repeating: "\nTexto largo con varias palabras para editar", count: 100))
+        try await settle(window)
+        XCTAssertEqual(editor.bounds.height, height, accuracy: 2)
+        let original = try XCTUnwrap(editor.canApplyFormat)
+        var checks = 0
+        editor.canApplyFormat = { command in checks += 1; return original(command) }
+        let start = CACurrentMediaTime()
+        for _ in 0..<20 { editor.insertText("a") }
+        let elapsed = CACurrentMediaTime() - start
+        try await settle(window)
+        print("CH114_COMPOSER 20 insertions, \(editor.text.utf16.count) UTF16, \(checks) format checks, \(Int(elapsed * 1000)) ms")
+        XCTAssertEqual(checks, 0)
+        XCTAssertTrue(editor.canFormat("**"))
+        XCTAssertEqual(checks, 1)
+        try assertCaretVisible(editor)
+    }
+}

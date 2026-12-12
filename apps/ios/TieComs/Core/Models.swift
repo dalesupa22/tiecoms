@@ -921,7 +921,7 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
 
 enum AccountEvent: Decodable, Equatable, Sendable {
     case scopeChanged(reason: String)
-    case readUpdated(conversationId: String, seq: Int, revision: Int? = nil)
+    case readUpdated(conversationId: String, seq: Int, revision: Int? = nil, unreadMentions: Int? = nil)
     case availabilityChanged(userId: String, availability: AvailabilityDTO)
     case reminderDue(ReminderDTO)
     /// Aviso de reunión (10 min antes). SPEC-v4 E.
@@ -966,7 +966,9 @@ enum AccountEvent: Decodable, Equatable, Sendable {
         let type: String = c.v("type", "")
         switch type {
         case "scope.changed": self = .scopeChanged(reason: c.v("reason", ""))
-        case "read.updated", "me.read": self = .readUpdated(conversationId: c.v("conversationId", ""), seq: c.intOpt("lastReadSeq") ?? c.int("seq"), revision: c.intOpt("readRevision"))
+        case "read.updated", "me.read":
+            self = .readUpdated(conversationId: c.v("conversationId", ""), seq: c.intOpt("lastReadSeq") ?? c.int("seq"),
+                                revision: c.intOpt("readRevision"), unreadMentions: c.intOpt("unreadMentions"))
         case "person.availability":
             if let a: AvailabilityDTO = c.o("availability") { self = .availabilityChanged(userId: c.v("userId", ""), availability: a) } else { self = .other(type: type) }
         case "reminder.due":

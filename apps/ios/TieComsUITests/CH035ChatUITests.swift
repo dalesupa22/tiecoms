@@ -34,13 +34,12 @@ final class CH035ChatUITests: XCTestCase {
     private func reads(_ f: Fixture, _ conv: String) -> Int { call(f, "/__stats")["/api/v1/conversations/\(conv)/read"] as? Int ?? 0 }
     private func any(_ app: XCUIApplication, _ id: String) -> XCUIElement { app.descendants(matching: .any).matching(identifier: id).firstMatch }
 
-    private func launch() throws -> (XCUIApplication, Fixture) {
+    private func launch(unreadCount: Int = 3) throws -> (XCUIApplication, Fixture) {
         guard let path = env["TC_FIXTURE_CH035"], !path.isEmpty else { throw XCTSkip("Sin TC_FIXTURE_CH035") }
         let f = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
         guard URL(string: f.apiUrl)?.host == "127.0.0.1" else { throw XCTSkip("Solo la API sintética local") }
         continueAfterFailure = false
-        // Tres mensajes sin leer en el otro chat antes de entrar.
-        for i in 1...3 { call(f, "/__say", ["conv": f.otherId, "body": "Pendiente \(i) de leer"]) }
+        for i in 1...unreadCount { call(f, "/__say", ["conv": f.otherId, "body": "Pendiente \(i) de leer"]) }
         let app = XCUIApplication()
         app.launchArguments = ["-TCApiURL", f.apiUrl, "-TCResetSession", "YES", "-TCNoSplash", "YES", "-TCNoPushPrompt", "YES", "-TCResetLanguage", "YES",
                                "-AppleLanguages", "(es)", "-AppleLocale", "es_CO"]
@@ -134,5 +133,43 @@ final class CH035ChatUITests: XCTestCase {
         sleep(2)
         XCTAssertTrue(jump.exists, "lo que llega no baja la vista de quien lee arriba")
         if let dir = env["TC_SHOTS"], !dir.isEmpty { try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ch035-arriba-con-nuevo.png")) }
+    }
+
+    func testScrollAdvancesReadCursorOnlyThroughVisibleRows() throws {
+        let (app, f) = try launch(unreadCount: 26)
+        let row = app.buttons["conv.row.\(f.otherId)"].firstMatch
+        func unread() throws -> Int {
+            let chats = try XCTUnwrap(call(f, "/api/v1/bootstrap")["conversations"] as? [[String: Any]])
+            return try XCTUnwrap(chats.first { $0["id"] as? String == f.otherId }?["unread"] as? Int)
+        }
+        let initial = try unread()
+        XCTAssertGreaterThanOrEqual(initial, 26)
+        XCTAssertTrue(row.label.contains("\(initial) sin leer"), row.label)
+        row.tap()
+        XCTAssertTrue(app.textViews["composer.field"].waitForExistence(timeout: 10))
+        XCTAssertTrue(any(app, "chat.newDivider").waitForExistence(timeout: 8))
+        let deadline = Date().addingTimeInterval(5)
+        while try unread() == initial && Date() < deadline { usleep(100_000) }
+        let first = try unread()
+        XCTAssertLessThan(first, initial, "la primera pantalla ya se confirmó")
+        XCTAssertGreaterThan(first, 0, "quedan filas fuera de la pantalla")
+        var remaining = first
+        for _ in 0..<9 where remaining > 0 {
+            let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.68))
+            let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.62, dy: 0.33))
+            start.press(forDuration: 0.05, thenDragTo: end, withVelocity: XCUIGestureVelocity(600), thenHoldForDuration: 0.12)
+            usleep(400_000)
+            let next = try unread()
+            XCTAssertLessThanOrEqual(next, remaining)
+            remaining = next
+        }
+        print("CH114_SCROLL unread=\(initial) first=\(first) final=\(remaining)")
+        XCTAssertEqual(remaining, 0)
+        app.navigationBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        XCTAssertFalse(row.label.contains("sin leer"), row.label)
+        if let dir = env["TC_SHOTS"], !dir.isEmpty {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: dir).appendingPathComponent("ch114-leido.png"))
+        }
     }
 }

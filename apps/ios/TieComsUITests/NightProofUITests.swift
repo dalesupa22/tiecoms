@@ -103,16 +103,19 @@ extension NightProofUITests {
         XCTAssertGreaterThan(field.frame.height, small)
         XCTAssertLessThan(field.frame.height, 160)
         expectCaret(app)
+        XCTAssertGreaterThanOrEqual(metric(app, "h"), 140)
+        XCTAssertLessThanOrEqual(metric(app, "y"), 1, "se ven las seis líneas sin desplazar el borrador")
         shot("composer-6-lineas-sin-barra")
         app.buttons["proof.copy100"].tap()
         field.press(forDuration: 1.1)
-        let selectAll = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Select All", "Seleccionar todo"])).firstMatch
+        // En iOS 27 el menú expandido expone botones en lugar de MenuItem.
+        let selectAll = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Select All", "Seleccionar todo"])).firstMatch
         for _ in 0..<4 where !selectAll.exists {
-            let next = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "Adelante"])).firstMatch
+            let next = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "Adelante", "Next Page", "Página siguiente"])).firstMatch
             if next.exists { next.tap() }
         }
         XCTAssertTrue(selectAll.waitForExistence(timeout: 5)); selectAll.tap()
-        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
         paste.tap()
         let allow = app.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Paste", "Permitir pegar"])).firstMatch
@@ -129,6 +132,7 @@ extension NightProofUITests {
         let initialY = metric(app, "y")
         field.swipeDown(velocity: .fast)
         XCTAssertLessThan(metric(app, "y"), initialY)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         for _ in 0..<15 where metric(app, "y") > 1 { field.swipeDown(velocity: .fast) }
         XCTAssertLessThanOrEqual(metric(app, "y"), 1)
         XCTAssertEqual(field.value as? String, original)

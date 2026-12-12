@@ -365,3 +365,109 @@ extension TreeReadTests {
         XCTAssertEqual(store.meta("gen")?.unread, 0)
     }
 }
+
+extension TreeReadTests {
+    func testScrollingCoalescesNextRowsWithoutCancellingTheFirstRead() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        d.conversations[0].readRevision = 1
+        store.seedForTesting(d)
+        let started = expectation(description: "primer envío")
+        var held: ControlledURLProtocol?
+        var sent: [Int] = []
+        ControlledURLProtocol.handler = { request in Task { @MainActor in
+            let seq = request.json["seq"] as? Int ?? -1
+            sent.append(seq)
+            if sent.count == 1 { held = request; started.fulfill() }
+            else { request.respond(#"{"lastReadSeq":\#(seq),"readRevision":3,"unreadMentions":0}"#) }
+        } }
+        defer { ControlledURLProtocol.handler = nil }
+        store.markRead("gen", upTo: 3)
+        store.markRead("gen", upTo: 6)
+        await fulfillment(of: [started], timeout: 2)
+        for seq in 7...20 { store.markRead("gen", upTo: seq) }
+        XCTAssertEqual(store.meta("gen")?.unread, 40, "falta la confirmación")
+        held?.respond(#"{"lastReadSeq":6,"readRevision":2,"unreadMentions":1}"#)
+        await store.waitForReadForTesting("gen")
+        XCTAssertEqual(sent, [6, 20])
+        XCTAssertEqual(store.meta("gen")?.unread, 20)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 0)
+    }
+
+    func testContinuousScrollingCommitsBeforeScrollStops() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        store.seedForTesting(d)
+        ControlledURLProtocol.handler = { $0.respond("{}") }
+        defer { ControlledURLProtocol.handler = nil }
+        for seq in 1...10 {
+            store.markRead("gen", upTo: seq)
+            try await Task.sleep(nanoseconds: 70_000_000)
+        }
+        XCTAssertGreaterThan(store.meta("gen")?.lastReadSeq ?? 0, 0)
+        await store.waitForReadForTesting("gen")
+        XCTAssertEqual(store.meta("gen")?.unread, 30)
+    }
+
+    func testOtherDeviceReadUpdatesMentionsAndRejectsStaleOrDuplicateCursor() throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        d.conversations[0].unreadMentions = 3
+        d.conversations[0].readRevision = 1
+        store.seedForTesting(d)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":25,"readRevision":2,"unreadMentions":1}"#)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":15,"readRevision":2,"unreadMentions":2}"#)
+        XCTAssertEqual(store.meta("gen")?.unread, 15)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":15,"readRevision":3}"#)
+        XCTAssertEqual(store.meta("gen")?.unread, 25, "marcar como no leído exige una revisión posterior")
+    }
+
+    func testVisibleCursorSkipsBlockedRowsButNotMissingOrUnseenMessages() throws {
+        let messages = try [
+            #"{"id":"m1","seq":1,"authorId":"blocked","kind":"text"}"#,
+            #"{"id":"m2","seq":2,"authorId":"bo","kind":"text"}"#,
+            #"{"id":"m3","seq":3,"authorId":"bo","kind":"text"}"#,
+            #"{"id":"m5","seq":5,"authorId":"bo","kind":"text"}"#
+        ].map { try dec(MessageDTO.self, $0) }
+        XCTAssertEqual(ChatNav.visibleReadCursor(messages, after: 0, seen: [2, 5], me: "me", blocked: ["blocked"]), 2)
+        XCTAssertEqual(ChatNav.visibleReadCursor(messages, after: 1, seen: [2, 3, 5], me: "me"), 3)
+    }
+
+    func testBootstrapCannotLowerCursorAtTheSameRevision() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var snapshot = try boot()
+        snapshot.conversations[0].readRevision = 5
+        store.seedForTesting(snapshot)
+        snapshot.conversations[0].lastReadSeq = 10
+        snapshot.conversations[0].unread = 30
+        let stale = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        ControlledURLProtocol.handler = { request in
+            request.respond(request.request.url?.path.hasSuffix("/bootstrap") == true ? stale : #"{"userIds":[]}"#)
+        }
+        defer { ControlledURLProtocol.handler = nil }
+        try await store.loadBootstrap()
+        XCTAssertEqual(store.meta("gen")?.lastReadSeq, 40)
+        XCTAssertEqual(store.meta("gen")?.unread, 0)
+    }
+
+    func testLateReadDoesNotClearAnIncomingMention() throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 35
+        d.conversations[0].unread = 5
+        d.conversations[0].unreadMentions = 2
+        let messages = try (36...40).map { try message("gen", $0, mention: $0 == 37 || $0 == 40) }
+        store.seedForTesting(d, conversations: ["gen": ConversationState(messages: messages, loaded: true)])
+        XCTAssertTrue(store.applyConfirmedRead("gen", seq: 39, revision: 2, legacyRevision: -1, unreadMentions: 0))
+        XCTAssertEqual(store.meta("gen")?.unread, 1)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
+    }
+}

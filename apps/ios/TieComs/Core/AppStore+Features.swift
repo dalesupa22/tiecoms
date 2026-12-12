@@ -82,29 +82,51 @@ extension AppStore {
     struct LastRead: Decodable {
         var lastReadSeq: Int?
         var readRevision: Int?
-        init(from d: Decoder) throws { let c = try container(d); lastReadSeq = c.intOpt("lastReadSeq"); readRevision = c.intOpt("readRevision") }
+        var unreadMentions: Int?
+        init(from d: Decoder) throws {
+            let c = try container(d)
+            lastReadSeq = c.intOpt("lastReadSeq")
+            readRevision = c.intOpt("readRevision")
+            unreadMentions = c.intOpt("unreadMentions")
+        }
     }
 
     func readRevision(_ id: String) -> Int { max(readRevisions[id] ?? -1, meta(id)?.readRevision ?? -1) }
 
     /// HTTP and socket share the same monotonic revision gate. Legacy ACKs cannot undo a newer revision.
-    @discardableResult func applyConfirmedRead(_ id: String, seq: Int, revision: Int?, legacyRevision: Int, allowLegacyLower: Bool = false) -> Bool {
+    @discardableResult func applyConfirmedRead(_ id: String, seq: Int, revision: Int?, legacyRevision: Int,
+                                               allowLegacyLower: Bool = false, unreadMentions: Int? = nil) -> Bool {
         guard let current = meta(id) else { return false }
         if let revision {
-            guard revision >= readRevision(id) else { return false }
+            let previous = readRevision(id)
+            guard revision > previous || (revision == previous && seq >= current.lastReadSeq) else { return false }
             readRevisions[id] = revision
-            patchMeta(id) {
-                $0.readRevision = revision; $0.lastReadSeq = seq
-                $0.unread = max(0, $0.lastMessageSeq - max(seq, $0.historyFromSeq))
-                if seq >= $0.lastMessageSeq { $0.unreadMentions = 0 }
-            }
         } else {
             guard readRevision(id) == legacyRevision else { scheduleBootstrap(); return false }
-            if allowLegacyLower {
-                patchMeta(id) { $0.lastReadSeq = seq; $0.unread = max(0, $0.lastMessageSeq - max(seq, $0.historyFromSeq)) }
-            } else {
-                guard seq >= current.lastReadSeq else { return false }
-                patchMeta(id) { ReadTree.applyRead(&$0, seq: seq) }
+            guard allowLegacyLower || seq >= current.lastReadSeq else { return false }
+        }
+        if seq < current.lastReadSeq { cancelPendingRead(id) }
+        let unread = max(0, current.lastMessageSeq - max(seq, current.historyFromSeq))
+        var mentions = current.unreadMentions
+        if unread == 0 { mentions = 0 }
+        else if let unreadMentions {
+            // Una respuesta tardía no debe ocultar menciones nuevas que ya llegaron por el socket.
+            let meId = me?.id ?? ""
+            let pending = conversations[id]?.messages.reversed().prefix(while: { $0.seq > seq }).reduce(0) {
+                $0 + ($1.deletedAt == nil && MentionText.mentionsMe($1.mentions, me: meId, authorId: $1.authorId) ? 1 : 0)
+            } ?? 0
+            mentions = min(unread, max(pending, unreadMentions))
+        } else if seq > current.lastReadSeq && mentions > 0 {
+            let meId = me?.id ?? ""
+            for m in conversations[id]?.messages ?? [] where m.seq > current.lastReadSeq && m.seq <= seq && m.deletedAt == nil {
+                if MentionText.mentionsMe(m.mentions, me: meId, authorId: m.authorId) { mentions = max(0, mentions - 1) }
+            }
+        }
+        let nextRevision = revision ?? current.readRevision
+        if nextRevision != current.readRevision || current.lastReadSeq != seq || current.unread != unread || current.unreadMentions != mentions {
+            patchMeta(id) {
+                $0.readRevision = nextRevision; $0.lastReadSeq = seq
+                $0.unread = unread; $0.unreadMentions = mentions
             }
         }
         return true
@@ -124,7 +146,8 @@ extension AppStore {
         let stamp = sessionStamp, priorRevision = readRevision(conversationId)
         let r: LastRead = try await api.request("/conversations/\(conversationId)/read", method: "POST", json: ["seq": c.lastMessageSeq])
         try requireSession(stamp)
-        applyConfirmedRead(conversationId, seq: r.lastReadSeq ?? c.lastMessageSeq, revision: r.readRevision, legacyRevision: priorRevision)
+        applyConfirmedRead(conversationId, seq: r.lastReadSeq ?? c.lastMessageSeq, revision: r.readRevision,
+                           legacyRevision: priorRevision, unreadMentions: r.unreadMentions)
     }
 
     // MARK: Preferencias

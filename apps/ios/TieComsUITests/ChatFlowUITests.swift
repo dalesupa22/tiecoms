@@ -210,10 +210,12 @@ final class ChatFlowUITests: XCTestCase {
         shotNamed("v2-03-menu")
         pin.tap()
         XCTAssertTrue(element(app, containing: "vi fijados:").waitForExistence(timeout: 10), "el par ve el fijado")
-        XCTAssertTrue(app.buttons["chat.pinsBar"].waitForExistence(timeout: 5), "barra de fijados")
+        XCTAssertTrue(app.buttons["chat.bar.pins"].waitForExistence(timeout: 5), "barra de fijados")
 
         // Pulsación larga → Editar → guardar
         mine.press(forDuration: 1.0)
+        shotNamed("v2-edit-menu")
+        app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.82)).press(forDuration: 0.1, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.44)))
         let edit = app.buttons["Editar"]
         XCTAssertTrue(edit.waitForExistence(timeout: 5))
         edit.tap()
@@ -226,13 +228,13 @@ final class ChatFlowUITests: XCTestCase {
 
         // Pestañas nuevas (atrás cierra el teclado)
         app.navigationBars.buttons.element(boundBy: 0).tap()
-        app.tabBars.buttons["Asuntos"].tap()
-        XCTAssertTrue(app.navigationBars["Asuntos"].waitForExistence(timeout: 5))
+        app.buttons["tab.issues"].tap()
+        XCTAssertTrue(app.navigationBars["Todo"].waitForExistence(timeout: 5))
         shotNamed("v2-05-asuntos")
-        app.tabBars.buttons["Agenda"].tap()
+        app.buttons["tab.agenda"].tap()
         XCTAssertTrue(app.navigationBars["Agenda"].waitForExistence(timeout: 5))
         shotNamed("v2-06-agenda")
-        app.tabBars.buttons["Ajustes"].tap()
+        app.buttons["tab.settings"].tap()
         shotNamed("v2-07-ajustes")
     }
 

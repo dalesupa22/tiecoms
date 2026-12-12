@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import type { PersonDTO, UserDTO } from '@tiecoms/contracts';
-import { client, useClient } from '../app-client.ts';
+import { client, isDesktop, useClient } from '../app-client.ts';
 import { dndMenu, openDialog } from '../actions.tsx';
 import { setSoundEnabled, soundEnabled } from '../sound.ts';
 import { errorText, getLang, langPreference, locale, setLang, t, type Lang } from '../i18n.ts';
@@ -207,6 +207,7 @@ export function openAccountMenu(anchor: HTMLElement) {
     { label: t('sound.title'), icon: soundEnabled() ? '🔊' : '🔈', hint: soundEnabled() ? '✓' : '—', onSelect: () => setSoundEnabled(!soundEnabled()) },
     { divider: true },
     { label: t('nav.signed'), icon: '✍️', onSelect: () => navigate('/firmas') },
+    ...(isDesktop ? [{ label: t('lpdf.open'), icon: '📄', onSelect: () => void import('../local-pdf.ts').then((m) => m.pickLocalPdf()) }] : []),
     { label: t('nav.files'), icon: '▣', onSelect: () => navigate('/archivos') },
     ...(client.getState().data?.features?.mail ? [{ label: t('nav.mail'), icon: '✉', onSelect: () => navigate('/correo') }] : []),
     { label: t('nav.whatsapp'), icon: '✆', onSelect: () => navigate('/whatsapp') },

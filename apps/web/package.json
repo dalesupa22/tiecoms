@@ -25,6 +25,7 @@
     "codemirror": "6.0.2",
     "emojibase-data": "17.0.0",
     "mediabunny": "1.61.0",
+    "pdf-lib": "1.17.1",
     "pdfjs-dist": "6.3.289",
     "react": "19.3.0",
     "react-dom": "19.3.0",

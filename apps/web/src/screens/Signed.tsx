@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SignatureDTO, SigningHistoryItemDTO } from '@tiecoms/contracts';
 import { MAX_SAVED_SIGNATURES } from '@tiecoms/contracts';
-import { client } from '../app-client.ts';
+import { client, isDesktop } from '../app-client.ts';
 import { errorText, getLang, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
@@ -83,6 +83,9 @@ export default function SignedScreen() {
     <div className="page"><div className="page-narrow signed-page">
       <h1>{t('signed.title')}</h1>
       <p className="muted" style={{ margin: '0 0 14px' }}>{t('signed.intro')}</p>
+      {isDesktop && (
+        <button type="button" className="btn accent" style={{ marginBottom: 14 }} onClick={() => void import('../local-pdf.ts').then((m) => m.pickLocalPdf())}>📄 {t('lpdf.open')}</button>
+      )}
       <div className="seg signed-tabs" role="tablist">
         <button role="tab" aria-selected={tab === 'docs'} className={tab === 'docs' ? 'on' : ''} onClick={() => setTab('docs')}>{t('signed.tabDocs')}{items ? ` · ${total}` : ''}</button>
         <button role="tab" aria-selected={tab === 'mine'} className={tab === 'mine' ? 'on' : ''} onClick={() => setTab('mine')}>{t('signed.tabMine')}</button>

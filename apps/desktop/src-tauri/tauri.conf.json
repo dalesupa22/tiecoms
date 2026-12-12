@@ -83,6 +83,20 @@
         "type": "downloadBootstrapper",
         "silent": true
       }
-    }
+    },
+    "fileAssociations": [
+      {
+        "ext": [
+          "pdf"
+        ],
+        "name": "PDF",
+        "description": "Documento PDF",
+        "role": "Editor",
+        "rank": "Alternate",
+        "contentTypes": [
+          "com.adobe.pdf"
+        ]
+      }
+    ]
   }
 }

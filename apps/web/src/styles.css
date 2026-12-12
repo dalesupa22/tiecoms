@@ -1280,6 +1280,19 @@ select.link-act { appearance: none; padding-right: 10px; }
   .pdf-tool { flex: 0 0 96px; font-size: 12.5px; }
   .pdf-go { flex: 0 0 auto; padding-inline: 22px; }
 }
+/* CH113: edición de PDFs del computador (escritorio) */
+.pdf-mark.k-whiteout { background: #fff; }
+.pdf-mark.k-whiteout.is-sel { background: #fff; }
+.pdf-mark.k-highlight, .pdf-mark.k-highlight.is-sel { background: rgba(255, 222, 26, .45); mix-blend-mode: multiply; }
+.pdf-mark.is-static.k-whiteout, .pdf-mark.is-static.k-highlight { outline: none; }
+.lpdf-shape { width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.lpdf-shape path { fill: none; stroke: #10121e; stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.lpdf-ico-white, .lpdf-ico-hl { display: block; width: 22px; height: 14px; margin: 5px 0 3px; border-radius: 3px; }
+.lpdf-ico-white { background: #fff; border: 1.5px solid var(--line-strong, #bbb); }
+.lpdf-ico-hl { background: rgba(255, 222, 26, .8); }
+.lpdf-page-tools { position: absolute; top: 6px; right: 6px; z-index: 3; display: flex; align-items: center; gap: 8px; opacity: 0; transition: opacity .15s; }
+.pdf-page:hover .lpdf-page-tools, .lpdf-page-tools.is-deleted { opacity: 1; }
+.lpdf-page-tools.is-deleted { inset: 0; justify-content: center; flex-direction: column; background: rgba(40, 36, 32, .55); color: #fff; font-weight: 600; }
 .sig-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 10px; }
 .sig-tile { position: relative; border: 1px solid var(--line); border-radius: 12px; background: #fff; min-height: 84px; display: flex; }
 .sig-use { flex: 1; border: 0; background: transparent; padding: 10px; display: grid; place-items: center; border-radius: 12px; }

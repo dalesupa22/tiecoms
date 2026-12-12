@@ -599,3 +599,38 @@ createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictM
 // ?ring=audio|video: el aviso de llamada entrante (CH038).
 const ring = q.get('ring');
 if (ring === 'audio' || ring === 'video') setTimeout(() => showIncomingCall({ id: 'k1', conversationId: 'general', kind: ring, startedBy: 'laura', startedAt: new Date().toISOString(), activeUserIds: ['laura'], guests: [] } as any, 'Laura Gómez', ring === 'video' ? 'Estudio Norte - General' : null), 300);
+// ?pdf (CH113): el visor de PDFs del computador con un PDF de ejemplo, una firma ficticia y un Tauri de mentira.
+// Lo guardado queda en window.__savedPdf (bytes) para revisarlo.
+if (q.has('pdf')) void (async () => {
+  const { PDFDocument, StandardFonts, degrees } = await import('pdf-lib');
+  const doc = await PDFDocument.create();
+  const font = await doc.embedFont(StandardFonts.Helvetica);
+  for (let i = 1; i <= 3; i++) {
+    const p = doc.addPage([612, 792]);
+    p.drawText(`Acuerdo de prueba - página ${i}`, { x: 60, y: 720, size: 20, font });
+    for (let l = 0; l < 20; l++) p.drawText('Texto del documento que se puede tapar, resaltar o firmar al final.', { x: 60, y: 660 - l * 22, size: 11, font });
+    p.drawText('Firma: ______________________', { x: 60, y: 120, size: 12, font });
+    if (i === 3) p.setRotation(degrees(90));
+  }
+  const bytes = await doc.save();
+  const c = document.createElement('canvas'); c.width = 600; c.height = 200;
+  const g = c.getContext('2d')!; g.strokeStyle = 'rgb(23,48,140)'; g.lineWidth = 6; g.beginPath(); g.moveTo(20, 150);
+  for (let x = 20; x < 580; x += 10) g.lineTo(x, 100 + Math.sin(x / 25) * 60);
+  g.stroke();
+  const sigPng = await new Promise<Blob>((r) => c.toBlob((b) => r(b!), 'image/png'));
+  (client as any).listSignatures = async () => ({ signatures: [{ id: 'sig1', kind: 'signature', source: 'drawn', width: 600, height: 200, url: '/harness/sig1.png', createdAt: new Date().toISOString() }] });
+  const realFetchBlob = client.fetchBlob.bind(client);
+  (client as any).fetchBlob = async (u: string) => (u === '/harness/sig1.png' ? sigPng : realFetchBlob(u));
+  (window as any).__TAURI_INTERNALS__ = {
+    transformCallback: () => 0,
+    invoke: async (cmd: string, args: any) => {
+      if (cmd === 'read_local_pdf') return (args.path === '/tmp/Acuerdo de prueba.pdf' ? bytes : (window as any).__savedPdf).slice().buffer;
+      if (cmd === 'save_local_pdf') { (window as any).__savedPdf = new Uint8Array(args); return '/tmp/Acuerdo de prueba (firmado).pdf'; }
+      return null;
+    },
+  };
+  const [{ openLocalPath }, { default: LocalPdfHost }] = await Promise.all([import('./local-pdf.ts'), import('./screens/LocalPdfHost.tsx')]);
+  const host = document.body.appendChild(document.createElement('div'));
+  createRoot(host).render(<LocalPdfHost />);
+  await openLocalPath('/tmp/Acuerdo de prueba.pdf');
+})();

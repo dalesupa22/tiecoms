@@ -44,6 +44,8 @@ export function openNotificationSettings() {
 
 export async function initDesktop() {
   void checkOsAlerts(true);
+  // CH113: PDFs abiertos con «Abrir con → chaggu» (también el que lanzó la app).
+  void import('./local-pdf.ts').then((m) => m.initLocalPdfs()).catch(() => {});
   window.addEventListener('focus', () => void checkOsAlerts(false));
   await listen<string>('chaggu:navigate', (e) => { void invoke('take_pending_path'); go(e.payload); });
   // Enlace con el que se abrió la app antes de que la interfaz escuchara.

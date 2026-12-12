@@ -19,11 +19,16 @@ import { toast } from '../menu.tsx';
 import { Modal } from '../ui.tsx';
 import { INK_COLORS, SCRIPT_FONTS, loadScriptFonts, photoCanvas, trimmedPng, typedCanvas, type InkColor } from '../sign-image.ts';
 import { useBlobUrl, downloadAttachment } from './Attachments.tsx';
+import type { LocalPdf } from '../local-pdf.ts';
 
 GlobalWorkerOptions.workerSrc = workerSrc;
 const assetBase = `${import.meta.env.BASE_URL}pdfjs/`;
 
-type MarkKind = 'signature' | 'initials' | 'date' | 'text';
+type MarkKind = 'signature' | 'initials' | 'date' | 'text' | 'check' | 'cross' | 'whiteout' | 'highlight';
+/** CH113: marcas de edición (solo PDFs del computador, que se estampan en el equipo). */
+type ShapeKind = 'check' | 'cross' | 'whiteout' | 'highlight';
+/** Rectángulos: se agrandan libres, sin conservar la proporción. */
+const FREE_RESIZE = new Set<MarkKind>(['whiteout', 'highlight']);
 interface Mark { id: string; kind: MarkKind; page: number; x: number; y: number; w: number; h: number; signatureId?: string; text?: string; group?: string }
 interface PageSize { w: number; h: number }
 
@@ -54,12 +59,18 @@ export function useSignatures() {
 function useBlob(path: string | undefined) { return useBlobUrl(path ?? null).url; }
 
 // ---------- Pantalla ----------
-export default function PdfSheet({ a, startSigning = false, onClose }: { a: AttachmentDTO; startSigning?: boolean; onClose: () => void }) {
+/**
+ * `a`: PDF de un chat (el servidor estampa y responde en el hilo). `local` (CH113, escritorio): PDF del computador,
+ * que se firma y edita aquí y se guarda donde la persona elija, sin subirlo.
+ */
+export default function PdfSheet({ a, local, startSigning = false, onClose }: { a?: AttachmentDTO; local?: LocalPdf; startSigning?: boolean; onClose: () => void }) {
+  const name = a?.name ?? local?.name ?? '';
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [info, setInfo] = useState<SignInfoDTO | null>(null);
-  const [signing, setSigning] = useState(startSigning);
+  const [signing, setSigning] = useState(startSigning || !!local);
+  const [deleted, setDeleted] = useState<Set<number>>(() => new Set());
   const [marks, setMarks] = useState<Mark[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -75,8 +86,8 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
     let task: ReturnType<typeof getDocument> | null = null;
     (async () => {
       try {
-        const blob = await client.fetchBlob(a.url);
-        const data = new Uint8Array(await blob.arrayBuffer());
+        // pdf.js se queda con el búfer (lo pasa al worker): al local se le da una copia, el original se usa al guardar.
+        const data = local ? local.bytes.slice() : new Uint8Array(await (await client.fetchBlob(a!.url)).arrayBuffer());
         if (!alive) return;
         task = getDocument({ data, wasmUrl: `${assetBase}wasm/`, standardFontDataUrl: `${assetBase}standard_fonts/`, cMapUrl: `${assetBase}cmaps/`, cMapPacked: true });
         const loaded = await task.promise;
@@ -91,9 +102,12 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
         if (alive) setLoadError(e?.name === 'PasswordException' ? t('sign.encrypted') : errorText(e) || t('sign.cantOpen'));
       }
     })();
-    client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
+    if (a) client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
+    else if (local) void import('../pdf-stamp.ts').then(({ pdfHasDigitalSignature, pdfIsEncrypted }) => {
+      if (alive) setInfo({ attachmentId: '', name: local.name, sizeBytes: local.bytes.length, hasDigitalSignature: pdfHasDigitalSignature(local.bytes), encrypted: pdfIsEncrypted(local.bytes), signing: null, history: [] });
+    });
     return () => { alive = false; void task?.destroy(); };
-  }, [a.id, a.url]);
+  }, [a?.id, a?.url, local]);
 
   useLayoutEffect(() => {
     const el = stage.current;
@@ -103,9 +117,9 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
     return () => ro.disconnect();
   }, []);
 
-  const dirty = marks.length > 0;
+  const dirty = marks.length > 0 || deleted.size > 0;
   const close = useCallback(() => {
-    if (dirty && !window.confirm(t('sign.discard'))) return;
+    if (dirty && !window.confirm(local ? t('lpdf.discard') : t('sign.discard'))) return;
     onClose();
   }, [dirty, onClose]);
 
@@ -170,6 +184,26 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
     setMarks((ms) => [...ms, m]); setSelected(m.id);
   }
 
+  /** ✓, ✗, tapar o resaltar en el centro de lo que se ve (tamaños en puntos). */
+  function placeShape(kind: ShapeKind) {
+    const page = visiblePage, size = sizes[page - 1];
+    if (!size) return;
+    const [wPt, hPt] = kind === 'whiteout' ? [140, 22] : kind === 'highlight' ? [180, 14] : [16, 16];
+    const w = Math.min(0.9, wPt / size.w), h = Math.min(0.9, hPt / size.h);
+    const { cx, cy } = viewCenter(page);
+    const m: Mark = { id: uid(), kind, page, w, h, x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h) };
+    setMarks((ms) => [...ms, m]); setSelected(m.id);
+  }
+  function togglePage(n: number) {
+    setDeleted((d) => {
+      const next = new Set(d);
+      if (next.has(n)) next.delete(n);
+      else if (next.size + 1 >= sizes.length) { toast(t('lpdf.lastPage')); return d; }
+      else next.add(n);
+      return next;
+    });
+  }
+
   /** La marca elegida se copia en la misma posición en todas las páginas (típico con las iniciales). */
   function toAllPages(id: string) {
     const base = marks.find((m) => m.id === id);
@@ -227,23 +261,23 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
   const pageW = Math.max(200, (stageW - 24) * zoom);
   const sel = marks.find((m) => m.id === selected) ?? null;
   const sigCount = marks.filter((m) => m.kind === 'signature' || m.kind === 'initials').length;
-  const signed = a.signing ?? info?.signing ?? null;
+  const signed = a?.signing ?? info?.signing ?? null;
 
   // Va directo a <body>: abierto desde un adjunto quedaba dentro de la lista de mensajes (.msgs, z-index 1) y el
   // encabezado del chat y la caja de escribir se pintaban encima, tapando «Firma» y las demás herramientas (CH106).
   return createPortal(
-    <div className="pdf-sheet" role="dialog" aria-modal="true" aria-label={a.name}>
+    <div className="pdf-sheet" role="dialog" aria-modal="true" aria-label={name}>
       <div className="pdf-bar">
         <button className="icon-btn" aria-label={t('common.close')} onClick={close}>×</button>
         <div className="grow" style={{ minWidth: 0 }}>
-          <b className="ellipsis" style={{ display: 'block' }}>{a.name}</b>
+          <b className="ellipsis" style={{ display: 'block' }}>{name}</b>
           <span className="small muted">{sizes.length ? t('sign.pageOf', { i: visiblePage, n: sizes.length }) : t('common.loading')}</span>
         </div>
         <div className="pdf-zoom">
           <button className="icon-btn" aria-label={t('sign.zoomOut')} disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z - 0.5))}>−</button>
           <button className="icon-btn" aria-label={t('sign.zoomIn')} disabled={zoom >= 3} onClick={() => setZoom((z) => Math.min(3, z + 0.5))}>+</button>
         </div>
-        <button className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
+        {a && <button className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>}
         {!signing && <button className="btn accent small" disabled={!doc || !!info?.encrypted} onClick={() => setSigning(true)}>✍️ {t('sign.sign')}</button>}
       </div>
 
@@ -251,7 +285,8 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
         <div className="pdf-banner ok">✓ {t('sign.signedBy', { name: signed.signerName, when: new Date(signed.signedAt).toLocaleString() })} · <code>{signed.signedSha256.slice(0, 12)}</code></div>
       )}
       {signing && info?.hasDigitalSignature && <div className="pdf-banner warn">⚠️ {t('sign.hasDigital')}</div>}
-      {signing && !marks.length && <div className="pdf-banner hint">{t('sign.hint')}</div>}
+      {signing && info?.encrypted && local && <div className="pdf-banner warn">⚠️ {t('lpdf.encrypted')}</div>}
+      {signing && !marks.length && !info?.encrypted && <div className="pdf-banner hint">{local ? t('lpdf.hint') : t('sign.hint')}</div>}
 
       <div className={`pdf-stage${signing ? ' is-signing' : ''}`} ref={stage} onScroll={onScroll}
         onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('.pdf-mark')) setSelected(null); }}>
@@ -259,11 +294,20 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
           : !doc ? <div className="pdf-msg"><span className="pdf-spin" /> {t('common.loading')}</div>
           : sizes.map((s, i) => (
             <PageView key={i} doc={doc} n={i + 1} size={s} width={pageW} root={stage} pageEls={pageEls.current}>
+              {local && signing && (
+                <div className={`lpdf-page-tools${deleted.has(i + 1) ? ' is-deleted' : ''}`}>
+                  {deleted.has(i + 1) && <span>{t('lpdf.pageRemoved')}</span>}
+                  <button type="button" className="btn small" onPointerDown={(e) => e.stopPropagation()} onClick={() => togglePage(i + 1)}>
+                    {deleted.has(i + 1) ? t('lpdf.restorePage') : `🗑 ${t('lpdf.removePage')}`}
+                  </button>
+                </div>
+              )}
               {marks.filter((m) => m.page === i + 1).map((m) => (
                 <MarkView key={m.id} m={m} pageCss={{ w: pageW, h: (pageW * s.h) / s.w }} selected={m.id === selected} editable={signing}
                   sig={m.signatureId ? sigs.list?.find((x) => x.id === m.signatureId) : undefined}
                   onSelect={() => setSelected(m.id)} onChange={(p) => update(m.id, p)} onRemove={() => removeMark(m.id)}
                   onEdit={m.kind === 'text' || m.kind === 'date' ? () => setSheet({ type: 'text', markId: m.id }) : undefined}
+                  freeResize={FREE_RESIZE.has(m.kind)}
                   onDropPage={(page, left, top, rect) => moveToPage(m.id, page, left, top, rect)} />
               ))}
             </PageView>
@@ -286,9 +330,21 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
               <button className="pdf-tool" onClick={() => startSig('initials')}><span className="pdf-ini">AB</span>{t('sign.initials')}</button>
               <button className="pdf-tool" onClick={() => placeText('date', todayText())}><span>📅</span>{t('sign.date')}</button>
               <button className="pdf-tool" onClick={() => setSheet({ type: 'text' })}><span>Aa</span>{t('sign.text')}</button>
-              <button className="btn accent pdf-go" disabled={!sigCount} onClick={() => setSheet({ type: 'confirm' })}>
-                {t('sign.finish')}{sigCount ? ` (${sigCount})` : ''}
-              </button>
+              {local && (
+                <>
+                  <button className="pdf-tool" onClick={() => placeShape('check')}><span>✓</span>{t('lpdf.check')}</button>
+                  <button className="pdf-tool" onClick={() => placeShape('cross')}><span>✗</span>{t('lpdf.cross')}</button>
+                  <button className="pdf-tool" onClick={() => placeShape('whiteout')}><span className="lpdf-ico-white" />{t('lpdf.whiteout')}</button>
+                  <button className="pdf-tool" onClick={() => placeShape('highlight')}><span className="lpdf-ico-hl" />{t('lpdf.highlight')}</button>
+                </>
+              )}
+              {local ? (
+                <button className="btn accent pdf-go" disabled={!dirty || !!info?.encrypted} onClick={() => setSheet({ type: 'confirm' })}>{t('lpdf.save')}</button>
+              ) : (
+                <button className="btn accent pdf-go" disabled={!sigCount} onClick={() => setSheet({ type: 'confirm' })}>
+                  {t('sign.finish')}{sigCount ? ` (${sigCount})` : ''}
+                </button>
+              )}
             </>
           )}
         </div>
@@ -309,7 +365,10 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
             if (id) placeText('text', text, id); else placeText('text', text);
           }} />
       )}
-      {sheet?.type === 'confirm' && (
+      {sheet?.type === 'confirm' && local && (
+        <SaveLocal local={local} marks={marks} deleted={deleted} signatures={sigs.list ?? []} onClose={() => setSheet(null)} onSaved={() => { setSheet(null); setMarks([]); setDeleted(new Set()); }} />
+      )}
+      {sheet?.type === 'confirm' && a && (
         <ConfirmSign a={a} info={info} marks={marks} pages={sizes.length} onClose={() => setSheet(null)} onSigned={() => { setSheet(null); setMarks([]); onClose(); }} />
       )}
     </div>,
@@ -373,8 +432,8 @@ function PageView({ doc, n, size, width, root, pageEls, children }: {
 }
 
 // ---------- Una marca ----------
-function MarkView({ m, pageCss, sig, selected, editable, onSelect, onChange, onRemove, onEdit, onDropPage }: {
-  m: Mark; pageCss: { w: number; h: number }; sig?: SignatureDTO; selected: boolean; editable: boolean;
+function MarkView({ m, pageCss, sig, selected, editable, freeResize, onSelect, onChange, onRemove, onEdit, onDropPage }: {
+  m: Mark; pageCss: { w: number; h: number }; sig?: SignatureDTO; selected: boolean; editable: boolean; freeResize?: boolean;
   onSelect: () => void; onChange: (p: Partial<Mark>) => void; onRemove: () => void; onEdit?: () => void;
   /** Se soltó sobre otra página: esquina superior izquierda en pantalla. */
   onDropPage: (page: number, left: number, top: number, rect: DOMRect) => void;
@@ -405,7 +464,12 @@ function MarkView({ m, pageCss, sig, selected, editable, onSelect, onChange, onR
     const dx = (e.clientX - d.px) / pageCss.w, dy = (e.clientY - d.py + scrolled) / pageCss.h;
     if (Math.abs(e.clientX - d.px) + Math.abs(e.clientY - d.py) > 3) d.moved = true;
     if (d.mode === 'move') onChange({ x: clamp(d.m.x + dx, 0, 1 - d.m.w), y: clamp(d.m.y + dy, 0, 1 - d.m.h) });
-    else {
+    else if (freeResize) {
+      // Tapar y resaltar: ancho y alto por separado.
+      const wCss = clamp(d.m.w * pageCss.w + (e.clientX - d.px), 6, (1 - d.m.x) * pageCss.w);
+      const hCss = clamp(d.m.h * pageCss.h + (e.clientY - d.py + scrolled), 4, (1 - d.m.y) * pageCss.h);
+      onChange({ w: wCss / pageCss.w, h: hCss / pageCss.h });
+    } else {
       // Esquina: la firma conserva su proporción; el texto crece en alto y ancho a la vez igual.
       const ratio = d.m.h / d.m.w * (pageCss.h / pageCss.w);
       let wCss = Math.max(18, d.m.w * pageCss.w + (e.clientX - d.px));
@@ -432,6 +496,9 @@ function MarkView({ m, pageCss, sig, selected, editable, onSelect, onChange, onR
       onPointerDown={(e) => down(e, 'move')} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { drag.current = null; }}
       onDoubleClick={onEdit}>
       {isText ? <span className="pdf-mark-text" style={{ fontSize: fontPx, fontFamily: TEXT_FONT }}>{m.text}</span>
+        : m.kind === 'check' ? <svg className="lpdf-shape" viewBox="0 0 24 24" preserveAspectRatio="none" aria-hidden><path d="M4 13 L10 19 L20 5" /></svg>
+        : m.kind === 'cross' ? <svg className="lpdf-shape" viewBox="0 0 24 24" preserveAspectRatio="none" aria-hidden><path d="M5 5 L19 19 M19 5 L5 19" /></svg>
+        : m.kind === 'whiteout' || m.kind === 'highlight' ? null
         : img ? <img src={img} alt="" draggable={false} /> : <span className="pdf-spin" />}
       {editable && selected && (
         <>
@@ -742,6 +809,67 @@ function ConfirmSign({ a, info, marks, pages, onClose, onSigned }: {
       <div className="modal-actions">
         <button className="btn ghost" onClick={onClose}>{t('common.back')}</button>
         <button className="btn accent" disabled={!armed || busy || (needsAccept && !accept)} onClick={() => void go()}>{busy ? t('sign.signing') : `✍️ ${t('sign.signSend')}`}</button>
+      </div>
+    </Modal>
+  );
+}
+
+// ---------- CH113: guardar un PDF del computador ----------
+function SaveLocal({ local, marks, deleted, signatures, onClose, onSaved }: {
+  local: LocalPdf; marks: Mark[]; deleted: Set<number>; signatures: SignatureDTO[]; onClose: () => void; onSaved: () => void;
+}) {
+  const me = useClient((s) => s.data?.me);
+  const sigMarks = marks.filter((m) => m.kind === 'signature' || m.kind === 'initials');
+  const [stamp, setStamp] = useState(sigMarks.length > 0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const stem = local.name.replace(/\.pdf$/i, '');
+  const suggested = `${stem} (${sigMarks.length ? t('lpdf.suffixSigned') : t('lpdf.suffixEdited')}).pdf`;
+
+  async function go() {
+    setBusy(true); setError(null);
+    try {
+      const [{ stampLocalPdf }, { saveLocalPdf, openLocalPath, revealLocalPdf }] = await Promise.all([import('../pdf-stamp.ts'), import('../local-pdf.ts')]);
+      // Las imágenes de las firmas guardadas (PNG transparentes), una vez cada una.
+      const pngs = new Map<string, Uint8Array>();
+      for (const id of new Set(sigMarks.map((m) => m.signatureId).filter((x): x is string => !!x))) {
+        const s = signatures.find((x) => x.id === id);
+        if (s) pngs.set(id, new Uint8Array(await (await client.fetchBlob(s.url)).arrayBuffer()));
+      }
+      const when = new Intl.DateTimeFormat(getLang() === 'en' ? 'en-US' : 'es-CO', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZoneName: 'short' }).format(new Date());
+      const caption = stamp && me?.name ? `${getLang() === 'en' ? 'Electronically signed by' : 'Firmado electrónicamente por'} ${me.name} · ${when}` : null;
+      const out = await stampLocalPdf(local.bytes, marks.map((m) => ({
+        kind: m.kind, page: m.page, x: clamp(m.x, 0, 1), y: clamp(m.y, 0, 1), w: clamp(m.w, 0.002, 1 - m.x), h: clamp(m.h, 0.002, 1 - m.y),
+        text: m.text, image: m.signatureId ? pngs.get(m.signatureId) : undefined,
+      })), { deletePages: [...deleted], caption });
+      const path = await saveLocalPdf(out, suggested, local.path);
+      if (!path) { setBusy(false); return; }
+      onSaved();
+      toast(t('lpdf.saved'), { label: navigator.userAgent.includes('Mac') ? t('lpdf.revealMac') : t('lpdf.revealWin'), run: () => revealLocalPdf(path) }, 8000);
+      // Sigue abierto el que se acaba de guardar, por si falta algo.
+      await openLocalPath(path, local.id);
+    } catch (e: any) {
+      setError(/encrypt/i.test(String(e?.message ?? e)) ? t('lpdf.encrypted') : errorText(e) || String(e?.message ?? e));
+      setBusy(false);
+    }
+  }
+
+  const pagesUsed = new Set(marks.filter((m) => !deleted.has(m.page)).map((m) => m.page)).size;
+  return (
+    <Modal title={t('lpdf.saveTitle')} onClose={onClose}>
+      <p style={{ margin: 0 }}>{t('lpdf.summary', { name: local.name, n: marks.filter((m) => !deleted.has(m.page)).length, p: pagesUsed })}</p>
+      {deleted.size > 0 && <p className="small muted" style={{ margin: 0 }}>{t('lpdf.summaryDeleted', { n: deleted.size })}</p>}
+      {sigMarks.length > 0 && (
+        <label className="row" style={{ gap: 8, alignItems: 'flex-start' }}>
+          <input type="checkbox" checked={stamp} onChange={(e) => setStamp(e.target.checked)} />
+          <span><b>{t('sign.stamp')}</b><br /><span className="small muted">{t('sign.stampHelp')}</span></span>
+        </label>
+      )}
+      <p className="small muted" style={{ margin: 0 }}>{t('lpdf.privacy')}</p>
+      {error && <div className="error">{error}</div>}
+      <div className="modal-actions">
+        <button className="btn ghost" onClick={onClose}>{t('common.cancel')}</button>
+        <button className="btn primary" disabled={busy} onClick={() => void go()}>{busy ? t('common.wait') : t('lpdf.saveAs')}</button>
       </div>
     </Modal>
   );

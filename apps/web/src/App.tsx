@@ -5,7 +5,7 @@ import { PersonalChatsScreen } from './screens/PersonalChats.tsx';
 import { AlertsScreen } from './screens/Alerts.tsx';
 import { CommunityScreen } from './screens/Community.tsx';
 import { Suspense, lazy, useEffect, useRef } from 'react';
-import { notices, useClient } from './app-client.ts';
+import { isDesktop, notices, useClient } from './app-client.ts';
 import { handleNotice } from './notices.ts';
 import { initPresenceAndPush } from './webpush.ts';
 import { installSoundUnlock } from './sound.ts';
@@ -41,6 +41,8 @@ import { ScheduledScreen } from './screens/Scheduled.tsx';
 import { CallDock, CallsScreen, IncomingCallHost, OtherDeviceCallBar } from './screens/Call.tsx';
 /** «Documentos que firmé»: se carga aparte junto con el visor de PDF. */
 const SignedScreen = lazy(() => import('./screens/Signed.tsx'));
+// CH113: PDFs del computador en escritorio (no carga nada hasta que se abre uno).
+const LocalPdfHost = lazy(() => import('./screens/LocalPdfHost.tsx'));
 /** /llamada/:token: invitados por enlace, sin cuenta. Se carga aparte. */
 const GuestCallScreen = lazy(() => import('./screens/GuestCall.tsx'));
 const FileLinkScreen = lazy(() => import('./screens/FileLink.tsx'));
@@ -138,6 +140,7 @@ export function App() {
     <MenuHost />
     <DialogHost />
     <ToastHost />
+    {isDesktop && <Suspense fallback={null}><LocalPdfHost /></Suspense>}
     <BubbleHost />
     <EmojiPickerHost />
     <CallDock />

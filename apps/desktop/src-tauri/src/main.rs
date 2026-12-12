@@ -5,6 +5,7 @@
 // micrófono, cámara y pantalla compartida.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod local_pdf;
 mod os_alerts;
 
 use std::path::PathBuf;
@@ -197,13 +198,20 @@ fn download_target(app: &AppHandle, url: &Url, suggested: &PathBuf) -> PathBuf {
 fn main() {
   let app = tauri::Builder::default()
     // Primero: en Windows un enlace chaggu:// lanza otro proceso; este le pasa el enlace al que ya corre.
-    .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)))
+    .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+      // CH113: en Windows «Abrir con → chaggu» con la app ya abierta llega aquí, con el PDF en los argumentos.
+      local_pdf::open_args(app, &argv);
+      show_main(app)
+    }))
     .plugin(tauri_plugin_deep_link::init())
     .plugin(tauri_plugin_notification::init())
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_window_state::Builder::default().build())
+    .plugin(tauri_plugin_dialog::init())
     .manage(PendingPath::default())
-    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings])
+    .manage(local_pdf::LocalPdfs::default())
+    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings,
+      local_pdf::take_opened_pdfs, local_pdf::read_local_pdf, local_pdf::pick_local_pdf, local_pdf::save_local_pdf, local_pdf::reveal_local_pdf])
     .setup(|app| {
       let handle = app.handle().clone();
 
@@ -214,6 +222,12 @@ fn main() {
       }
       if let Ok(Some(urls)) = app.deep_link().get_current() {
         handle_links(&handle, urls);
+      }
+      // CH113: lanzada con un PDF (Windows y Linux; en macOS llega como RunEvent::Opened).
+      #[cfg(not(target_os = "macos"))]
+      {
+        let args: Vec<String> = std::env::args().collect();
+        local_pdf::open_args(&handle, &args);
       }
       let h = handle.clone();
       app.deep_link().on_open_url(move |event| handle_links(&h, event.urls()));
@@ -313,6 +327,15 @@ fn main() {
     #[cfg(target_os = "macos")]
     if let RunEvent::Reopen { .. } = event {
       show_main(app);
+    }
+    // CH113: Finder «Abrir con → chaggu» (o arrastrar un PDF al ícono del Dock). Los enlaces chaggu:// también
+    // llegan por aquí, pero esos los atiende el plugin deep-link: solo se toman los file://.
+    #[cfg(target_os = "macos")]
+    if let RunEvent::Opened { urls } = &event {
+      let files: Vec<PathBuf> = urls.iter().filter(|u| u.scheme() == "file").filter_map(|u| u.to_file_path().ok()).collect();
+      if local_pdf::open_paths(app, files) {
+        show_main(app);
+      }
     }
     let _ = (app, event);
   });

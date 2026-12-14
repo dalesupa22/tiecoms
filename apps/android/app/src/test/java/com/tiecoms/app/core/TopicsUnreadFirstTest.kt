@@ -18,6 +18,15 @@ class TopicsUnreadFirstTest {
     // Orden guardado: a, b, c, d (x archivado).
     private val topics = listOf(t("c", 2), t("a", 0), t("x", 1, archived = true), t("b", 1), t("d", 3))
 
+    @Test fun `un enlace abre el tema actual del mensaje incluso desde Todo`() {
+        for (filter in listOf(null, Topics.ALL, "b")) {
+            assertEquals("c", Topics.jumpFilter(topics, filter, m(9, "c"), hintTopic = "b", fromLink = true))
+            assertEquals(Topics.ALL, Topics.jumpFilter(topics, filter, m(9, "x"), fromLink = true))
+            assertEquals(Topics.ALL, Topics.jumpFilter(topics, filter, m(9), fromLink = true))
+        }
+        assertEquals(Topics.ALL, Topics.jumpFilter(topics, Topics.ALL, m(9, "c")))
+    }
+
     @Test fun `sin no leidos General, Todo y el orden guardado`() {
         assertEquals(listOf("a", "b", "c", "d"), Topics.rowOrder(topics, emptyMap()).map { it.id })
         assertEquals(listOf(Topics.GENERAL, Topics.ALL, "a", "b", "c", "d"), Topics.rowKeys(topics, emptyMap()))

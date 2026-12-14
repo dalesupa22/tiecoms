@@ -355,12 +355,12 @@ internal fun MainNav() {
         dismissButton = { androidx.compose.material3.TextButton(onClick = { askPush = false; container.settings.askedNotificationPermission = true }) { Text(stringResource(R.string.push_later)) } },
     )
 
-    /** El mismo chat ya está abierto y se pide un mensaje: salta ahí mismo (conserva el filtro de temas «Todo»). */
-    fun jumpHere(id: String, seq: Long?, side: String?, messageId: String?): Boolean {
+    /** El mismo chat ya está abierto y se pide un mensaje: salta ahí mismo sin perder el borrador. */
+    fun jumpHere(id: String, seq: Long?, side: String?, messageId: String?, fromLink: Boolean = false): Boolean {
         if (seq == null || seq <= 0 || side != null || messageId != null || container.openConversationId != id) return false
         val top = nav.currentBackStackEntry ?: return false
         if (top.destination.route?.startsWith("conv/") != true || top.arguments?.getString("id") != id) return false
-        container.chatJump.value = id to seq
+        container.chatJump.value = com.tiecoms.app.AppContainer.ChatJump(id, seq, fromLink)
         return true
     }
     fun openConv(id: String, seq: Long? = null, side: String? = null, messageId: String? = null, topicId: String? = null) {
@@ -391,7 +391,7 @@ internal fun MainNav() {
             is DeepLink.Conversation ->
                 if (com.tiecoms.app.core.WaInbox.isWa(p.id)) openConv(p.id)
                 else if (data.conversations.any { it.id == p.id }) {
-                    if (!jumpHere(p.id, p.seq, p.side, p.messageId)) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.id, p.seq, p.side, p.messageId, p.topicId) }
+                    if (!jumpHere(p.id, p.seq, p.side, p.messageId, fromLink = true)) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.id, p.seq, p.side, p.messageId, p.topicId) }
                 }
                 // Sidechat de un chat que no puedo leer (colega que no está en el grupo): el sidechat a pantalla completa.
                 else if (p.side != null && data.conversations.any { it.id == p.side }) { nav.popBackStack(nav.graph.findStartDestination().id, false); openConv(p.side) }
@@ -617,7 +617,7 @@ internal fun MainNav() {
                         val seq = kotlinx.coroutines.withTimeoutOrNull(8_000) {
                             client.state.first { st -> st.conversations[c]?.messages?.any { m -> m.id == mid } == true }.conversations[c]!!.messages.first { m -> m.id == mid }.seq
                         }
-                        if (seq != null) container.chatJump.value = c to seq
+                        if (seq != null) container.chatJump.value = com.tiecoms.app.AppContainer.ChatJump(c, seq)
                     }
                 })
             }

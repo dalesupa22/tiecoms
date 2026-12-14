@@ -357,7 +357,7 @@ fun ConversationScreen(
     var readLoadFailed by remember(id) { mutableStateOf(false) }
     var readSaveFailed by remember(id) { mutableStateOf(false) }
     var readRetry by remember(id) { mutableIntStateOf(0) }
-    var retryJumpSeq by remember(id) { mutableStateOf<Long?>(null) }
+    var retryJump by remember(id) { mutableStateOf<com.tiecoms.app.AppContainer.ChatJump?>(null) }
     var retryUnread by remember(id) { mutableStateOf(false) }
     val blockedDirect = meta.kind == "direct" && meta.memberIds.any { it in state.blockedUserIds }
     val pending = state.pending.filter { it.conversationId == id }
@@ -408,9 +408,9 @@ fun ConversationScreen(
 
     var jumpJob by remember(id) { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     var jumping by remember(id) { mutableStateOf(false) }
-    fun jumpTo(seq: Long) {
+    fun jumpTo(seq: Long, fromLink: Boolean = false) {
         jumpJob?.cancel()
-        retryJumpSeq = seq; retryUnread = false
+        retryJump = com.tiecoms.app.AppContainer.ChatJump(id, seq, fromLink); retryUnread = false
         val generation = client.sessionGeneration
         follow = false
         jumpJob = scope.launch {
@@ -419,9 +419,11 @@ fun ConversationScreen(
                 if (!client.ensureMessage(id, seq)) { readLoadFailed = true; return@launch }
                 if (generation != client.sessionGeneration) return@launch
                 val target = client.state.value.conversations[id]?.messages?.firstOrNull { it.seq == seq }
-                val topicsNow = client.state.value.topics[id] ?: client.loadTopics(id)
+                val cached = client.state.value.topics[id]
+                val missingTopic = fromLink && target?.topicId != null && cached?.none { it.id == target.topicId } == true
+                val topicsNow = if (cached == null || missingTopic) client.loadTopics(id) else cached
                 if (generation != client.sessionGeneration) return@launch
-                topicFilter = com.tiecoms.app.core.Topics.jumpFilter(topicsNow, topicFilter, target, jumpTopicId) { iid -> client.state.value.issues[iid]?.topicId }
+                topicFilter = com.tiecoms.app.core.Topics.jumpFilter(topicsNow, topicFilter, target, jumpTopicId, fromLink) { iid -> client.state.value.issues[iid]?.topicId }
                 if (seq !in revealed) revealed.add(seq)
                 var idx = -1
                 for (frame in 0 until 30) {
@@ -436,7 +438,7 @@ fun ConversationScreen(
                 if (generation != client.sessionGeneration || listState.layoutInfo.visibleItemsInfo.none { it.key == "m-${target?.id}" || (itemsNow.getOrNull(it.index) as? ChatItem.Msg)?.m?.seq == seq }) {
                     readLoadFailed = true; return@launch
                 }
-                retryJumpSeq = null; retryUnread = false
+                retryJump = null; retryUnread = false
                 mentionQueue.remove(seq); highlight = seq
                 delay(2800); highlight = null
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; readLoadFailed = true }
@@ -445,7 +447,7 @@ fun ConversationScreen(
     }
     fun jumpUnread() {
         if (jumping) return
-        retryUnread = true; retryJumpSeq = null
+        retryUnread = true; retryJump = null
         jumpJob?.cancel()
         val generation = client.sessionGeneration; val requestedFilter = shownFilter
         follow = false
@@ -547,7 +549,7 @@ fun ConversationScreen(
             launch { runCatching { client.loadTopics(id) }.onFailure { client.secondaryLoads.release(loadsKey) } }
             launch { runCatching { client.loadEvents(Instant.now().minusSeconds(30L * 86400), Instant.now().plusSeconds(60L * 86400), id) }.onFailure { client.secondaryLoads.release(loadsKey) } }
         }
-        if (routeJump && jumpSeq != null && jumpSeq > 0) { jumpConsumed = true; jumpTo(jumpSeq) }
+        if (routeJump && jumpSeq != null && jumpSeq > 0) { jumpConsumed = true; jumpTo(jumpSeq, fromLink = !embedded) }
         else if (routeJump && jumpMessageId != null) {
             jumpConsumed = true
             val seq = client.ensureMessageId(id, jumpMessageId)
@@ -617,13 +619,13 @@ fun ConversationScreen(
         if (s != null) jumpTo(s)
     }
 
-    // Salto pedido para este chat ya abierto (enlace o notificación): sin reabrirlo, así «Todo» no se pierde.
+    // Salto pedido para este chat ya abierto. Solo un enlace fuerza salir de «Todo» hacia el tema.
     val chatJump by container.chatJump.collectAsStateWithLifecycle()
     LaunchedEffect(chatJump, conv?.loaded == true) {
-        val (cid, seq) = chatJump ?: return@LaunchedEffect
-        if (cid != id || embedded || conv?.loaded != true) return@LaunchedEffect
+        val jump = chatJump ?: return@LaunchedEffect
+        if (jump.conversationId != id || embedded || conv?.loaded != true) return@LaunchedEffect
         container.chatJump.value = null
-        jumpTo(seq)
+        jumpTo(jump.seq, jump.fromLink)
     }
 
     // Tras agotar los reintentos, el socket de vuelta en línea reintenta la carga (el borrador sigue en el compositor).
@@ -941,7 +943,12 @@ fun ConversationScreen(
                 TextButton(onClick = {
                     if (readLoadFailed) {
                         readLoadFailed = false
-                        when { retryUnread -> jumpUnread(); retryJumpSeq != null -> jumpTo(retryJumpSeq!!); else -> { positioned = false; reloadKey++ } }
+                        val jump = retryJump
+                        when {
+                            retryUnread -> jumpUnread()
+                            jump != null -> jumpTo(jump.seq, jump.fromLink)
+                            else -> { positioned = false; reloadKey++ }
+                        }
                     }
                     readSaveFailed = false; readRetry++
                 }) { Text(stringResource(R.string.retry)) }

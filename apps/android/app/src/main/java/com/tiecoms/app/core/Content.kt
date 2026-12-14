@@ -5,7 +5,7 @@ object Links {
     /** Un tramo del texto: [url] no nulo si es un enlace. */
     data class Part(val text: String, val url: String? = null)
 
-    private val URL = Regex("""\bhttps?://[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
+    private val URL = Regex("""\b(?:https?://|tauri://localhost/)[^\s<>"'`]+""", RegexOption.IGNORE_CASE)
     private val TRAIL = Regex("""[.,;:!?¿¡)\]}»”’]+$""")
 
     /** Parte el texto como Linkify de la web: la puntuación final no es parte del enlace. */
@@ -17,7 +17,8 @@ object Links {
             val raw = m.value
             val trail = TRAIL.find(raw)?.value ?: ""
             val href = raw.dropLast(trail.length)
-            out += if (href.substringAfter("://").isNotEmpty()) Part(href, href) else Part(href)
+            val url = if (href.substringAfter("://").isEmpty()) null else DeepLinks.chatHref(href)
+            out += Part(href, url)
             if (trail.isNotEmpty()) out += Part(trail)
             i = m.range.last + 1
         }

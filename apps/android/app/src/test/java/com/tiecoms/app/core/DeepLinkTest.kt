@@ -23,6 +23,60 @@ class DeepLinkTest {
         assertEquals(DeepLink.Signup(null), DeepLinks.parse("https://app.tiecoms.com/signup"))
     }
 
+    @Test fun `en el chat el enlace copiado conserva la secuencia y los enlaces de escritorio antiguos se recuperan`() {
+        val id = "d75f8dea-2f8f-4f1a-968f-725e92ac8eae"
+        val https = "https://app.chaggu.com/c/$id?m=2"
+        for (origin in listOf(DeepLinks.APP_URL, "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")) {
+            val text = "Ver ($origin/c/$id?m=2)."
+            val parts = Fmt.linkParts(text)
+            assertEquals(text, parts.joinToString("") { it.text })
+            val url = parts.mapNotNull { it.url }.single()
+            assertEquals(https, url)
+            assertEquals(DeepLink.Conversation(id, 2), DeepLinks.chatDestination(url))
+        }
+        assertEquals(DeepLink.Conversation("g", 99, "s", "id-9", "t1"),
+            DeepLinks.chatDestination("https://app.tiecoms.com/c/g?m=99&side=s&mid=id-9&t=t1"))
+        assertEquals(DeepLink.Workspace("a"), DeepLinks.chatDestination("https://chaggu.com/w/a"))
+        assertEquals(DeepLink.Invite("x"), DeepLinks.chatDestination("https://app.chaggu.com/invite/x"))
+        assertEquals(DeepLink.GuestCall("x"), DeepLinks.chatDestination("https://app.chaggu.com/llamada/x"))
+    }
+
+    @Test fun `la reparación de enlaces locales solo admite destinos compartibles`() {
+        for (origin in listOf("tauri://localhost", "http://tauri.localhost", "https://tauri.localhost")) {
+            for (path in listOf("/c/c1", "/w/w1", "/c/c1?m=2", "/c/c1?issue=t-1", "/asuntos?issue=t-1")) {
+                assertEquals("${DeepLinks.APP_URL}$path", Fmt.linkParts("$origin$path").single().url)
+            }
+            for (path in listOf("/asuntos", "/c/c1#frag", "/w/w1?issue=i", "/w/w1?m=2", "/asuntos?m=2",
+                "/c/c1?m=0", "/c/c1?m=-1", "/c/c1?m=01", "/c/c1?m=9007199254740992", "/c/c1?m=2#frag",
+                "/c/c1?m=2&next=other", "/c/c1?m=2&m=3", "/c/c1?issue=t&secret=x", "/asuntos?issue=t#fragment",
+                "/c/c1?token=local", "/c/c1?issue=", "/asuntos?issue=../x", "/c/../w/w1")) {
+                val raw = "$origin$path"
+                assertNull(raw, DeepLinks.publicDesktopUrl(raw))
+                assertNull(raw, Fmt.linkParts(raw).single().url)
+            }
+        }
+    }
+
+    @Test fun `la tarea se abre tanto con chat como desde asuntos`() {
+        assertEquals(DeepLink.Issue("i-1", "chat"), DeepLinks.chatDestination("https://app.chaggu.com/c/chat?issue=i-1"))
+        assertEquals(DeepLink.Issue("i-1"), DeepLinks.chatDestination("https://app.chaggu.com/asuntos?issue=i-1"))
+        assertNull(DeepLinks.chatDestination("https://app.chaggu.com/asuntos?issue=../x"))
+    }
+
+    @Test fun `solo rutas públicas y orígenes reconocidos se abren dentro de Chaggu`() {
+        for (url in listOf("https://app.chaggu.com.evil.example/c/x", "https://user@app.chaggu.com/c/x",
+            "https://app.chaggu.com:9000/c/x", "https://app.chaggu.com/call/x", "chaggu://call/x",
+            "https://app.chaggu.com/auth/callback", "https://example.test/c/x", "https://app.chaggu.com/privacidad/")) {
+            assertNull(url, DeepLinks.chatDestination(url))
+        }
+        for (url in listOf("tauri://localhost/auth/callback", "tauri://localhost/c/../x", "tauri://localhost.evil/c/x",
+            "tauri://localhost/c/x%2Fy", "tauri://localhost/c/x?bad=%", "tauri://localhost/c/x/y")) {
+            assertNull(url, DeepLinks.publicDesktopUrl(url))
+            assertEquals(emptyList<String>(), Fmt.linkParts(url).mapNotNull { it.url })
+        }
+        assertNull(Fmt.linkParts("`tauri://localhost/c/x?m=3`").single().url)
+    }
+
     @Test fun `esquema propio`() {
         assertEquals(DeepLink.Conversation("c1"), DeepLinks.parse("chaggu://c/c1"))
         assertEquals(DeepLink.Conversation("c1"), DeepLinks.parse("chaggu:///c/c1"))

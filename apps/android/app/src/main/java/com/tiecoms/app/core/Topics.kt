@@ -144,18 +144,16 @@ object Topics {
     fun composeTopic(topics: List<TopicDTO>, filter: String?): String? = validFilter(topics, filter)?.takeIf { it != ALL }
 
     /**
-     * Saltar a un mensaje (burbuja, notificación, búsqueda, mención o enlace; pedido de Danny del 30-sep-2026): el filtro
-     * pasa al tema del mensaje; si no tiene (o su tema ya no está activo), a «Todo», donde se ve con su contexto. En «Todo»
-     * no cambia. Sin temas activos, null («General» y «Todo» son lo mismo). [hintTopic] es el tema que trae el aviso, por si el
-     * mensaje no se pudo cargar ([target] null); sin mensaje ni pista, el filtro se queda como está. [issueTopic] da el tema
-     * de la tarea cuando el destino es su tarjeta.
+     * Salta al tema activo de [target] o a «Todo» si no tiene tema activo. Si el usuario ya estaba en «Todo»,
+     * conserva esa vista salvo en un enlace directo ([fromLink]). Sin temas activos, devuelve null.
+     * [hintTopic] es la pista de un aviso si no se pudo cargar el mensaje. [issueTopic] da el tema de una tarjeta de tarea.
      */
     fun jumpFilter(topics: List<TopicDTO>, current: String?, target: MessageDTO?, hintTopic: String? = null,
-                   issueTopic: (String) -> String? = { null }): String? {
+                   fromLink: Boolean = false, issueTopic: (String) -> String? = { null }): String? {
         val cur = validFilter(topics, current)
         val active = activeIds(topics)
         if (active.isEmpty()) return null
-        if (cur == ALL) return ALL
+        if (cur == ALL && !fromLink) return ALL
         if (target == null) return hintTopic?.takeIf { it in active } ?: cur
         val t = target.topicId ?: if (target.kind == "system") cardIssueId(target)?.let(issueTopic) else null
         return t?.takeIf { it in active } ?: ALL

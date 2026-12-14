@@ -58,10 +58,42 @@ object DeepLinks {
     }
     private val ID = Regex("^[A-Za-z0-9_-]{1,200}$")
 
-    /**
-     * https://app.chaggu.com/c/<id> (también chaggu.com, www. y los hosts tiecoms.com), /w/<id>, /invite/<token>, /signup?org=<token>
-     * chaggu://c/<id> (el primer segmento llega como host) · chaggu:///c/<id>
-     */
+    // Solo se recuperan las rutas que se podían copiar. Nunca se reenvía la consulta original.
+    private val OLD_DESKTOP = Regex("""^(?:tauri://localhost|https?://tauri\.localhost)(?=/)""", RegexOption.IGNORE_CASE)
+    private val SHARED_PATH = Regex("""/(?:[cw]/[A-Za-z0-9_-]{1,200}|asuntos)""")
+    private val MESSAGE_SEQ = Regex("""[1-9][0-9]{0,15}""")
+
+    fun publicDesktopUrl(raw: String): String? {
+        val origin = OLD_DESKTOP.find(raw) ?: return null
+        val route = raw.substring(origin.range.last + 1)
+        val path = route.substringBefore('?')
+        if (!SHARED_PATH.matches(path)) return null
+        val base = "$APP_URL$path"
+        if ('?' !in route) return base.takeUnless { path == "/asuntos" }
+        val query = route.substringAfter('?')
+        if (path.startsWith("/c/") && query.startsWith("m=")) {
+            val seq = query.removePrefix("m=")
+            // Mismo intervalo entero que admite la web.
+            return "$base?m=$seq".takeIf { MESSAGE_SEQ.matches(seq) && seq.toLong() <= 9_007_199_254_740_991L }
+        }
+        if (path.startsWith("/w/") || !query.startsWith("issue=")) return null
+        val issue = query.removePrefix("issue=")
+        return "$base?issue=$issue".takeIf { ID.matches(issue) }
+    }
+
+    /** Si el origen local no se puede reparar, tampoco se manda al navegador. */
+    fun chatHref(raw: String): String? =
+        if (raw.startsWith("tauri:", ignoreCase = true) || OLD_DESKTOP.containsMatchIn(raw)) publicDesktopUrl(raw) else raw
+
+    /** Solo destinos de navegación compartibles. No convertir retornos de acceso ni acciones de avisos en toques. */
+    fun chatDestination(url: String): DeepLink? {
+        if (!url.startsWith("https://", ignoreCase = true)) return null
+        return when (val destination = parse(url)) {
+            is DeepLink.Conversation, is DeepLink.Issue, is DeepLink.Workspace, is DeepLink.Invite, is DeepLink.GuestCall -> destination
+            else -> null
+        }
+    }
+
     /**
      * Enlace de la app a un mensaje de un chat (notificación, burbuja): `chaggu://c/<id>` con `?m=<seq>`, `mid=<messageId>`
      * y `t=<topicId>` cuando se conocen, para abrir en el tema y en el mensaje (1.7.5).
@@ -80,7 +112,8 @@ object DeepLinks {
         val scheme = uri.scheme?.lowercase() ?: return null
         val segments: List<String> = when (scheme) {
             "https", "http" -> {
-                if (uri.host?.lowercase() !in HOSTS) return null
+                if (uri.host?.lowercase() !in HOSTS || uri.rawUserInfo != null) return null
+                if (uri.port != -1 && uri.port != (if (scheme == "https") 443 else 80)) return null
                 split(uri.rawPath)
             }
             SCHEME -> listOfNotNull(uri.host?.takeIf { it.isNotEmpty() }) + split(uri.rawPath)
@@ -89,6 +122,11 @@ object DeepLinks {
         val query = parseQuery(uri.rawQuery)
         val head = segments.firstOrNull()?.lowercase() ?: return null
         val arg = segments.getOrNull(1)?.takeIf { ID.matches(it) }
+        val issue = query["issue"]?.takeIf { ID.matches(it) }
+        if (issue != null) {
+            if (head == "asuntos" && segments.size == 1) return DeepLink.Issue(issue)
+            if (head == "c" && arg != null && segments.size == 2) return DeepLink.Issue(issue, arg)
+        }
         return when (head) {
             "c" -> arg?.let { DeepLink.Conversation(it, query["m"]?.toLongOrNull()?.takeIf { s -> s > 0 }, query["side"]?.takeIf { s -> ID.matches(s) }, query["mid"]?.takeIf { s -> ID.matches(s) }, query["t"]?.takeIf { s -> ID.matches(s) }) }
             "w" -> arg?.let { DeepLink.Workspace(it) }

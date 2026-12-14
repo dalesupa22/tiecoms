@@ -127,11 +127,9 @@ class AppContainer(private val app: Application) {
 
     /** Conversación visible en pantalla (para decidir entre sonido de recepción o de aviso). */
     @Volatile var openConversationId: String? = null
-    /**
-     * Saltar a un mensaje del chat que ya está abierto (enlace, notificación): lo hace ese mismo chat, sin abrirlo de nuevo,
-     * así el filtro de temas «Todo» se conserva (docs/TEMAS.md).
-     */
-    val chatJump = kotlinx.coroutines.flow.MutableStateFlow<Pair<String, Long>?>(null)
+    /** Salto sin reabrir el chat. Los enlaces seleccionan el tema del mensaje incluso desde «Todo». */
+    data class ChatJump(val conversationId: String, val seq: Long, val fromLink: Boolean = false)
+    val chatJump = MutableStateFlow<ChatJump?>(null)
 
     val foreground: Boolean get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 

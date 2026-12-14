@@ -193,7 +193,7 @@ internal fun InlineMessageText(text: String, mentions: List<MentionDTO>, color: 
                     val u = p.url
                     if (u == null) appendFormatted(p.text, color, marks)
                     else if (!interactive) append(p.text)
-                    else withLink(LinkAnnotation.Url(u, TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))) { openUrl(ctx, u) }) { append(p.text) }
+                    else withLink(LinkAnnotation.Url(u, TextLinkStyles(SpanStyle(color = color, textDecoration = TextDecoration.Underline))) { openChatUrl(ctx, u) }) { append(p.text) }
                 }
                 i = to
             }

@@ -79,10 +79,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.tiecoms.app.MainActivity
 import com.tiecoms.app.R
+import com.tiecoms.app.container
 import com.tiecoms.app.core.BootstrapDTO
+import com.tiecoms.app.core.DeepLink
+import com.tiecoms.app.core.DeepLinks
 import com.tiecoms.app.core.LinkPreviewDTO
-import com.tiecoms.app.core.Links
 import com.tiecoms.app.core.Names
 import com.tiecoms.app.core.PersonDTO
 import kotlinx.coroutines.launch
@@ -95,6 +98,20 @@ fun openUrl(ctx: Context, url: String) {
         CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(ctx, uri)
     } catch (_: Exception) {
         try { ctx.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) } catch (_: ActivityNotFoundException) {}
+    }
+}
+
+/** Los enlaces de chat no dependen del navegador ni de la verificación del dominio al pulsar dentro de Chaggu. */
+internal fun openChatUrl(ctx: Context, url: String) {
+    val target = DeepLinks.chatHref(url) ?: return
+    val destination = DeepLinks.chatDestination(target) ?: return openUrl(ctx, target)
+    if (ctx is MainActivity) {
+        if (destination is DeepLink.GuestCall) ctx.container.openGuestCall(destination.token)
+        else ctx.container.pendingLink.value = destination
+    } else {
+        // Desde una burbuja del sistema, abrir la ventana principal con el mismo destino.
+        ctx.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(target), ctx, MainActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 }
 
@@ -118,7 +135,7 @@ fun LinkifiedText(text: String, color: Color, modifier: Modifier = Modifier, max
             parts.forEach { p ->
                 val u = p.url
                 if (u == null) appendFormatted(p.text, color, marks)
-                else withLink(LinkAnnotation.Url(u, styles) { openUrl(ctx, u) }) { append(p.text) }
+                else withLink(LinkAnnotation.Url(u, styles) { openChatUrl(ctx, u) }) { append(p.text) }
             }
         }.dropMarks(marks)
     }
@@ -132,7 +149,7 @@ fun LinkPreviewCard(p: LinkPreviewDTO, fg: Color, modifier: Modifier = Modifier)
     val cd = stringResource(R.string.link_open, p.host)
     Surface(
         color = fg.copy(alpha = 0.08f), shape = RoundedCornerShape(10.dp),
-        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { openUrl(ctx, p.url) }
+        modifier = modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable { openChatUrl(ctx, p.url) }
             .semantics(mergeDescendants = true) { contentDescription = listOfNotNull(cd, p.title).joinToString(". ") }.testTag("linkPreview"),
     ) {
         Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {

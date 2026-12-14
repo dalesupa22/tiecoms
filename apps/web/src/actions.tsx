@@ -2,7 +2,8 @@ import { useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNo
 import { MESSAGE_SOUNDS, type BootstrapDTO, type ConversationDTO, type MessageDTO, type PersonDTO, type SoundChoice, type WorkspaceDTO } from '@tiecoms/contracts';
 import { client } from './app-client.ts';
 import { errorText, locale, t } from './i18n.ts';
-import { copyText, toast, type MenuItem } from './menu.tsx';
+import { copyLink, copyText, toast, type MenuItem } from './menu.tsx';
+import { convLink, messageLink, workspaceLink } from './app-links.ts';
 import { BASE, navigate } from './router.ts';
 import { Modal, conversationTitle, personById } from './ui.tsx';
 import { previewModeMenu } from './screens/Links.tsx';
@@ -88,9 +89,6 @@ export function askNotifications() {
 }
 
 // ---------- Enlaces y reenvíos hacia otras apps ----------
-export const convLink = (id: string) => `${location.origin}${BASE}/c/${id}`;
-export const messageLink = (m: MessageDTO) => `${convLink(m.conversationId)}?m=${m.seq}`;
-
 function forwardText(d: BootstrapDTO, conv: ConversationDTO, m: MessageDTO) {
   const author = personById(d, m.authorId)?.name ?? '';
   return { author, title: conversationTitle(d, conv), link: messageLink(m), body: m.body };
@@ -260,7 +258,7 @@ export function conversationMenu(conv: ConversationDTO, extra: { onNewMeeting?: 
   const pinned = !!conv.pinnedAt;
   return [
     { label: t('menu.open'), icon: '↗', onSelect: () => navigate(`/c/${conv.id}`) },
-    { label: t('menu.openTab'), icon: '⧉', onSelect: () => window.open(convLink(conv.id), '_blank', 'noopener') },
+    { label: t('menu.openTab'), icon: '⧉', onSelect: () => window.open(convLink(conv.id) + '#web', '_blank', 'noopener') },
     // Hasta 4 en paralelo (split.ts), solo en pantalla ancha y si no está ya abierta.
     ...(splitAvailable() && !isOpenInPanes(conv.id) && currentConversationId() !== conv.id
       ? [{ label: currentPanes().length >= MAX_PANES ? t('split.openReplace') : t('split.open'), icon: '⊞', onSelect: () => openBeside(conv.id, currentConversationId()) }] : []),
@@ -276,7 +274,7 @@ export function conversationMenu(conv: ConversationDTO, extra: { onNewMeeting?: 
     remindMenu(conv),
     ...(extra.onNewMeeting && conv.canPost ? [{ label: t('menu.meeting'), icon: '📅', onSelect: extra.onNewMeeting }] : []),
     { divider: true },
-    { label: t('menu.copyLink'), icon: '⛓', onSelect: async () => { await copyText(convLink(conv.id)); toast(t('toast.linkCopied')); } },
+    { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(convLink(conv.id)) },
     ...(conv.kind !== 'direct' ? [{ divider: true }, {
       label: t('menu.leave'), icon: '⎋', danger: true,
       onSelect: () => { if (confirm(t('chat.leaveConfirm'))) void client.removeMember(conv.id, client.getState().data!.me.id).then(() => navigate('/')).catch((e) => toast(errorText(e))); },
@@ -288,13 +286,13 @@ export function workspaceMenu(ws: WorkspaceDTO, extra: { onNewGroup?: () => void
   const pinned = !!ws.pinnedAt;
   return [
     { label: t('menu.openSpace'), icon: '↗', onSelect: () => navigate(`/w/${ws.id}`) },
-    { label: t('menu.openTab'), icon: '⧉', onSelect: () => window.open(`${location.origin}${BASE}/w/${ws.id}`, '_blank', 'noopener') },
+    { label: t('menu.openTab'), icon: '⧉', onSelect: () => window.open(workspaceLink(ws.id) + '#web', '_blank', 'noopener') },
     { label: pinned ? t('menu.unpinTop') : t('menu.pinTop'), icon: '📌', onSelect: () => client.setWorkspacePinned(ws.id, !pinned).catch((e) => toast(errorText(e))) },
     ...(ws.myRole !== 'guest' && extra.onNewGroup ? [{ label: t('menu.newGroup'), icon: '#', onSelect: extra.onNewGroup }] : []),
     ...(ws.myRole !== 'guest' && extra.onInvite ? [{ label: t('menu.invite'), icon: '＋', onSelect: extra.onInvite }] : []),
     { label: t('menu.viewIssues'), icon: '◆', onSelect: () => navigate(`/w/${ws.id}`) },
     { divider: true },
-    { label: t('menu.copyLink'), icon: '⛓', onSelect: async () => { await copyText(`${location.origin}${BASE}/w/${ws.id}`); toast(t('toast.linkCopied')); } },
+    { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(workspaceLink(ws.id)) },
   ];
 }
 

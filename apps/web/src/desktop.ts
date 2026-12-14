@@ -8,13 +8,18 @@ import { listen } from '@tauri-apps/api/event';
 import { getCurrentWindow } from '@tauri-apps/api/window';
 import { client } from './app-client.ts';
 import { badgeWriter } from './badge.ts';
+import { clearDesktopNotice } from './notices.ts';
 import { navigate } from './router.ts';
 import { pendingOf } from './screens/Shell.tsx';
 import { currentTheme, subscribeTheme, themePreference } from './theme.ts';
 import { setOsAlerts, type OsAlerts } from './webpush.ts';
 
-function go(path: string) {
-  if (path.startsWith('/') && !path.startsWith('//')) navigate(path);
+async function consumeLink() {
+  // Rust guarda el último destino y avisa. Consumirlo una sola vez aunque coincidan aviso y arranque.
+  const path = await invoke<string | null>('take_pending_path');
+  if (!path?.startsWith('/') || path.startsWith('//')) return;
+  clearDesktopNotice();
+  navigate(path);
 }
 
 /** Llamada entrante (CH038): la ventana vuelve aunque esté minimizada y pide atención hasta que la miren. */
@@ -46,10 +51,8 @@ export function openNotificationSettings() {
 export async function initDesktop() {
   void checkOsAlerts(true);
   window.addEventListener('focus', () => void checkOsAlerts(false));
-  await listen<string>('chaggu:navigate', (e) => { void invoke('take_pending_path'); go(e.payload); });
-  // Enlace con el que se abrió la app antes de que la interfaz escuchara.
-  const pending = await invoke<string | null>('take_pending_path');
-  if (pending) go(pending);
+  await listen('chaggu:navigate', () => { void consumeLink(); });
+  await consumeLink();
 
   // Tema: la barra de título nativa y el fondo de la ventana acompañan a la web; Rust lo guarda para el próximo arranque.
   let sentTheme = '';

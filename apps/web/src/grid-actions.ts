@@ -7,7 +7,8 @@
 import { client } from './app-client.ts';
 import { errorText, t } from './i18n.ts';
 import { toast } from './menu.tsx';
-import { BASE, navigate } from './router.ts';
+import { taskLink } from './app-links.ts';
+import { navigate } from './router.ts';
 import { SECTIONS, TASKS_KEY, TASKS_SLOT, type MailProviderKey, type Section, mailKey, sectionKey, splitMain, waKey } from './grid-keys.ts';
 import { DRAG_MAIL, DRAG_TYPE, DRAG_WA, DRAG_WAMSG, type DragKind, MAX_PANES, currentPanes, dragType, openBeside, pinAt, rememberMeta } from './split.ts';
 
@@ -54,7 +55,7 @@ export function paneOf(p: DragPayload): { key: string; title: string; sub?: stri
 export async function shareToChat(p: DragPayload, conversationId: string, chatName: string): Promise<boolean> {
   try {
     if (p.kind === 'mail') await client.shareMail({ provider: p.provider, messageId: p.id, conversationIds: [conversationId] });
-    else if (p.kind === 'task') await client.send(conversationId, `☑ ${p.title}\n${location.origin}${BASE}/asuntos?issue=${p.id}`);
+    else if (p.kind === 'task') await client.send(conversationId, `☑ ${p.title}\n${taskLink(p.id)}`);
     else if (p.kind === 'wamsg') await client.shareWhatsApp({ accountId: p.accountId, jid: p.jid, messageId: p.messageId, conversationIds: [conversationId] });
     else return false;
     toast(t('grid.sharedTo', { name: chatName }), { label: t('lin.open'), run: () => navigate(`/c/${conversationId}`) });

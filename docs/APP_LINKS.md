@@ -61,4 +61,19 @@ de apertura con una instalación de Google Play.
 `/.well-known/apple-app-site-association` declara `B76US7H3L3.com.chaggu.app` y
 `B76US7H3L3.com.tiecoms.app`
 para `/c/*`, `/w/*`, `/invite/*` y `/signup?org=…`, y ambos identificadores para
-credenciales web. No depende de los certificados de Android.
+credenciales web. La configuración local añade `/asuntos?issue=…` y su redirección
+en los dominios alternativos. Requiere publicar ambos cambios en el servidor.
+
+## Enlaces de mensajes del 14 de diciembre de 2026
+
+| ID | Pedido | Comportamiento verificable |
+| --- | --- | --- |
+| ENL-01 | «cuando le doy copiar link de un mensaje en chaggu en desktop me sale esto tauri://localhost/c/…?m=2» y «revisa que los otros esten funcionando» | En producción, copiar y pegar un mensaje genera `https://app.chaggu.com/c/<id>?m=<secuencia>`. Chats, espacios, tareas e invitaciones comparten el mismo dominio. Los clientes reconocen enlaces de mensajes antiguos de Tauri dentro del chat. |
+| ENL-02 | «primero desktop y sino que vaya a web» | Al entrar por un enlace externo de chat, espacio o tarea en Mac o Windows, la web intenta abrir `chaggu://` una vez. Si el navegador pide un gesto, ofrece «Abrir en la app» y mantiene la web disponible. En iOS y Android decide la asociación HTTPS del sistema. Los clics dentro de Chaggu conservan la sesión y la ventana. |
+| ENL-03 | «es un link que lleva a la conversacion directa y si tiene un tema que abra el tema directo» | En los cuatro clientes se conserva el destino al iniciar sesión. Se abre la conversación, se selecciona el tema activo del mensaje incluso desde «Todo» y se centra el mensaje. Sin tema activo se muestra «Todo». La URL identifica el mensaje para seguir funcionando si cambia de tema. Se conservan los permisos. |
+
+Verificar con dos chats, un mensaje de una página anterior, dos temas, un
+mensaje sin tema, un clic repetido y una cuenta sin acceso. En web y escritorio,
+si el mensaje es anterior al lote de historial consultado, «Cargar más historial»
+permite continuar. No enviar parámetros de autenticación o invitaciones al
+protocolo de escritorio desde la web.

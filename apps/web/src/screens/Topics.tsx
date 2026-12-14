@@ -27,8 +27,11 @@ export function useTopics(conversationId: string) {
   return { list, ready: known || failed };
 }
 /** Temas activos del chat ya cargados (los pide si aún no están); vacío si no se pudieron pedir. */
-export async function activeTopicIdsNow(conversationId: string): Promise<Set<string>> {
-  const list = client.getState().topics[conversationId] ?? await client.loadTopics(conversationId).catch(() => EMPTY);
+export async function activeTopicIdsNow(conversationId: string, targetId?: string | null): Promise<Set<string>> {
+  const cached = client.getState().topics[conversationId];
+  // Un mensaje de otra página puede pertenecer a un tema recién creado que aún falta en caché.
+  const list = cached && (!targetId || cached.some((t) => t.id === targetId))
+    ? cached : await client.loadTopics(conversationId).catch(() => cached ?? EMPTY);
   return new Set(activeTopics(list).map((x) => x.id));
 }
 export const activeTopics = (list: TopicDTO[]) => list.filter((x) => !x.archivedAt);

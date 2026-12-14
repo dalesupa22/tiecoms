@@ -21,6 +21,7 @@ import { devices, osAlerts, webPush } from './webpush.ts';
  */
 const isDesktopApp = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 let lastDesktopNotice: { path: string; at: number } | null = null;
+export function clearDesktopNotice() { lastDesktopNotice = null; }
 function rememberDesktopNotice(conversationId: string, seq: number) {
   if (!isDesktopApp()) return;
   lastDesktopNotice = { path: `/c/${conversationId}?m=${seq}`, at: Date.now() };

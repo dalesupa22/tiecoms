@@ -15,13 +15,14 @@ import { ForwardToChatsDialog, Linkify, StackedAvatars } from './Chats.tsx';
 import { QUICK_REACTIONS } from '@tiecoms/contracts';
 import { ReactionBar, isJumbo, openEmojiPicker, toggleReaction, useEmojiAutocomplete } from './Reactions.tsx';
 import { LinkGroup, LinksPane, MessageLinks, isLinkOnly } from './Links.tsx';
-import { ReminderDialog, conversationMenu, forwardMenu, messageLink, muteMenu, muteOptions, mutedText, openDialog, personMenu, remindMenu, soundMenu, soundName, unmute, useExpiry } from '../actions.tsx';
+import { ReminderDialog, conversationMenu, forwardMenu, muteMenu, muteOptions, mutedText, openDialog, personMenu, remindMenu, soundMenu, soundName, unmute, useExpiry } from '../actions.tsx';
 import { GgButton, GgSidePanel, ReplyForMe, SelectionBar, SuggestDialog, convSource, type GgHost, type Quote } from './GgSide.tsx';
 import { errorText, locale, systemText, t, tn } from '../i18n.ts';
 import { openPersonProfile } from './Profile.tsx';
 import { CompanySetupBanner, CompanyWelcomeCard, GroupWelcomeCard } from './Welcome.tsx';
-import { contextHandler, copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
-import { navigate, queryParam } from '../router.ts';
+import { messageLink, messageNumber } from '../app-links.ts';
+import { contextHandler, copyLink, copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
+import { BASE, navigate, onRoute, queryParam } from '../router.ts';
 import { flashPane } from '../split.ts';
 import './MsgActions.css';
 import { installHideActionsWhileSelecting } from '../msg-select.ts';
@@ -119,7 +120,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const [longSending, setLongSending] = useState(false);
   const [ggDraft, setGgDraft] = useState(false);
   // ?issue=<id>: se abre directo el asunto (desde el árbol de Grupos).
-  const [openIssue, setOpenIssue] = useState<string | null>(() => queryParam('issue'));
+  const chatPath = `/c/${id}`;
+  const isDestination = () => !embedded && location.pathname === BASE + chatPath;
+  const [openIssue, setOpenIssue] = useState<string | null>(() => isDestination() ? queryParam('issue') : null);
   const [highlight, setHighlight] = useState<number | null>(null);
   // Mensajes con tema a los que se saltó desde «Todo» (quedan a la vista aunque «Todo» esconda los temas).
   const [revealed, setRevealed] = useState<Set<number>>(() => new Set());
@@ -163,7 +166,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // «N mensajes nuevos». Lo leído se toma al montar, antes de marcar nada.
   const [entry] = useState(() => {
     const c = client.getState().data?.conversations.find((x) => x.id === id);
-    if (!c || c.unread <= 0 || Number(queryParam('m')) > 0) return null;
+    if (!c || c.unread <= 0 || (isDestination() && messageNumber(queryParam('m')))) return null;
     return { readFrom: Math.max(c.lastReadSeq, c.historyFromSeq), unread: c.unread };
   });
   const [baseRead] = useState(() => { const c = client.getState().data?.conversations.find((x) => x.id === id); return c ? Math.max(c.lastReadSeq, c.historyFromSeq) : 0; });
@@ -275,24 +278,40 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // Mensaje al que se saltó: se centra cuando ya está pintado con el filtro nuevo (ver el efecto sobre `rows`).
   const scrollToSeq = useRef<number | null>(null);
   const [, setJumpTick] = useState(0);
-  const jumpTo = (seq: number) => {
+  const lastJump = useRef(0);
+  const jumpTo = (seq: number, source: 'link' | 'local' = 'local') => {
+    const request = ++lastJump.current;
+    setHighlight(null);
     atBottom.current = false;
     // Los temas se esperan antes de decidir: si aún no habían llegado, el chat quedaba siempre en «General».
-    void Promise.all([client.ensureMessage(id, seq), activeTopicIdsNow(id)]).then(([found, activeIds]) => {
-      if (!found) { toast(locale().startsWith('en') ? 'Message unavailable. Try again.' : 'Mensaje no disponible. Intenta de nuevo.'); return; }
-      // Saltar a un mensaje (burbuja, notificación, mención, búsqueda, enlace): el filtro pasa a su tema, o a «Todo»
-      // si no tiene; si ya estaba en «Todo», se queda ahí (topic-order.ts › filterForMessage).
-      const target = client.getState().conversations[id]?.messages.find((m) => m.seq === seq);
-      if (target) {
-        const want = filterForMessage(target, activeIds, topicFilterNow.current);
-        if (want !== topicFilterNow.current) setTopicFilter(want);
+    void client.ensureMessage(id, seq).then(async (found) => {
+      if (request !== lastJump.current) return;
+      if (!found) {
+        const en = locale().startsWith('en');
+        const history = client.getState().conversations[id];
+        const older = history?.hasMore && seq < (history.messages[0]?.seq ?? 0);
+        toast(en ? 'Message unavailable.' : 'Mensaje no disponible.', older ? {
+          label: en ? 'Load more history' : 'Cargar más historial',
+          run: () => { if (request === lastJump.current) jumpTo(seq, source); },
+        } : undefined);
+        return;
       }
+      // Un enlace selecciona el tema actual del mensaje incluso desde «Todo». Una búsqueda
+      // o respuesta dentro del chat conserva la vista «Todo» si ya estaba elegida.
+      const target = client.getState().conversations[id]?.messages.find((m) => m.seq === seq);
+      if (!target) return;
+      const activeIds = await activeTopicIdsNow(id, source === 'link' ? target.topicId : null);
+      if (request !== lastJump.current) return;
+      const want = filterForMessage(target, activeIds, topicFilterNow.current, source);
+      if (want !== topicFilterNow.current) setTopicFilter(want);
+      placing.current = false;
+      atBottom.current = false;
       setHighlight(seq);
       setRevealed((x) => (x.has(seq) ? x : new Set(x).add(seq)));
       scrollToSeq.current = seq;
       setJumpTick((n) => n + 1);
-      setTimeout(() => setHighlight(null), 2800);
-    }).catch((e) => toast(errorText(e)));
+      setTimeout(() => { if (lastJump.current === request) setHighlight(null); }, 2800);
+    }).catch((e) => { if (request === lastJump.current) toast(errorText(e)); });
   };
 
   /**
@@ -330,25 +349,26 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     client.loadIssues({ conversationId: id }).catch(() => {});
     client.loadPins(id).catch(() => {});
     // ?m=seq: salta a un mensaje (origen de un asunto, derivada, resultado devuelto, recordatorio o enlace copiado).
-    const target = Number(queryParam('m'));
-    if (target > 0) jumpTo(target);
+    const target = isDestination() && messageNumber(queryParam('m'));
+    if (target) jumpTo(target, 'link');
+    return () => { lastJump.current++; };
   }, [id]);
-  // Con varios paneles el chat ya abierto no se vuelve a montar: un ?m= nuevo (burbuja, notificación, mención) salta aquí.
-  // Se escucha la navegación y no solo `search`: el router solo avisa cuando cambia la ruta, así que un ?m= nuevo
-  // sobre el mismo chat (burbuja o notificación del chat que ya tienes abierto) no saltaba y se quedaba en el tema de antes.
+  // Los otros paneles de la cuadrícula y los chats laterales no heredan el salto del panel activo.
   const jumpRef = useRef(jumpTo);
   jumpRef.current = jumpTo;
   useEffect(() => {
     if (embedded) return;
-    const onNav = () => {
-      const base = import.meta.env.BASE_URL.replace(/\/$/, '');
-      if (location.pathname !== `${base}/c/${id}`) return;
-      const target = Number(new URLSearchParams(location.search).get('m'));
-      if (target > 0) { jumpRef.current(target); flashPane(id); }
-    };
-    window.addEventListener('chaggu:navigate', onNav);
-    window.addEventListener('popstate', onNav);
-    return () => { window.removeEventListener('chaggu:navigate', onNav); window.removeEventListener('popstate', onNav); };
+    return onRoute(chatPath, () => {
+      const target = messageNumber(queryParam('m'));
+      setOpenIssue(queryParam('issue'));
+      if (target) {
+        setShowLinks(false);
+        setShowPins(false);
+        setSideId(null);
+        jumpRef.current(target, 'link');
+        flashPane(id);
+      }
+    });
   }, [id, !!embedded]);
 
   // Borrador local por conversación: sobrevive recargas y cambios de conversación.
@@ -510,7 +530,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   useLayoutEffect(() => {
     const seq = scrollToSeq.current;
     if (seq == null) return;
-    const el = document.getElementById(`msg-${id}-${seq}`);
+    const el = scroller.current?.querySelector<HTMLElement>(`#msg-${CSS.escape(id)}-${seq}`);
     if (!el) return;
     scrollToSeq.current = null;
     scrollWithin(scroller.current, el, 'vertical', 'center');
@@ -876,7 +896,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       ...(priv ? [{ label: t('preply.action'), icon: '✉', hint: t('menu.hintDm', { name: personById(d, m.authorId)?.name.split(' ')[0] ?? '' }), onSelect: priv }] : []),
       ...(emailId ? [{ label: t('card.forward'), icon: '↪', onSelect: forward }] : []),
       { divider: true },
-      { label: t('menu.copyLink'), icon: '⛓', onSelect: async () => { await copyText(messageLink(m)); toast(t('toast.linkCopied')); } },
+      { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(messageLink(m)) },
       // Lo que trajiste arrastrando (correo o WhatsApp) se puede quitar para todos, por si te equivocaste de chat.
       ...(mine ? [{ divider: true }, { label: t('card.deleteAll'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('card.deleteConfirm'))) void client.deleteMessage(m.id).catch((e) => toast(errorText(e))); } }] : []),
     ];
@@ -924,7 +944,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       ...(!embedded ? [{ label: t('side.ask'), icon: '🔒', hint: t('menu.hintSide'), onSelect: () => setSideFor(m) }] : []),
       { divider: true },
       { label: locale().startsWith('en') ? 'Copy full message' : 'Copiar mensaje completo', icon: '⧉', onSelect: async () => { const ok = await copyText((m.displayBody ?? m.body) + (m.attachments?.length ? '\n' + m.attachments.map((a) => `📎 ${a.name}`).join('\n') : '')); toast(ok ? t('toast.copied') : (locale().startsWith('en') ? 'Could not copy' : 'No se pudo copiar')); } },
-      { label: t('menu.copyLink'), icon: '⛓', onSelect: async () => { await copyText(messageLink(m)); toast(t('toast.linkCopied')); } },
+      { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(messageLink(m)) },
       { divider: true },
       ...(conv.canPost ? [{ label: isPinned ? t('menu.unpin') : t('menu.pin'), icon: '📌', onSelect: () => client.setMessagePinned(m, !isPinned).then(() => toast(isPinned ? t('toast.unpinned') : t('toast.pinned'))).catch((e) => toast(errorText(e))) }] : []),
       ...(conv.canPost && m.kind === 'text' && !embedded ? [topicMenu(m, topics)].filter((x): x is MenuItem => !!x) : []),
@@ -1062,7 +1082,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             </ChatHeaderPopover>
           </div>
         </header>
-        {!embedded && <div className="chat-header-topics"><TopicDock conv={conv} list={topics} filter={showAll && activeTopicIds.size ? TOPIC_ALL : activeFilter} onFilter={(x) => { setTopicFilter(x); atBottom.current = true; requestAnimationFrame(() => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight; }); }} counts={topicCounts} unread={topicUnread} /></div>}
+        {!embedded && <div className="chat-header-topics"><TopicDock conv={conv} list={topics} filter={showAll && activeTopicIds.size ? TOPIC_ALL : activeFilter} onFilter={(x) => { setTopicFilter(x); atBottom.current = true; requestAnimationFrame(() => { const el = scroller.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; }); }} counts={topicCounts} unread={topicUnread} /></div>}
         {searching && <ChatSearchBar conv={conv} scroller={scroller} onJump={jumpTo} onClose={() => { setSearching(false); input.current?.focus(); }} />}
         {!isSide && <CallBanner conversationId={id} />}
         {isSide && (embedded?.anchor || anchorExcerpt) && (

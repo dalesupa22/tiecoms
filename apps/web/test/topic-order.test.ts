@@ -56,6 +56,14 @@ describe('en qué tema abre el chat', () => {
     expect(filterForMessage({ topicId: 'A' }, active, TOPIC_ALL)).toBe(TOPIC_ALL);
     expect(filterForMessage({ topicId: 'A' }, new Set())).toBeNull();
   });
+  it('un enlace abre el tema vigente del mensaje, incluso desde «Todo» u otro tema', () => {
+    for (const current of [TOPIC_ALL, 'A', null]) {
+      expect(filterForMessage({ topicId: 'B' }, active, current, 'link')).toBe('B');
+      expect(filterForMessage({ topicId: 'X' }, active, current, 'link')).toBe(TOPIC_ALL);
+      expect(filterForMessage({}, active, current, 'link')).toBe(TOPIC_ALL);
+    }
+    expect(filterForMessage({ topicId: 'B' }, new Set(), TOPIC_ALL, 'link')).toBeNull();
+  });
   it('desde la lista con no leídos: el tema del primer no leído (sin tema → General)', () => {
     const ms = [msg(1, 'A'), msg(2, 'B', 'danny'), msg(3, 'B'), msg(4, 'A'), msg(5, null)];
     expect(filterForEntry(ms, 1, 'danny', active)).toBe('B');

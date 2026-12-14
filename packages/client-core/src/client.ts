@@ -1225,7 +1225,19 @@ export class TieComsClient {
     return operation.promise;
   }
 
+  // Un enlace puede llegar mientras el scroll u otro enlace ya pide la misma página.
+  // Esperar esa carga antes de decidir si el mensaje existe, sin mezclar sesiones.
+  private olderPages = new Map<string, { generation: number; promise: Promise<boolean> }>();
   async loadOlder(id: string, limit = 50) {
+    const generation = this.sessionGeneration;
+    const active = this.olderPages.get(id);
+    if (active?.generation === generation) return active.promise;
+    const promise = this.fetchOlder(id, limit);
+    this.olderPages.set(id, { generation, promise });
+    try { return await promise; }
+    finally { if (this.olderPages.get(id)?.promise === promise) this.olderPages.delete(id); }
+  }
+  private async fetchOlder(id: string, limit: number) {
     const local = this.state.conversations[id];
     if (!local?.loaded || !local.hasMore || local.loading) return false;
     const before = local.messages[0]?.seq;

@@ -1,7 +1,6 @@
-import { useSyncExternalStore } from 'react';
-
-/** Prefijo de rutas: '' en app.chaggu.com y en las apps nativas; configurable con VITE_BASE. */
-export const BASE = import.meta.env.BASE_URL.replace(/\/$/, '');
+import { useSyncExternalStore, type MouseEvent } from 'react';
+import { BASE, internalPath, sharedPath } from './app-links.ts';
+export { BASE };
 export const asset = (p: string) => `${BASE}${p}`;
 
 const listeners = new Set<() => void>();
@@ -10,7 +9,11 @@ window.addEventListener('popstate', notify);
 
 export function navigate(path: string, replace = false) {
   const to = BASE + path;
-  if (to === location.pathname + location.search) return;
+  if (to === location.pathname + location.search) {
+    // Volver a pulsar el mismo enlace centra el mensaje o reabre la tarea sin duplicar historial.
+    if (!replace && location.search && sharedPath(location.pathname.slice(BASE.length), location.search)) window.dispatchEvent(new Event('chaggu:navigate'));
+    return;
+  }
   if (replace) history.replaceState(null, '', to); else history.pushState(null, '', to);
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   window.dispatchEvent(new Event('chaggu:navigate'));
@@ -86,4 +89,24 @@ export function parse(path: string): Route {
 /** Parámetro de búsqueda actual (p. ej. ?m=12 para saltar a un mensaje). */
 export function queryParam(name: string) {
   return new URLSearchParams(location.search).get(name);
+}
+
+/** En el chat, un clic normal sigue en esta ventana. Se respetan los modificadores y las descargas. */
+export function followSharedLink(e: MouseEvent<HTMLAnchorElement>) {
+  if (e.defaultPrevented || e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey || e.currentTarget.hasAttribute('download')) return;
+  const path = internalPath(e.currentTarget.href);
+  if (!path) return;
+  e.preventDefault();
+  navigate(path);
+}
+
+/** Al cambiar solo el mensaje o la tarea, la pantalla sigue montada. */
+export function onRoute(path: string, visit: () => void) {
+  const onNav = () => { if (location.pathname === BASE + path) visit(); };
+  window.addEventListener('chaggu:navigate', onNav);
+  window.addEventListener('popstate', onNav);
+  return () => {
+    window.removeEventListener('chaggu:navigate', onNav);
+    window.removeEventListener('popstate', onNav);
+  };
 }

@@ -5,6 +5,7 @@
  */
 import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react';
 import type { BookingDTO, BookingHostDTO, BookingPagePublicDTO, BookingSlotsDTO } from '@tiecoms/contracts';
+import { appLink } from '../app-links.ts';
 import { apiUrl } from '../app-client.ts';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { asset, type Route } from '../router.ts';
@@ -179,7 +180,7 @@ function Summary({ b, tz }: { b: BookingDTO; tz: string }) {
 
 function Done({ b, tz, title, onAnother }: { b: BookingDTO; tz: string; title: string; onAnother?: () => void }) {
   const cal = calendarLinks(b);
-  const manage = b.manageToken ? `${location.origin}${/^(calendar|cita|book)\./.test(location.hostname) ? '' : '/cita'}/r/${b.manageToken}` : null;
+  const manage = b.manageToken ? appLink(`${/^(calendar|cita|book)\./.test(location.hostname) ? '' : '/cita'}/r/${b.manageToken}`) : null;
   return (
     <div className="bk-done">
       <div className="bk-check" aria-hidden>✓</div>

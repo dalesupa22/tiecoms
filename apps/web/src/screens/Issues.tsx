@@ -1,14 +1,15 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactElement } from 'react';
 import { TASK_STATES, taskState, taskStateLabel, type TaskState } from '@tiecoms/contracts';
 import type { BootstrapDTO, IssueDTO, IssueEventDTO, IssueFieldValue, IssueReview, IssueStatus, IssueVisibility, TaskInboxReason } from '@tiecoms/contracts';
-import { apiUrl, client, useClient } from '../app-client.ts';
+import { taskLink } from '../app-links.ts';
+import { client, useClient } from '../app-client.ts';
 import { updateIssuePreferences, usePersonalPreferences } from '../personal-prefs.ts';
 import { PinToGrid } from './Tray.tsx';
 import { setDrag } from '../grid-actions.ts';
 import { errorText, locale, t } from '../i18n.ts';
-import { BASE, navigate, queryParam } from '../router.ts';
+import { navigate, onRoute, queryParam } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
-import { menuProps, toast, type MenuItem } from '../menu.tsx';
+import { copyLink, menuProps, toast, type MenuItem } from '../menu.tsx';
 import { destinationLabel, issueDestinations } from '../quick-search.ts';
 import { QuickActions } from './Quick.tsx';
 import { openDialog } from '../actions.tsx';
@@ -543,14 +544,8 @@ export function toggleDone(i: IssueDTO) {
     .catch((e) => toast(errorText(e)));
 }
 
-/** Completar o cambiar el estado de un asunto sin abrirlo. */
-/** Enlace para compartir una tarea (abre Tareas con la tarea; quien no la ve recibe «no encontrada»). */
-export function taskLink(id: string) {
-  const origin = apiUrl('') || (/^https?:/.test(location.origin) ? location.origin : 'https://app.chaggu.com');
-  return `${origin}${BASE}/asuntos?issue=${id}`;
-}
 export function copyTaskLink(i: IssueDTO) {
-  void navigator.clipboard.writeText(taskLink(i.id)).then(() => toast(taskText('Enlace de la tarea copiado', 'Task link copied')), () => toast(taskLink(i.id)));
+  void copyLink(taskLink(i.id), taskText('Enlace de la tarea copiado', 'Task link copied'));
 }
 /** Quien la creó o administra el chat; los tickets de integración se cancelan, no se borran. */
 export function canDeleteTask(d: BootstrapDTO, i: IssueDTO) {
@@ -1158,6 +1153,7 @@ export function IssuesBody() {
   const inbox = useClient((s) => s.taskInbox);
   // ?issue=<id>: abre el asunto (enlaces de gg, del push o de un asunto personal).
   const [open, setOpen] = useState<string | null>(() => queryParam('issue'));
+  useEffect(() => onRoute('/asuntos', () => setOpen(queryParam('issue'))), []);
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { client.loadIssues({}).catch((e) => setError(errorText(e))); }, []);

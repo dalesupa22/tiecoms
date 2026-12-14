@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { client, useClient } from '../app-client.ts';
-import { BASE, navigate } from '../router.ts';
+import { appLink } from '../app-links.ts';
+import { navigate } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById } from '../ui.tsx';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
@@ -110,7 +111,7 @@ export function InviteDialog({ workspaceId, onClose }: { workspaceId: string; on
       lang: getLang(),
     });
     setEmailSent(r.emailSent);
-    setLink(`${location.origin}${BASE}/invite/${encodeURIComponent(r.token)}`);
+    setLink(appLink(`/invite/${encodeURIComponent(r.token)}`));
   }); };
 
   if (link) {

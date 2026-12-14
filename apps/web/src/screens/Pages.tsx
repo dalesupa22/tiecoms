@@ -1,3 +1,4 @@
+import { appLink, publicOrigin } from '../app-links.ts';
 import { AppearanceSettings } from './Appearance.tsx';
 import { MCP_SCOPES, McpPermsPicker, permsPayload, todaySummary, useWaAccounts, type McpPermsValue } from './McpPerms.tsx';
 import { TodayTaskStats } from './TaskReports.tsx';
@@ -289,7 +290,7 @@ function InviteColleague({ orgId, orgName }: { orgId: string; orgName: string })
     try {
       const to = email.trim();
       const r = await client.createOrgInvitation(orgId, { email: to, lang: getLang() });
-      setSent({ email: to, emailSent: r.emailSent, link: `${location.origin}/signup?org=${encodeURIComponent(r.token)}` });
+      setSent({ email: to, emailSent: r.emailSent, link: appLink(`/signup?org=${encodeURIComponent(r.token)}`) });
       setEmail(''); setReload((n) => n + 1);
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
@@ -449,7 +450,7 @@ function AiConnector() {
   const accounts = useWaAccounts();
   const load = () => client.mcpTokens().then((r) => setTokens(r.tokens)).catch(() => {});
   useEffect(() => { void load(); }, []);
-  const endpoint = `${location.origin}/api/mcp`;
+  const endpoint = `${publicOrigin()}/api/mcp`;
   const cmd = fresh ? `claude mcp add --transport http chaggu ${endpoint} --header "Authorization: Bearer ${fresh}"` : '';
   const copy = (text: string) => { void navigator.clipboard?.writeText(text); setCopied(true); setTimeout(() => setCopied(false), 1500); };
   const accLabel = (id: string) => accounts?.find((a) => a.id === id)?.label ?? '';

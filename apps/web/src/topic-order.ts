@@ -48,11 +48,11 @@ export function orderTopicsForDock<T extends OrderTopic>(topics: readonly T[], u
 /**
  * Filtro al saltar a un mensaje concreto (burbuja, notificación, mención, búsqueda o enlace): el tema del mensaje
  * si tiene uno activo; si no tiene, «Todo» (así se ve en su contexto). Si el chat no tiene temas activos no hay
- * filtro (null). `current` es el filtro que ya estaba: si es «Todo», el mensaje ya se ve y no cambia.
+ * filtro (null). Los saltos locales pueden conservar «Todo» pasando `current`. Un enlace ignora el filtro previo.
  */
-export function filterForMessage(m: Pick<TopicMessage, 'topicId'>, activeIds: ReadonlySet<string>, current: string | null = null): string | null {
+export function filterForMessage(m: Pick<TopicMessage, 'topicId'>, activeIds: ReadonlySet<string>, current: string | null = null, source: 'local' | 'link' = 'local'): string | null {
   if (!activeIds.size) return null;
-  if (current === TOPIC_ALL) return TOPIC_ALL;
+  if (current === TOPIC_ALL && source !== 'link') return TOPIC_ALL;
   return m.topicId && activeIds.has(m.topicId) ? m.topicId : TOPIC_ALL;
 }
 

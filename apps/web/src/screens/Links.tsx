@@ -5,7 +5,8 @@ import type { BootstrapDTO, ConversationDTO, LinkItemDTO, LinkKind, LinkPreviewD
 import { apiUrl, client, useClient } from '../app-client.ts';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
-import { navigate } from '../router.ts';
+import { repairLegacyLink } from '../app-links.ts';
+import { followSharedLink, navigate } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById, personById, timeLabel } from '../ui.tsx';
 
 /**
@@ -97,11 +98,12 @@ export function LinkCard({ p, mode = 'large', onIssue }: { p: LinkPreviewDTO; mo
   const seen = !!st?.seenAt;
   const meta = linkMeta(p);
   const video = p.kind === 'video' || p.kind === 'short';
-  const open = () => markSeen(p.linkId);
+  const href = repairLegacyLink(p.url);
+  const open = (e: React.MouseEvent<HTMLAnchorElement>) => { markSeen(p.linkId); followSharedLink(e); };
   if (mode === 'compact') {
     return (
       <div className={`link-mini ${seen ? 'is-seen' : ''}`}>
-        <a href={p.url} target="_blank" rel="noopener noreferrer nofollow" onClick={open} className="link-mini-main">
+        <a href={href} target="_blank" rel="noopener noreferrer nofollow" onClick={open} className="link-mini-main">
           <span className={`link-ico prov-${p.provider ?? 'web'}`} aria-hidden>{p.provider ? PROVIDER[p.provider].ico : KIND_ICO[p.kind ?? 'link']}</span>
           <span className="grow ellipsis"><b>{p.title ?? hostOf(p.url)}</b> <span className="muted small">{meta}</span></span>
         </a>
@@ -111,7 +113,7 @@ export function LinkCard({ p, mode = 'large', onIssue }: { p: LinkPreviewDTO; mo
   }
   return (
     <div className="link-wrap">
-      <a className={`link-card ${p.imageUrl ? '' : 'no-img'} ${p.kind === 'short' ? 'is-short' : ''} ${p.provider ? `prov-${p.provider}` : ''}`} href={p.url} target="_blank" rel="noopener noreferrer nofollow" onClick={open}>
+      <a className={`link-card ${p.imageUrl ? '' : 'no-img'} ${p.kind === 'short' ? 'is-short' : ''} ${p.provider ? `prov-${p.provider}` : ''}`} href={href} target="_blank" rel="noopener noreferrer nofollow" onClick={open}>
         {p.imageUrl && (
           <span className="link-card-media">
             <img src={apiUrl(p.imageUrl)} alt="" loading="lazy" draggable={false} />
@@ -200,7 +202,7 @@ function LinkRow({ d, l, showConv, onJump, onChange }: { d: BootstrapDTO; l: Lin
   const saved = !!st.savedAt;
   return (
     <div className={`card link-row ${st.seenAt ? 'is-seen' : ''}`}>
-      <a className="link-row-main" href={l.url} target="_blank" rel="noopener noreferrer nofollow" onClick={() => { markSeen(l.id); }}>
+      <a className="link-row-main" href={repairLegacyLink(l.url)} target="_blank" rel="noopener noreferrer nofollow" onClick={(e) => { markSeen(l.id); followSharedLink(e); }}>
         {p?.imageUrl ? <img src={apiUrl(p.imageUrl)} alt="" loading="lazy" /> : <span className={`link-row-ico prov-${l.provider ?? 'web'}`} aria-hidden>{l.provider ? PROVIDER[l.provider].ico : KIND_ICO[l.kind]}</span>}
         <span className="grow" style={{ minWidth: 0 }}>
           <b className="ellipsis" style={{ display: 'block' }}>{p?.title ?? l.url}</b>

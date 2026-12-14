@@ -5,6 +5,7 @@ import type { BootstrapDTO, ConversationDTO, CreateGroupRequest, InvitationPrevi
 import { client, useClient } from '../app-client.ts';
 import { errorText, getLang, locale, t, tn } from '../i18n.ts';
 import { navigate, queryParam } from '../router.ts';
+import { convLink } from '../app-links.ts';
 import { DRAG_TYPE } from '../split.ts';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, SideIcon, badgeColor, conversationPreview, conversationTitle, orgById, personById, timeLabel, isGgChat, isSelfChat } from '../ui.tsx';
 import { openGgChat, openSelfChat } from './Assistant.tsx';
@@ -386,7 +387,7 @@ export function ConvItem({ c, active, showWs = false, label, threadUnread = 0, t
   return (
     <button className={`side-conv ${preview ? 'has-preview' : ''} ${active ? 'active' : ''} ${c.unread && !muted ? 'unread' : ''} ${muted ? 'is-muted' : ''}`} onClick={() => navigate(`/c/${c.id}`)}
       // Se arrastra al área del chat para abrirla en paralelo (hasta 4, split.ts).
-      draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, c.id); e.dataTransfer.setData('text/uri-list', `${location.origin}/c/${c.id}`); e.dataTransfer.effectAllowed = 'copyMove'; }}
+      draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, c.id); e.dataTransfer.setData('text/uri-list', convLink(c.id)); e.dataTransfer.effectAllowed = 'copyMove'; }}
       {...menuProps(() => [...conversationMenu(c, { onNewMeeting: () => newEvent({ conversationId: c.id }) }), ...extraMenu])}>
       {avatar}
       {preview ? (

@@ -41,13 +41,27 @@ const KEYRING_USER: &str = "refresh-token";
 #[derive(Default)]
 struct PendingPath(Mutex<Option<String>>);
 
+impl PendingPath {
+  fn remember_startup(&self, urls: &[Url]) {
+    // Un clic recibido por on_open_url durante el arranque tiene prioridad sobre el enlace inicial.
+    if let Some(path) = urls.iter().rev().find_map(link_to_path) {
+      self.0.lock().unwrap().get_or_insert(path);
+    }
+  }
+}
+
 /// chaggu://auth/callback?code=… → /auth/sso?code=…; chaggu://c/<id> → /c/<id>.
 fn link_to_path(url: &Url) -> Option<String> {
-  if url.scheme() != "chaggu" {
+  if url.scheme() != "chaggu" || url.cannot_be_a_base() || !url.username().is_empty()
+    || url.password().is_some() || url.port().is_some() {
     return None;
   }
-  let host = url.host_str().unwrap_or("");
-  let mut path = format!("/{host}{}", url.path()).trim_end_matches('/').to_string();
+  // Igual que en móvil, aceptar chaggu://c/<id> y chaggu:///c/<id>.
+  let route = match url.host_str() {
+    Some(host) => format!("/{host}{}", url.path()),
+    None => url.path().to_string(),
+  };
+  let mut path = route.trim_end_matches('/').to_string();
   if path == "/auth/callback" {
     path = "/auth/sso".into();
   }
@@ -212,11 +226,12 @@ fn main() {
         // En macOS el esquema lo declara el Info.plist del paquete; aquí se registra al instalar/arrancar.
         let _ = app.deep_link().register_all();
       }
-      if let Ok(Some(urls)) = app.deep_link().get_current() {
-        handle_links(&handle, urls);
-      }
+      // Escuchar primero para no perder un segundo enlace entre get_current y on_open_url.
       let h = handle.clone();
       app.deep_link().on_open_url(move |event| handle_links(&h, event.urls()));
+      if let Ok(Some(urls)) = app.deep_link().get_current() {
+        app.state::<PendingPath>().remember_startup(&urls);
+      }
 
       let nav = handle.clone();
       let popup = handle.clone();
@@ -332,5 +347,34 @@ mod tests {
     assert_eq!(p("chaggu://c/0f3a-11").as_deref(), Some("/c/0f3a-11"));
     assert_eq!(p("chaggu://").as_deref(), Some("/"));
     assert_eq!(p("https://evil.com/c/1"), None);
+  }
+
+  #[test]
+  fn rutas_compartidas() {
+    for path in [
+      "/c/1234-ab?m=2", "/w/12", "/asuntos?issue=45", "/invite/Tk_1", "/signup?org=abc",
+      "/sala/equipo", "/llamada/Ab-1", "/archivo/token", "/share?text=Hola%20equipo&url=https%3A%2F%2Fexample.com",
+    ] {
+      assert_eq!(p(&format!("chaggu:/{path}")).as_deref(), Some(path));
+      assert_eq!(p(&format!("chaggu://{path}")).as_deref(), Some(path));
+    }
+  }
+
+  #[test]
+  fn rechaza_autoridades_y_esquemas_ajenos() {
+    for url in ["chaggu:////otro.example/c/1", "chaggu://usuario@c/id", "chaggu://c:123/id", "chaggu:c/id", "tauri://localhost/c/id"] {
+      assert_eq!(p(url), None, "{url}");
+    }
+  }
+
+  #[test]
+  fn el_enlace_inicial_no_pisa_un_clic_mas_reciente() {
+    let pending = PendingPath::default();
+    let initial = [Url::parse("chaggu://c/a?m=2").unwrap()];
+    pending.remember_startup(&initial);
+    assert_eq!(pending.0.lock().unwrap().take().as_deref(), Some("/c/a?m=2"));
+    *pending.0.lock().unwrap() = p("chaggu://c/b?m=8");
+    pending.remember_startup(&initial);
+    assert_eq!(pending.0.lock().unwrap().take().as_deref(), Some("/c/b?m=8"));
   }
 }

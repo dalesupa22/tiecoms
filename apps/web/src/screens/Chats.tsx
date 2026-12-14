@@ -6,22 +6,24 @@ import { toast } from '../menu.tsx';
 import { openDialog } from '../actions.tsx';
 import { groupWorkspaces } from './Shell.tsx';
 import { CreateGroupDialog } from './Groups.tsx';
-import { navigate } from '../router.ts';
+import { repairLegacyLink } from '../app-links.ts';
+import { followSharedLink, navigate } from '../router.ts';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
 import { companyLine, destinationLabel, peopleByOrg, recentPeopleIds, searchChats, searchGroups } from '../quick-search.ts';
 import { namerFor, openChat, openDirect } from './Quick.tsx';
 import { Formatted } from '../fmt.tsx';
 
 // ---------- Enlaces clicables en el texto ----------
-const URL_SPLIT = /(\bhttps?:\/\/[^\s<>"'`]+)/gi;
+const URL_SPLIT = /(\b(?:https?:\/\/|tauri:\/\/localhost\/)[^\s<>"'`]+)/gi;
 export function Linkify({ text }: { text: string }) {
   const parts = text.split(URL_SPLIT);
   return <>{parts.map((part, i) => {
     if (i % 2 === 0) return <Formatted key={i} text={part} />;
     // La puntuación final no es parte del enlace.
     const trail = part.match(/[.,;:!?¿¡)\]}»”’]+$/u)?.[0] ?? '';
-    const href = trail ? part.slice(0, -trail.length) : part;
-    return <span key={i}><a href={href} target="_blank" rel="noopener noreferrer nofollow">{href}</a>{trail}</span>;
+    const href = repairLegacyLink(trail ? part.slice(0, -trail.length) : part);
+    if (!/^https?:/i.test(href)) return part;
+    return <span key={i}><a href={href} onClick={followSharedLink} target="_blank" rel="noopener noreferrer nofollow">{href}</a>{trail}</span>;
   })}</>;
 }
 

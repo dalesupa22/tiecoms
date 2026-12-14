@@ -11,6 +11,7 @@ import { initPresenceAndPush } from './webpush.ts';
 import { installSoundUnlock } from './sound.ts';
 import { installRingback } from './ringback.ts';
 import { t, useLang } from './i18n.ts';
+import { sharedPath } from './app-links.ts';
 import { asset, navigate, parse, usePath } from './router.ts';
 import { AuthScreen, ConfirmSignupScreen, SsoReturnScreen } from './screens/Auth.tsx';
 import { McpAuthorizeScreen } from './screens/McpAuthorize.tsx';
@@ -73,7 +74,10 @@ export function App() {
   const ann = useAnnouncement(status);
 
   useEffect(() => {
-    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) navigate(`/login${path !== '/' ? `?next=${encodeURIComponent(route.name === 'mcpAuthorize' ? path + location.search : path)}` : ''}`, true);
+    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) {
+      const next = route.name === 'mcpAuthorize' ? path + location.search : sharedPath(path, location.search) ?? path;
+      navigate(path === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`, true);
+    }
     // Con sesión desde antes, el enlace de una invitación a la empresa (/signup?org=…) se acepta en /invite/… (también
     // entra a sus grupos). Si la sesión acaba de nacer aquí mismo (se registró con el enlace), ya entró: sigue normal.
     const org = route.name === 'signup' ? new URLSearchParams(location.search).get('org') : null;
@@ -93,7 +97,7 @@ export function App() {
   if (route.name === 'sso') return <SsoReturnScreen key={lang} />;
   if (route.name === 'confirmSignup') return <ConfirmSignupScreen key={lang} token={route.token} />;
   if (route.name === 'invite') return <InviteScreen key={lang} token={route.token} />;
-  if (status === 'anonymous') return <AuthScreen key={lang} mode={route.name === 'signup' ? 'signup' : 'login'} after={nextParam()} />;
+  if (status === 'anonymous') return <><AuthScreen key={lang} mode={route.name === 'signup' ? 'signup' : 'login'} after={nextParam()} /><ToastHost /></>;
   if (route.name === 'login' || route.name === 'signup') return null;
   if (route.name === 'mcpAuthorize') return <McpAuthorizeScreen key={lang} />;
 

@@ -3,8 +3,26 @@ import { createRoot } from 'react-dom/client';
 import { applyTextSize } from './text-size.ts';
 import { initTheme } from './theme.ts';
 import { App } from './App.tsx';
-import { client, isDesktop } from './app-client.ts';
+import { desktopTarget } from './app-links.ts';
+import { t } from './i18n.ts';
+import { toast } from './menu.tsx';
+import { client, isDesktop, platform } from './app-client.ts';
 import './styles.css';
+
+// La web en esta misma URL sigue disponible si el navegador bloquea el protocolo,
+// la persona cancela el aviso o no tiene escritorio. No repetir al navegar dentro de la app.
+if (platform === 'web' && window.top === window && !matchMedia('(display-mode: standalone)').matches) {
+  const entry = performance.getEntriesByType('navigation')[0] as PerformanceNavigationTiming | undefined;
+  const target = desktopTarget(new URL(location.href), navigator.userAgent, navigator.maxTouchPoints, entry?.type ?? 'navigate');
+  if (target) {
+    const open = () => {
+      try { location.assign(target); } catch { /* seguir en la web */ }
+    };
+    open();
+    // Algunos navegadores requieren un clic explícito.
+    toast(t('desktop.openPrompt'), { label: t('desktop.openApp'), run: open }, 12000);
+  }
+}
 
 void client.start();
 applyTextSize();

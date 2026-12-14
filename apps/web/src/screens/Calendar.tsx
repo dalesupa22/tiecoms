@@ -3,8 +3,9 @@ import type { BootstrapDTO, CalendarEventDTO, ConversationDTO, EventCommentDTO, 
 import { client, useClient } from '../app-client.ts';
 import { openDialog } from '../actions.tsx';
 import { errorText, locale, t } from '../i18n.ts';
-import { contextHandler, copyText, toast, type MenuItem } from '../menu.tsx';
-import { BASE, navigate } from '../router.ts';
+import { contextHandler, copyLink, toast, type MenuItem } from '../menu.tsx';
+import { convLink } from '../app-links.ts';
+import { navigate } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
 import { QuickActions } from './Quick.tsx';
 import { MyLinks } from './MyLinks.tsx';
@@ -46,7 +47,7 @@ export const fmtWhen = (ev: CalendarEventDTO) => {
 
 // ---------- Otras apps de calendario ----------
 const gstamp = (iso: string) => new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-function details(ev: CalendarEventDTO) { return [ev.description, `${location.origin}${BASE}/c/${ev.conversationId}`].filter(Boolean).join('\n\n'); }
+function details(ev: CalendarEventDTO) { return [ev.description, convLink(ev.conversationId)].filter(Boolean).join('\n\n'); }
 export const googleLink = (ev: CalendarEventDTO) => `https://calendar.google.com/calendar/render?action=TEMPLATE&text=${encodeURIComponent(ev.title)}&dates=${gstamp(ev.startsAt)}/${gstamp(ev.endsAt)}&details=${encodeURIComponent(details(ev))}&location=${encodeURIComponent(ev.location ?? '')}&ctz=${encodeURIComponent(ev.timezone)}`;
 export const outlookLink = (ev: CalendarEventDTO) => `https://outlook.office.com/calendar/0/deeplink/compose?path=/calendar/action/compose&rru=addevent&subject=${encodeURIComponent(ev.title)}&startdt=${encodeURIComponent(ev.startsAt)}&enddt=${encodeURIComponent(ev.endsAt)}&body=${encodeURIComponent(details(ev))}&location=${encodeURIComponent(ev.location ?? '')}`;
 export function downloadIcs(ev: CalendarEventDTO) {
@@ -54,7 +55,7 @@ export function downloadIcs(ev: CalendarEventDTO) {
   const ics = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//chaggu//ES', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'BEGIN:VEVENT',
     `UID:${ev.id}@chaggu.com`, `DTSTAMP:${gstamp(new Date().toISOString())}`, `DTSTART:${gstamp(ev.startsAt)}`, `DTEND:${gstamp(ev.endsAt)}`,
     `SUMMARY:${esc(ev.title)}`, `DESCRIPTION:${esc(details(ev))}`, ...(ev.location ? [`LOCATION:${esc(ev.location)}`] : []),
-    `URL:${location.origin}${BASE}/c/${ev.conversationId}`, ev.cancelledAt ? 'STATUS:CANCELLED' : 'STATUS:CONFIRMED', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
+    `URL:${convLink(ev.conversationId)}`, ev.cancelledAt ? 'STATUS:CANCELLED' : 'STATUS:CONFIRMED', 'END:VEVENT', 'END:VCALENDAR'].join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([ics], { type: 'text/calendar' }));
   a.download = `${ev.title.replace(/[^\p{L}\p{N}]+/gu, '-').slice(0, 40)}.ics`;
@@ -239,7 +240,7 @@ function eventMenu(ev: CalendarEventDTO): MenuItem[] {
     { label: t('cal.addGoogle'), icon: 'G', onSelect: () => window.open(googleLink(ev), '_blank', 'noopener') },
     { label: t('cal.addOutlook'), icon: 'O', onSelect: () => window.open(outlookLink(ev), '_blank', 'noopener') },
     { label: t('cal.ics'), icon: '⤓', onSelect: () => downloadIcs(ev) },
-    { label: t('menu.copyLink'), icon: '⛓', onSelect: async () => { await copyText(`${location.origin}${BASE}/c/${ev.conversationId}`); toast(t('toast.linkCopied')); } },
+    { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(convLink(ev.conversationId)) },
   ];
 }
 

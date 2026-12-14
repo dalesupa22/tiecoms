@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { OrgInvitationPreviewDTO } from '@tiecoms/contracts';
 import { client, isDesktop, platform } from '../app-client.ts';
 import { errorText, t } from '../i18n.ts';
+import { sharedPath } from '../app-links.ts';
 import { asset, navigate, queryParam } from '../router.ts';
 import { connect as connectCalendar } from './Meetings.tsx';
 
@@ -170,7 +171,10 @@ export function SsoReturnScreen() {
     safe(() => sessionStorage.removeItem(SSO_PROVIDER), undefined);
     client.ssoComplete(code).then(async () => {
       const me = client.getState().data?.me.id;
-      if ((provider === 'google' || provider === 'microsoft') && me && !safe(() => localStorage.getItem(askKey(me)), null)) {
+      // Con un destino explícito, posponer la invitación opcional al calendario.
+      // Su autorización vuelve a Ajustes y se perdería el mensaje que abrió la persona.
+      const target = new URL(to, location.href);
+      if (!sharedPath(target.pathname, target.search) && (provider === 'google' || provider === 'microsoft') && me && !safe(() => localStorage.getItem(askKey(me)), null)) {
         const c = (await client.meetingConnections().catch(() => [])).find((x) => x.provider === provider);
         if (c?.available && c.status !== 'active') { setAsk({ provider, next: to }); return; }
       }

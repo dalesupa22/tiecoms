@@ -1,6 +1,7 @@
 // Pantalla «Agentes» (/agentes, docs/AGENTES.md): las IA de la empresa con dueño, grupos, tareas que han tomado y
 // último uso. La administración crea agentes y entrega su token MCP; la administración o el dueño lo rotan o apagan.
 import { useEffect, useState, type FormEvent } from 'react';
+import { publicOrigin } from '../app-links.ts';
 import type { AgentDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, getLang, locale } from '../i18n.ts';
@@ -182,7 +183,7 @@ function NewAgentDialog({ orgId, onClose, onCreated }: { orgId: string; onClose:
 }
 
 function TokenDialog({ name, token, failed = [], onClose }: { name: string; token: string; failed?: string[]; onClose: () => void }) {
-  const endpoint = `${location.origin}/api/mcp`;
+  const endpoint = `${publicOrigin()}/api/mcp`;
   const cmd = `claude mcp add --transport http chaggu-${name.toLowerCase().replace(/[^a-z0-9]+/g, '-')} ${endpoint} --header "Authorization: Bearer ${token}"`;
   const copy = (s: string) => void copyText(s).then(() => toast(L('Copiado', 'Copied')));
   return (

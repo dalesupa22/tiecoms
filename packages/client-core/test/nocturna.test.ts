@@ -31,6 +31,21 @@ describe('nocturna core',()=>{
     let resolve:any;c.request=vi.fn(()=>new Promise(r=>resolve=r));c.markRead('chat',10);await new Promise(r=>setTimeout(r,450));c.sessionGeneration++;c.state={...c.state,data:{me:{id:'new'},conversations:[{id:'chat',lastMessageSeq:10,lastReadSeq:0,historyFromSeq:0,unread:10}]}};
     resolve({lastReadSeq:10,readRevision:1});await new Promise(r=>setTimeout(r,0));expect(c.state.data.me.id).toBe('new');expect(c.state.data.conversations[0].lastReadSeq).toBe(0);
   });
+  it('a shared link joins an in-flight history page instead of reporting the message missing', async () => {
+    const c: any = new TieComsClient(options);
+    c.state.conversations.chat = { messages: [{ seq: 51 }], loaded: true, loading: false, hasMore: true };
+    c.openConversation = async () => {};
+    let finish!: () => void;
+    const page = new Promise<void>((resolve) => { finish = resolve; });
+    c.request = vi.fn(async () => { await page; return { messages: [{ seq: 2 }], hasMore: false }; });
+    const scroll = c.loadOlder('chat');
+    const link = c.ensureMessage('chat', 2);
+    await Promise.resolve();
+    finish();
+    expect(await Promise.all([scroll, link])).toEqual([true, true]);
+    expect(c.request).toHaveBeenCalledTimes(1);
+    expect(c.state.conversations.chat.messages.map((m: any) => m.seq)).toEqual([2, 51]);
+  });
   it('a distant jump preserves a contiguous history that can still page older',async()=>{
     const c:any=new TieComsClient(options);
     const message=(seq:number)=>({id:`m${seq}`,conversationId:'chat',seq,authorId:'u',body:String(seq),kind:'text'});

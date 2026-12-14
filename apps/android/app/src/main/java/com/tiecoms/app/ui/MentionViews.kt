@@ -54,7 +54,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.R
 import com.tiecoms.app.core.BootstrapDTO
 import com.tiecoms.app.core.ConversationDTO
-import com.tiecoms.app.core.Links
+import com.tiecoms.app.core.MessageContacts
 import com.tiecoms.app.core.MentionDTO
 import com.tiecoms.app.core.MentionItemDTO
 import com.tiecoms.app.core.Mentions
@@ -169,7 +169,16 @@ internal fun InlineMessageText(text: String, mentions: List<MentionDTO>, color: 
     val hits = remember(text, highlight) { if (highlight.isNullOrBlank()) emptyList() else com.tiecoms.app.core.matchRanges(text, highlight) }
     // @gg (estructurada o escrita a mano como palabra) se pinta con el degradado de gg.
     val gg = remember(text, mentions) { com.tiecoms.app.core.Gg.ggMentions(text, mentions) }
-    if (mentions.isEmpty() && hits.isEmpty() && gg.isEmpty()) { LinkifiedText(text, color, modifier, maxLines, onOverflow); return }
+    // El análisis se hace una vez por texto. Una mención o referencia conserva siempre su destino.
+    val contacts = remember(text, mentions, interactive, gg) {
+        if (!interactive) emptyList() else {
+            val reservedRanges = mentions + gg
+            MessageContacts.find(text).filter { contact ->
+                reservedRanges.none { it.start <= contact.range.last && it.start + it.length > contact.range.first }
+            }
+        }
+    }
+    if (interactive && contacts.isEmpty() && mentions.isEmpty() && hits.isEmpty() && gg.isEmpty()) { LinkifiedText(text, color, modifier, maxLines, onOverflow); return }
     val phase = rememberGgShimmer(gg.isNotEmpty())
     val ctx = LocalContext.current
     val container = LocalContainer.current
@@ -182,7 +191,9 @@ internal fun InlineMessageText(text: String, mentions: List<MentionDTO>, color: 
         if (com.tiecoms.app.core.Refs.canOpen(container.client.value.state.value.data, convId)) container.pendingLink.value = com.tiecoms.app.core.DeepLink.Conversation(convId)
         else container.toast(ctx.getString(R.string.ref_no_access, label))
     }
-    val annotated = remember(text, mentions, color, interactive, hits, gg, phase, onColored) {
+    var selected by remember(text, contacts) { mutableStateOf<MessageContacts.Contact?>(null) }
+    selected?.let { ContactActions(it) { selected = null } }
+    val annotated = remember(text, mentions, color, interactive, hits, gg, phase, onColored, contacts, accent) {
         val marks = mutableListOf<Int>()
         buildAnnotatedString {
             val valid = (mentions.filter { it.start >= 0 && it.start + it.length <= text.length && !com.tiecoms.app.core.Gg.isGg(it.userId) && codeRanges.none { range -> it.start in range } } + gg.filter { codeRanges.none { range -> it.start in range } }).sortedBy { it.start }
@@ -222,6 +233,15 @@ internal fun InlineMessageText(text: String, mentions: List<MentionDTO>, color: 
                 i = m.start + m.length
             }
             plain(text.length)
+            if (contacts.isNotEmpty()) {
+                val tint = if (onColored) color else accent
+                val styles = TextLinkStyles(SpanStyle(color = tint, fontWeight = FontWeight.SemiBold, textDecoration = TextDecoration.Underline),
+                    pressedStyle = SpanStyle(background = tint.copy(alpha = 0.20f)))
+                contacts.forEach { contact ->
+                    addLink(LinkAnnotation.Clickable("contact:${contact.range.first}", styles) { selected = contact },
+                        contact.range.first, contact.range.last + 1)
+                }
+            }
             hits.forEach { r -> addStyle(SpanStyle(background = hitBg, fontWeight = FontWeight.SemiBold), r.first, r.last + 1) }
         }.dropMarks(marks)
     }

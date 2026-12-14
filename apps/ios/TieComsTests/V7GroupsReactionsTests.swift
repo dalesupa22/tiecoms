@@ -318,7 +318,7 @@ final class V7GroupsReactionsTests: XCTestCase {
         XCTAssertTrue(page.request.url!.absoluteString.contains("before=51"))
         page.complete(oldMessagePage)
         await task.value
-        XCTAssertEqual(s.jumpTo["g1"], 1, "resolver la página antigua produce el salto correcto")
+        XCTAssertEqual(s.jumpTo["g1"], .init(seq: 1), "resolver la página antigua produce el salto correcto")
         XCTAssertNil(s.jumpToMessage["g1"], "se consume únicamente al terminar")
     }
 

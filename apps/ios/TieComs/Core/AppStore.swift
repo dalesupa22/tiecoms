@@ -150,8 +150,6 @@ final class AppStore {
     /// 1.7.15: «Crear tarea» y «Firmar» desde la extensión Compartir (los presenta la raíz).
     var shareTask: ShareTaskRequest?
     var shareSign: AttachmentDTO?
-    /// Push de tarea tocado antes de tener sesión.
-    var pendingIssue: PendingIssue?
     /// «＋ Tarea derivada» / «💬 Hablar aparte» desde el menú de un asunto.
     var issueSheet: IssueSheet?
     var issueSheetHost: String?
@@ -187,8 +185,12 @@ final class AppStore {
     /// «Deshacer» del aviso actual (completar o descartar un asunto); se borra al cambiar el aviso.
     var toastUndo: (() -> Void)?
     /// Hojas abiertas que muestran su propio aviso (el de la pestaña queda tapado).
-    /// Salto pendiente a un mensaje (?m=<seq>) por conversación.
-    var jumpTo: [String: Int] = [:]
+    /// Un enlace lleva al tema, aunque el chat ya estuviese abierto en «Todo».
+    struct MessageJump: Equatable {
+        let seq: Int
+        var fromLink = false
+    }
+    var jumpTo: [String: MessageJump] = [:]
     /// Sidechat a desplegar al abrir una conversación de origen (push TC_SIDE).
     var sideToOpen: [String: String] = [:]
     /// Salto pendiente a un mensaje por id (push de reacción: no trae el seq).
@@ -1769,8 +1771,25 @@ final class AppStore {
             return
         }
         guard !SSOCallback.isReserved(url), let link = DeepLink.parse(url) else { return }
-        if case .conversation(let id) = link, let seq = DeepLink.messageSeq(url) { jumpTo[id] = seq }
         handle(link)
+    }
+
+    /// Mantiene la pila y el panel de origen cuando el enlace apunta al chat que se está leyendo.
+    func openChatLink(_ url: URL, in conversationId: String) -> Bool {
+        guard let link = DeepLink.fromChat(url) else { return false }
+        if case .conversation(let id, let seq) = link, id == conversationId, meta(id) != nil {
+            linkAwaitingRefresh = nil
+            if let seq { queueMessageJump(id, seq: seq, fromLink: true) }
+        } else {
+            handle(link)
+        }
+        return true
+    }
+
+    private func queueMessageJump(_ id: String, seq: Int, topicId: String? = nil, fromLink: Bool = false) {
+        jumpTopic[id] = topicId
+        jumpToMessage[id] = nil
+        jumpTo[id] = MessageJump(seq: seq, fromLink: fromLink)
     }
 
     func handle(_ link: DeepLink) {
@@ -1806,11 +1825,10 @@ final class AppStore {
     /// Push (mensaje, mención, reacción) o aviso in-app: abre la conversación y salta al mensaje, filtrada en su tema (1.7.5).
     /// Con `seq` se salta directo; si no, se resuelve el seq por id al abrir. `topicId` (si el push lo trae) es la pista del tema.
     func openMessage(_ conversationId: String, messageId: String, seq: Int? = nil, topicId: String? = nil) {
-        if let topicId { jumpTopic[conversationId] = topicId } else { jumpTopic[conversationId] = nil }
         if let seq {
-            jumpToMessage[conversationId] = nil
-            jumpTo[conversationId] = seq
+            queueMessageJump(conversationId, seq: seq, topicId: topicId)
         } else {
+            jumpTopic[conversationId] = topicId
             jumpToMessage[conversationId] = messageId
         }
         handle(.conversation(conversationId))
@@ -1818,23 +1836,13 @@ final class AppStore {
 
     /// Push «te asignó una tarea»: abre el asunto; con `inChat`, encima de su chat; si no, solo el asunto (no leo el chat).
     func openIssue(_ issueId: String, conversationId: String, inChat: Bool) {
-        guard status == .ready, let d = data else { pendingIssue = PendingIssue(id: issueId, conversationId: conversationId, inChat: inChat); return }
-        if inChat, let c = d.conversations.first(where: { $0.id == conversationId }) {
-            if c.kind.isChat { tab = .dms; dmsPath = [.conversation(c.id), .issue(issueId)] } else { tab = .home; homePath = [.conversation(c.id), .issue(issueId)] }
-        } else {
-            tab = .issues
-            issuesPath = [.issue(issueId)]
-        }
-        Task { _ = try? await issueDetail(issueId) }
+        handle(.issue(issueId, conversationId: inChat ? conversationId : nil))
     }
-
-    struct PendingIssue: Equatable { var id: String; var conversationId: String; var inChat: Bool }
 
     /// Si no hay sesión se guarda y se abre al entrar.
     func rememberAfterLogin(_ link: DeepLink) { pendingLink = link }
 
     private func consumePendingLink() {
-        if let i = pendingIssue { pendingIssue = nil; openIssue(i.id, conversationId: i.conversationId, inChat: i.inChat) }
         guard let l = pendingLink else { return }
         pendingLink = nil
         navigate(to: l)
@@ -1862,12 +1870,14 @@ final class AppStore {
             return true
         }
         switch link {
-        case .conversation(let id):
+        case .conversation(let id, let seq):
             guard let c = d.conversations.first(where: { $0.id == id }) else {
                 if refreshThenRetry() { return }
                 alert = AppAlert(title: L("link.noAccess"), message: nil)
                 return
             }
+            // El destino viaja con el enlace durante el login y el refresco, hasta confirmar el acceso.
+            if let seq { queueMessageJump(id, seq: seq, fromLink: true) }
             // Directos, chats y sidechats viven en DMs; los grupos, en Grupos.
             if c.kind.isChat { tab = .dms; dmsPath = [.conversation(id)] } else { tab = .home; homePath = [.conversation(id)] }
         case .workspace(let id):
@@ -1882,6 +1892,16 @@ final class AppStore {
         case .invite(let t): inviteToken = t
         case .signup: break
         case .issues: tab = .issues; issuesPath = []
+        case .issue(let issueId, let conversationId):
+            // Como en el aviso de tarea, un enlace al asunto no concede acceso al chat.
+            if let conversationId, let c = d.conversations.first(where: { $0.id == conversationId }) {
+                if c.kind.isChat { tab = .dms; dmsPath = [.conversation(c.id), .issue(issueId)] }
+                else { tab = .home; homePath = [.conversation(c.id), .issue(issueId)] }
+            } else {
+                tab = .issues
+                issuesPath = [.issue(issueId)]
+            }
+            Task { _ = try? await issueDetail(issueId) }
         case .agenda: tab = .agenda; agendaPath = []
         case .trazo: tab = .home; homePath = [.trazo]
         case .whatsapp: tab = .settings; settingsPath = [.whatsapp]

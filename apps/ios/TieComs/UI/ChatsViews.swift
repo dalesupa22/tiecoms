@@ -6,8 +6,8 @@ import SwiftUI
 // MARK: - Enlaces en el texto
 
 enum Linkify {
-    /// Igual que URL_SPLIT de la web: http(s) hasta un espacio o comillas.
-    private static let pattern = try! NSRegularExpression(pattern: #"\bhttps?://[^\s<>"'`]+"#, options: [.caseInsensitive])
+    /// Además de http(s), reconoce enlaces antiguos copiados por Chaggu de escritorio.
+    private static let pattern = try! NSRegularExpression(pattern: #"\b(?:https?://|tauri://localhost/)[^\s<>"'`]+"#, options: [.caseInsensitive])
     /// La puntuación final no es parte del enlace.
     private static let trailing = CharacterSet(charactersIn: ".,;:!?¿¡)]}»”’")
 
@@ -19,7 +19,7 @@ enum Linkify {
             while r.upperBound > r.lowerBound, let last = text[r].unicodeScalars.last, trailing.contains(last) {
                 r = r.lowerBound..<text.index(before: r.upperBound)
             }
-            guard r.upperBound > r.lowerBound, let u = URL(string: String(text[r])) else { return nil }
+            guard r.upperBound > r.lowerBound, let u = URL(string: String(text[r])).flatMap(DeepLink.repairDesktopLink) else { return nil }
             return (r, u)
         }
     }

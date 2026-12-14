@@ -89,6 +89,51 @@ extension NightProofUITests {
         if result != .completed { shot("composer-caret-failure") }
         XCTAssertEqual(result, .completed, app.staticTexts["proof.metrics"].label)
     }
+    func testMessageLinkSelectsTopicFromAllAndOnLaunch() {
+        let args = ["-TCProofTopicLink", "YES"]
+        let app = composerApp(extra: args)
+        let all = app.buttons["topic.all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        XCTAssertTrue(all.isSelected)
+        let link = app.descendants(matching: .any)["msg.qa-history-2"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).tap()
+        func checkTopic(_ app: XCUIApplication) {
+            let topic = app.buttons["topic.flag.QA"]
+            expectation(for: NSPredicate(format: "selected == YES"), evaluatedWith: topic)
+            waitForExpectations(timeout: 6)
+            XCTAssertTrue(app.descendants(matching: .any)["msg.qa-history-1"].firstMatch.isHittable)
+            XCTAssertFalse(app.descendants(matching: .any)["msg.qa-history-2"].firstMatch.exists)
+        }
+        checkTopic(app)
+        shot("ios-enlace-tema-desde-todo")
+        app.terminate()
+        let opened = composerApp(extra: args + ["-TCProofColdLink", "YES"])
+        checkTopic(opened)
+        shot("ios-enlace-tema-al-iniciar")
+    }
+
+    func testCopyMessageLinkAndPasteInComposer() {
+        let app = composerApp()
+        let message = app.descendants(matching: .any)["msg.qa-history-2"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.press(forDuration: 1.1)
+        let copy = app.buttons.matching(NSPredicate(format: "label IN %@", ["Copiar enlace", "Copy link"])).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
+        copy.tap()
+        let field = app.textViews["composer.field"]
+        field.tap()
+        field.press(forDuration: 1.1)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+        paste.tap()
+        let expected = "https://app.chaggu.com/c/qa-composer-chat?m=2"
+        expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        shot("ios-enlace-mensaje-pegado")
+    }
+
     func testRealConversationLongComposerScrollEditAndRestore() {
         let app = composerApp()
         let field = app.textViews["composer.field"]

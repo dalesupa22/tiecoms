@@ -672,7 +672,7 @@ extension AppStore {
         guard jumpToMessage[conversationId] == messageId else { return }
         let seq = await ensureMessage(conversationId, id: messageId)
         guard !Task.isCancelled, jumpToMessage[conversationId] == messageId else { return }
-        if let seq { jumpTo[conversationId] = seq }
+        if let seq { jumpTo[conversationId] = .init(seq: seq) }
         jumpToMessage[conversationId] = nil
     }
 

@@ -1061,7 +1061,7 @@ struct MentionsInboxSection: View {
         let conv = store.meta(it.conversationId)
         let title = conv.map { Naming.title(d, $0) } ?? ""
         return Button {
-            store.jumpTo[it.conversationId] = it.message.seq
+            store.jumpTo[it.conversationId] = .init(seq: it.message.seq)
             store.navigate(to: .conversation(it.conversationId))
         } label: {
             HStack(alignment: .top, spacing: 10) {

@@ -77,23 +77,23 @@ enum TopicRules {
 
     /// Al saltar a un mensaje (burbuja, notificación, mención, búsqueda o enlace; 1.7.5): el chat queda en el tema del
     /// mensaje si tiene uno activo; si no tiene (o su tema está archivado), en «Todo», que lo muestra con todo lo demás.
-    /// Sin temas activos no hay filtro (la única banderita es «Todo»). Si ya estaba en «Todo», el mensaje se ve y no cambia.
+    /// Sin temas activos no hay filtro (la única banderita es «Todo»). Los enlaces abren su tema incluso desde «Todo».
     /// Una tarjeta de tarea (mensaje de sistema sin tema) va al tema de la tarea (`issueTopic`), como en Android.
     /// Igual que `filterForMessage` de apps/web/src/topic-order.ts.
-    static func filterForJump(_ m: MessageDTO, active: Set<String>, current: String? = nil, issueTopic: String? = nil) -> String? {
+    static func filterForJump(_ m: MessageDTO, active: Set<String>, current: String? = nil, issueTopic: String? = nil, fromLink: Bool = false) -> String? {
         guard !active.isEmpty else { return nil }
-        if current == all { return all }
+        if current == all && !fromLink { return all }
         if let t = m.topicId ?? (m.isSystem ? issueTopic : nil), active.contains(t) { return t }
         return all
     }
 
     /// Filtro para un salto pedido por id o seq (push, aviso in-app, enlace): el tema del mensaje si ya está cargado; si
     /// aún no, la pista `topicId` del push (si es un tema activo); si no hay nada, nil (se decide al cargar el mensaje).
-    static func filterForJump(messageId: String?, seq: Int?, in messages: [MessageDTO], hint: String?, active: Set<String>, current: String? = nil) -> String? {
+    static func filterForJump(messageId: String?, seq: Int?, in messages: [MessageDTO], hint: String?, active: Set<String>, current: String? = nil, fromLink: Bool = false) -> String? {
         if let m = messages.first(where: { (messageId != nil && $0.id == messageId) || (seq != nil && $0.seq == seq) }) {
-            return filterForJump(m, active: active, current: current)
+            return filterForJump(m, active: active, current: current, fromLink: fromLink)
         }
-        if current == all, !active.isEmpty { return all }
+        if !fromLink, current == all, !active.isEmpty { return all }
         if let hint, active.contains(hint) { return hint }
         return nil
     }

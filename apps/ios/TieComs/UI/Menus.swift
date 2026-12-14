@@ -2,7 +2,9 @@ import SwiftUI
 import UIKit
 
 /// Enlace público de una conversación (solo abre para quien tiene acceso).
-func conversationLink(_ id: String) -> String { "\(AppConfig.defaultAPI)/c/\(id)" }
+func conversationLink(_ id: String, seq: Int? = nil) -> String {
+    "\(AppConfig.defaultAPI)/c/\(id)" + (seq.map { "?m=\($0)" } ?? "")
+}
 
 /// Menú de conversación (clic derecho de la web = pulsación larga / botón ⋯).
 struct ConversationMenuItems: View {

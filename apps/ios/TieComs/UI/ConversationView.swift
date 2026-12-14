@@ -570,14 +570,10 @@ struct ConversationView: View {
         // Para los `Text` con enlaces y las tarjetas, que usan `openURL` del sistema. Las burbujas leen `chatOpenURL`,
         // una referencia creada una sola vez: así un cambio del entorno no vuelve a pintarlas todas (CH035).
         .environment(\.openURL, derived.openURL { url in
-            if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return .handled }
-            if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return .handled }
-            return .systemAction
+            handleChatURL(url) ? .handled : .systemAction
         })
         .environment(\.chatOpenURL, derived.chatOpen { url in
-            if url.scheme == "chaggu-mention", let id = url.host { personCard = id }
-            else if url.scheme == "chaggu-ref", let id = url.host { openRef(id) }
-            else { UIApplication.shared.open(url) }
+            if !handleChatURL(url) { UIApplication.shared.open(url) }
         })
         .onChange(of: sidePanel) { _, v in
             if v == nil { store.openConversationId = conversationId; markReadIfVisible() }
@@ -661,11 +657,11 @@ struct ConversationView: View {
     private var showAll: Bool { !embedded && topicFilter == TopicRules.all && !activeTopicIds.isEmpty }
 
     /// Saltar a un mensaje (burbuja, notificación, mención, búsqueda o enlace): el filtro pasa a su tema, o a «Todo» si no
-    /// tiene. En «Todo» no cambia (ya se ve).
-    private func followTopic(_ m: MessageDTO?) {
+    /// tiene. En «Todo» no cambia salvo al abrir un enlace directo.
+    private func followTopic(_ m: MessageDTO?, fromLink: Bool = false) {
         guard !embedded, let m else { return }
         let issueTopic = m.isSystem ? ChatCards.kind(m)?.issueId.flatMap { store.issues[$0]?.topicId } : nil
-        setJumpFilter(TopicRules.filterForJump(m, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, issueTopic: issueTopic))
+        setJumpFilter(TopicRules.filterForJump(m, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, issueTopic: issueTopic, fromLink: fromLink))
     }
 
     private func setJumpFilter(_ want: String?) {
@@ -674,13 +670,14 @@ struct ConversationView: View {
 
     /// Antes de saltar: los temas tienen que estar cargados (si no, el salto no sabe que el tema existe y queda en General).
     /// Con la pista del push (`topicId`) el chat ya se ve en ese tema mientras carga el mensaje.
-    private func prepareJump(messageId: String?, seq: Int?) async {
+    private func prepareJump(messageId: String?, seq: Int?, fromLink: Bool = false) async {
         guard !embedded else { return }
         jumped = true
         if store.topics[conversationId] == nil { try? await store.loadTopics(conversationId) }
+        guard !Task.isCancelled else { return }
         let hint = store.jumpTopic.removeValue(forKey: conversationId)
         if let want = TopicRules.filterForJump(messageId: messageId, seq: seq, in: store.conversations[conversationId]?.messages ?? [],
-                                               hint: hint, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id) {
+                                               hint: hint, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, fromLink: fromLink) {
             setJumpFilter(want)
         }
     }
@@ -1083,7 +1080,8 @@ struct ConversationView: View {
             .contentMargins(.bottom, sidePanel != nil && sizeClass == .compact ? 420 : 0, for: .scrollContent)
             // ?m=<seq>: cargar hacia atrás hasta el mensaje, centrarlo y resaltarlo.
             .task(id: store.jumpTo[conversationId]) {
-                guard let seq = store.jumpTo[conversationId] else { return }
+                guard let target = store.jumpTo[conversationId] else { return }
+                let seq = target.seq
                 let pause = UUID()
                 readPauseID = pause
                 defer {
@@ -1095,12 +1093,21 @@ struct ConversationView: View {
                 // Si ya está en memoria no hay nada que esperar de la red ni del historial (CH035): solo un cuadro para que
                 // la lista aplique el filtro de tema. Si hubo que cargarlo, la espera de siempre a que se maquete.
                 let known = store.conversations[conversationId]?.messages.contains { $0.seq == seq } == true
-                await prepareJump(messageId: nil, seq: seq)
+                await prepareJump(messageId: nil, seq: seq, fromLink: target.fromLink)
+                guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
                 if let id = await store.ensureMessage(conversationId, seq: seq) {
-                    followTopic(store.conversations[conversationId]?.messages.first { $0.seq == seq })
+                    guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
+                    let message = store.conversations[conversationId]?.messages.first { $0.seq == seq }
+                    if target.fromLink, !embedded, let topicId = message?.topicId,
+                       store.topics[conversationId]?.contains(where: { $0.id == topicId }) != true {
+                        // El tema pudo crearse en otro dispositivo después de abrir este chat.
+                        try? await store.loadTopics(conversationId)
+                        guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
+                    }
+                    followTopic(message, fromLink: target.fromLink)
                     revealed.insert(seq)
                     do { try await Task.sleep(nanoseconds: known ? 30_000_000 : 250_000_000) } catch { return }
-                    guard store.jumpTo[conversationId] == seq else { return }
+                    guard store.jumpTo[conversationId] == target else { return }
                     // Animado y rematado sin animar: en una lista larga un solo `scrollTo` se queda corto.
                     jump(proxy, to: id, anchor: .center)
                     highlighted = id
@@ -1110,7 +1117,7 @@ struct ConversationView: View {
                     }
                     if highlighted == id { withAnimation { highlighted = nil } }
                 }
-                if !Task.isCancelled, store.jumpTo[conversationId] == seq { store.jumpTo[conversationId] = nil }
+                if !Task.isCancelled, store.jumpTo[conversationId] == target { store.jumpTo[conversationId] = nil }
             }
             // Push de reacción: se conoce el id del mensaje, no su seq.
             .task(id: store.jumpToMessage[conversationId]) {
@@ -1220,6 +1227,12 @@ struct ConversationView: View {
         Haptics.tap()
     }
 
+    private func handleChatURL(_ url: URL) -> Bool {
+        if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return true }
+        if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return true }
+        return store.openChatLink(url, in: conversationId)
+    }
+
     /// Tocar #grupo: lo abre si está en mi lista; si no, «No tienes acceso a #Nombre» (no navega).
     private func openRef(_ id: String) {
         if store.meta(id) != nil { store.push(.conversation(id)) }
@@ -1295,7 +1308,7 @@ struct ConversationView: View {
         guard let m = search.current else { return }
         followTopic(m)
         revealed.insert(m.seq)
-        store.jumpTo[conversationId] = m.seq
+        store.jumpTo[conversationId] = .init(seq: m.seq)
     }
 
     private var mentionQuery: (start: Int, query: String)? {
@@ -1542,7 +1555,7 @@ struct ConversationView: View {
     /// (el mismo camino que un aviso que solo conoce el id del mensaje).
     private func openQuoted(_ messageId: String) {
         if let m = store.conversations[conversationId]?.messages.first(where: { $0.id == messageId }) {
-            store.jumpTo[conversationId] = m.seq
+            store.jumpTo[conversationId] = .init(seq: m.seq)
         } else {
             store.jumpToMessage[conversationId] = messageId
         }
@@ -1820,7 +1833,7 @@ struct ConversationView: View {
             }
             if k.origin, let f = m.forwarded, let fromId = f.fromConversationId {
                 Button {
-                    if let seq = f.messageSeq { store.jumpTo[fromId] = seq }
+                    if let seq = f.messageSeq { store.jumpTo[fromId] = .init(seq: seq) }
                     store.navigate(to: .conversation(fromId))
                 } label: {
                     Label(L("preply.open"), systemImage: "arrow.up.forward").font(.caption2.weight(.semibold))
@@ -1962,7 +1975,7 @@ struct ConversationView: View {
                 .accessibilityIdentifier("menu.copyImage.\(a.id)")
             }
         }
-        Button { UIPasteboard.general.string = "\(conversationLink(conversationId))?m=\(m.seq)"; store.show(L("toast.linkCopied")) } label: {
+        Button { UIPasteboard.general.string = conversationLink(conversationId, seq: m.seq); store.show(L("toast.linkCopied")) } label: {
             Label(L("menu.copyLink"), systemImage: "link")
         }
         Divider()
@@ -1991,7 +2004,7 @@ struct ConversationView: View {
             Button { sheet = .forward(m) } label: { Label(L("fwd.tiecoms"), systemImage: "bubble.left.and.bubble.right") }
             Divider()
             let author = Naming.person(d, m.authorId)?.name ?? ""
-            let link = "\(conversationLink(conversationId))?m=\(m.seq)"
+            let link = conversationLink(conversationId, seq: m.seq)
             let plain = "\(author): \(m.body)\n\n— \(Naming.title(d, c)) · chaggu\n\(link)"
             Button(L("fwd.whatsapp")) {
                 if let u = URL(string: "https://wa.me/?text=\(plain.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")") { openURL(u) }

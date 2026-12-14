@@ -134,12 +134,62 @@ final class StoreSyncTests: XCTestCase {
         XCTAssertEqual(Naming.subtitle(d, store.meta("c1")!), "A · B")
     }
 
+    func testOnlyLatestMessageLinkSurvivesLogin() async throws {
+        let oldRoutes = MockURLProtocol.routes
+        defer { MockURLProtocol.routes = oldRoutes }
+        MockURLProtocol.routes = [
+            AuthRoutes.login: (200, #"{"accessToken":"mock","accessExpiresAt":"2099-01-01T00:00:00.000Z","refreshToken":"mock","sessionId":"s","user":{"id":"me","name":"Ana","kind":"human"}}"#),
+            "/api/v1/bootstrap": (200, bootstrapJSON), "/api/v1/blocks": (200, #"{"userIds":[]}"#)
+        ]
+        let app = AppStore(baseURL: URL(string: "http://127.0.0.1:9")!, secrets: MemorySecretStore(),
+                           outbox: OutboxStore(directory: tempDir()), feedback: nil, session: MockURLProtocol.session())
+        app.handle(url: URL(string: "https://app.chaggu.com/c/c2?m=1")!)
+        app.handle(url: URL(string: "https://app.chaggu.com/c/c1?m=2")!)
+        XCTAssertTrue(app.jumpTo.isEmpty)
+        try await app.login(email: "ana@mock.test", password: "mock")
+        XCTAssertEqual(app.homePath, [.conversation("c1")])
+        XCTAssertEqual(app.jumpTo, ["c1": .init(seq: 2, fromLink: true)])
+        await app.signOutLocally()
+    }
+
+    func testMessageLinkKeepsChatStackAndSupersedesPendingNotification() {
+        store.homePath = [.conversation("c2"), .conversation("c1")]
+        store.jumpToMessage["c1"] = "previous"
+        store.jumpTopic["c1"] = "previousTopic"
+        XCTAssertTrue(store.openChatLink(URL(string: "https://app.chaggu.com/c/c1?m=2")!, in: "c1"))
+        XCTAssertEqual(store.homePath, [.conversation("c2"), .conversation("c1")])
+        XCTAssertEqual(store.jumpTo["c1"], .init(seq: 2, fromLink: true))
+        XCTAssertNil(store.jumpToMessage["c1"])
+        XCTAssertNil(store.jumpTopic["c1"])
+        XCTAssertFalse(store.openChatLink(URL(string: "https://example.com/c/c2?m=2")!, in: "c1"))
+        XCTAssertNil(store.jumpTo["c2"])
+        XCTAssertTrue(store.openChatLink(URL(string: "https://app.chaggu.com/c/c2?m=3")!, in: "c1"))
+        XCTAssertEqual(store.homePath, [.conversation("c2")])
+        XCTAssertEqual(store.jumpTo["c2"], .init(seq: 3, fromLink: true))
+        store.handle(url: URL(string: "chaggu://c/c1?m=1")!)
+        XCTAssertEqual(store.homePath, [.conversation("c1")])
+        XCTAssertEqual(store.jumpTo["c1"], .init(seq: 1, fromLink: true))
+    }
+
+    func testTaskLinkOnlyShowsChatWhenAccessible() {
+        store.handle(url: URL(string: "https://app.chaggu.com/asuntos?issue=t1")!)
+        XCTAssertEqual(store.tab, .issues)
+        XCTAssertEqual(store.issuesPath, [.issue("t1")])
+        XCTAssertTrue(store.openChatLink(URL(string: "https://app.chaggu.com/c/c2?issue=t2")!, in: "c1"))
+        XCTAssertEqual(store.tab, .home)
+        XCTAssertEqual(store.homePath, [.conversation("c2"), .issue("t2")])
+        XCTAssertTrue(store.openChatLink(URL(string: "https://app.chaggu.com/c/privado?issue=t3")!, in: "c1"))
+        XCTAssertEqual(store.tab, .issues)
+        XCTAssertEqual(store.issuesPath, [.issue("t3")])
+    }
+
     func testDeepLinkWithoutAccessShowsAlert() async throws {
         // CH109: primero se refresca la lista; el aviso sale solo si después sigue sin estar.
-        store.navigate(to: .conversation("no-es-mia"))
+        store.handle(url: URL(string: "https://app.chaggu.com/c/no-es-mia?m=2")!)
         XCTAssertNil(store.alert)
         for _ in 0..<100 where store.alert == nil { try await Task.sleep(nanoseconds: 20_000_000) }
         XCTAssertNotNil(store.alert)
+        XCTAssertNil(store.jumpTo["no-es-mia"])
         XCTAssertTrue(store.homePath.isEmpty)
         store.alert = nil
         store.navigate(to: .conversation("c1"))

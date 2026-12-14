@@ -89,6 +89,51 @@ extension NightProofUITests {
         if result != .completed { shot("composer-caret-failure") }
         XCTAssertEqual(result, .completed, app.staticTexts["proof.metrics"].label)
     }
+    func testContactActionsAndRealPasteFromMessages() {
+        let app = composerApp(extra: ["-TCProofContacts", "YES"])
+        func button(_ labels: [String]) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        }
+        func open(_ label: String) {
+            let link = app.links.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 8), app.debugDescription)
+            link.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        }
+        func paste(_ expected: String) {
+            let field = app.textViews["composer.field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.press(forDuration: 1.1)
+            let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+            XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+            paste.tap()
+            expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: field)
+            waitForExpectations(timeout: 5)
+        }
+        let mail = "ana+ventas@example.test"
+        XCTAssertTrue(app.descendants(matching: .any)["msg.qa-history-1"].firstMatch.waitForExistence(timeout: 10))
+        shot("ios-contactos-mensajes")
+        open(mail)
+        XCTAssertTrue(button(["Escribir correo", "Compose email"]).waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button(["Compartir tarjeta de contacto", "Share contact card"]).exists)
+        XCTAssertFalse(button(["Llamar", "Call"]).exists)
+        shot("ios-contactos-correo")
+        button(["Copiar correo", "Copy email address"]).tap()
+        paste(mail)
+        shot("ios-contactos-correo-pegado")
+        app.terminate()
+        app.launch()
+        open("300 123 4567")
+        XCTAssertTrue(button(["Llamar", "Call"]).waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button(["Abrir en WhatsApp", "Open in WhatsApp"]).exists)
+        XCTAssertTrue(button(["Escribir un SMS", "Write a text message"]).exists)
+        XCTAssertTrue(button(["Compartir tarjeta de contacto", "Share contact card"]).exists)
+        shot("ios-contactos-telefono")
+        button(["Copiar número", "Copy number"]).tap()
+        paste("+573001234567")
+        shot("ios-contactos-telefono-pegado")
+    }
+
     func testMessageLinkSelectsTopicFromAllAndOnLaunch() {
         let args = ["-TCProofTopicLink", "YES"]
         let app = composerApp(extra: args)

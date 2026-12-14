@@ -636,6 +636,15 @@
 "conn.retryHint" = "Revisa tu conexión. Tu sesión sigue guardada en este dispositivo.";
 "conv.defaultInternal" = "Equipo interno";
 "conv.noMessages" = "Sin mensajes todavía";
+"contact.actions" = "Acciones para {value}";
+"contact.call" = "Llamar";
+"contact.sms" = "Escribir un SMS";
+"contact.compose" = "Escribir correo";
+"contact.copyNumber" = "Copiar número";
+"contact.copyEmail" = "Copiar correo";
+"contact.vcard" = "Compartir tarjeta de contacto";
+"contact.email" = "Correo electrónico";
+"contact.unavailable" = "No se pudo abrir la aplicación. Puedes copiar el dato.";
 "copy.code" = "Copiar código";
 "copy.empty" = "Este mensaje no contiene texto para copiar.";
 "copy.failed" = "No se pudo copiar. Reintenta.";

@@ -23,9 +23,8 @@ enum RichText {
         let literals = MessageFormat.literalRanges(text)
         let out = NSMutableAttributedString(string: text, attributes: [.font: baseFont(), .foregroundColor: mine ? UIColor.white : UIColor(Theme.textPrimary)])
         if linkify {
-            for (r, url) in Linkify.links(in: text) {
+            for (r, url) in Linkify.messageLinks(in: text, mentions: mentions) {
                 let nr = NSRange(r, in: text)
-                guard !literals.contains(where: { NSIntersectionRange($0, nr).length > 0 }) else { continue }
                 out.addAttributes([.link: url, .foregroundColor: mine ? UIColor.white : UIColor(Theme.accentText), .underlineStyle: NSUnderlineStyle.single.rawValue], range: nr)
             }
         }

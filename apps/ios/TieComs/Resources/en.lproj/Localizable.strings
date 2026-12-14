@@ -636,6 +636,15 @@
 "conn.retryHint" = "Check your connection. Your session is still saved on this device.";
 "conv.defaultInternal" = "Internal team";
 "conv.noMessages" = "No messages yet";
+"contact.actions" = "Actions for {value}";
+"contact.call" = "Call";
+"contact.sms" = "Write a text message";
+"contact.compose" = "Compose email";
+"contact.copyNumber" = "Copy number";
+"contact.copyEmail" = "Copy email address";
+"contact.vcard" = "Share contact card";
+"contact.email" = "Email address";
+"contact.unavailable" = "Unable to open the app. You can copy the contact detail.";
 "copy.code" = "Copy code";
 "copy.empty" = "This message has no text to copy.";
 "copy.failed" = "Could not copy. Try again.";

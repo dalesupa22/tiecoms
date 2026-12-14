@@ -24,6 +24,21 @@ enum Linkify {
         }
     }
 
+    /// El texto de una URL (incluidos sus parámetros) nunca produce un contacto separado.
+    static func messageLinks(in text: String, mentions: [Mention] = []) -> [(range: Range<String.Index>, url: URL)] {
+        let literals = MessageFormat.literalRanges(text)
+        let urls = links(in: text).filter { r, _ in
+            !literals.contains { NSIntersectionRange($0, NSRange(r, in: text)).length > 0 }
+        }
+        var blocked = literals + urls.map { NSRange($0.range, in: text) }
+        if !mentions.isEmpty {
+            blocked += MentionText.valid(mentions, in: text).map { NSRange(location: $0.start, length: $0.length) }
+        }
+        let contacts = MessageContact.matches(in: text, excluding: blocked)
+        guard !contacts.isEmpty else { return urls }
+        return (urls + contacts.map { (range: $0.0, url: $0.1.primary) }).sorted { $0.range.lowerBound < $1.range.lowerBound }
+    }
+
     private final class Box: NSObject { let v: AttributedString; init(_ v: AttributedString) { self.v = v } }
     private static let cache: NSCache<NSString, Box> = { let c = NSCache<NSString, Box>(); c.countLimit = 400; return c }()
 
@@ -39,12 +54,70 @@ enum Linkify {
     /// Texto con enlaces tocables (abren el navegador del sistema) y subrayados.
     static func attributed(_ text: String) -> AttributedString {
         var out = AttributedString(text)
-        for (r, u) in links(in: text) {
+        for (r, u) in messageLinks(in: text) {
             guard let lo = AttributedString.Index(r.lowerBound, within: out), let hi = AttributedString.Index(r.upperBound, within: out) else { continue }
             out[lo..<hi].link = u
             out[lo..<hi].underlineStyle = .single
         }
         return out
+    }
+}
+
+/// Acciones explícitas. No se llama, envía ni exporta nada al mostrar el mensaje.
+struct MessageContactSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let contact: MessageContact
+    @State private var unavailable = false
+
+    private var isPhone: Bool {
+        if case .phone = contact { return true }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { launch(contact.primary) } label: {
+                        Label(L(isPhone ? "contact.call" : "contact.compose"), systemImage: isPhone ? "phone" : "envelope")
+                    }
+                    if let url = contact.whatsApp {
+                        Button { launch(url) } label: { Label(L("wa.openInWa"), systemImage: "message.fill") }
+                    }
+                    if let url = contact.sms {
+                        Button { launch(url) } label: { Label(L("contact.sms"), systemImage: "message") }
+                    }
+                    Button {
+                        MessageCopy.write(contact.value, store: store)
+                        dismiss()
+                    } label: {
+                        Label(L(isPhone ? "contact.copyNumber" : "contact.copyEmail"), systemImage: "doc.on.doc")
+                    }
+                    ShareLink(item: contact, preview: SharePreview(contact.value)) {
+                        Label(L("contact.vcard"), systemImage: "person.crop.rectangle")
+                    }
+                } header: {
+                    Text(verbatim: contact.value)
+                        .font(.headline).textCase(nil).foregroundStyle(Theme.textPrimary)
+                        .textSelection(.enabled)
+                }
+            }
+            .navigationTitle(L(isPhone ? "person.phone" : "contact.email"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L("common.close")) { dismiss() } }
+            }
+            .alert(L("contact.unavailable"), isPresented: $unavailable) {}
+        }
+        .presentationDetents([.height(isPhone ? 410 : 330), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func launch(_ url: URL) {
+        UIApplication.shared.open(url) { ok in
+            if ok { dismiss() } else { unavailable = true }
+        }
     }
 }
 

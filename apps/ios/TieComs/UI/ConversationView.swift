@@ -276,6 +276,7 @@ private final class ChatModel {
     var pickingSchedule: Bool = false
     var showScheduled: Bool = false
     var personCard: String? = nil
+    var contact: MessageContact?
     var sideForPerson: String? = nil
     var highlighted: String? = nil
     var staged: [LocalAttachment] = []
@@ -566,6 +567,7 @@ struct ConversationView: View {
         .sheet(item: Binding(get: { personCard.map(IdBox.init) }, set: { personCard = $0?.id })) { box in
             PersonCardSheet(personId: box.id, conversationId: conversationId).presentationDetents([.medium, .large])
         }
+        .sheet(item: bind.contact) { MessageContactSheet(contact: $0) }
         // Tocar una mención abre la ficha de la persona.
         // Para los `Text` con enlaces y las tarjetas, que usan `openURL` del sistema. Las burbujas leen `chatOpenURL`,
         // una referencia creada una sola vez: así un cambio del entorno no vuelve a pintarlas todas (CH035).
@@ -1230,6 +1232,7 @@ struct ConversationView: View {
     private func handleChatURL(_ url: URL) -> Bool {
         if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return true }
         if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return true }
+        if let contact = MessageContact.from(url) { m.contact = contact; return true }
         return store.openChatLink(url, in: conversationId)
     }
 
@@ -2734,8 +2737,12 @@ struct MessageBubble: View {
         .accessibilityActions {
             // Con VoiceOver la burbuja es un solo elemento: los enlaces se abren como acciones.
             if linkify {
-                ForEach(Array(Linkify.links(in: text).prefix(3).enumerated()), id: \.offset) { _, l in
-                    Button(L("link.open", ["host": l.url.host ?? l.url.absoluteString])) { openURL(l.url) }
+                ForEach(Array(Linkify.messageLinks(in: text, mentions: mentions).enumerated()), id: \.offset) { _, l in
+                    if let contact = MessageContact.from(l.url) {
+                        Button(L("contact.actions", ["value": contact.value])) { openURL(l.url) }
+                    } else {
+                        Button(L("link.open", ["host": l.url.host ?? l.url.absoluteString])) { openURL(l.url) }
+                    }
                 }
             }
         }

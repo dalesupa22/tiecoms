@@ -150,6 +150,11 @@ private final class ComposerProofTransport: URLProtocol, @unchecked Sendable {
             messages[0]["topicId"] = "qa-topic"
             messages[1]["body"] = messageLink
         }
+        if AppConfig.launchFlag("TCProofContacts") {
+            messages[0]["body"] = "ana+ventas@example.test"
+            messages[1]["authorId"] = "qa-composer"
+            messages[1]["body"] = "**300 123 4567**"
+        }
         return messages
     }()
     override class func canInit(with request: URLRequest) -> Bool { true }

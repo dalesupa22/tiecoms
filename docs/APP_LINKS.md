@@ -61,8 +61,11 @@ de apertura con una instalación de Google Play.
 `/.well-known/apple-app-site-association` declara `B76US7H3L3.com.chaggu.app` y
 `B76US7H3L3.com.tiecoms.app`
 para `/c/*`, `/w/*`, `/invite/*` y `/signup?org=…`, y ambos identificadores para
-credenciales web. La configuración local añade `/asuntos?issue=…` y su redirección
-en los dominios alternativos. Requiere publicar ambos cambios en el servidor.
+credenciales web. El 14 de diciembre de 2026 se publicó también la asociación de
+`/asuntos?issue=…` y su redirección en los dominios alternativos. Se comprobó
+la asociación en `app.chaggu.com`, `www.chaggu.com`, `chaggu.com` y
+`app.tiecoms.com`. Las consultas a `tiecoms.com` y `www.tiecoms.com` agotaron
+el tiempo de espera.
 
 ## Enlaces de mensajes del 14 de diciembre de 2026
 

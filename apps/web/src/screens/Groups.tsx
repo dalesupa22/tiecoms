@@ -967,7 +967,7 @@ export function ReadOnlyConversationScreen({ id }: { id: string }) {
           return (
             <div key={m.id} className="card" style={{ padding: '8px 12px' }}>
               <div className="small muted">{p?.name ?? t('common.participant')} · {new Date(m.createdAt).toLocaleString(locale())}</div>
-              {m.deletedAt ? <i className="muted">{t('chat.deleted')}</i> : <MessageText d={d} body={m.body} mentions={m.mentions} />}
+              {m.deletedAt ? <i className="muted">{t('chat.deleted')}</i> : m.viewOnce ? t('once.message') : <MessageText d={d} body={m.body} mentions={m.mentions} />}
               {!!m.attachments?.length && <div className="small muted">📎 {m.attachments.map((a) => a.name).join(', ')}</div>}
             </div>
           );

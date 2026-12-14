@@ -11,6 +11,7 @@ import { followSharedLink, navigate } from '../router.ts';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
 import { companyLine, destinationLabel, peopleByOrg, recentPeopleIds, searchChats, searchGroups } from '../quick-search.ts';
 import { namerFor, openChat, openDirect } from './Quick.tsx';
+import { contactText } from './ContactActions.tsx';
 import { Formatted } from '../fmt.tsx';
 
 // ---------- Enlaces clicables en el texto ----------
@@ -18,7 +19,7 @@ const URL_SPLIT = /(\b(?:https?:\/\/|tauri:\/\/localhost\/)[^\s<>"'`]+)/gi;
 export function Linkify({ text }: { text: string }) {
   const parts = text.split(URL_SPLIT);
   return <>{parts.map((part, i) => {
-    if (i % 2 === 0) return <Formatted key={i} text={part} />;
+    if (i % 2 === 0) return <Formatted key={i} text={part} plain={contactText} />;
     // La puntuación final no es parte del enlace.
     const trail = part.match(/[.,;:!?¿¡)\]}»”’]+$/u)?.[0] ?? '';
     const href = repairLegacyLink(trail ? part.slice(0, -trail.length) : part);

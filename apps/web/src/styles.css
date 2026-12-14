@@ -290,6 +290,15 @@ a:hover { color: var(--accent-ink); }
 .fmt-mark { font-size: 0; }
 .fmt-strong { font-weight: 700; }
 .fmt-code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .9em; background: rgb(var(--ink-rgb) / .07); border-radius: 4px; padding: 0 4px; }
+.inline-contact {
+  display: inline; max-width: 100%; padding: 0; border: 0; background: transparent; border-radius: 3px;
+  white-space: inherit; overflow-wrap: anywhere; font: inherit; font-weight: 600; color: var(--blue-ink);
+  text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: .15em;
+  -webkit-user-select: text; user-select: text; vertical-align: baseline;
+}
+.inline-contact:hover, .inline-contact:focus-visible { background: var(--blue-bg); text-decoration-thickness: 2px; }
+.inline-contact:focus-visible { outline: 2px solid var(--blue-ink); outline-offset: 2px; }
+.contact-value { overflow-wrap: anywhere; font-weight: 600; }
 .msg.pending .msg-body { color: var(--muted); }
 .msg.failed .msg-body { color: var(--danger); }
 .msg-sys { text-align: center; font-size: 12px; color: var(--muted); padding: 6px 0; }

@@ -57,6 +57,23 @@ const callNotes = new Map<string, Notification>();
 /** Último aviso del sistema por chat (CH105): se cierra al llegar otro del mismo chat. */
 const chatNotes = new Map<string, Notification>();
 
+// Tauri entrega el aviso al sistema sin implementar Notification.close(). El cierre es
+// opcional y nunca debe impedir el siguiente aviso ni la actualización de los no leídos.
+function closeNote(note?: Notification) {
+  try { note?.close?.(); } catch { /* El sistema no permite retirar este aviso. */ }
+}
+
+function systemNote(title: string, options: NotificationOptions, open: () => void): Notification | null {
+  try {
+    const note = new Notification(title, { ...options, icon: `${BASE}/icon-192.png` });
+    note.onclick = () => { window.focus(); open(); closeNote(note); };
+    return note;
+  } catch {
+    // El permiso puede cambiar o el navegador exigir un service worker. Conservar la burbuja.
+    return null;
+  }
+}
+
 /**
  * CH093: en el escritorio, `Notification.permission` siempre dice 'granted' (lo simula Tauri) aunque macOS o Windows
  * tengan bloqueadas las notificaciones de chaggu; ahí se descartaban sin que nadie se enterara. Se usa el permiso real.
@@ -101,29 +118,31 @@ export function handleNotice(n: ClientNotice) {
     const who = personById(d, n.message.authorId)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
     const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : stripChatFormat(n.message.body).slice(0, 160);
+    const group = conv ? groupNoticeTitle(d, conv) : null;
+    let notified = false;
     if (hidden && canNotify && !deferred) {
-      const group = conv ? groupNoticeTitle(d, conv) : null;
       const title = n.mentioned ? t('mention.mentionedYou', { name: who }) : null;
       // CH105: etiqueta propia por mensaje; con la del chat macOS reemplazaba el aviso anterior sin mostrar nada.
       const tag = `${n.conversationId}:${n.message.seq}`;
-      chatNotes.get(n.conversationId)?.close();
-      const note = title
-        ? new Notification(title, { body: `${group ?? (conv ? conversationTitle(d, conv) : 'chaggu')}: ${body}`, tag, icon: `${BASE}/icon-192.png` })
-        : group
-        ? new Notification(group, { body: `${who}: ${body}`, tag, icon: `${BASE}/icon-192.png` })
-        // Directo: el título del chat es la misma persona; no repetir «Ana · Ana».
-        : new Notification(conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${conv ? conversationTitle(d, conv) : 'chaggu'}`, { body, tag, icon: `${BASE}/icon-192.png` });
-      chatNotes.set(n.conversationId, note);
-      note.onclick = () => { window.focus(); navigate(`/c/${n.conversationId}?m=${n.message.seq}`); note.close(); };
-      rememberDesktopNotice(n.conversationId, n.message.seq);
+      // Directo: el título del chat es la misma persona; no repetir «Ana · Ana».
+      const chat = group ?? (conv ? conversationTitle(d, conv) : 'chaggu');
+      const heading = title ?? group ?? (conv?.kind === 'direct' ? who || 'chaggu' : `${who} · ${chat}`);
+      const preview = title ? `${chat}: ${body}` : group ? `${who}: ${body}` : body;
+      const note = systemNote(heading, { body: preview, tag }, () => navigate(`/c/${n.conversationId}?m=${n.message.seq}`));
+      if (note) {
+        notified = true;
+        closeNote(chatNotes.get(n.conversationId));
+        if (typeof note.close === 'function') chatNotes.set(n.conversationId, note);
+        else chatNotes.delete(n.conversationId);
+        rememberDesktopNotice(n.conversationId, n.message.seq);
+      }
     }
     // CH093: con la ventana oculta la burbuja queda también aunque haya salido la notificación del sistema: macOS o
     // Windows pueden tener bloqueado el navegador (Notification.permission dice 'granted' igual) y la descartan sin aviso.
     if (!current || hidden) {
       // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
-      if (hidden && isDesktopApp() && !canNotify && !deferred) void import('./desktop.ts').then((m) => m.nudge());
+      if (hidden && isDesktopApp() && !notified && !deferred) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
-      const group = conv ? groupNoticeTitle(d, conv) : null;
       const person = personById(d, n.message.authorId) ?? null;
       showMessageBubble({
         conversationId: n.conversationId, seq: n.message.seq, person, mentioned: !!n.mentioned, body,
@@ -148,8 +167,7 @@ export function handleNotice(n: ClientNotice) {
     const go = () => navigate(`/c/${n.conversationId}?m=${n.message.seq}`);
     if (document.visibilityState === 'visible' && document.hasFocus()) toast(text, { label: t('rem.open'), run: go }, 5000);
     else if (canNotify && !anotherClientAlerts()) {
-      const note = new Notification(text, { tag: `react-${n.message.id}`, icon: `${BASE}/icon-192.png` });
-      note.onclick = () => { window.focus(); go(); note.close(); };
+      systemNote(text, { tag: `react-${n.message.id}` }, go);
     }
     return;
   }
@@ -162,7 +180,7 @@ export function handleNotice(n: ClientNotice) {
   if (n.kind === 'callHandled') {
     // Contesté o rechacé en otro de mis dispositivos: aquí deja de sonar y se cierra el aviso.
     dismissIncomingCall(n.callId);
-    callNotes.get(n.callId)?.close();
+    closeNote(callNotes.get(n.callId));
     callNotes.delete(n.callId);
     return;
   }
@@ -172,9 +190,9 @@ export function handleNotice(n: ClientNotice) {
     showIncomingCall(n.call, n.callerName, n.conversationTitle);
     // También con la ventana visible pero detrás de otras (escritorio): que se entere aunque no esté mirando.
     if ((document.visibilityState !== 'visible' || !document.hasFocus()) && canNotify) {
-      const note = new Notification(`${n.call.kind === 'video' ? '🎥' : '📞'} ${t('call.incomingFrom', { name: n.callerName })}`, { body: n.conversationTitle ?? '', tag: `call-${n.call.id}`, requireInteraction: true, icon: `${BASE}/icon-192.png` });
-      note.onclick = () => { window.focus(); navigate(`/c/${n.call.conversationId}`); note.close(); };
-      callNotes.set(n.call.id, note);
+      const note = systemNote(`${n.call.kind === 'video' ? '🎥' : '📞'} ${t('call.incomingFrom', { name: n.callerName })}`,
+        { body: n.conversationTitle ?? '', tag: `call-${n.call.id}`, requireInteraction: true }, () => navigate(`/c/${n.call.conversationId}`));
+      if (typeof note?.close === 'function') callNotes.set(n.call.id, note);
     }
     return;
   }
@@ -191,8 +209,7 @@ export function handleNotice(n: ClientNotice) {
     toast(`📋 ${who} ${verb}: ${title}`, { label: t('rem.open'), run: go }, 12_000);
     if (!dnd) playMessageSound(null);
     if (canNotify && document.visibilityState !== 'visible') {
-      const note = new Notification(`📋 ${who} ${verb}`, { body: title, tag: `task-${n.item.issueId}`, icon: `${BASE}/icon-192.png` });
-      note.onclick = () => { window.focus(); go(); note.close(); };
+      systemNote(`📋 ${who} ${verb}`, { body: title, tag: `task-${n.item.issueId}` }, go);
     }
     return;
   }
@@ -202,8 +219,7 @@ export function handleNotice(n: ClientNotice) {
     const go = () => navigate(`/c/${ev.conversationId}`);
     toast(`📅 ${text}`, { label: t('rem.open'), run: go }, 15_000);
     if (canNotify) {
-      const note = new Notification(`📅 ${text}`, { body: ev.location ?? '', tag: `soon-${ev.id}`, requireInteraction: true, icon: `${BASE}/icon-192.png` });
-      note.onclick = () => { window.focus(); go(); note.close(); };
+      systemNote(`📅 ${text}`, { body: ev.location ?? '', tag: `soon-${ev.id}`, requireInteraction: true }, go);
     }
     return;
   }
@@ -213,7 +229,6 @@ export function handleNotice(n: ClientNotice) {
   const go = () => navigate(`/c/${r.conversationId}${r.messageSeq ? `?m=${r.messageSeq}` : ''}`);
   toast(`⏰ ${title}`, { label: t('rem.open'), run: go }, 12_000);
   if (canNotify) {
-    const note = new Notification(`⏰ ${t('rem.alert')}`, { body: title, tag: r.id, requireInteraction: true, icon: `${BASE}/icon-192.png` });
-    note.onclick = () => { window.focus(); go(); note.close(); };
+    systemNote(`⏰ ${t('rem.alert')}`, { body: title, tag: r.id, requireInteraction: true }, go);
   }
 }

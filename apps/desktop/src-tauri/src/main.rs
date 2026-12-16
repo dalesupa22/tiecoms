@@ -6,6 +6,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod os_alerts;
+#[cfg(target_os = "macos")]
+mod mac_notifications;
 
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -16,6 +18,7 @@ use tauri::webview::{DownloadEvent, NewWindowResponse, PermissionKind, Permissio
 use tauri::webview::Color;
 use tauri::{AppHandle, Emitter, Manager, RunEvent, Theme, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
+#[cfg(not(target_os = "macos"))]
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_opener::OpenerExt;
 
@@ -209,11 +212,15 @@ fn download_target(app: &AppHandle, url: &Url, suggested: &PathBuf) -> PathBuf {
 }
 
 fn main() {
+  #[cfg(target_os = "macos")]
+  let notifications = mac_notifications::init();
+  #[cfg(not(target_os = "macos"))]
+  let notifications = tauri_plugin_notification::init();
   let app = tauri::Builder::default()
     // Primero: en Windows un enlace chaggu:// lanza otro proceso; este le pasa el enlace al que ya corre.
     .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| show_main(app)))
     .plugin(tauri_plugin_deep_link::init())
-    .plugin(tauri_plugin_notification::init())
+    .plugin(notifications)
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_window_state::Builder::default().build())
     .manage(PendingPath::default())
@@ -275,6 +282,9 @@ fn main() {
             }
             DownloadEvent::Finished { success, .. } => {
               let body = if success { "Quedó en tu carpeta Descargas." } else { "No se pudo descargar el archivo." };
+              #[cfg(target_os = "macos")]
+              mac_notifications::show("chaggu", body);
+              #[cfg(not(target_os = "macos"))]
               let _ = dl.notification().builder().title("chaggu").body(body).show();
             }
             _ => {}

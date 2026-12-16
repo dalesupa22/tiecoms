@@ -26,6 +26,12 @@ pub fn open_notification_settings() -> Result<(), String> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn is_bundled() -> bool {
+  // UNUserNotificationCenter aborta el proceso fuera de un .app (p. ej. `tauri dev`).
+  std::env::current_exe().is_ok_and(|p| p.to_string_lossy().contains(".app/Contents/MacOS/"))
+}
+
+#[cfg(target_os = "macos")]
 fn status(_id: &str, request: bool) -> &'static str {
   use std::ptr::NonNull;
   use std::sync::mpsc;
@@ -36,9 +42,7 @@ fn status(_id: &str, request: bool) -> &'static str {
   use objc2_foundation::NSError;
   use objc2_user_notifications::{UNAuthorizationOptions, UNAuthorizationStatus, UNNotificationSettings, UNUserNotificationCenter};
 
-  // UNUserNotificationCenter aborta el proceso fuera de un .app (p. ej. `tauri dev`).
-  let bundled = std::env::current_exe().map(|p| p.to_string_lossy().contains(".app/Contents/MacOS/")).unwrap_or(false);
-  if !bundled { return "unknown"; }
+  if !is_bundled() { return "unknown"; }
 
   let read = || -> Option<UNAuthorizationStatus> {
     let (tx, rx) = mpsc::channel();

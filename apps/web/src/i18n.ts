@@ -588,6 +588,7 @@ const es = {
   'fwd.titleMany': 'Reenviar {n} mensajes', 'fwd.andMore': 'y {n} más',
   'sel.forward': '↪ Reenviar', 'sel.copy': '⧉ Copiar', 'sel.delete': '🗑 Eliminar ({n})', 'sel.count': '{n} seleccionados',
   'sel.deleteConfirm': '¿Eliminar {n} mensajes? Se verán como «Mensaje eliminado».', 'sel.deleteSkip': 'Solo puedes eliminar los tuyos: se eliminan {n} y quedan {k} de otras personas.',
+  'sel.conversation': 'Conversación de Chaggu · {title}', 'sel.copyText': 'Copiar selección', 'sel.copyFailed': 'No se pudo copiar',
   'sel.deleted': 'Eliminados: {n}', 'sel.deleteFailed': 'Se eliminaron {n} de {total}. {error}', 'sel.copied': 'Copiados: {n}',
   'sel.menuForward': 'Reenviar los {n} seleccionados', 'sel.menuCopy': 'Copiar los {n} seleccionados', 'sel.menuDelete': 'Eliminar los míos ({n})',
   // ---------- Ronda de feedback de TestFlight (web, iOS y Android comparten estos textos) ----------
@@ -1679,6 +1680,7 @@ const en: Record<Key, string> = {
   'fwd.titleMany': 'Forward {n} messages', 'fwd.andMore': 'and {n} more',
   'sel.forward': '↪ Forward', 'sel.copy': '⧉ Copy', 'sel.delete': '🗑 Delete ({n})', 'sel.count': '{n} selected',
   'sel.deleteConfirm': 'Delete {n} messages? They will show as “Message deleted”.', 'sel.deleteSkip': 'You can only delete your own: {n} will be deleted and {k} from others stay.',
+  'sel.conversation': 'Chaggu Conversation · {title}', 'sel.copyText': 'Copy selection', 'sel.copyFailed': 'Could not copy',
   'sel.deleted': 'Deleted: {n}', 'sel.deleteFailed': 'Deleted {n} of {total}. {error}', 'sel.copied': 'Copied: {n}',
   'sel.menuForward': 'Forward the {n} selected', 'sel.menuCopy': 'Copy the {n} selected', 'sel.menuDelete': 'Delete mine ({n})',
   // ---------- TestFlight feedback round (web, iOS and Android share these strings) ----------

@@ -25,7 +25,7 @@ export function RichText({ text, plain }: { text: string; plain?: (start: number
     out.push(<Fragment key="tail">{renderPlain(start + last, end)}</Fragment>); return out;
   };
   const download = () => { const href=URL.createObjectURL(new Blob([text],{type:'text/plain;charset=utf-8'})); const a=document.createElement('a');a.href=href;a.download='mensaje.txt';a.click();setTimeout(()=>URL.revokeObjectURL(href),1000); };
-  return <span className="rich-text">{blocks.map((b,i) => b.kind === 'code' ? <span className="code-block" key={i}>
+  return <span className="rich-text">{blocks.map((b,i) => b.kind === 'code' ? <span className="code-block" data-language={b.language} key={i}>
     <span className="code-toolbar"><span>{b.language || label('Código','Code')}</span><button type="button" onClick={(e) => { e.stopPropagation(); void copyText(text.slice(b.start,b.end)).then((ok) => toast(ok ? label('Código copiado','Code copied') : label('No se pudo copiar','Could not copy'))); }}>{label('Copiar código','Copy code')}</button></span>
     <pre><code>{text.slice(b.start,b.end)}</code></pre></span> : b.kind === 'heading' ? <strong className="rich-heading" key={i}>{inline(b.start,b.end)}</strong> : b.kind === 'bullet' ? <span className="rich-bullet" key={i} style={indentOf(text, b.start) ? { marginLeft: indentOf(text, b.start) * 7 } : undefined}><span aria-hidden>{numberOf(text, b.start) ?? '•'} </span>{inline(b.start,b.end)}</span> : <Fragment key={i}>{inline(b.start,b.end)}</Fragment>)}
     {text.length > RENDER_TEXT_LIMIT && <button className="btn small" onClick={download}>{label('Descargar mensaje completo','Download full message')}</button>}

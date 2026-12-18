@@ -26,6 +26,7 @@ import { BASE, navigate, onRoute, queryParam } from '../router.ts';
 import { flashPane } from '../split.ts';
 import './MsgActions.css';
 import { installHideActionsWhileSelecting } from '../msg-select.ts';
+import { conversationSelection, conversationText, fullMessageText } from '../conversation-copy.ts';
 import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable, useConvZoom } from '../split.ts';
 import { SplitPicker } from './SplitPicker.tsx';
 import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, personInk } from '../ui.tsx';
@@ -693,6 +694,21 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // CH102: renombrar el grupo desde Detalles (antes del retorno temprano: orden fijo de hooks).
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useState('');
+  const title = conv ? conversationTitle(d, conv) : '';
+  const copyTitle = conv?.deriveKind === 'side' ? t('side.title') : title;
+  useEffect(() => {
+    // El destino de «copy» puede ser document.body aunque el texto esté dentro del chat.
+    const onCopy = (event: ClipboardEvent) => {
+      if (event.defaultPrevented || !event.clipboardData || !scroller.current) return;
+      if (event.target instanceof Element && event.target.closest('input, textarea, [contenteditable]')) return;
+      const text = conversationSelection(scroller.current, byId, d, copyTitle);
+      if (!text) return;
+      event.clipboardData.setData('text/plain', text);
+      event.preventDefault();
+    };
+    document.addEventListener('copy', onCopy);
+    return () => document.removeEventListener('copy', onCopy);
+  }, [byId, d, copyTitle]);
   if (!conv) return <div className="page"><div className="empty">{t('chat.notFound')}</div></div>;
 
   const onScroll = () => {
@@ -848,7 +864,6 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     try { await client.editMessage(editing.id, body, mentionsFor(body, kept), refsFor(body, keptRefs)); } catch (e) { toast(errorText(e)); }
   };
 
-  const title = conversationTitle(d, conv);
   // gg: su chat (responde a todo) o cualquier chat (responde a @gg).
   const ggDm = isGgChat(conv);
   const ggHere = ggDm || conv.kind !== 'direct';
@@ -912,6 +927,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       { label: t('menu.markUnread'), icon: '●', onSelect: () => client.markUnread(id, m.seq).then(() => toast(t('toast.markedUnread'))).catch((e) => toast(errorText(e))) },
       ...(mine ? [{ divider: true }, { label: t('menu.delete'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('menu.deleteConfirm'))) void client.deleteMessage(m.id).catch((e) => toast(errorText(e))); } }] : []),
     ];
+    // Captura el texto antes de que el menú tome el foco y se pierda la selección.
+    const marked = scroller.current && conversationSelection(scroller.current, byId, d, copyTitle, m);
     // Clic derecho sobre uno de varios elegidos: primero lo que se hace con todos.
     const many = selected.size > 1 && selected.has(m.id) ? [
       ...(forwardableCount ? [{ label: t('sel.menuForward', { n: forwardableCount }), icon: '↪', onSelect: forwardSelected },
@@ -921,6 +938,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       { divider: true },
     ] as MenuItem[] : [];
     return [
+      ...(marked ? [{ label: t('sel.copyText'), icon: '⧉', onSelect: () => void copyWithToast(marked) }, { divider: true }] : []),
       ...many,
       ...(conv.canPost ? [{
         label: t('react.menu'), icon: '☺',
@@ -943,7 +961,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       ...(!embedded && canDerive && myWsRole !== 'guest' ? [{ label: t('menu.derive'), icon: '💬', hint: t('menu.hintThread'), onSelect: () => setDeriving(m) }] : []),
       ...(!embedded ? [{ label: t('side.ask'), icon: '🔒', hint: t('menu.hintSide'), onSelect: () => setSideFor(m) }] : []),
       { divider: true },
-      { label: locale().startsWith('en') ? 'Copy full message' : 'Copiar mensaje completo', icon: '⧉', onSelect: async () => { const ok = await copyText((m.displayBody ?? m.body) + (m.attachments?.length ? '\n' + m.attachments.map((a) => `📎 ${a.name}`).join('\n') : '')); toast(ok ? t('toast.copied') : (locale().startsWith('en') ? 'Could not copy' : 'No se pudo copiar')); } },
+      { label: locale().startsWith('en') ? 'Copy full message' : 'Copiar mensaje completo', icon: '⧉', onSelect: () => void copyWithToast(fullMessageText(m)) },
       { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(messageLink(m)) },
       { divider: true },
       ...(conv.canPost ? [{ label: isPinned ? t('menu.unpin') : t('menu.pin'), icon: '📌', onSelect: () => client.setMessagePinned(m, !isPinned).then(() => toast(isPinned ? t('toast.unpinned') : t('toast.pinned'))).catch((e) => toast(errorText(e))) }] : []),
@@ -976,12 +994,12 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // ---------- Varios mensajes elegidos (6-oct-2026): reenviar, copiar y eliminar los míos de una vez ----------
   const selectedMsgs = () => (local?.messages ?? []).filter((m) => selected.has(m.id) && !m.deletedAt).sort((a, b) => a.seq - b.seq);
   const forwardSelected = () => { const list = selectedMsgs().filter((m) => !m.viewOnce); if (list.length) openDialog((close) => <ForwardToChatsDialog sources={list} onClose={() => { close(); setSelected(new Set()); }} />); };
-  const copySelected = async () => {
+  const copyWithToast = async (text: string, success = t('toast.copied')) => {
+    if (text) toast(await copyText(text) ? success : t('sel.copyFailed'));
+  };
+  const copySelected = () => {
     const list = selectedMsgs().filter((m) => !m.viewOnce);
-    const time = (iso: string) => new Date(iso).toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
-    const textOut = list.map((m) => `${m.authorId === d.me.id ? (d.me.name ?? t('common.youShort')) : personById(d, m.authorId)?.name ?? ''} · ${time(m.createdAt)}\n${m.displayBody ?? m.body}${m.attachments?.length ? '\n' + m.attachments.map((a) => `📎 ${a.name}`).join('\n') : ''}`).join('\n\n');
-    const ok = await copyText(textOut);
-    toast(ok ? t('sel.copied', { n: list.length }) : (locale().startsWith('en') ? 'Could not copy' : 'No se pudo copiar'));
+    return copyWithToast(conversationText(d, copyTitle, list.map(message => ({ message }))), t('sel.copied', { n: list.length }));
   };
   const deleteSelected = async () => {
     const list = selectedMsgs();
@@ -1195,7 +1213,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
                       {/* Una sola fila, encima del mensaje: con poco espacio solo íconos (GridFocus/MsgActions.css). Copiar siempre a la vista. */}
                       {conv.canPost && <button className="msg-act-react" aria-label={t('react.add')} title={t('react.add')} onClick={(e) => { const rr = (e.currentTarget as HTMLElement).getBoundingClientRect(); pickReaction(m, rr.left, rr.bottom + 6); }}>☺</button>}
                       {conv.canPost && QUICK_REACTIONS.slice(0, 3).map((e) => <button key={e} className="msg-act-quick" aria-label={e} onClick={() => react(m, e)}>{e}</button>)}
-                      {!m.viewOnce && <button className="msg-act" title={t('common.copy')} aria-label={t('common.copy')} onClick={async () => { const ok = await copyText((m.displayBody ?? m.body) + (m.attachments?.length ? '\n' + m.attachments.map((a) => `📎 ${a.name}`).join('\n') : '')); toast(ok ? t('toast.copied') : (locale().startsWith('en') ? 'Could not copy' : 'No se pudo copiar')); }}><span aria-hidden>⧉</span><span className="msg-act-label">{t('common.copy')}</span></button>}
+                      {!m.viewOnce && <button className="msg-act" title={t('common.copy')} aria-label={t('common.copy')} onClick={() => void copyWithToast(fullMessageText(m))}><span aria-hidden>⧉</span><span className="msg-act-label">{t('common.copy')}</span></button>}
                       {conv.canPost && <button className="msg-act" title={t('menu.reply')} aria-label={t('menu.reply')} onClick={() => { setReplyTo(m); input.current?.focus(); }}><span aria-hidden>↩</span><span className="msg-act-label">{t('menu.reply')}</span></button>}
                       {!m.viewOnce && <button className="msg-act" title={t('menu.forward')} aria-label={t('menu.forward')} onClick={() => openDialog((close) => <ForwardToChatsDialog source={m} onClose={close} />)}><span aria-hidden>↪</span><span className="msg-act-label">{t('menu.forward')}</span></button>}
                       {canDerive && myWsRole !== 'guest' && !m.viewOnce && <button className="msg-act" title={t('derive.action').replace(/^\S+\s/, '')} aria-label={t('derive.action').replace(/^\S+\s/, '')} onClick={() => setDeriving(m)}><span aria-hidden>💬</span><span className="msg-act-label">{t('derive.action').replace(/^\S+\s/, '')}</span></button>}

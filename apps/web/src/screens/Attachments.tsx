@@ -86,17 +86,29 @@ export function fileSize(n: number) {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
-function fileIcon(a: { contentType: string; name: string }) {
-  const ext = a.name.split('.').pop()?.toLowerCase() ?? '';
-  if (isVideo(a)) return '🎬';
-  if (a.contentType.startsWith('image/')) return '🖼';
-  if (a.contentType.startsWith('audio/')) return '🎵';
-  if (a.contentType === 'application/pdf' || ext === 'pdf') return '📕';
-  if (['xls', 'xlsx', 'csv', 'numbers'].includes(ext)) return '📊';
-  if (['doc', 'docx', 'pages', 'txt', 'rtf', 'md'].includes(ext)) return '📄';
-  if (['zip', 'rar', '7z', 'gz'].includes(ext)) return '🗜';
-  if (isTextFile(a)) return '🧾';
-  return '📎';
+type FileKind = 'word' | 'excel' | 'pdf' | 'archive' | 'code' | 'file';
+function fileKind(a: { contentType: string; name: string }): FileKind {
+  const ext = fileExt(a.name).toLowerCase();
+  const mime = a.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
+  if (['doc', 'docx', 'docm', 'dot', 'dotx'].includes(ext) || mime === 'application/msword' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'word';
+  if (['xls', 'xlsx', 'xlsm', 'xlt', 'xltx'].includes(ext) || mime === 'application/vnd.ms-excel' || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'excel';
+  if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
+  if (['zip', 'rar', '7z', 'gz', 'tar'].includes(ext) || ['application/zip', 'application/x-zip-compressed'].includes(mime)) return 'archive';
+  if (isTextFile(a)) return 'code';
+  return 'file';
+}
+function FileBadge({ a }: { a: { name: string; contentType: string } }) {
+  const kind = fileKind(a);
+  return <span className={`file-badge file-badge--${kind}`} aria-hidden="true">
+    <svg viewBox="0 0 32 38" fill="none"><path d="M5 1.5h14l8 8V34a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 3 34V4a2.5 2.5 0 0 1 2-2.5Z" fill="currentColor" opacity=".16"/><path d="M19 2v8h8" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity=".55"/><path d="M5 1.5h14l8 8V34a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 3 34V4a2.5 2.5 0 0 1 2-2.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity=".55"/></svg>
+    <span>{kind === 'word' ? 'W' : kind === 'excel' ? 'X' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? (['zip', 'rar', '7z', 'gz', 'tar'].includes(fileExt(a.name)) ? fileExt(a.name).toUpperCase() : 'ZIP') : kind === 'code' ? '‹/›' : '•'}</span>
+  </span>;
+}
+function fileLabel(a: { name: string; contentType: string }) {
+  const ext = fileExt(a.name).toUpperCase();
+  if (ext && ext.length <= 8) return ext;
+  const kind = fileKind(a);
+  return kind === 'word' ? 'WORD' : kind === 'excel' ? 'EXCEL' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? 'ZIP' : '';
 }
 
 export async function downloadAttachment(a: AttachmentDTO) {
@@ -172,10 +184,10 @@ function Tile({ a, more, onOpen }: { a: AttachmentDTO; more?: number; onOpen: ()
 export function FileChip({ a, onRemove, status }: { a: { name: string; contentType: string; sizeBytes: number; signing?: AttachmentDTO['signing'] }; onRemove?: () => void; status?: string }) {
   return (
     <span className="att-file">
-      <span className="att-file-ico" aria-hidden>{fileIcon(a)}</span>
-      <span className="grow" style={{ minWidth: 0 }}>
-        <b className="ellipsis" style={{ display: 'block' }}>{a.name}</b>
-        <span className="small muted">{status ?? (a.signing ? <><span className="att-signed">{t('att.signedBy', { name: a.signing.signerName })}</span> · {fileSize(a.sizeBytes)}</> : fileSize(a.sizeBytes))}</span>
+      <FileBadge a={a} />
+      <span className="att-file-info">
+        <b className="att-file-name">{a.name}</b>
+        <span className="att-file-meta">{fileLabel(a) && <span className={`att-file-type att-file-type--${fileKind(a)}`}>{fileLabel(a)}</span>}<span>{status ?? (a.signing ? <><span className="att-signed">{t('att.signedBy', { name: a.signing.signerName })}</span> · {fileSize(a.sizeBytes)}</> : fileSize(a.sizeBytes))}</span></span>
       </span>
       {onRemove && <button type="button" className="icon-btn" aria-label={t('att.remove')} onClick={onRemove}>×</button>}
     </span>
@@ -240,8 +252,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
       ) : isTextFile(a) && a.sizeBytes <= MAX_TEXT_BYTES ? (
         <div key={a.id} className="att-file-btn is-code" {...fileDragProps(a)}>
           <button type="button" className="att-code-open" title={a.name} onClick={() => openCodeViewer(a, conversationId)}>
-            <span className="att-code-icon" aria-hidden><span>⟨/⟩</span></span>
-            <span className="att-code-info"><b className="att-code-name">{a.name}</b><span className="att-code-meta"><span className="att-code-ext">{(fileExt(a.name) || 'code').slice(0, 12).toUpperCase()}</span><span>{fileSize(a.sizeBytes)}</span></span></span>
+            <FileChip a={a} />
           </button>
           <button type="button" className="att-sign" onClick={() => openCodeViewer(a, conversationId)}>{getLang() === 'en' ? 'Open' : 'Abrir'}</button>
           <button type="button" className="icon-btn" aria-label={t('att.download')} title={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>

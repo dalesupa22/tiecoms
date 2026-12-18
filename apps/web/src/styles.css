@@ -2999,3 +2999,34 @@ button.co-author:hover span { text-decoration: underline; }
 .att-code-meta { display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 11px; }
 .att-code-ext { border-radius: 4px; background: var(--paper-3); color: var(--ink-2); padding: 2px 5px; font: 700 10px ui-monospace, monospace; letter-spacing: .03em; }
 .att-file-btn.is-code > .icon-btn { flex: none; width: 34px; }
+
+/* Tipos reconocibles en adjuntos, también cuando el nombre se corta. */
+.att-file-btn { border-radius: 12px; overflow: hidden; transition: border-color .15s, box-shadow .15s; }
+.att-file-btn:hover { box-shadow: 0 2px 8px #17253612; }
+.att-file { gap: 10px; padding: 9px 10px; }
+.att-file-info { display: grid; gap: 4px; flex: 1; min-width: 0; }
+.att-file-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.3; font-size: 13px; }
+.att-file-meta { display: flex; align-items: center; gap: 7px; color: var(--muted); font-size: 11px; line-height: 1.3; }
+.att-file-type { color: var(--ink-2); background: var(--paper-3); border-radius: 4px; padding: 2px 5px; font-weight: 750; font-size: 10px; letter-spacing: .03em; }
+.att-file-type--word { color: #1451a2; background: #dbeaff; }
+.att-file-type--excel { color: #14683e; background: #d9f2e3; }
+.att-file-type--pdf { color: #a8352f; background: #fae3e0; }
+.att-file-type--archive { color: #79541d; background: #f8eccf; }
+.file-badge { display: grid; place-items: center; width: 39px; height: 44px; position: relative; flex: none; color: #596b78; }
+.file-badge svg { width: 34px; height: 40px; }
+.file-badge > span { position: absolute; top: 16px; left: 0; min-width: 26px; text-align: center; padding: 3px 2px; border-radius: 4px; background: #617487; color: #fff; font-size: 12px; line-height: 1; font-weight: 800; }
+.file-badge--word { color: #245faf; }
+.file-badge--word > span { background: #245faf; }
+.file-badge--excel { color: #167044; }
+.file-badge--excel > span { background: #167044; }
+.file-badge--pdf { color: #bd4438; }
+.file-badge--pdf > span { background: #bd4438; font-size: 8px; padding-block: 5px; }
+.file-badge--archive { color: #ab792e; }
+.file-badge--archive > span { background: #97702d; font-size: 8px; padding-block: 5px; }
+.file-badge--code > span { font-family: ui-monospace, monospace; font-size: 11px; }
+.att-code-open { padding: 0; }
+.att-code-open .att-file { width: 100%; }
+:root[data-theme="dark"] .att-file-type--word { color: #b8d4ff; background: #19375c; }
+:root[data-theme="dark"] .att-file-type--excel { color: #a9ebc7; background: #194b32; }
+:root[data-theme="dark"] .att-file-type--pdf { color: #ffc4bd; background: #592b29; }
+:root[data-theme="dark"] .att-file-type--archive { color: #f1d292; background: #514027; }

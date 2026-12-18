@@ -144,9 +144,13 @@
 .flow-assign { padding-top:6px; gap:5px }
 /* Nueva tarjeta en el Flujo IA (8-oct). */
 .fc-new-btn { width:100%; justify-content:center; margin:0 0 4px; border-style:dashed }
-.new-card { display:flex; flex-direction:column; gap:12px; min-width:min(560px, 86vw) }
-.new-card .field { display:flex; flex-direction:column; gap:4px } .new-card .field > span { font-size:12px; color:var(--muted) }
-.new-card-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(160px, 1fr)); gap:10px }
+.new-card { display:flex; flex-direction:column; gap:14px; width:100%; min-width:0 }
+.new-card .field { display:flex; flex-direction:column; gap:6px; min-width:0 }
+.new-card .field > span { font-size:12px; color:var(--muted) }
+.new-card .field .input { width:100%; min-width:0; max-width:100% }
+.new-card .chips .chip { max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:left }
+.new-card-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap:12px }
+.new-card > .row { flex-wrap:wrap }
 /* Comentarios de tickets: internos por defecto; «Enviar también al cliente» explícito (8-oct). */
 .to-client-toggle { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); cursor:pointer; white-space:nowrap }
 .task-reply.is-to-client textarea { border-color:#f5a524; box-shadow:0 0 0 2px color-mix(in srgb, #f5a524 25%, transparent) }

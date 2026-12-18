@@ -439,7 +439,7 @@ function NewFlowCardDialog({ defaultConv, onClose, onCreated }: { defaultConv: s
       const fields: Record<string, IssueFieldValue> = {};
       if (customer.trim()) fields.Cliente = customer.trim();
       if (email.trim()) fields.Correo = email.trim();
-      const i = await client.createIssue(conv, { title: title.trim(), ...(who ? { assigneeIds: [who] } : {}), ...(Object.keys(fields).length ? { fields } : {}) });
+      const i = await client.createIssue(conv, { title: title.trim(), assigneeIds: who ? [who] : [], ...(Object.keys(fields).length ? { fields } : {}) });
       if (desc.trim()) await client.commentIssue(i.id, desc.trim());
       onCreated(i.id);
     } catch (e2) { setErr(errorText(e2)); } finally { setBusy(false); }
@@ -462,11 +462,11 @@ function NewFlowCardDialog({ defaultConv, onClose, onCreated }: { defaultConv: s
           <label className="field"><span>{taskText('Correo del cliente (opcional)', 'Client email (optional)')}</span>
             <input className="input" type="email" maxLength={200} value={email} onChange={(e) => setEmail(e.target.value)} placeholder={taskText('la cuenta que usará el agente', 'account the agent will use')} /></label>
         </div>
-        <div className="field"><span>{taskText('¿Quién la hace?', 'Who does it?')}</span>
-          <div className="chips">
-            <button type="button" className={`chip ${who === '' ? 'on' : ''}`} onClick={() => setWho('')}>⏳ {taskText('Nadie: queda en espera', 'Nobody: stays waiting')}</button>
-            {agents.map((p) => <button type="button" key={p.id} className={`chip ${who === p.id ? 'on' : ''}`} onClick={() => setWho(p.id)}>🤖 {p.name}</button>)}
-            {humans.map((p) => <button type="button" key={p.id} className={`chip ${who === p.id ? 'on' : ''}`} onClick={() => setWho(p.id)}>{p.id === d.me.id ? t('issue.me') : p.name}</button>)}
+        <div className="field"><span>{taskText('Responsable (opcional)', 'Assignee (optional)')}</span>
+          <div className="chips" role="group" aria-label={taskText('Responsable', 'Assignee')}>
+            <button type="button" className={`chip ${who === '' ? 'on' : ''}`} aria-pressed={who === ''} onClick={() => setWho('')}>{taskText('Sin asignar', 'Unassigned')}</button>
+            {agents.map((p) => <button type="button" key={p.id} className={`chip ${who === p.id ? 'on' : ''}`} aria-pressed={who === p.id} onClick={() => setWho(p.id)}>🤖 {p.name}</button>)}
+            {humans.map((p) => <button type="button" key={p.id} className={`chip ${who === p.id ? 'on' : ''}`} aria-pressed={who === p.id} onClick={() => setWho(p.id)}>{p.id === d.me.id ? t('issue.me') : p.name}</button>)}
           </div>
         </div>
         {err && <div className="error">{err}</div>}

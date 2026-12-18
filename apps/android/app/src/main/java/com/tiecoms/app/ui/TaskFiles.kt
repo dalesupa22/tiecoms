@@ -109,7 +109,7 @@ object TaskUploads {
     suspend fun localCopy(ctx: Context, client: TieComsClient, a: AttachmentDTO): Attachments.Shared = withContext(Dispatchers.IO) {
         val dir = File(ctx.cacheDir, "att/${a.id}").apply { mkdirs() }
         val f = File(dir, ShareIntake.safeName(a.name, a.contentType, 0))
-        if (!f.exists() || f.length() == 0L) client.downloadAttachment(a.url, f)
+        if (com.tiecoms.app.core.Signing.isPdf(a) || !f.exists() || f.length() == 0L) client.downloadAttachment(a.url, f)
         Attachments.Shared(a.name, a.contentType, f.length(), f.absolutePath)
     }
 }
@@ -189,7 +189,7 @@ fun TaskFilesSection(i: IssueDTO, canEdit: Boolean) {
                 modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable {
                     when {
                         a.isImage || a.isVideo -> viewer = media to media.indexOf(a).coerceAtLeast(0)
-                        Attachments.mime(a.contentType) == "application/pdf" -> pdf = a
+                        com.tiecoms.app.core.Signing.isPdf(a) -> pdf = a
                         else -> container.scope.launch { openAttachment(ctx, client, a) }
                     }
                 }.testTag("taskFile-${a.id}")) {

@@ -355,10 +355,8 @@ internal fun MailCard(emailId: String, data: BootstrapDTO, canPost: Boolean, onO
             val snip = remember(e.snippet) { com.tiecoms.app.core.MailText.snippet(e.snippet) }
             if (snip.isNotBlank()) Text(snip, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.testTag("mailSnippet-${e.id}"))
             if (e.attachments.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                val ctx = LocalContext.current
-                val container = LocalContainer.current
                 e.attachments.take(4).forEach { a ->
-                    FileChip("📎 ${a.name} · ${Mail.kb(a.size)}", "mailAtt-${a.id}") { container.scope.launch { openMailAttachment(ctx, client, e.id, a) } }
+                    FileChip("📎 ${a.name} · ${Mail.kb(a.size)}", "mailAtt-${a.id}", mailAttachmentOpener(e.id, a))
                 }
                 if (e.attachments.size > 4) FileChip("+${e.attachments.size - 4}", "mailAttMore") { nav.openMail(e.id, "read") }
             }
@@ -518,6 +516,7 @@ internal fun WaBundleRows(e: SharedMailDTO, items: List<com.tiecoms.app.core.WaS
     val scope = androidx.compose.runtime.rememberCoroutineScope()
     var expanded by androidx.compose.runtime.saveable.rememberSaveable(e.id) { mutableStateOf(all) }
     var viewer by remember(e.id) { mutableStateOf<Int?>(null) }
+    var pdf by remember(e.id, e.chagguAttachments) { mutableStateOf<com.tiecoms.app.core.AttachmentDTO?>(null) }
     val media = remember(e.id, e.chagguAttachments) { e.chagguAttachments.filter { it.isImage || it.isVideo } }
     val you = stringResource(R.string.common_you_short)
     val someone = stringResource(R.string.web_wa_someone)
@@ -535,7 +534,9 @@ internal fun WaBundleRows(e: SharedMailDTO, items: List<com.tiecoms.app.core.WaS
                     if (it.text.isNotBlank()) Text(it.text, style = MaterialTheme.typography.bodyMedium, maxLines = if (all) Int.MAX_VALUE else 6, overflow = TextOverflow.Ellipsis)
                     if (att != null) {
                         if (att.isImage || att.isVideo) WaBundleThumb(att) { viewer = media.indexOfFirst { m -> m.id == att.id }.takeIf { x -> x >= 0 } }
-                        else FileChip("📎 " + att.name, "waBundleFile-${att.id}") { scope.launch { openAttachment(ctx, client, att) } }
+                        else FileChip("📎 " + att.name, "waBundleFile-${att.id}") {
+                            if (com.tiecoms.app.core.Signing.isPdf(att)) pdf = att else scope.launch { openAttachment(ctx, client, att) }
+                        }
                     }
                 }
             }
@@ -547,6 +548,7 @@ internal fun WaBundleRows(e: SharedMailDTO, items: List<com.tiecoms.app.core.WaS
         if (loose.isNotEmpty()) CanonicalAttachments(loose, null)
         else if (e.mediaStatus != null && e.mediaStatus != "ready" && e.chagguAttachments.isEmpty() && items.any { it.attachmentId != null }) CanonicalAttachments(emptyList(), e.mediaStatus)
     }
+    pdf?.let { PdfSheet(it, startSigning = false, readOnly = true, onClose = { pdf = null }) }
     viewer?.let { MediaViewer(media, it) { viewer = null } }
 }
 

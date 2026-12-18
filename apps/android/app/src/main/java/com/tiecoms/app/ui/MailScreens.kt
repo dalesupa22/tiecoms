@@ -101,12 +101,25 @@ import java.time.ZoneId
  */
 
 // ---------- Adjuntos bajo demanda ----------
+@Composable
+internal fun mailAttachmentOpener(emailId: String, a: MailAttachmentInfoDTO): () -> Unit {
+    val ctx = LocalContext.current
+    val client = LocalClient.current
+    val scope = rememberCoroutineScope()
+    var preview by remember(emailId, a.id) { mutableStateOf(false) }
+    val external: () -> Unit = { scope.launch { openMailAttachment(ctx, client, emailId, a) } }
+    if (preview) {
+        NativePdf(a.name, { preview = false }, { client.downloadMailAttachment(emailId, a.id, it) }, external)
+    }
+    return if (com.tiecoms.app.core.Signing.isPdf(a.name, a.contentType)) { { preview = true } } else external
+}
+
 /** Baja el adjunto del buzón de quien compartió (con Bearer), lo guarda en caché y lo abre con otra app (FileProvider). */
 suspend fun openMailAttachment(ctx: Context, client: TieComsClient, emailId: String, a: MailAttachmentInfoDTO) {
     val dir = File(ctx.cacheDir, "att/mail-$emailId-${a.id.hashCode().toUInt()}").apply { mkdirs() }
     val f = File(dir, com.tiecoms.app.platform.ShareIntake.safeName(a.name, a.contentType, 0))
     try {
-        if (!f.exists() || f.length() == 0L) {
+        if (com.tiecoms.app.core.Signing.isPdf(a.name, a.contentType) || !f.exists() || f.length() == 0L) {
             Toast.makeText(ctx, R.string.web_mail_openAttachment, Toast.LENGTH_SHORT).show()
             client.downloadMailAttachment(emailId, a.id, f)
         }
@@ -303,9 +316,6 @@ private fun MailMeta(from: com.tiecoms.app.core.MailAddressDTO?, to: List<com.ti
 
 @Composable
 private fun AttachmentRow(emailId: String, a: MailAttachmentInfoDTO) {
-    val ctx = LocalContext.current
-    val client = LocalClient.current
-    val container = LocalContainer.current
     Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("mailFile-${a.id}"), verticalAlignment = Alignment.CenterVertically) {
         Text(Mail.ext(a.name), style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = Color.White,
             modifier = Modifier.background(Color(0xFF5B6475), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 8.dp).width(36.dp))
@@ -314,7 +324,7 @@ private fun AttachmentRow(emailId: String, a: MailAttachmentInfoDTO) {
             Text(a.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
             Text(Mail.kb(a.size), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
-        OutlinedButton(onClick = { container.scope.launch { openMailAttachment(ctx, client, emailId, a) } }, modifier = Modifier.testTag("mailFileOpen-${a.id}")) {
+        OutlinedButton(onClick = mailAttachmentOpener(emailId, a), modifier = Modifier.testTag("mailFileOpen-${a.id}")) {
             Text(stringResource(R.string.web_mail_open))
         }
     }

@@ -188,8 +188,9 @@ object Signing {
 
     fun ref(signingId: String): String = signingId.replace("-", "").take(8).uppercase()
 
-    fun isPdf(a: AttachmentDTO): Boolean =
-        !a.isVoice && (a.contentType.equals("application/pdf", ignoreCase = true) || a.name.endsWith(".pdf", ignoreCase = true))
+    fun isPdf(a: AttachmentDTO): Boolean = !a.isVoice && isPdf(a.name, a.contentType)
+    fun isPdf(name: String, contentType: String): Boolean =
+        Attachments.mime(contentType) == "application/pdf" || name.endsWith(".pdf", ignoreCase = true)
 
     /** Iniciales de un nombre: primeras letras de hasta 3 palabras. */
     fun initialsOf(name: String): String =

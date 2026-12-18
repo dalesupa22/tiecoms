@@ -10,6 +10,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -94,6 +95,28 @@ class PdfPages private constructor(
             return (max / 6).coerceIn(16L * 1024 * 1024, 96L * 1024 * 1024).toInt()
         }
 
+        /** Temporal aleatorio sin nombres ni identificadores del documento. No persiste al salir ni en caso de error. */
+        suspend fun download(dir: File, fetch: suspend (File) -> Unit): PdfPages {
+            var opened: PdfPages? = null
+            try {
+                return withContext(Dispatchers.IO) {
+                    val tmp = File.createTempFile("chaggu-pdf-", ".pdf", dir)
+                    try {
+                        fetch(tmp)
+                        ensureActive()
+                        open(tmp).also { opened = it }
+                    } finally {
+                        tmp.delete()
+                        File(dir, tmp.name + ".part").delete()
+                    }
+                }
+            } catch (error: Throwable) {
+                // La cancelación puede llegar entre la apertura del descriptor y el regreso al hilo principal.
+                opened?.close()
+                throw error
+            }
+        }
+
         /**
          * Abre [file] y lee el tamaño de cada página. Lanza SecurityException si el PDF tiene contraseña
          * y IOException si no es un PDF válido.
@@ -103,6 +126,7 @@ class PdfPages private constructor(
             val renderer = try { PdfRenderer(fd) } catch (e: Throwable) { runCatching { fd.close() }; throw e }
             try {
                 val sizes = (0 until renderer.pageCount).map { i ->
+                    ensureActive()
                     renderer.openPage(i).use { p -> PageSize(p.width.toFloat().coerceAtLeast(1f), p.height.toFloat().coerceAtLeast(1f)) }
                 }
                 if (sizes.isEmpty()) throw java.io.IOException("PDF sin páginas")

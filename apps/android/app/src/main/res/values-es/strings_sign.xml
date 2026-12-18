@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Firmar PDFs (FIRMAR-NATIVO-SPEC): mismos textos que la web (sign.*, att.signBtn, att.signedBy). -->
 <resources>
+    <string name="pdf_zoom_in">Acercar</string>
+    <string name="pdf_zoom_out">Alejar</string>
+    <string name="pdf_fit_width">Ajustar al ancho</string>
     <string name="sig_sign">Firmar</string>
     <string name="sig_signature">Firma</string>
     <string name="sig_initials">Iniciales</string>

@@ -203,8 +203,15 @@ fun FilesScreen(onBack: () -> Unit) {
         }
     }
 
-    fun open(f: DriveFileDTO) = scope.launch {
+    var pdf by remember(area) { mutableStateOf<DriveFileDTO?>(null) }
+    fun external(f: DriveFileDTO) = scope.launch {
         try { openUrl(ctx, client.driveFileLink(f.id)) } catch (e: Exception) { container.toast(errorText(ctx, e)) }
+    }
+    fun open(f: DriveFileDTO) {
+        if (com.tiecoms.app.core.Signing.isPdf(f.name, f.contentType)) pdf = f else external(f)
+    }
+    pdf?.let { f ->
+        NativePdf(f.name, { pdf = null }, { client.downloadDrivePdf(f.id, it) }, { external(f) })
     }
 
     val areaName = when (area) { null -> null; ME -> stringResource(R.string.files_mine); else -> data.workspaces.firstOrNull { it.id == area }?.name ?: "" }

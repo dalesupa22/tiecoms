@@ -130,6 +130,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.FileProvider
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.R
 import com.tiecoms.app.core.ApiException
 import com.tiecoms.app.core.AttachmentDTO
@@ -145,8 +146,8 @@ import com.tiecoms.app.core.SignPdfInput
 import com.tiecoms.app.core.SignatureDTO
 import com.tiecoms.app.core.Signing
 import com.tiecoms.app.core.TieComsClient
+import com.tiecoms.app.core.WaPrivacy
 import com.tiecoms.app.platform.PdfPages
-import com.tiecoms.app.platform.ShareIntake
 import com.tiecoms.app.platform.SignatureArt
 import com.tiecoms.app.ui.theme.Brand
 import kotlinx.coroutines.CancellationException
@@ -220,17 +221,41 @@ private class MarkDrag(val id: String, val grab: Offset, val wPx: Float, val hPx
 
 /** Visor de PDF a pantalla completa; [startSigning] abre directo en modo firma. */
 @Composable
-fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
+fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit, readOnly: Boolean = false) {
+    val ctx = LocalContext.current
+    val client = LocalClient.current
+    val scope = rememberCoroutineScope()
+    val source = WaPrivacy.source(a.url)
+    if (source != null) {
+        val privacy = client.state.collectAsStateWithLifecycle().value.waPrivacy
+        val token = remember(source) { privacy.token(source) }
+        if (!privacy.allows(source) || privacy.token(source) != token) {
+            LaunchedEffect(source) { onClose() }
+            return
+        }
+    }
+    key(a.id, a.url) {
+        NativePdf(a.name, onClose, { client.downloadAttachment(a.url, it) },
+            onExternal = { scope.launch { openAttachment(ctx, client, a) } },
+            a = a.takeUnless { readOnly || source != null }, startSigning = startSigning)
+    }
+}
+
+/** El correo, Mis archivos y WhatsApp se leen sin consultar firmas ni ofrecer publicar una copia en el chat. */
+@Composable
+internal fun NativePdf(
+    name: String, onClose: () -> Unit, download: suspend (File) -> Unit, onExternal: () -> Unit,
+    a: AttachmentDTO? = null, startSigning: Boolean = false,
+) {
     val ctx = LocalContext.current
     val client = LocalClient.current
     val container = LocalContainer.current
-    val scope = rememberCoroutineScope()
     val density = LocalDensity.current
 
     var pages by remember { mutableStateOf<PdfPages?>(null) }
     var loadError by remember { mutableStateOf<String?>(null) }
     var info by remember { mutableStateOf<SignInfoDTO?>(null) }
-    var signing by rememberSaveable { mutableStateOf(startSigning) }
+    var signing by rememberSaveable { mutableStateOf(a != null && startSigning) }
     // Las marcas sobreviven a girar el teléfono (son proporciones: sirven con cualquier ancho).
     var marks by rememberSaveable(stateSaver = MarksSaver) { mutableStateOf(listOf<SignMark>()) }
     var selected by rememberSaveable { mutableStateOf<String?>(null) }
@@ -239,28 +264,30 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
     var drag by remember { mutableStateOf<MarkDrag?>(null) }
     val sigs by SavedSignatures.list.collectAsState()
 
-    // Descargar (o reusar la copia de «Abrir con…») y abrir el PDF; en paralelo, lo que sabe el servidor de él.
-    LaunchedEffect(a.id) {
+    // Revalidar permisos al abrir. PdfRenderer conserva su descriptor aunque se retire el temporal.
+    LaunchedEffect(client) {
         try {
-            val dir = File(ctx.cacheDir, "att/${a.id}").apply { mkdirs() }
-            val f = File(dir, ShareIntake.safeName(a.name, a.contentType, 0))
-            if (!f.exists() || f.length() == 0L) client.downloadAttachment(a.url, f)
-            pages = PdfPages.open(f)
+            val opened = PdfPages.download(ctx.cacheDir, download)
+            try {
+                pages = opened
+                kotlinx.coroutines.awaitCancellation()
+            } finally { opened.close() }
         } catch (e: CancellationException) { throw e
         } catch (_: SecurityException) { loadError = ctx.getString(R.string.sig_encrypted)
-        } catch (e: ApiException) { loadError = if (e.status == 403) ctx.getString(R.string.att_out_of_history) else errorText(ctx, e)
+        } catch (e: ApiException) { loadError = if (a != null && e.status == 403) ctx.getString(R.string.att_out_of_history) else errorText(ctx, e)
         } catch (e: NetworkException) { loadError = errorText(ctx, e)
         } catch (_: Exception) { loadError = ctx.getString(R.string.sig_cant_open) }
     }
-    LaunchedEffect(a.id) {
-        info = try { client.signInfo(a.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+    if (a != null) {
+        LaunchedEffect(a.id) {
+            info = try { client.signInfo(a.id) } catch (e: CancellationException) { throw e } catch (_: Exception) { null }
+        }
+        LaunchedEffect(client) { SavedSignatures.ensure(client) }
     }
-    LaunchedEffect(Unit) { SavedSignatures.ensure(client) }
-    DisposableEffect(pages) { val p = pages; onDispose { p?.close() } }
 
     val sizes = pages?.sizes ?: emptyList()
     val encrypted = info?.encrypted == true
-    val signed = a.signing ?: info?.signing
+    val signed = a?.signing ?: info?.signing
     val sel = marks.firstOrNull { it.id == selected }
     val sigCount = Signing.signatureCount(marks)
     fun toast(text: String) = Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show()
@@ -269,6 +296,7 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
 
     // ----- Hoja de páginas -----
     val listState = rememberLazyListState()
+    val zoom = remember(listState) { PdfZoom(listState) }
     val pageRects = remember { HashMap<Int, PxRect>() }
     var stageRect by remember { mutableStateOf(PxRect(0f, 0f, 0f, 0f)) }
     val visiblePage by remember {
@@ -342,13 +370,13 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
                 Row(Modifier.fillMaxWidth().statusBarsPadding().displayCutoutPadding().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                     IconButton(onClick = { requestClose() }, modifier = Modifier.testTag("pdfClose")) { Icon(Icons.Filled.Close, stringResource(R.string.close)) }
                     Column(Modifier.weight(1f).padding(horizontal = 4.dp)) {
-                        Text(a.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(if (sizes.isNotEmpty()) stringResource(R.string.sig_page_of, visiblePage, sizes.size) else stringResource(R.string.sig_loading),
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("pdfPageOf"))
                     }
-                    IconButton(onClick = { scope.launch { openAttachment(ctx, client, a) } }) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.sig_open_with)) }
-                    if (!signing) FileActionsButton(a, MaterialTheme.colorScheme.onSurface) { requestClose() }
-                    if (!signing) Button(onClick = { signing = true }, enabled = pages != null && !encrypted, modifier = Modifier.padding(end = 4.dp).heightIn(min = 44.dp).testTag("pdfStartSign")) {
+                    IconButton(onClick = onExternal) { Icon(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.sig_open_with)) }
+                    if (!signing && a != null) FileActionsButton(a, MaterialTheme.colorScheme.onSurface) { requestClose() }
+                    if (!signing && a != null) Button(onClick = { zoom.change(1f); signing = true }, enabled = pages != null && !encrypted, modifier = Modifier.padding(end = 4.dp).heightIn(min = 44.dp).testTag("pdfStartSign")) {
                         Text(stringResource(R.string.att_sign_btn))
                     }
                 }
@@ -394,7 +422,8 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
                         }
                         // El contenido del diálogo puede recomponerse antes que PdfSheet: todo lo de páginas sale de p.
                         else -> LazyColumn(
-                            state = listState, modifier = Modifier.fillMaxSize().testTag("pdfPages"),
+                            state = listState, modifier = Modifier.fillMaxSize().testTag("pdfPages")
+                                .then(if (signing) Modifier else zoom.viewport()),
                             contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp),
                         ) {
                             items(p.count, key = { it }) { i ->
@@ -467,7 +496,7 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
                             }
                         }
                     }
-                } else Spacer(Modifier.navigationBarsPadding())
+                } else if (pages != null) ZoomControls(zoom) else Spacer(Modifier.navigationBarsPadding())
             }
         }
 
@@ -479,7 +508,7 @@ fun PdfSheet(a: AttachmentDTO, startSigning: Boolean, onClose: () -> Unit) {
             is SignSheet.Create -> CreateSignatureDialog(s.kind, onDismiss = { sheet = null }, onSaved = { sheet = null; placeSignature(it) })
             is SignSheet.TextEdit -> TextMarkDialog(initial = s.markId?.let { id -> marks.firstOrNull { it.id == id }?.text } ?: "",
                 onDismiss = { sheet = null }, onDone = { t -> sheet = null; if (s.markId != null) placeText(MarkKind.TEXT, t, s.markId) else placeText(MarkKind.TEXT, t) })
-            SignSheet.Confirm -> ConfirmSignSheet(a, info, marks, sizes.size, onDismiss = { sheet = null }, onSigned = {
+            SignSheet.Confirm -> if (a != null) ConfirmSignSheet(a, info, marks, sizes.size, onDismiss = { sheet = null }, onSigned = {
                 sheet = null; marks = emptyList(); container.toast(ctx.getString(R.string.sig_signed_ok)); onClose()
             })
             null -> Unit
@@ -543,9 +572,14 @@ private fun PageView(pdf: PdfPages, index: Int, size: PageSize, rects: HashMap<I
         val wPx = constraints.maxWidth.toFloat()
         val hPx = wPx * size.h / size.w
         val density = LocalDensity.current
-        var bmp by remember(index, wPx) { mutableStateOf(pdf.cached(index, wPx.roundToInt())) }
-        LaunchedEffect(index, wPx) {
-            if (bmp == null) { delay(40); bmp = pdf.render(index, wPx.roundToInt()) }
+        // Mantener la imagen al pellizcar y mejorar su resolución solo al estabilizarse el ancho.
+        val renderWidth = wPx.roundToInt().coerceAtMost(2400)
+        var bmp by remember(pdf, index) { mutableStateOf(pdf.cached(index, renderWidth)) }
+        var failed by remember(pdf, index) { mutableStateOf(false) }
+        LaunchedEffect(pdf, index, renderWidth) {
+            failed = false
+            val next = pdf.cached(index, renderWidth) ?: run { delay(60); pdf.render(index, renderWidth) }
+            if (next != null) bmp = next else failed = true
         }
         Box(
             Modifier.fillMaxWidth().height(with(density) { hPx.toDp() }).shadow(1.dp).background(Color.White)
@@ -555,8 +589,9 @@ private fun PageView(pdf: PdfPages, index: Int, size: PageSize, rects: HashMap<I
             val b = bmp
             if (b != null) {
                 val img = remember(b) { b.asImageBitmap() }
-                Image(img, null, Modifier.fillMaxSize(), contentScale = ContentScale.FillBounds)
-            } else CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
+                Image(img, null, Modifier.fillMaxSize().testTag("pdfBitmap-${index + 1}"), contentScale = ContentScale.FillBounds)
+            } else if (failed) Text(stringResource(R.string.sig_cant_open), Modifier.align(Alignment.Center), color = Color.Black)
+            else CircularProgressIndicator(Modifier.align(Alignment.Center).size(24.dp), strokeWidth = 2.dp)
             marks(wPx, hPx)
         }
     }

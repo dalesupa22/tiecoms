@@ -2165,6 +2165,14 @@ class TieComsClient(
         request("POST", "/drive/files" + q("name" to name.take(400), "workspaceId" to workspaceId, "folderId" to folderId), null, DriveFileDTO.serializer(),
             HttpApi.RawBody(bytes, "application/octet-stream", mapOf("x-file-type" to type)))
     }
+    /** El visor no conserva la URL de almacenamiento y descarta el resultado si cambia la sesión. */
+    suspend fun downloadDrivePdf(id: String, dest: java.io.File) = withContext(dispatcher) {
+        val generation = sessionGeneration
+        val url = driveFileLink(id)
+        requireSession(generation)
+        http.downloadSignedPdf(url, dest)
+        requireSession(generation)
+    }
     /** Enlace firmado (unos minutos) para abrir o descargar un archivo. */
     suspend fun driveFileLink(id: String): String = withContext(dispatcher) { req("GET", "/drive/files/$id/link", null, LinkResult.serializer()).url }
 
@@ -2513,10 +2521,17 @@ class TieComsClient(
     }
     /** Adjunto bajo demanda (con Bearer), al archivo [dest]. Un 409 trae «pídeselo a …». */
     suspend fun downloadMailAttachment(emailId: String, attachmentId: String, dest: java.io.File) = withContext(dispatcher) {
+        val generation = sessionGeneration
         val path = "/mail/shared/$emailId/attachments/${enc(attachmentId)}"
         if (accessToken != null && now() > accessExp - 30_000) refresh()
+        requireSession(generation)
         var r = http.downloadResult(path, accessToken, dest)
-        if (r.code == 401 && refresh() == RefreshOutcome.OK) r = http.downloadResult(path, accessToken, dest)
+        requireSession(generation)
+        if (r.code == 401 && refresh() == RefreshOutcome.OK) {
+            requireSession(generation)
+            r = http.downloadResult(path, accessToken, dest)
+        }
+        requireSession(generation)
         if (!r.ok) throw HttpApi.parseError(r)
     }
 

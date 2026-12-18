@@ -127,14 +127,14 @@ fun rememberAttachmentImageState(a: AttachmentDTO, full: Boolean, px: Int): Atta
 
 /**
  * Adjuntos dentro de la burbuja: cuadrícula de fotos y videos (1–4 visibles y «+N» en la última) y chips de archivo
- * con ícono, nombre y tamaño. Tocar una foto o video abre el visor; un archivo, «Abrir con…».
+ * con ícono, nombre y tamaño. El chat y las copias compartidas abren los PDF dentro de la app.
  */
 @Composable
 fun AttachmentsBlock(list: List<AttachmentDTO>, fg: Color, onOpenMedia: (Int) -> Unit, onOpenFile: (AttachmentDTO) -> Unit,
                      mine: Boolean = false, onCreateIssue: ((String) -> Unit)? = {},
                      /** Mantener una foto, video o archivo abre el menú del mensaje (reacciones), como el resto de la burbuja. */
                      onLongPress: (() -> Unit)? = null,
-                     /** PDFs: abrir el visor propio (false) o directo en modo firma (true). null = «Abrir con…» como cualquier archivo. */
+                     /** PDFs: abrir el visor propio (false) o directo en modo firma (true). null delega en onOpenFile. */
                      onOpenPdf: ((AttachmentDTO, Boolean) -> Unit)? = null) {
     if (list.isEmpty()) return
     val media = list.filter { it.isImage || it.isVideo }
@@ -215,7 +215,7 @@ suspend fun openAttachment(ctx: Context, client: TieComsClient, a: AttachmentDTO
     val dir = File(ctx.cacheDir, "att/${a.id}").apply { mkdirs() }
     val f = File(dir, com.tiecoms.app.platform.ShareIntake.safeName(a.name, a.contentType, 0))
     try {
-        if (com.tiecoms.app.core.WaPrivacy.source(a.url) != null || !f.exists() || f.length() == 0L) {
+        if (com.tiecoms.app.core.WaPrivacy.source(a.url) != null || com.tiecoms.app.core.Signing.isPdf(a) || !f.exists() || f.length() == 0L) {
             attachmentToast(ctx, ctx.getString(R.string.att_downloading))
             client.downloadAttachment(a.url, f)
         }

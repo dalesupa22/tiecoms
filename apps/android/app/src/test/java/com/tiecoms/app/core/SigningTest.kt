@@ -211,6 +211,8 @@ class SigningTest {
         assertTrue(Signing.isPdf(AttachmentDTO(name = "x.PDF", contentType = "application/octet-stream")))
         assertTrue(Signing.isPdf(AttachmentDTO(name = "x", contentType = "application/pdf")))
         assertFalse(Signing.isPdf(AttachmentDTO(name = "x.png", contentType = "image/png")))
+        assertTrue(Signing.isPdf("x", "Application/PDF; version=1.7"))
+        assertFalse(Signing.isPdf(AttachmentDTO(name = "x.pdf", kind = "voice")))
     }
 
     @Test fun `grosor del trazo segun la velocidad`() {

@@ -1,6 +1,7 @@
 package com.tiecoms.app.core
 
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.JsonElement
 import okhttp3.Call
 import okhttp3.Callback
@@ -81,6 +82,31 @@ class HttpApi(val baseUrl: String, private val client: OkHttpClient) {
                 while (true) {
                     val n = input.read(buf); if (n < 0) break
                     sink.write(buf, 0, n); sent += n; onProgress?.invoke(sent, total)
+                }
+            }
+        }
+    }
+
+    /** Enlace temporal de Mis archivos. El almacén recibe solo la URL firmada, sin credenciales de Chaggu. */
+    suspend fun downloadSignedPdf(url: String, dest: java.io.File) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+        val signed = url.toHttpUrl()
+        require(signed.isHttps && signed.username.isEmpty() && signed.password.isEmpty())
+        val request = Request.Builder().url(signed).header("cache-control", "no-store").build()
+        privateClient.newCall(request).await().use { response ->
+            if (!response.isSuccessful) throw ApiException(response.code, "unavailable", "HTTP ${response.code}")
+            val body = response.body ?: throw IOException()
+            body.byteStream().use { input ->
+                dest.outputStream().use { out ->
+                    val buffer = ByteArray(64 * 1024)
+                    var size = 0L
+                    while (true) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        val n = input.read(buffer)
+                        if (n < 0) break
+                        size += n
+                        if (size > MAX_DRIVE_FILE_BYTES) throw IOException()
+                        out.write(buffer, 0, n)
+                    }
                 }
             }
         }

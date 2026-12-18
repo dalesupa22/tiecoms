@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Sign PDFs (FIRMAR-NATIVO-SPEC): same copy as the web (sign.*, att.signBtn, att.signedBy). -->
 <resources>
+    <string name="pdf_zoom_in">Zoom in</string>
+    <string name="pdf_zoom_out">Zoom out</string>
+    <string name="pdf_fit_width">Fit width</string>
     <string name="sig_sign">Sign</string>
     <string name="sig_signature">Signature</string>
     <string name="sig_initials">Initials</string>

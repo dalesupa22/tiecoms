@@ -124,7 +124,16 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
       onSent?.();
     } catch (e) { setPending(out); toast(errorText(e)); } finally { setState('idle'); }
   }
-  async function cancel() { gesture.current++; held.current = false; await stop(true); setState('idle'); setLive([]); setElapsed(0); setCancelHint(false); toast(t('voice.cancelled')); }
+  async function cancel() {
+    // Hay varios compositores montados. Una pestaña oculta no descarta una nota inexistente.
+    if (!['starting', 'holding', 'locked'].includes(currentState.current)) return;
+    // Pointercancel, pérdida de captura y cambio de visibilidad pueden llegar juntos.
+    currentState.current = 'idle'; gesture.current++; held.current = false;
+    const stopping = stop(true);
+    setState('idle'); setLive([]); setElapsed(0); setCancelHint(false);
+    await stopping;
+    toast(t('voice.cancelled'));
+  }
 
   const onDown = async (e: RPointerEvent) => {
     if (currentState.current !== 'idle' || held.current || (e.pointerType === 'mouse' && e.button !== 0)) return;

@@ -71,6 +71,7 @@ import * as mcpWa from './modules/mcp-wa.ts';
 import * as mcpUploadLink from './modules/mcp-upload-link.ts';
 import * as reading from './modules/reading.ts';
 import { getOrCreateDirect } from './modules/workspaces.ts';
+import { officePreview } from './modules/office.ts';
 import * as signatures from './modules/signatures.ts';
 import * as mentions from './modules/mentions.ts';
 import { readPreviewImage } from './modules/link-preview.ts';
@@ -572,6 +573,12 @@ export async function buildHttp() {
       return fileLinks.createLink(req.userId, z.uuid().parse(req.params.id));
     });
     priv.delete<{ Params: { token: string } }>('/api/v1/file-links/:token', async (req) => fileLinks.revokeLink(req.userId, req.params.token));
+    priv.get<{ Params: { id: string } }>('/api/v1/attachments/:id/office.pdf', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req, reply) => {
+      reply.header('cache-control', 'private, no-store').header('x-content-type-options', 'nosniff')
+        .header('content-security-policy', "default-src 'none'; sandbox");
+      const bytes = await officePreview(req.userId, z.uuid().parse(req.params.id));
+      return reply.type('application/pdf').send(bytes);
+    });
     priv.get<{ Params: { id: string } }>('/api/v1/attachments/:id/sign-info', async (req) => signatures.signInfo(req.userId, z.uuid().parse(req.params.id)));
     priv.post<{ Params: { id: string } }>('/api/v1/attachments/:id/sign', { bodyLimit: 256 * 1024, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {
       const input = SignPdfInput.parse(req.body);

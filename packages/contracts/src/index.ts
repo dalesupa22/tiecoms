@@ -665,6 +665,8 @@ export const SignPlacementInput = z.discriminatedUnion('type', [
 export type SignPlacementInput = z.infer<typeof SignPlacementInput>;
 
 export const SignPdfInput = z.object({
+  /** Para Word y Excel se firma únicamente la conversión revisada por este usuario. */
+  officePdfSha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
   clientMessageId: z.string().min(8).max(64),
   /** Texto del mensaje que acompaña al PDF firmado ('' = el servidor pone «✍️ Documento firmado»). */
   body: z.string().trim().max(2000).default(''),

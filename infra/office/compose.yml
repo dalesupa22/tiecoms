@@ -1,0 +1,25 @@
+# Overlay for the API. Mount a directory, never the Docker socket or API environment.
+# For deployments using a different CA path, keep the existing read-only CA mount.
+services:
+  api:
+    volumes:
+      - office-socket:/run/office:ro
+  office:
+    image: chaggu-office:${OFFICE_VERSION:?set_office_version}
+    network_mode: none
+    read_only: true
+    security_opt: [no-new-privileges:true]
+    cap_drop: [ALL]
+    tmpfs: ["/tmp:size=384m,noexec,nosuid,nodev"]
+    volumes: [office-socket:/run/office]
+    mem_limit: 1024m
+    cpus: 1.0
+    pids_limit: 96
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "test", "-S", "/run/office/convert.sock"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+volumes:
+  office-socket:

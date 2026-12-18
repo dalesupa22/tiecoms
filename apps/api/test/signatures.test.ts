@@ -329,6 +329,40 @@ describe.skipIf(!process.env.API_URL)('firmar un PDF del chat', () => {
     expect((await call(`/attachments/${up.json.id}/sign`, { token: danny.token, body: { ...body, acceptBreakingSignatures: true } })).status).toBe(201);
   });
 
+  it.skipIf(process.env.OFFICE_TESTS !== '1')('convierte Word y Excel, protege el acceso y solo firma el PDF revisado sin cambiar el original', async () => {
+    const { Document, Paragraph, Packer } = await import('docx');
+    const { default: Excel } = await import('exceljs');
+    const { createHash } = await import('node:crypto');
+    const word = await Packer.toBuffer(new Document({ sections: [{ children: [new Paragraph('Bogotá, documento de prueba')] }] }));
+    const book = new Excel.Workbook();
+    for (const sheet of ['Ingresos', 'Gastos']) book.addWorksheet(sheet).addRows([[sheet, 200], ['Total', { formula: 'SUM(B1)', result: 200 }]]);
+    const excel = Buffer.from(await book.xlsx.writeBuffer());
+    const sig = (await savePng(danny, await png())).json;
+    for (const [name, raw, pages] of [['Texto.docx', word, 1], ['Balance.XLSX', excel, 2], ['Falso.docx', Buffer.from('invalid'), 0]] as const) {
+      const up = await call(`/conversations/${conv}/attachments`, { token: adriana.token, raw, headers: { 'x-file-name': name } });
+      const id = up.json.id;
+      const path = `/attachments/${id}`;
+      const sent = await call(`/conversations/${conv}/messages`, { token: adriana.token, body: { clientMessageId: randomUUID(), body: '', attachmentIds: [id] } });
+      expect(sent.status).toBe(201);
+      expect((await call(path + '/office.pdf', { token: extra.token })).status).toBe(404);
+      const viewed = await call(path + '/office.pdf', { token: danny.token });
+      if (!pages) { expect(viewed.json.error.code).toBe('office_failed'); continue; }
+      expect(viewed.status).toBe(200);
+      expect(viewed.headers.get('cache-control')).toContain('no-store');
+      expect((await PDFDocument.load(viewed.buf)).getPageCount()).toBe(pages);
+      const sha = createHash('sha256').update(viewed.buf).digest('hex');
+      const body = { clientMessageId: randomUUID(), placements: [{ type: 'signature', signatureId: sig.id, page: pages, x: 0.1, y: 0.1, w: 0.2, h: 0.1 }] };
+      const sign = (officePdfSha256: string) => call(path + '/sign', { token: danny.token, body: { ...body, officePdfSha256 } });
+      expect((await sign('0'.repeat(64))).json.error.code).toBe('office_expired');
+      const result = await sign(sha);
+      expect(result.status).toBe(201);
+      expect(result.json.signing.originalSha256).toBe(sha);
+      expect(result.json.attachment.name).toBe(name.split('.')[0] + ' (firmado).pdf');
+      expect((await sign(sha)).json.duplicate).toBe(true);
+      expect((await call(path, { token: danny.token })).buf.equals(raw)).toBe(true);
+    }
+  }, 100_000);
+
   it('no firma lo que no es PDF', async () => {
     const up = await call(`/conversations/${conv}/attachments`, { token: adriana.token, raw: Buffer.from('hola'), headers: { 'x-file-name': 'nota.txt', 'x-file-type': 'text/plain' } });
     await call(`/conversations/${conv}/messages`, { token: adriana.token, body: { clientMessageId: randomUUID(), body: '', attachmentIds: [up.json.id] } });

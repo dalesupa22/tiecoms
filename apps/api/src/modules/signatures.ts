@@ -19,6 +19,7 @@ import { conversationAccess } from '../access.ts';
 import { pool, tx } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
 import { getObject, objectKey, putObject } from '../storage.ts';
+import { reviewedPdf } from './office.ts';
 import { cleanName, imageSize, readable, sniffImage, toDTO } from './attachments.ts';
 import { sendMessage, toMessageDTO } from './messages.ts';
 
@@ -275,11 +276,11 @@ async function withSlot<T>(fn: () => Promise<T>): Promise<T> {
 
 function signedName(name: string) {
   const base = name.replace(/\.pdf$/i, '');
-  return cleanName(`${base} (firmado).pdf`);
+  return cleanName(`${base.slice(0, 185)} (firmado).pdf`);
 }
 
 export async function signPdf(userId: string, attachmentId: string, input: {
-  clientMessageId: string; body: string; placements: SignPlacementInput[]; stamp: boolean; certificate: boolean; acceptBreakingSignatures: boolean; timeZone?: string;
+  clientMessageId: string; body: string; placements: SignPlacementInput[]; stamp: boolean; certificate: boolean; acceptBreakingSignatures: boolean; timeZone?: string; officePdfSha256?: string;
 }, meta: { ip: string | null; userAgent: string | null; lang: 'es' | 'en' }): Promise<SignPdfResult> {
   const a = await readable(userId, attachmentId);
   // Un adjunto pendiente debe poder caducar; no crear una constancia que impida limpiarlo.
@@ -296,7 +297,10 @@ export async function signPdf(userId: string, attachmentId: string, input: {
   const { rows: sigs } = await pool.query('SELECT id, s3_key FROM user_signatures WHERE id = ANY($1) AND user_id = $2 AND deleted_at IS NULL', [sigIds, userId]);
   if (sigs.length !== sigIds.length) throw badRequest('Alguna firma no existe o no es tuya');
 
-  const { body: original } = await loadPdfAttachment(userId, attachmentId);
+  const original = input.officePdfSha256
+    ? reviewedPdf(userId, attachmentId, input.officePdfSha256)
+    : (await loadPdfAttachment(userId, attachmentId)).body;
+  const documentName = input.officePdfSha256 ? a.name.replace(/\.(docx?|xlsx?)$/i, '.pdf') : a.name;
   if (isEncrypted(original)) throw new ApiError(422, 'encrypted_pdf', 'Este PDF tiene contraseña o está protegido: no se puede firmar');
   if (hasDigitalSignature(original) && !input.acceptBreakingSignatures) {
     throw new ApiError(409, 'has_digital_signature', 'Este PDF ya tiene una firma digital; al firmarlo aquí esa firma deja de ser válida');
@@ -310,7 +314,7 @@ export async function signPdf(userId: string, attachmentId: string, input: {
   const originalSha256 = hex(original);
   const { bytes, pages } = await withSlot(() => stampPdf(original, input.placements, images, {
     signerName: user.name, signerEmail: user.email ?? null, signedAt, timeZone: validTimeZone(input.timeZone), lang: meta.lang,
-    stamp: input.stamp, certificate: input.certificate, signingId, documentName: a.name, originalSha256, ip: meta.ip,
+    stamp: input.stamp, certificate: input.certificate, signingId, documentName, originalSha256, ip: meta.ip,
   }));
   if (bytes.length > MAX_ATTACHMENT_BYTES) throw new ApiError(413, 'too_large', 'El PDF firmado pesa más de 25 MB');
 
@@ -323,7 +327,7 @@ export async function signPdf(userId: string, attachmentId: string, input: {
   await pool.query(
     `INSERT INTO attachments (id, conversation_id, owner_id, name, content_type, size_bytes, s3_key, signing)
      VALUES ($1,$2,$3,$4,'application/pdf',$5,$6,$7)`,
-    [newId, conversationId, userId, signedName(a.name), bytes.length, key, JSON.stringify(signing)],
+    [newId, conversationId, userId, signedName(documentName), bytes.length, key, JSON.stringify(signing)],
   );
   const body = input.body || (meta.lang === 'en' ? '✍️ Signed document' : '✍️ Documento firmado');
   const sent = await sendMessage(userId, conversationId, {
@@ -337,7 +341,7 @@ export async function signPdf(userId: string, attachmentId: string, input: {
        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18)`,
       [signingId, userId, conversationId, attachmentId, newId, message.id, Buffer.from(originalSha256, 'hex'), Buffer.from(signing.signedSha256, 'hex'),
         JSON.stringify(input.placements), pages, meta.ip, meta.userAgent?.slice(0, 300) ?? null,
-        a.name, requester && requester !== userId ? requester : null, input.placements.length, new Set(input.placements.map((p) => p.page)).size, input.stamp, input.certificate],
+        documentName, requester && requester !== userId ? requester : null, input.placements.length, new Set(input.placements.map((p) => p.page)).size, input.stamp, input.certificate],
     );
   });
   if (sent.duplicate) return duplicateResult(sent.message);

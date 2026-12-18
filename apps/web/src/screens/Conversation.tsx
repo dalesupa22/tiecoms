@@ -38,6 +38,8 @@ import { VoiceRecorder } from './Voice.tsx';
 import { MentionMirror, MessageText, backspaceToken, mentionsFor, mentionsMe, useMentionPicker, type MentionToken } from './Mentions.tsx';
 import { QuickReplies, SideChip, SideConnector, SideDialog, replyPrivately, sidesOf, takePrivateDraft } from './Side.tsx';
 import { BringDialog } from './Bring.tsx';
+import { receiptId, receiptRecipient } from '../receipts.ts';
+import { NewReceipt, ReceiptCard } from './Receipts.tsx';
 import { ConversationAgenda, EventChatCard, newEvent, openEvent } from './Calendar.tsx';
 import { SleepNotice } from './Sleep.tsx';
 import { createChatRecovery } from '../chat-recovery.ts';
@@ -927,6 +929,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       { label: t('menu.markUnread'), icon: '●', onSelect: () => client.markUnread(id, m.seq).then(() => toast(t('toast.markedUnread'))).catch((e) => toast(errorText(e))) },
       ...(mine ? [{ divider: true }, { label: t('menu.delete'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('menu.deleteConfirm'))) void client.deleteMessage(m.id).catch((e) => toast(errorText(e))); } }] : []),
     ];
+    const recipient = receiptRecipient(d, conv, m);
     // Captura el texto antes de que el menú tome el foco y se pierda la selección.
     const marked = scroller.current && conversationSelection(scroller.current, byId, d, copyTitle, m);
     // Clic derecho sobre uno de varios elegidos: primero lo que se hace con todos.
@@ -949,6 +952,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         ],
       }] : []),
       ...(conv.canPost ? [{ label: t('menu.reply'), icon: '↩', onSelect: () => { setReplyTo(m); input.current?.focus(); } }] : []),
+      ...(recipient ? [{ label: t('receipt.request'), icon: '✉', onSelect: () => openDialog((close) =>
+        <NewReceipt source={m} recipient={recipient} onClose={close} />) }] : []),
       // gg de este chat: no se quita nada del menú, se agrega.
       ...(!embedded && !ggDm && m.kind === 'text' && m.body ? [
         { label: t('ggs.ask'), onSelect: () => askGg(m) },
@@ -1540,6 +1545,8 @@ function SystemRow({ m, onIssue, canPost, live, cardActions }: { m: MessageDTO; 
   if (notice) return <Notice17Row m={m} p={notice} canPost={canPost} live={live} onIssue={onIssue} />;
   let p: any = null;
   try { p = m.body.startsWith('{') ? JSON.parse(m.body) : null; } catch {}
+  const recordId = receiptId(m, p);
+  if (recordId) return <ReceiptCard message={m} id={recordId} decided={p.k === 'receipt.decided'} />;
   // Una tarea nueva se ve como tarjeta completa, con sus comentarios y para comentar ahí mismo.
   // Igual con un evento nuevo: tarjeta con fecha, enlace para unirse y respuesta ahí mismo.
   if (p?.k === 'event.created' && p.eventId) return (

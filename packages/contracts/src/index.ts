@@ -1220,6 +1220,8 @@ export const SetMessageTopicInput = z.object({ topicId: z.uuid().nullable() });
 export const ReorderTopicsInput = z.object({ ids: z.array(z.uuid()).min(1).max(100) });
 
 export interface BootstrapDTO {
+  /** Solo si la cuenta participa en el piloto de constancias. */
+  receiptsEnabled?: boolean;
   contract: string;
   serverTime: string;
   me: UserDTO;
@@ -2330,4 +2332,26 @@ export function stripChatFormat(text: string): string {
     .replace(/(^|[^\p{L}\p{N}*])\*([^\s*](?:[^*\n]*[^\s*])?)\*(?![\p{L}\p{N}*])/gu, '$1$2')
     .replace(/(^|[^\p{L}\p{N}_])_([^\s_](?:[^_\n]*[^\s_])?)_(?![\p{L}\p{N}_])/gu, '$1$2')
     .replace(/(^|[^\p{L}\p{N}~])~([^\s~](?:[^~\n]*[^\s~])?)~(?![\p{L}\p{N}~])/gu, '$1$2');
+}
+
+export { canonicalJson } from './receipt-canonical.mjs';
+export interface ReceiptLocation { latitude: number; longitude: number; accuracy: number }
+export interface ReceiptParty { id: string; name: string }
+export interface ReceiptView {
+  id: string;
+  conversationId: string;
+  sourceMessageId: string;
+  sourceCreatedAt: string;
+  messageId: string;
+  sender: ReceiptParty;
+  recipient: ReceiptParty;
+  text: string;
+  sha256: string;
+  sentAt: string;
+  openedAt: string | null;
+  decision: 'accepted' | 'declined' | null;
+  decidedAt: string | null;
+  location: ReceiptLocation | null;
+  timeZone: string | null;
+  keys: { hasKey: boolean; recent: boolean; hasPassword: boolean };
 }

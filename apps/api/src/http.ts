@@ -71,6 +71,7 @@ import * as mcpWa from './modules/mcp-wa.ts';
 import * as mcpUploadLink from './modules/mcp-upload-link.ts';
 import * as reading from './modules/reading.ts';
 import { getOrCreateDirect } from './modules/workspaces.ts';
+import { receiptRoutes, receiptsEnabled } from './modules/receipts.ts';
 import { officePreview } from './modules/office.ts';
 import * as signatures from './modules/signatures.ts';
 import * as mentions from './modules/mentions.ts';
@@ -105,7 +106,7 @@ export async function buildHttp() {
     trustProxy: config.trustProxy,
     bodyLimit: 64 * 1024,
     logger: {
-      level: config.env === 'production' ? 'info' : 'debug', redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.identityToken', 'req.body.authorizationCode', 'req.body.codeVerifier'],
+      level: config.env === 'production' ? 'info' : 'debug', redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.password', 'req.body.response', 'req.body.location', 'req.body.identityToken', 'req.body.authorizationCode', 'req.body.codeVerifier'],
       // OAuth codes/state/receipts and other URL credentials must never enter access logs.
       serializers: { req: (req) => ({ method: req.method, url: safeRequestPath(req.url), hostname: req.hostname, remoteAddress: req.ip }) },
     },
@@ -380,6 +381,7 @@ export async function buildHttp() {
       req.sessionId = claims.sid;
     });
 
+    priv.register(receiptRoutes, { prefix: '/api/v1/receipts' });
     priv.post('/api/v1/auth/logout', async (req, reply) => {
       await auth.revokeSession(req.userId, req.sessionId);
       reply.clearCookie(REFRESH_COOKIE, { path: COOKIE_PATH });
@@ -404,7 +406,11 @@ export async function buildHttp() {
       return { ok: true };
     });
 
-    priv.get('/api/v1/bootstrap', async (req) => bootstrap(req.userId));
+    priv.get('/api/v1/bootstrap', async (req) => {
+      const data = await bootstrap(req.userId);
+      if (receiptsEnabled(req.userId)) data.receiptsEnabled = true;
+      return data;
+    });
     // Tokens personales del conector MCP (se muestran una vez al crearlos).
     priv.get('/api/v1/me/mcp-tokens', async (req) => mcp.listTokens(req.userId));
     const TokenOpts = z.object({

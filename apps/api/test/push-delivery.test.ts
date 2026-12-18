@@ -38,6 +38,14 @@ describe('push outcome evidence with mocked DB and transport', () => {
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/SYNTHETIC_PRIVATE|PRIVATE_BODY|PRIVATE_TITLE|displayed/);
     expect(pushStats.sent).toBe(1);
   });
+  it.each(['sent', 'decided'])('keeps receipt.%s details out of notifications', async (action) => {
+    mocks.query.mockResolvedValueOnce({ rows: [{ id: 'message', conversation_id: 'chat', author_id: 'author', seq: 4,
+      body: JSON.stringify({ k: 'receipt.' + action, id: 'PRIVATE_RECEIPT' }), kind: 'system', conv_kind: 'direct', author_name: 'Sender' }] });
+    expect(await pushMessage('message')).toBe(1);
+    const payload = JSON.stringify(mocks.apns.mock.calls[0]?.[2]);
+    expect(payload).toContain('Mensaje con constancia');
+    expect(payload).not.toMatch(/PRIVATE_RECEIPT|receipt\.|accepted|declined/);
+  });
   it('records no eligible recipients without invoking either provider', async () => {
     targets = []; await pushMessage('message');
     expect(events()).toEqual([{ evt: 'push.delivery', result: 'no_eligible_targets', type: 'message', messageId: 'message', conversationId: 'chat' }]);

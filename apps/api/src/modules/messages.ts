@@ -16,15 +16,15 @@ async function queuePreview(c: Tx, messageId: string, body: string) {
 }
 
 /** Push de un mensaje nuevo: solo si alguien más de la conversación tiene un dispositivo registrado. */
-async function queuePush(c: Tx, messageId: string, conversationId: string, authorId: string) {
+async function queuePush(c: Tx, messageId: string, conversationId: string, authorId: string, receipt: boolean) {
   await c.query(
     `INSERT INTO jobs (kind, payload, max_attempts)
      SELECT 'push.message', $1, 2 WHERE EXISTS (
        SELECT 1 FROM conversation_memberships cm
          JOIN sessions s ON s.user_id = cm.user_id AND s.revoked_at IS NULL AND s.expires_at > now()
-         JOIN push_subscriptions ps ON ps.session_id = s.id AND ps.provider IN ('apns', 'fcm')
+         JOIN push_subscriptions ps ON ps.session_id = s.id AND (ps.provider IN ('apns', 'fcm') OR ($4 AND ps.provider='webpush'))
         WHERE cm.conversation_id = $2 AND cm.removed_at IS NULL AND cm.user_id <> $3)`,
-    [JSON.stringify({ messageId }), conversationId, authorId],
+    [JSON.stringify({ messageId }), conversationId, authorId, receipt],
   );
 }
 
@@ -110,7 +110,8 @@ export async function appendMessage(c: Tx, p: {
     p.refs?.length ? JSON.stringify(p.refs) : null, p.viewOnceBody ?? null, p.displayBody ?? null,
   ]);
   const m = rows[0].m as MessageDTO;
-  if ((p.kind ?? 'text') === 'text') await queuePush(c, m.id, p.conversationId, p.authorId);
+  const receipt = p.kind === 'system' && p.body.startsWith('{"k":"receipt.');
+  if ((p.kind ?? 'text') === 'text' || receipt) await queuePush(c, m.id, p.conversationId, p.authorId, receipt);
   return m;
 }
 

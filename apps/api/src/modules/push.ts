@@ -290,7 +290,9 @@ export async function pushMessage(messageId: string) {
     [messageId],
   );
   const m = rows[0];
-  if (!m || m.deleted_at || m.kind !== 'text') return 0;
+  if (!m || m.deleted_at) return 0;
+  const receipt = m.kind === 'system' && m.conv_kind === 'direct' && /^\{"k":"receipt\.(sent|decided)"/.test(m.body);
+  if (m.kind !== 'text' && !receipt) return 0;
   const { rows: targets } = await pool.query<Target>(
     `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, (mm.user_id IS NOT NULL) AS mentioned
        FROM conversation_memberships cm
@@ -341,7 +343,8 @@ export async function pushMessage(messageId: string) {
   await deliver(targets, (t) => ({
     title: direct ? m.author_name : convTitle(t) || m.author_name,
     subtitle: direct ? null : [m.author_name, m.org_name].filter(Boolean).join(' · '),
-    body: messageText(m.body, m.attachments, t.lang, m.view_once),
+    body: receipt ? (t.lang === 'en' ? 'Message with a receipt · Open Chaggu on the web' : 'Mensaje con constancia · Abre Chaggu en la web')
+      : messageText(m.body, m.attachments, t.lang, m.view_once),
     threadId: m.conversation_id, category: 'TC_MESSAGE', collapseId: m.id,
     data: { type: 'message', conversationId: m.conversation_id, messageId: m.id, authorId: m.author_id, authorName: m.author_name, authorAvatarUrl: avatar },
   }));

@@ -7,6 +7,59 @@ private func dec<T: Decodable>(_ t: T.Type, _ s: String) throws -> T { try JSOND
 
 /// Firmar PDFs: geometría (vista ↔ proporciones ↔ PDF, páginas giradas), tablero de marcas, imagen y contrato.
 final class SignTests: XCTestCase {
+    @MainActor
+    func testNativeZoomBelowFitKeepsPageAndCenter() throws {
+        let data = UIGraphicsPDFRenderer(bounds: CGRect(x: 0, y: 0, width: 600, height: 800)).pdfData { context in
+            for _ in 0..<8 { context.beginPage() }
+        }
+        let doc = try XCTUnwrap(CGPDFDocument(CGDataProvider(data: data as CFData)!))
+        let session = SignSession(signing: false)
+        let canvas = SignCanvasView(document: doc, session: session)
+        canvas.frame = CGRect(x: 0, y: 0, width: 400, height: 700)
+        canvas.layoutIfNeeded()
+        canvas.setZoom(1.25)
+        XCTAssertEqual(canvas.scroll.contentOffset.y, 0)
+        canvas.setZoom(1)
+        let frame = try XCTUnwrap(canvas.pageFrame(4))
+        canvas.scroll.contentOffset.y = frame.midY - 350
+        for (target, expected): (CGFloat, CGFloat) in [(0.75, 0.75), (0.1, 0.5), (1, 1), (6, 4), (1, 1)] {
+            canvas.setZoom(target)
+            XCTAssertEqual(session.zoom, expected, accuracy: 0.001)
+            XCTAssertEqual(session.visiblePage, 4)
+            XCTAssertEqual(canvas.viewCenter(4).x, 0.5, accuracy: 0.005)
+            XCTAssertEqual(canvas.viewCenter(4).y, 0.5, accuracy: 0.005)
+            XCTAssertEqual(canvas.pageFrame(4), frame)
+        }
+    }
+
+    func testPdfWithoutExtensionWithMimeParameters() throws {
+        let attachment = try dec(AttachmentDTO.self, #"{"id":"p","name":"Contrato","contentType":"Application/PDF; version=1.7","sizeBytes":9,"url":"/p"}"#)
+        XCTAssertTrue(attachment.isPdf)
+    }
+
+    @MainActor
+    func testPdfNamedCopyIsScopedToAccount() async throws {
+        let id = UUID().uuidString
+        let path = "/api/v1/attachments/" + id
+        let attachment = AttachmentDTO(id: id, name: "Acta.pdf", contentType: "application/pdf", sizeBytes: 8, width: nil, height: nil, url: path, thumbUrl: nil)
+        let api = APIClient(baseURL: URL(string: "https://mock.chaggu.test")!, secrets: MemorySecretStore(), session: MockURLProtocol.session())
+        MockURLProtocol.routes = [
+            "/api/v1/auth/login": (200, #"{"accessToken":"first","refreshToken":"fixture-refresh","user":{"id":"first"}}"#),
+            path: (200, "test pdf")
+        ]
+        _ = try await api.login(email: "one@qa.test", password: "fixture")
+        let cached = try await AttachmentCache.shared.fileURL(attachment, api: api)
+        defer { try? FileManager.default.removeItem(at: cached.deletingLastPathComponent()) }
+        XCTAssertEqual(try Data(contentsOf: cached), Data("test pdf".utf8))
+        MockURLProtocol.routes["/api/v1/auth/login"] = (200, #"{"accessToken":"second","refreshToken":"fixture-refresh","user":{"id":"second"}}"#)
+        MockURLProtocol.routes[path] = (403, #"{"error":{"code":"forbidden","message":"no"}}"#)
+        _ = try await api.login(email: "two@qa.test", password: "fixture")
+        do {
+            _ = try await AttachmentCache.shared.fileURL(attachment, api: api)
+            XCTFail("otra cuenta no puede usar la copia del archivo")
+        } catch let error as ApiRequestError { XCTAssertEqual(error.status, 403) }
+    }
+
     // MARK: Geometría
 
     func testDisplaySizeSwapsOnQuarterTurns() {

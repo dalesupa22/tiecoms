@@ -4,7 +4,10 @@ import SwiftUI
 import UIKit
 
 extension AttachmentDTO {
-    var isPdf: Bool { contentType == "application/pdf" || name.lowercased().hasSuffix(".pdf") }
+    var isPdf: Bool {
+        let mime = contentType.components(separatedBy: ";").first?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !isVoice && (mime?.lowercased() == "application/pdf" || name.lowercased().hasSuffix(".pdf"))
+    }
 }
 
 enum SignColors {
@@ -104,7 +107,9 @@ struct PdfSignScreen: View {
                     ProgressView(L("common.loading"))
                 }
             }
-            if session.signing, document != nil { toolbar }
+            if document != nil {
+                if session.signing { toolbar } else { zoomBar }
+            }
             if !session.signing, let actions { FileViewerActionBar(att: att, actions: actions) }
         }
         .background(Theme.background.ignoresSafeArea())
@@ -171,6 +176,31 @@ struct PdfSignScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14).padding(.vertical, 8)
             .background(bg)
+    }
+
+    private var zoomBar: some View {
+        HStack(spacing: 6) {
+            Button { session.canvas?.setZoom(session.zoom - 0.25) } label: {
+                Image(systemName: "minus").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(L("sign.zoomOut"))
+            .accessibilityIdentifier("sign.zoomOut")
+            .disabled(session.zoom <= SignSession.zoomRange.lowerBound)
+            Button { session.canvas?.setZoom(1) } label: {
+                Text("\(Int((session.zoom * 100).rounded()))%")
+                    .font(.subheadline.weight(.semibold)).monospacedDigit().frame(minWidth: 64, minHeight: 44)
+            }
+            .accessibilityHint(L("zoom.reset"))
+            .accessibilityIdentifier("sign.zoomReset")
+            Button { session.canvas?.setZoom(session.zoom + 0.25) } label: {
+                Image(systemName: "plus").frame(width: 44, height: 44)
+            }
+            .accessibilityLabel(L("sign.zoomIn"))
+            .accessibilityIdentifier("sign.zoomIn")
+            .disabled(session.zoom >= SignSession.zoomRange.upperBound)
+        }
+        .frame(maxWidth: .infinity)
+        .background(Theme.surface)
     }
 
     private var toolbar: some View {
@@ -254,8 +284,7 @@ struct PdfSignScreen: View {
         do {
             let url = try await AttachmentCache.shared.fileURL(att, api: store.api)
             fileURL = url
-            let data = try Data(contentsOf: url)
-            guard let provider = CGDataProvider(data: data as CFData), let doc = CGPDFDocument(provider), doc.numberOfPages > 0 else {
+            guard let doc = CGPDFDocument(url as CFURL), doc.numberOfPages > 0 else {
                 loadError = L("sign.cantOpen"); _ = await infoTask; return
             }
             if doc.isEncrypted, !doc.isUnlocked, !doc.unlockWithPassword("") { loadError = L("sign.encrypted"); _ = await infoTask; return }

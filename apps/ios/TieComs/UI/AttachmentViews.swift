@@ -84,10 +84,11 @@ final class AttachmentCache {
     func fileURL(_ att: AttachmentDTO, api: APIClient) async throws -> URL {
         let source = WaPrivacy.requestSource(att.url)
         let token = try source.map { try api.waPrivacyCheck?($0) ?? 0 }
-        let folder = dir.appendingPathComponent(att.id, isDirectory: true)
+        // La copia con nombre también queda ligada al servidor, la cuenta y la ruta del adjunto.
+        let folder = dir.appendingPathComponent("files-" + key(att.url, api: api), isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let safe = att.name.replacingOccurrences(of: "/", with: "-")
-        let url = folder.appendingPathComponent(safe.isEmpty ? "archivo" : safe)
+        let url = folder.appendingPathComponent(["", ".", ".."].contains(safe) ? "archivo" : safe)
         // Ya bajado: se abre sin volver a cargarlo entero en memoria.
         if source == nil, FileManager.default.fileExists(atPath: url.path) { return url }
         // 2 min + 1 min por cada 10 MB (cubre redes de ~1,5 Mbps).

@@ -2989,3 +2989,13 @@ button.co-author:hover span { text-decoration: underline; }
 .office-grid table { border-collapse: collapse; font: 13px system-ui; }
 .office-grid th, .office-grid td { border: 1px solid #d2d2d2; padding: 5px 8px; min-width: 88px; white-space: pre-wrap; vertical-align: top; }
 .office-grid th { background: #f1f1f1; min-width: 45px; }
+
+/* Los archivos de código muestran nombre y tipo incluso cuando llegan sin MIME específico. */
+.att-file-btn.is-code { min-width: 0; gap: 4px; padding: 3px 3px 3px 0; }
+.att-code-open { display: flex; align-items: center; gap: 10px; flex: 1 1 auto; min-width: 0; border: 0; padding: 7px 5px 7px 10px; text-align: left; color: inherit; background: transparent; }
+.att-code-icon { flex: none; display: grid; place-items: center; width: 39px; height: 44px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper-3); color: var(--ink-2); font: 700 15px ui-monospace, monospace; }
+.att-code-info { flex: 1; display: grid; gap: 4px; min-width: 0; }
+.att-code-name { display: block; font-size: 13px; line-height: 1.25; overflow-wrap: anywhere; }
+.att-code-meta { display: flex; align-items: center; gap: 7px; color: var(--ink-2); font-size: 11px; }
+.att-code-ext { border-radius: 4px; background: var(--paper-3); color: var(--ink-2); padding: 2px 5px; font: 700 10px ui-monospace, monospace; letter-spacing: .03em; }
+.att-file-btn.is-code > .icon-btn { flex: none; width: 34px; }

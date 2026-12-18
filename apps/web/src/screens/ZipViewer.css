@@ -1,0 +1,13 @@
+.zip-reader { position: fixed; inset: 0; z-index: 180; background: var(--bg, #f4f1ea); color: var(--ink, #292621); display: flex; flex-direction: column; }
+.zip-reader-bar { display:flex; align-items:center; gap:12px; padding:12px 16px; border-bottom:1px solid var(--line); background:var(--card); }
+.zip-title { min-width:0; flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.zip-content { flex:1; width:min(820px, 100%); margin:auto; padding:24px 18px; overflow:auto; }
+.zip-note { color:var(--muted); font-size:13px; }
+.zip-path { overflow-wrap:anywhere; font-weight:600; }
+.zip-list { list-style:none; padding:0; margin:0; }
+.zip-list li { display:flex; align-items:center; gap:12px; padding:12px 2px; border-bottom:1px solid var(--line); }
+.zip-entry-name { flex:1; min-width:0; overflow-wrap:anywhere; }
+.zip-preview { margin-top:20px; padding:16px; background:var(--card); border:1px solid var(--line); border-radius:10px; overflow:auto; }
+.zip-preview-heading { display:flex; align-items:center; justify-content:space-between; gap:12px; overflow-wrap:anywhere; }
+.zip-preview pre { max-height:60vh; overflow:auto; white-space:pre-wrap; word-break:break-word; }
+.zip-preview img { display:block; max-width:100%; max-height:65vh; margin:16px auto; object-fit:contain; }

@@ -11,7 +11,7 @@ import { VoiceNote } from './Voice.tsx';
 import { formatBytes, formatDuration } from '../video.ts';
 import { ImageViewer } from './ImageViewer.tsx';
 import { setFileDrag } from '../file-links.ts';
-import { MAX_TEXT_BYTES, isTextFile } from '../text-files.ts';
+import { MAX_TEXT_BYTES, fileExt, isTextFile } from '../text-files.ts';
 import { openCodeViewer } from '../code-viewer.tsx';
 import { InOverlayHost } from '../overlay-host.tsx';
 
@@ -78,6 +78,7 @@ const isChatOffice = (a: AttachmentDTO) => /\.(docx?|xlsx?)$/i.test(a.name)
   && a.url === `/api/v1/attachments/${a.id}` && a.sizeBytes <= MAX_ATTACHMENT_BYTES;
 const PdfSheet = lazy(() => import('./Sign.tsx'));
 const OfficeViewer = lazy(() => import('./OfficeViewer.tsx'));
+const ZipViewer = lazy(() => import('./ZipViewer.tsx'));
 const isVisual = (a: AttachmentDTO) => isImage(a) || isVideo(a);
 
 export function fileSize(n: number) {
@@ -185,6 +186,7 @@ export function FileChip({ a, onRemove, status }: { a: { name: string; contentTy
 export function AttachmentsView({ list, onCreateIssue, conversationId }: { list: AttachmentDTO[]; onCreateIssue?: (title: string) => void; conversationId?: string }) {
   const [viewing, setViewing] = useState<number | null>(null);
   const [office, setOffice] = useState<AttachmentDTO | null>(null);
+  const [zip, setZip] = useState<AttachmentDTO | null>(null);
   const [pdf, setPdf] = useState<{ a: AttachmentDTO; sign: boolean; office?: { original: AttachmentDTO } } | null>(null);
   function openOffice(original: AttachmentDTO) {
     const a = { ...original, name: original.name.replace(/\.(docx?|xlsx?)$/i, '.pdf'),
@@ -193,7 +195,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
   }
   useClient((state) => state.waRevision);
   useEffect(() => client.subscribeWaPrivacy((event) => {
-    if (list.some((attachment) => { const scope = waPathScope(attachment.url); return scope && matchesWaPrivacy(event, scope); })) { setViewing(null); setPdf(null); setOffice(null); }
+    if (list.some((attachment) => { const scope = waPathScope(attachment.url); return scope && matchesWaPrivacy(event, scope); })) { setViewing(null); setPdf(null); setOffice(null); setZip(null); }
   }), [list]);
   const voices = list.filter((a) => a.kind === 'voice');
   // Los videos van aparte, cada uno con su reproductor en la burbuja (no en la cuadrícula ni en el visor).
@@ -227,13 +229,22 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
           </button>
           <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
         </div>
-      ) : isTextFile(a) && a.sizeBytes <= MAX_TEXT_BYTES ? (
-        <div key={a.id} className="att-file-btn is-code" {...fileDragProps(a)}>
-          <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={getLang() === 'en' ? 'Open' : 'Abrir'} onClick={() => openCodeViewer(a, conversationId)}>
+      ) : (/\.zip$/i.test(a.name) || ['application/zip', 'application/x-zip-compressed'].includes(a.contentType.split(';')[0]!.trim().toLowerCase())) && a.url.startsWith('/api/v1/') ? (
+        <div key={a.id} className="att-file-btn is-pdf" {...fileDragProps(a)}>
+          <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={getLang() === 'en' ? 'Open ZIP' : 'Abrir ZIP'} onClick={() => setZip(a)}>
             <FileChip a={a} />
           </button>
-          <button type="button" className="att-sign" onClick={() => openCodeViewer(a, conversationId)}>{'</>'} {getLang() === 'en' ? 'Open' : 'Abrir'}</button>
-          <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
+          <button type="button" className="att-sign" onClick={() => setZip(a)}>{getLang() === 'en' ? 'Open' : 'Abrir'}</button>
+          <button type="button" className="icon-btn" aria-label={t('att.download')} title={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
+        </div>
+      ) : isTextFile(a) && a.sizeBytes <= MAX_TEXT_BYTES ? (
+        <div key={a.id} className="att-file-btn is-code" {...fileDragProps(a)}>
+          <button type="button" className="att-code-open" title={a.name} onClick={() => openCodeViewer(a, conversationId)}>
+            <span className="att-code-icon" aria-hidden><span>⟨/⟩</span></span>
+            <span className="att-code-info"><b className="att-code-name">{a.name}</b><span className="att-code-meta"><span className="att-code-ext">{(fileExt(a.name) || 'code').slice(0, 12).toUpperCase()}</span><span>{fileSize(a.sizeBytes)}</span></span></span>
+          </button>
+          <button type="button" className="att-sign" onClick={() => openCodeViewer(a, conversationId)}>{getLang() === 'en' ? 'Open' : 'Abrir'}</button>
+          <button type="button" className="icon-btn" aria-label={t('att.download')} title={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
         </div>
       ) : (
         <button key={a.id} type="button" className="att-file-btn" title={t('att.download')} onClick={() => void downloadAttachment(a)} {...fileDragProps(a)}>
@@ -241,6 +252,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
           <span className="att-dl" aria-hidden>⤓</span>
         </button>
       ))}
+      {zip && <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg">{t('common.loading')}</div></div>}><ZipViewer key={zip.id + zip.url} a={zip} onClose={() => setZip(null)} /></Suspense>}
       {office && <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg">{t('common.loading')}</div></div>}><OfficeViewer key={office.id + office.url} a={office} onClose={() => setOffice(null)} onConvert={() => { setOffice(null); openOffice(office); }} /></Suspense>}
       {viewing !== null && <Viewer list={visual} start={viewing} onClose={() => setViewing(null)} />}
       {pdf && (

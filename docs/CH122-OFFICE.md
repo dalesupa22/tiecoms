@@ -7,3 +7,5 @@ En web y escritorio, pulsar un DOCX o XLSX del chat abre una vista aproximada de
 La edición de Word y Excel en Chaggu queda pendiente. Un editor completo necesita servicio de edición, integración de autorización y guardado, capacidad y revisión de licencia. Evitar guardar una versión incompleta que pierda contenido del archivo.
 
 Los avisos de notas de voz solo aparecen al cancelar una grabación real. La cancelación simultánea se procesa una vez.
+
+Las fichas de código muestran nombre completo, extensión y tamaño. Los ZIP permiten navegar carpetas, previsualizar texto e imágenes compatibles y descargar archivos individuales. La vista no ejecuta el contenido. El ZIP puede ocupar hasta 25 MB, cada extracción hasta 25 MB y la vista de texto hasta 1 MB. Los tipos no reconocidos y ejecutables se descargan.

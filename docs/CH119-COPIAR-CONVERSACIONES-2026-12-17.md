@@ -1,6 +1,6 @@
 # CH119 · Copiar conversaciones con autor, fecha y hora
 
-17 de diciembre de 2026 · Web y escritorio · Implementado y probado localmente sobre CH118 (`b48db909`).
+17 de diciembre de 2026 · Publicado en web · [Pendiente para el próximo despliegue de escritorio](ESCRITORIO.md).
 
 El pedido fue que al pegar la selección «aparezca chaggu conversation la hora» y que se entienda «la fecha hora y demas bro tambien y quien». La selección nativa incluía botones y avatares. Cuando empezaba en el cuerpo del mensaje, perdía al primer autor. Las filas agrupadas tampoco mostraban su propia hora.
 
@@ -22,4 +22,12 @@ La aplicación Tauri integra el mismo frontend de `apps/web` en Mac y Windows. N
 | Mac Apple Silicon · interfaz `20261218025316-136vxj` | Compilación local de Tauri en modo debug sin instalador. Pasaron las seis pruebas de Rust. |
 | WKWebView de macOS · puente Tauri simulado | Seis copias y pegados desde la vista del chat a un NSTextView mediante el portapapeles del sistema. Se probó la selección en ambos sentidos, un mensaje agrupado, un fragmento, código y el editor. |
 
-Sin distribución pública ni cambios en la aplicación instalada. Queda pendiente la prueba nativa de Windows.
+## Despliegue web
+
+El 17 de diciembre de 2026 a las 22:03 de Bogotá se publicó [`5da2ada2`](https://github.com/dalesupa22/tiecoms/commit/5da2ada213578d6ad87a597bfcd0af8b1b903d0f) en [app.chaggu.com](https://app.chaggu.com/). La compilación `20261218030208-51jfd2` reemplazó a `20261216170106-qenlgk` y conserva los recursos de las pestañas abiertas.
+
+Durante la recreación de Nginx se observó un 502 transitorio. Después se verificaron la salud de la API, el arranque de la pantalla de acceso en Chrome y los contenidos de 24 rutas públicas. API, WhatsApp y el proceso de tareas continuaron en ejecución.
+
+Con los archivos descargados de producción, Chrome pasó 35 comprobaciones por idioma en español e inglés. Se usaron mensajes ficticios con sesión, API y conexión en tiempo real simuladas. El pegado real en el compositor y en un editor de texto enriquecido produjo el mismo texto.
+
+La versión pública de escritorio se mantuvo en 0.3.27 para Mac y Windows. No se cambiaron instaladores ni anuncios de actualización. Queda pendiente empaquetar y probar CH119 en los dos clientes nativos.

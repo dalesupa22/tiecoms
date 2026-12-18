@@ -2,6 +2,10 @@
 
 Tauri 2 en `apps/desktop`: la web de `apps/web` empaquetada dentro de la app, hablando con `https://app.chaggu.com`. La parte nativa está en Rust y usa el WebView del sistema (WKWebView en Mac, WebView2 en Windows): no es Electron, por eso pesa ~12 MB en Mac (universal) y ~5,5 MB en Windows.
 
+## Pendiente para el próximo despliegue de Mac y Windows
+
+- [ ] **CH119 · Copiar conversaciones con autor, fecha y hora.** La [web](https://app.chaggu.com/) ya incluye [`5da2ada2`](https://github.com/dalesupa22/tiecoms/commit/5da2ada213578d6ad87a597bfcd0af8b1b903d0f). El escritorio público 0.3.27 todavía no lo incluye. Comprobar que la rama de empaquetado incorpora ese cambio de `apps/web` y reconstruir la interfaz para ambos sistemas. Verificar en cada aplicación que al seleccionar varios mensajes y pegarlos fuera de Chaggu se conservan el chat, las fechas, los autores, las menciones y el código. Probar también un fragmento sin cabecera y la opción «Copiar selección». [Detalle y pruebas de CH119](CH119-COPIAR-CONVERSACIONES-2026-12-17.md).
+
 ## Ramas
 
 - `desktop`: base común; se pone al día con `git merge origin/main`.

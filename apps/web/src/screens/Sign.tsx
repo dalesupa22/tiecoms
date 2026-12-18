@@ -6,12 +6,14 @@
  * coordenadas son proporciones de la página tal como se ve, igual que las espera el servidor, que
  * estampa el PDF y responde en el hilo con el firmado.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
+import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentDTO, SignatureDTO, SignInfoDTO, SignPlacementInput } from '@tiecoms/contracts';
 import { MAX_SAVED_SIGNATURES } from '@tiecoms/contracts';
-import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist';
-import workerSrc from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
+// Incluye compatibilidad con motores sin Map.getOrInsertComputed, tanto en el visor como en su worker.
+import { GlobalWorkerOptions, getDocument, type PDFDocumentProxy, type RenderTask } from 'pdfjs-dist/legacy/build/pdf.mjs';
+import { PDF_ZOOM_MIN, PDF_ZOOM_MAX, pdfFitZoom, pdfZoomStep } from '../pdf-view.ts';
+import workerSrc from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import SignaturePad from 'signature_pad';
 import { client, useClient } from '../app-client.ts';
 import { errorText, getLang, t } from '../i18n.ts';
@@ -54,7 +56,18 @@ export function useSignatures() {
 function useBlob(path: string | undefined) { return useBlobUrl(path ?? null).url; }
 
 // ---------- Pantalla ----------
-export default function PdfSheet({ a, startSigning = false, onClose }: { a: AttachmentDTO; startSigning?: boolean; onClose: () => void }) {
+function downloadPdf(blob: Blob, name: string) {
+  const link = document.createElement('a');
+  const url = URL.createObjectURL(blob);
+  link.href = url; link.download = name; document.body.appendChild(link);
+  try { link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
+}
+
+export default function PdfSheet({ a, office, startSigning = false, onClose }: {
+  a: AttachmentDTO; office?: { original: AttachmentDTO }; startSigning?: boolean; onClose: () => void;
+}) {
+  const isOffice = !!office;
+  const [conversion, setConversion] = useState<{ blob: Blob; sha256: string } | null>(null);
   const [doc, setDoc] = useState<PDFDocumentProxy | null>(null);
   const [sizes, setSizes] = useState<PageSize[]>([]);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -62,12 +75,17 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
   const [signing, setSigning] = useState(startSigning);
   const [marks, setMarks] = useState<Mark[]>([]);
   const [selected, setSelected] = useState<string | null>(null);
-  const [zoom, setZoom] = useState(1);
+  const [zoomMode, setZoomMode] = useState<number | PageSize>(1);
+  const anchor = useRef<{ page: number; cx: number; cy: number } | null>(null);
   const [sheet, setSheet] = useState<null | { type: 'pick' | 'create'; kind: 'signature' | 'initials' } | { type: 'text'; markId?: string } | { type: 'confirm' }>(null);
   const [visiblePage, setVisiblePage] = useState(1);
   const sigs = useSignatures();
   const stage = useRef<HTMLDivElement>(null);
-  const [stageW, setStageW] = useState(0);
+  const [viewport, setViewport] = useState({ w: 0, h: 0 });
+  // Los 12 px a cada lado corresponden al padding de .pdf-stage.
+  const innerW = Math.max(1, viewport.w - 24);
+  const zoom = typeof zoomMode === 'number' ? zoomMode : pdfFitZoom(zoomMode, innerW, viewport.h - 24);
+  const pageW = innerW * zoom;
 
   // Cargar el PDF (y lo que el servidor sabe de él) una vez.
   useEffect(() => {
@@ -76,7 +94,10 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
     (async () => {
       try {
         const blob = await client.fetchBlob(a.url);
+        if (!alive) return;
         const data = new Uint8Array(await blob.arrayBuffer());
+        // pdf.js transfiere el buffer al worker. Vincular antes la firma a los mismos bytes de la vista y la descarga.
+        const sha256 = isOffice ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', data)), (b) => b.toString(16).padStart(2, '0')).join('') : null;
         if (!alive) return;
         task = getDocument({ data, wasmUrl: `${assetBase}wasm/`, standardFontDataUrl: `${assetBase}standard_fonts/`, cMapUrl: `${assetBase}cmaps/`, cMapPacked: true });
         const loaded = await task.promise;
@@ -86,22 +107,15 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
           out.push({ w: vp.width, h: vp.height });
         }
         if (!alive) return;
+        if (sha256) setConversion({ blob, sha256 });
         setDoc(loaded); setSizes(out);
       } catch (e: any) {
         if (alive) setLoadError(e?.name === 'PasswordException' ? t('sign.encrypted') : errorText(e) || t('sign.cantOpen'));
       }
     })();
-    client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
+    if (!isOffice) client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
     return () => { alive = false; void task?.destroy(); };
-  }, [a.id, a.url]);
-
-  useLayoutEffect(() => {
-    const el = stage.current;
-    if (!el) return;
-    const ro = new ResizeObserver(() => setStageW(el.clientWidth));
-    ro.observe(el); setStageW(el.clientWidth);
-    return () => ro.disconnect();
-  }, []);
+  }, [a.id, a.url, isOffice]);
 
   const dirty = marks.length > 0;
   const close = useCallback(() => {
@@ -136,11 +150,16 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
   }, []);
 
   /** Centro de lo que se ve en la página visible, en proporciones. */
-  function viewCenter(page: number) {
+  function viewCenter(page: number, frame?: PageSize) {
     const el = stage.current, p = pageEls.current.get(page);
     if (!el || !p) return { cx: 0.5, cy: 0.5 };
     const s = el.getBoundingClientRect(), r = p.getBoundingClientRect();
-    return { cx: clamp((s.left + s.width / 2 - r.left) / r.width, 0.1, 0.9), cy: clamp((s.top + s.height / 2 - r.top) / r.height, 0.1, 0.9) };
+    // Al crear marcas dejamos un margen. El zoom debe poder anclarse también en los bordes.
+    const margin = frame ? 0 : .1;
+    return {
+      cx: clamp((s.left + (frame?.w ?? el.clientWidth) / 2 - r.left) / r.width, margin, 1 - margin),
+      cy: clamp((s.top + (frame?.h ?? el.clientHeight) / 2 - r.top) / r.height, margin, 1 - margin),
+    };
   }
 
   function placeSignature(s: SignatureDTO) {
@@ -224,7 +243,45 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
     setSheet({ type: have ? 'pick' : 'create', kind });
   }
 
-  const pageW = Math.max(200, (stageW - 24) * zoom);
+  const measure = useEffectEvent((el: HTMLElement) => {
+    const w = el.clientWidth, h = el.clientHeight;
+    if (w === viewport.w && h === viewport.h) return;
+    if (doc && !anchor.current) {
+      const point = typeof zoomMode === 'number' ? viewCenter(visiblePage, viewport) : { cx: .5, cy: .5 };
+      anchor.current = { page: visiblePage, ...point };
+    }
+    setViewport({ w, h });
+  });
+  useLayoutEffect(() => {
+    const el = stage.current;
+    if (!el) return;
+    const ro = new ResizeObserver(() => measure(el));
+    ro.observe(el); measure(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Conservar el punto de lectura y la posición relativa de las firmas aunque cambie el alto de cada página.
+  const restoreAnchor = useCallback(() => {
+    const point = anchor.current, el = stage.current;
+    anchor.current = null;
+    if (!el || !point) return;
+    const r = pageEls.current.get(point.page)?.getBoundingClientRect();
+    if (!r) return;
+    const s = el.getBoundingClientRect();
+    el.scrollLeft += r.left + r.width * point.cx - (s.left + el.clientWidth / 2);
+    el.scrollTop += r.top + r.height * point.cy - (s.top + el.clientHeight / 2);
+    onScroll();
+  }, [onScroll]);
+  useLayoutEffect(restoreAnchor, [zoomMode, viewport, restoreAnchor]);
+
+  function changeZoom(action: -1 | 1 | 'fit' | 'width') {
+    const el = stage.current, page = sizes[visiblePage - 1];
+    if (!el || !page) return;
+    const next = action === 'fit' ? page : action === 'width' ? 1 : pdfZoomStep(zoom, action);
+    anchor.current = { page: visiblePage, ...(action === 'fit' ? { cx: .5, cy: .5 } : viewCenter(visiblePage, viewport)) };
+    if (next === zoomMode) restoreAnchor(); else setZoomMode(next);
+  }
+
   const sel = marks.find((m) => m.id === selected) ?? null;
   const sigCount = marks.filter((m) => m.kind === 'signature' || m.kind === 'initials').length;
   const signed = a.signing ?? info?.signing ?? null;
@@ -237,16 +294,29 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
         <button className="icon-btn" aria-label={t('common.close')} onClick={close}>×</button>
         <div className="grow" style={{ minWidth: 0 }}>
           <b className="ellipsis" style={{ display: 'block' }}>{a.name}</b>
-          <span className="small muted">{sizes.length ? t('sign.pageOf', { i: visiblePage, n: sizes.length }) : t('common.loading')}</span>
+          {!loadError && <span className="small muted">{sizes.length ? t('sign.pageOf', { i: visiblePage, n: sizes.length }) : t('common.loading')}</span>}
         </div>
-        <div className="pdf-zoom">
-          <button className="icon-btn" aria-label={t('sign.zoomOut')} disabled={zoom <= 1} onClick={() => setZoom((z) => Math.max(1, z - 0.5))}>−</button>
-          <button className="icon-btn" aria-label={t('sign.zoomIn')} disabled={zoom >= 3} onClick={() => setZoom((z) => Math.min(3, z + 0.5))}>+</button>
-        </div>
-        <button className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
-        {!signing && <button className="btn accent small" disabled={!doc || !!info?.encrypted} onClick={() => setSigning(true)}>✍️ {t('sign.sign')}</button>}
+        {!loadError && <div className="pdf-zoom">
+          <button className="icon-btn" aria-label={t('sign.zoomOut')} disabled={!doc || zoom <= PDF_ZOOM_MIN} onClick={() => changeZoom(-1)}>−</button>
+          <button className="btn ghost small pdf-pct" title={t('sign.fitWidth')} disabled={!doc} onClick={() => changeZoom('width')}>{Math.round(zoom * 100)}%</button>
+          <button className="icon-btn" aria-label={t('sign.zoomIn')} disabled={!doc || zoom >= PDF_ZOOM_MAX} onClick={() => changeZoom(1)}>+</button>
+          <button className="btn small" title={t('sign.fitPage')} disabled={!doc} onClick={() => changeZoom('fit')}>{t('sign.fit')}</button>
+        </div>}
+        {office ? (loadError
+          ? <button className="btn small" onClick={() => void downloadAttachment(office.original)}>{t('sign.downloadOriginal')}</button>
+          : <button className="btn small pdf-download" aria-label={t('sign.downloadPdf')} disabled={!conversion} onClick={() => conversion && downloadPdf(conversion.blob, a.name)}>
+              <span>{t('sign.downloadPdf')}</span><span aria-hidden>⤓ PDF</span>
+            </button>)
+          : <button className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>}
+        {!signing && !loadError && <button className="btn accent small" disabled={!doc || !!info?.encrypted} onClick={() => setSigning(true)}>✍️ {t('sign.sign')}</button>}
       </div>
 
+      {office && doc && (
+        <div className="pdf-banner hint">
+          {t('sign.officePreview', { name: office.original.name })}
+          {/\.xlsx?$/i.test(office.original.name) && ' ' + t('sign.officePrintArea')}
+        </div>
+      )}
       {signed && !signing && (
         <div className="pdf-banner ok">✓ {t('sign.signedBy', { name: signed.signerName, when: new Date(signed.signedAt).toLocaleString() })} · <code>{signed.signedSha256.slice(0, 12)}</code></div>
       )}
@@ -256,7 +326,7 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
       <div className={`pdf-stage${signing ? ' is-signing' : ''}`} ref={stage} onScroll={onScroll}
         onPointerDown={(e) => { if (!(e.target as HTMLElement).closest('.pdf-mark')) setSelected(null); }}>
         {loadError ? <div className="pdf-msg">{loadError}</div>
-          : !doc ? <div className="pdf-msg"><span className="pdf-spin" /> {t('common.loading')}</div>
+          : !doc ? <div className="pdf-msg"><span className="pdf-spin" /> {office ? t('sign.officeConverting') : t('common.loading')}</div>
           : sizes.map((s, i) => (
             <PageView key={i} doc={doc} n={i + 1} size={s} width={pageW} root={stage} pageEls={pageEls.current}>
               {marks.filter((m) => m.page === i + 1).map((m) => (
@@ -310,7 +380,7 @@ export default function PdfSheet({ a, startSigning = false, onClose }: { a: Atta
           }} />
       )}
       {sheet?.type === 'confirm' && (
-        <ConfirmSign a={a} info={info} marks={marks} pages={sizes.length} onClose={() => setSheet(null)} onSigned={() => { setSheet(null); setMarks([]); onClose(); }} />
+        <ConfirmSign a={a} officePdfSha256={conversion?.sha256} info={info} marks={marks} pages={sizes.length} onClose={() => setSheet(null)} onSigned={() => { setSheet(null); setMarks([]); onClose(); }} />
       )}
     </div>,
     document.body,
@@ -683,8 +753,8 @@ function TextDialog({ initial, onClose, onDone }: { initial: string; onClose: ()
 }
 
 // ---------- Confirmar y enviar ----------
-function ConfirmSign({ a, info, marks, pages, onClose, onSigned }: {
-  a: AttachmentDTO; info: SignInfoDTO | null; marks: Mark[]; pages: number; onClose: () => void; onSigned: () => void;
+function ConfirmSign({ a, officePdfSha256, info, marks, pages, onClose, onSigned }: {
+  a: AttachmentDTO; officePdfSha256?: string; info: SignInfoDTO | null; marks: Mark[]; pages: number; onClose: () => void; onSigned: () => void;
 }) {
   const [body, setBody] = useState('');
   const [stamp, setStamp] = useState(true);
@@ -709,6 +779,7 @@ function ConfirmSign({ a, info, marks, pages, onClose, onSigned }: {
     try {
       await client.signPdf(a.id, {
         clientMessageId, body: body.trim(), placements, stamp, certificate, acceptBreakingSignatures: accept,
+        ...(officePdfSha256 && { officePdfSha256 }),
         timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
       });
       toast(t('sign.done'));

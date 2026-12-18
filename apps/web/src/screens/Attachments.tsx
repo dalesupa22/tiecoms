@@ -1,7 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import type { AttachmentDTO } from '@tiecoms/contracts';
-import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_LARGE_FILE_BYTES } from '@tiecoms/contracts';
+import { MAX_ATTACHMENTS_PER_MESSAGE, MAX_ATTACHMENT_BYTES, MAX_LARGE_FILE_BYTES } from '@tiecoms/contracts';
 import { matchesWaPrivacy, waPathScope } from '@tiecoms/client-core';
 import { client, useClient } from '../app-client.ts';
 import { invalidateWaBlobCache } from '../wa-blob-cache.ts';
@@ -74,6 +74,8 @@ export const isImage = (a: { contentType: string }) => { const mime = a.contentT
 export const isVideo = (a: { contentType: string }) => a.contentType.startsWith('video/');
 export const isPdf = (a: { contentType: string; name: string }) => a.contentType === 'application/pdf' || /\.pdf$/i.test(a.name);
 /** Visor y firma de PDFs: pdf.js se descarga solo cuando alguien abre uno. */
+const isChatOffice = (a: AttachmentDTO) => /\.(docx?|xlsx?)$/i.test(a.name)
+  && a.url === `/api/v1/attachments/${a.id}` && a.sizeBytes <= MAX_ATTACHMENT_BYTES;
 const PdfSheet = lazy(() => import('./Sign.tsx'));
 const isVisual = (a: AttachmentDTO) => isImage(a) || isVideo(a);
 
@@ -181,7 +183,12 @@ export function FileChip({ a, onRemove, status }: { a: { name: string; contentTy
 /** Fotos y videos en cuadrícula (1–4 visibles + «+N») y archivos como fichas con descarga. */
 export function AttachmentsView({ list, onCreateIssue, conversationId }: { list: AttachmentDTO[]; onCreateIssue?: (title: string) => void; conversationId?: string }) {
   const [viewing, setViewing] = useState<number | null>(null);
-  const [pdf, setPdf] = useState<{ a: AttachmentDTO; sign: boolean } | null>(null);
+  const [pdf, setPdf] = useState<{ a: AttachmentDTO; sign: boolean; office?: { original: AttachmentDTO } } | null>(null);
+  function openOffice(original: AttachmentDTO) {
+    const a = { ...original, name: original.name.replace(/\.(docx?|xlsx?)$/i, '.pdf'),
+      contentType: 'application/pdf', url: original.url + '/office.pdf' };
+    setPdf({ a, sign: false, office: { original } });
+  }
   useClient((state) => state.waRevision);
   useEffect(() => client.subscribeWaPrivacy((event) => {
     if (list.some((attachment) => { const scope = waPathScope(attachment.url); return scope && matchesWaPrivacy(event, scope); })) { setViewing(null); setPdf(null); }
@@ -211,6 +218,14 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
           <button type="button" className="att-sign" onClick={() => setPdf({ a, sign: true })}>✍️ {t('att.signBtn')}</button>
           <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
         </div>
+      ) : isChatOffice(a) ? (
+        <div key={a.id} className="att-file-btn is-pdf" {...fileDragProps(a)}>
+          <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={t('att.preview')} onClick={() => openOffice(a)}>
+            <FileChip a={a} />
+          </button>
+          <button type="button" className="att-sign" onClick={() => openOffice(a)}>{getLang() === 'en' ? 'Convert to PDF' : 'Convertir a PDF'}</button>
+          <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
+        </div>
       ) : isTextFile(a) && a.sizeBytes <= MAX_TEXT_BYTES ? (
         <div key={a.id} className="att-file-btn is-code" {...fileDragProps(a)}>
           <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={getLang() === 'en' ? 'Open' : 'Abrir'} onClick={() => openCodeViewer(a, conversationId)}>
@@ -228,7 +243,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
       {viewing !== null && <Viewer list={visual} start={viewing} onClose={() => setViewing(null)} />}
       {pdf && (
         <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg"><span className="pdf-spin" /> {t('common.loading')}</div></div>}>
-          <PdfSheet a={pdf.a} startSigning={pdf.sign} onClose={() => setPdf(null)} />
+          <PdfSheet key={pdf.a.url} a={pdf.a} office={pdf.office} startSigning={pdf.sign} onClose={() => setPdf(null)} />
         </Suspense>
       )}
     </div>

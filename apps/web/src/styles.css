@@ -1255,14 +1255,23 @@ select.link-act { appearance: none; padding-right: 10px; }
 .pdf-sheet { position: fixed; inset: 0; z-index: 85; background: var(--pdf-bg); display: flex; flex-direction: column; }
 .pdf-bar { display: flex; align-items: center; gap: 6px; padding: calc(8px + var(--safe-t)) 10px 8px; background: var(--paper); border-bottom: 1px solid var(--line); }
 .pdf-bar .btn { white-space: nowrap; }
-.pdf-zoom { display: flex; }
-.pdf-banner { padding: 8px 14px; font-size: 13px; background: var(--card); border-bottom: 1px solid var(--line); }
+.pdf-download span[aria-hidden] { display: none; }
+@media (max-width: 400px) {
+  .pdf-download span:first-child { display: none; }
+  .pdf-download span[aria-hidden] { display: inline; }
+}
+.pdf-zoom { display: flex; align-items: center; }
+.pdf-zoom .icon-btn:disabled { opacity: .4; cursor: not-allowed; }
+.pdf-zoom .pdf-pct { font-variant-numeric: tabular-nums; min-width: 56px; padding-inline: 4px; }
+.pdf-bar .small.muted { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pdf-banner { overflow-wrap: anywhere; padding: 8px 14px; font-size: 13px; background: var(--card); border-bottom: 1px solid var(--line); }
 .pdf-banner.ok { background: var(--green-bg); color: var(--green-ink); }
 .pdf-banner.warn { background: var(--amber-bg); color: var(--amber-strong); }
 .pdf-banner.hint { background: var(--accent-soft); color: var(--accent-ink); text-align: center; }
 .pdf-banner code { font-size: 12px; }
-.pdf-stage { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 12px; display: flex; flex-direction: column; align-items: center; gap: 12px; }
-.pdf-stage > .pdf-page { flex: none; }
+.pdf-stage { flex: 1; overflow: auto; -webkit-overflow-scrolling: touch; overscroll-behavior: contain; padding: 12px; display: flex; flex-direction: column; align-items: flex-start; gap: 12px; overflow-anchor: none; scrollbar-gutter: stable; }
+/* Centrar solo si cabe. align-items: center deja inaccesible el borde izquierdo de una página ampliada. */
+.pdf-stage > .pdf-page { flex: none; margin-inline: auto; }
 .pdf-page { position: relative; background: #fff; box-shadow: 0 1px 3px rgba(0,0,0,.18), 0 6px 18px rgba(0,0,0,.08); }
 .pdf-page canvas { display: block; }
 .pdf-msg { margin: auto; color: var(--ink-2); display: flex; align-items: center; gap: 10px; }
@@ -1344,7 +1353,10 @@ select.link-act { appearance: none; padding-right: 10px; }
 .profile-signed { justify-content: space-between; }
 .signed-ref { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; letter-spacing: .04em; color: var(--green-ink); }
 .signed-tabs { max-width: 420px; margin-bottom: 14px; } .signed-tabs button { white-space: nowrap; }
-@media (max-width: 520px) { .pdf-zoom { display: none; } }
+@media (max-width: 610px) {
+  .pdf-bar { flex-wrap: wrap; row-gap: 2px; }
+  .pdf-zoom { order: 1; flex-basis: 100%; justify-content: center; }
+}
 
 /* Pendientes en derivadas del grupo */
 .tree-strip { display: flex; align-items: center; gap: 8px; width: calc(100% - 24px); margin: 6px 12px 0; border: 1px solid var(--amber-line); background: var(--amber-soft); color: var(--amber-ink); border-radius: 10px; padding: 7px 12px; font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }

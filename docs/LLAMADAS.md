@@ -91,6 +91,10 @@ Pedido de Danny: la opción más barata. Groq cobra ≈ US$0.04 por hora de audi
   5. Envía `call.transcript {callId, userId, segId, segments[]}`.
 - **Variables:** `GROQ_API_KEY` (se sube con `tiecoms/.secrets/push-groq-env.sh`), `GROQ_STT_MODEL` y `GROQ_STT_URL`. En pruebas, `CALLS_STT_PROVIDER=fake`.
 
+### Proveedor opcional Cloudflare Workers AI
+
+Configurar `CALLS_STT_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_AI_API_TOKEN` con permisos Workers AI para la cuenta. La clave se debe mantener en el gestor de secretos del entorno, nunca en Git. El backend usa `@cf/openai/whisper-large-v3-turbo` con audio base64 y procesa las marcas de tiempo de los segmentos. El proveedor predeterminado continúa siendo Groq. Cloudflare aplica cuota gratuita y límites de la cuenta; confirmar su facturación, capacidad y funcionamiento real antes de activarlo en producción. Las pruebas simuladas no acreditan la integración real. Cambiar el proveedor no corrige el tratamiento de audio tras silenciar en los clientes.
+
 ## Agregar personas a la llamada
 
 - `POST /calls/:id/invite {userIds}`. Quien agrega tiene que estar dentro, y solo puede agregar gente con la que comparte empresa o espacio.

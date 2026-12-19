@@ -38,7 +38,12 @@ export function fixNames(text: string): string {
   return out;
 }
 
-export const sttConfigured = () => process.env.CALLS_STT_PROVIDER === 'fake' || !!process.env.GROQ_API_KEY;
+export const sttConfigured = () => {
+  const provider = process.env.CALLS_STT_PROVIDER || 'groq';
+  if (provider === 'fake') return true;
+  if (provider === 'cloudflare') return !!process.env.CLOUDFLARE_AI_API_TOKEN && /^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? '');
+  return provider === 'groq' && !!process.env.GROQ_API_KEY;
+};
 
 export async function transcribeChunk(audio: Buffer, contentType: string, prompt: string): Promise<SttResult> {
   if (process.env.CALLS_STT_PROVIDER === 'fake') {
@@ -47,6 +52,26 @@ export async function transcribeChunk(audio: Buffer, contentType: string, prompt
     const m = /^texto:(.*)$/s.exec(txt);
     return { language: 'es', segments: m ? [{ start: 0, end: 2, text: m[1]!.trim() }] : [] };
   }
+  if (process.env.CALLS_STT_PROVIDER === 'cloudflare') {
+    if (!sttConfigured()) throw new Error('cloudflare_stt_not_configured');
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/openai/whisper-large-v3-turbo`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${process.env.CLOUDFLARE_AI_API_TOKEN}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ audio: audio.toString('base64'), task: 'transcribe', ...(prompt ? { initial_prompt: prompt.slice(0, 800) } : {}) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const envelope: any = await res.json().catch(() => null);
+    // No registrar la respuesta del proveedor: puede contener audio, texto o información sensible.
+    if (!res.ok || envelope?.success !== true) throw new Error(`cloudflare_stt_${res.status}`);
+    const result = envelope.result;
+    if (!result || typeof result.text !== 'string') throw new Error('cloudflare_stt_invalid_response');
+    const segs: any[] = Array.isArray(result.segments) ? result.segments : [{ start: 0, end: result.transcription_info?.duration ?? 0, text: result.text }];
+    return {
+      language: typeof result.transcription_info?.language === 'string' ? result.transcription_info.language : null,
+      segments: segs.filter((s) => typeof s?.text === 'string' && keepSegment(s)).map((s) => ({ start: Number(s.start) || 0, end: Number(s.end) || 0, text: fixNames(s.text.trim()) })),
+    };
+  }
+  if (process.env.CALLS_STT_PROVIDER && process.env.CALLS_STT_PROVIDER !== 'groq') throw new Error('unknown_stt_provider');
   const key = process.env.GROQ_API_KEY;
   if (!key) throw new Error('groq_not_configured');
   const base = (process.env.GROQ_STT_URL || 'https://api.groq.com/openai/v1').replace(/\/$/, '');

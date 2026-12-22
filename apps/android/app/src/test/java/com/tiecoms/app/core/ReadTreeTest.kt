@@ -46,6 +46,25 @@ class ReadTreeTest {
         ),
     )
 
+    @Test fun `la fila habla del hilo que tiene lo pendiente y abre ahi`() {
+        val d = danny(); val general = d.conversations[0]
+        // Solo hay pendientes en sus hilos: primero el que me menciona («decision»), aunque el otro también tenga.
+        assertEquals("decision", ReadTree.lead(general, ReadTree.of(d, general, now), now).id)
+        // Sin menciones, el de actividad más reciente.
+        val calm = d.copy(conversations = d.conversations.map { when (it.id) { "decision" -> it.copy(unreadMentions = 0); "diag" -> it.copy(lastMessageAt = "2026-09-29T10:00:00Z"); else -> it } })
+        assertEquals("diag", ReadTree.lead(general, ReadTree.of(calm, general, now), now).id)
+        // Si el grupo también tiene, la fila es del grupo; y si no hay nada pendiente, también.
+        val own = general.copy(unread = 2)
+        val busy = d.copy(conversations = d.conversations.map { if (it.id == "general") own else it })
+        assertEquals("general", ReadTree.lead(own, ReadTree.of(busy, own, now), now).id)
+        val quiet = d.copy(conversations = d.conversations.map { it.copy(unread = 0, unreadMentions = 0) })
+        assertEquals("general", ReadTree.lead(general, ReadTree.of(quiet, general, now), now).id)
+        assertEquals("general", ReadTree.lead(general, null, now).id)
+        // Un hilo silenciado no llama la atención: no se abre él.
+        val hushed = d.copy(conversations = d.conversations.map { if (it.parentId == "general") it.copy(unreadMentions = 0, mutedUntil = "2099-01-01T00:00:00Z") else it })
+        assertEquals("general", ReadTree.lead(general, ReadTree.of(hushed, general, now), now).id)
+    }
+
     @Test fun `caso de Danny - el grupo leido con 11 en sus derivadas cuenta como no leido`() {
         val d = danny()
         val g = d.conversations.first { it.id == "general" }

@@ -1326,7 +1326,7 @@ fun conversationMenu(ctx: android.content.Context, conv: ConversationDTO, data: 
     fun act(block: suspend () -> Unit) = container.scope.launch { runCatching { block() }.onFailure { container.toast(errorText(ctx, it)) } }
     val pinned = conv.pinnedAt != null
     return buildList {
-        onOpen?.let { add(SheetItem(ctx.getString(R.string.menu_open), "↗", onClick = it)) }
+        onOpen?.let { add(SheetItem(ctx.getString(R.string.menu_open), "↗", tag = "menuOpen", onClick = it)) }
         add(SheetItem(ctx.getString(if (pinned) R.string.menu_unpin_top else R.string.menu_pin_top), "📌", tag = "menuPinTop") { act { client.setConversationPrefs(conv.id, pinned = !pinned) } })
         // Pendientes del árbol (1.6.6): con no leídos o menciones aquí o en sus hilos y ramas, «Marcar como leído»
         // marca el grupo y cada derivada hasta lo que la lista conoce (read-tree); si no, «Marcar como no leído».

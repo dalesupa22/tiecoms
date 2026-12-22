@@ -154,8 +154,11 @@ class Tanda166UiTest {
             device.pressBack()
             compose.waitUntil(5_000) { !exists("menuMarkRead") }
 
-            // En el chat: la franja y la lista de derivadas; abrir una no marca la otra.
-            compose.onNodeWithTag("conv-$conv").performClick()
+            // En el chat: la franja y la lista de derivadas; abrir una no marca la otra. Tocar la fila abriría el hilo
+            // pendiente (CH125, ReadTree.lead): al grupo se entra por el menú.
+            compose.onNodeWithTag("conv-$conv").performTouchInput { longClick() }
+            compose.waitUntil(5_000) { exists("menuOpen") }
+            compose.onNodeWithTag("menuOpen").performClick()
             compose.waitUntil(15_000) { exists("treeStrip") }
             assertTrue(hasTextNow("$total"))
             shot("04-franja-chat")

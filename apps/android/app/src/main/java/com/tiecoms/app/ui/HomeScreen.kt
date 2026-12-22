@@ -301,7 +301,8 @@ fun GroupsScreen(
                             } else SwipePin(row.c.pinnedAt != null, { container.scope.launch { runCatching { client.setConversationPrefs(row.c.id, pinned = row.c.pinnedAt == null) }.onFailure { container.toast(errorText(ctx, it)) } } }, "swipe-${row.key}") {
                                 val ws = data.workspaces.firstOrNull { it.id == row.c.workspaceId }
                                 val guest = ws?.myRole == "guest"
-                                ConversationRow(row.c, data, internalFallback, convFallback,
+                                val lead = com.tiecoms.app.core.ReadTree.lead(row.c, tree[row.c.id])
+                                ConversationRow(row.c, data, internalFallback, convFallback, lead = lead,
                                     indent = if (row.pinnedSection) 16.dp else (16 + row.level * 20).dp, iconSize = 32.dp, showIssuesChip = row.pinnedSection,
                                     issuesFold = if (row.pinnedSection || row.issueCount <= 0) null
                                         else IssuesFold(row.issueCount, row.overdueCount, row.issuesExpanded) { toggleIssues(row) },
@@ -319,7 +320,7 @@ fun GroupsScreen(
                                                 if (row.c.canManage) SheetItem(ctx.getString(R.string.grp_archive), "🗄", danger = true, tag = "menuArchive") { archiveFor = row.c } else null)
                                     },
                                     onDismissMenu = { menuKey = null },
-                                    onLongPress = { menuKey = row.key }, onIssues = { onIssuesOf(row.c.id) }) { onOpen(row.c.id) }
+                                    onLongPress = { menuKey = row.key }, onIssues = { onIssuesOf(row.c.id) }) { onOpen(lead.id) }
                             }
                             is GroupsTree.Issue -> Unfold(row.issue.conversationId == justExpanded) {
                                 IssueLine(row, data, menuOpen = menuKey == row.key, onLongPress = { menuKey = row.key }, onDismissMenu = { menuKey = null },
@@ -528,13 +529,14 @@ fun DmsScreen(onOpen: (String) -> Unit, onNewMessage: () -> Unit, onDetails: (St
                             }
                         } else Box(Modifier.animateItem()) {
                             SwipePin(c.pinnedAt != null, { container.scope.launch { runCatching { client.setConversationPrefs(c.id, pinned = c.pinnedAt == null) }.onFailure { container.toast(errorText(ctx, it)) } } }, "swipe-${c.id}") {
-                            ConversationRow(c, data, internalFallback, convFallback, indent = 16.dp, iconSize = 44.dp, showIssuesChip = true,
+                            val lead = com.tiecoms.app.core.ReadTree.lead(c, threadTree[c.id])
+                            ConversationRow(c, data, internalFallback, convFallback, lead = lead, indent = 16.dp, iconSize = 44.dp, showIssuesChip = true,
                                 companyLine = Names.rowCompany(c, data, internalFallback, convFallback),
                                 badge = if (c.isSide) sidechat else null, threadUnread = threadTree[c.id]?.threads ?: 0, threadMentions = threadTree[c.id]?.threadMentions ?: 0,
                                 tagLine = origin?.let { stringResource(R.string.dm_from, Names.conversationTitle(it, data, internalFallback, convFallback)) },
                                 menuOpen = menuFor == c.id,
                                 menuItems = { conversationMenu(ctx, c, data, onMeeting = { meetingFor = c.id }, onRemindCustom = { remindFor = c }, onLeave = { leaveFor = c }, onOpen = { onOpen(c.id) }) + listOf(null, SheetItem(ctx.getString(R.string.details_short), "ⓘ", tag = "menuDetails") { onDetails(c.id) }) },
-                                onDismissMenu = { menuFor = null }, onLongPress = { menuFor = c.id }, onIssues = {}, pinMark = c.pinnedAt != null) { onOpen(c.id) }
+                                onDismissMenu = { menuFor = null }, onLongPress = { menuFor = c.id }, onIssues = {}, pinMark = c.pinnedAt != null) { onOpen(lead.id) }
                             }
                         }
                         }
@@ -813,21 +815,23 @@ internal fun ConversationRow(
     issuesFold: IssuesFold? = null,
     /** 📌 junto al título (listas planas: Lista de Grupos y DMs). */
     pinMark: Boolean = false,
+    /** De quién son el mensaje y la hora de la fila: del chat, o de su hilo si solo ahí hay algo por leer ([ReadTree.lead]). */
+    lead: ConversationDTO = c,
     onClick: () -> Unit,
 ) {
     val ctx = LocalContext.current
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
     val title = titleOverride ?: Names.conversationTitle(c, data, internalFallback, convFallback)
     // SPEC-v4 §C: se prefiere el último mensaje de una persona (lastHumanPreview) sobre los de sistema.
-    val human = c.lastHumanPreview?.let { h ->
+    val human = lead.lastHumanPreview?.let { h ->
         val text = if (h.viewOnce) com.tiecoms.app.core.ViewOnce.preview(h.attachments, ctx.getString(R.string.vo_photo), ctx.getString(R.string.vo_voice), ctx.getString(R.string.vo_message))
             else com.tiecoms.app.core.Attachments.preview(h.attachments, h.body, attLabels(ctx))
         if (text.isBlank()) null
-        else if (c.kind == "direct" || h.authorId.isBlank()) text
+        else if (lead.kind == "direct" || h.authorId.isBlank()) text
         else (if (h.authorId == data.me.id) stringResource(R.string.common_you_short) else Names.person(data, h.authorId)?.name?.substringBefore(' ') ?: "") .let { a -> if (a.isBlank()) text else "$a: $text" }
     }
-    val preview = (human ?: c.lastMessagePreview)?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("{")) systemText(ctx, it) else it } ?: stringResource(R.string.no_messages)
-    val time = relativeTime(ctx, c.lastMessageAt)
+    val preview = (human ?: lead.lastMessagePreview)?.takeIf { it.isNotEmpty() }?.let { if (it.startsWith("{")) systemText(ctx, it) else it } ?: stringResource(R.string.no_messages)
+    val time = relativeTime(ctx, lead.lastMessageAt)
     val ws = data.workspaces.firstOrNull { it.id == c.workspaceId }
     val org = if (ws != null) com.tiecoms.app.core.HomeTree.counterpartOrg(data, ws) else null
     val unreadText = if (c.unread > 0) pluralStringResource(R.plurals.unread_count, c.unread, c.unread) else null

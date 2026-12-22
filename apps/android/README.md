@@ -6,15 +6,17 @@ App nativa en Kotlin + Jetpack Compose (Material 3). No usa WebView ni Capacitor
 |---|---|
 | applicationId | `com.chaggu.app` (app nueva en Play desde 1.6.0 / 14; la anterior era `com.tiecoms.app`). El `namespace` y los paquetes Kotlin siguen siendo `com.tiecoms.app`. |
 | minSdk / target / compile | 26 / 36 / 36 |
-| Versión | `versionName 1.6.7`, `versionCode 26`. Sube el `versionCode` en cada envío a Play. |
+| Versión | `versionName 1.7.32`, `versionCode 73`. Sube el `versionCode` en cada envío a Play. |
 | Contrato | `2026-09-28` (`CONTRACT_VERSION` en core/Models.kt y `BuildConfig.CONTRACT_VERSION`). Se envía en `x-tiecoms-contract` y en `device.contract`. |
 | API por defecto | `https://app.chaggu.com` (web pública: `https://www.chaggu.com`) |
 | Marca | **Chaggu** desde 1.6.0 (antes TieComs). Cambia solo lo visible: nombre, textos, dominios, ícono, splash y colores (tinta `#17161F`, mandarina `#FF5A36`, papel `#F6F3EC`). Se publica como app nueva: `applicationId` `com.chaggu.app` y esquema propio `chaggu://` (el SSO pide `redirect_scheme=chaggu`), para convivir con la app TieComs instalada. Lo demás interno se mantiene: `namespace`/paquetes Kotlin `com.tiecoms.app`, clave de subida `tiecoms-upload`, proyecto Firebase `tiecoms`, headers `x-tiecoms-*`, claves de SharedPreferences, IDs de canales y nombres de sonidos. |
 | Toolchain | Gradle 8.14.3 (wrapper), AGP 8.13.2, Kotlin 2.3.21 y JDK 17 |
 
-## CH125 · No leídos en chats, rol en el grupo y fichas conectadas
+## CH125 · 1.7.32 (73): no leídos en chats, rol en el grupo y fichas conectadas
 
 - **No leídos en chats, no en mensajes** (`core/InboxCount.kt`): una sola cuenta para el globo de Grupos, el de DMs y el número del ícono, con la regla de la web y del servidor. Un hilo, una rama o una interna cuenta por la fila de la que cuelga (`ReadTree.rows`, hasta 12 niveles). Un sidechat cuenta solo, en DMs. Lo silenciado cuenta si me mencionan y lo archivado nunca. Suman los chats de WhatsApp puestos en la bandeja. `PUT /push/token` va con `badge: "chats"` para que el servidor mande el globo en la misma unidad. Cada fila sigue mostrando sus mensajes. `InboxCountTest`.
+- **De quién habla la fila** (`ReadTree.lead`): si lo único pendiente está en un hilo, la fila muestra ese mensaje y su hora, y tocarla abre el hilo (igual que en la web y en iOS). Al grupo se entra por «Abrir» en el menú de la fila.
+- **Barra de estado**: `windowLightStatusBar` y `windowLightNavigationBar` van en el tema. Al terminar el splash, androidx vuelve a aplicar esos atributos y no lo que puso `enableEdgeToEdge`.
 - **Rol en el grupo** (`core/MemberTags.kt`, `MemberTagSheet`): `memberTags` llega en `/bootstrap` y en `members.changed`; `PUT /conversations/:id/members/:userId/tag`. El mío siempre, el de otra persona solo si administro, nunca en directos. Máximo 40 letras. Sin `memberTags` (servidor anterior) no se muestra ni se ofrece. `MemberTagsTest`.
 - **Info del grupo y ficha de persona** (`ui/InfoViews.kt`, `DetailsScreen`, `PersonProfileSheet`): foto grande que se cambia al tocarla (`GroupInfo.canEditFace`), acciones rápidas, participantes, reuniones y tareas. La misma ficha sale al tocar a alguien en el chat, en los participantes o en su directo. La foto también se elige al crear el grupo y sube después de crearlo. `GroupInfoTest`.
 - **Agenda** (`core/AgendaRules.kt`, `ui/AgendaTop.kt`): la reunión en curso, o que empieza en 45 minutos o menos, va arriba de su chat. En Agenda, primero lo que sigue y lo que espera mi respuesta. `AgendaRulesTest`.

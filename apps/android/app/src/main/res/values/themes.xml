@@ -1,9 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<resources>
+<resources xmlns:tools="http://schemas.android.com/tools">
     <style name="Theme.TieComs" parent="android:Theme.Material.Light.NoActionBar">
         <item name="android:windowBackground">@color/cream</item>
         <item name="android:statusBarColor">@android:color/transparent</item>
         <item name="android:navigationBarColor">@android:color/transparent</item>
+        <!-- Íconos oscuros sobre fondo claro. Al terminar el splash, androidx vuelve a aplicar lo que diga el tema (y no lo de
+             enableEdgeToEdge): sin esto la hora y los íconos del teléfono quedaban blancos sobre crema (CH125). -->
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="27">true</item>
     </style>
 
     <!-- Splash del sistema (Android 12+ y compat): símbolo de Chaggu sin rayitas sobre tinta, sin círculo de color.

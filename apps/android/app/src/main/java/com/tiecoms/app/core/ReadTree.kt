@@ -75,6 +75,15 @@ object ReadTree {
     /** Las filas de las listas: lo que no archivé y no cuelga de otro chat que veo. En el orden de /bootstrap. */
     fun rows(d: BootstrapDTO): List<ConversationDTO> = Links(d).let { l -> l.shown.filter { l.parentOf(it) == null } }
 
+    /**
+     * De quién habla la fila de [root] (la regla de la web y de iOS): del chat, o de su hilo si solo ahí hay algo por leer
+     * (primero el que me menciona, luego el más nuevo). La fila muestra ese mensaje y su hora, y al tocarla abre ahí: lo
+     * que ves es lo que se abre.
+     */
+    fun lead(root: ConversationDTO, p: Pending?, nowMs: Long = System.currentTimeMillis()): ConversationDTO =
+        if (p == null || p.own > 0 || p.threads == 0) root
+        else p.children.filter { it.pending > 0 }.map { it.c }.minWithOrNull(HomeTree.comparator(nowMs)) ?: root
+
     private fun pendingOf(root: ConversationDTO, kids: List<ConversationDTO>, nowMs: Long): Pending {
         val children = kids.map { Child(it, HomeTree.pending(it, nowMs), it.unread, it.unreadMentions) }
         return Pending(

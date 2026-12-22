@@ -1,4 +1,5 @@
 import { readFileSync } from 'node:fs';
+import { createSecureContext, type SecureContext } from 'node:tls';
 
 function required(name: string): string {
   const v = process.env[name];
@@ -45,9 +46,19 @@ export const config = {
   platformAdminEmails: (process.env.PLATFORM_ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
 };
 
+let databaseContext: SecureContext | undefined;
+
+/**
+ * TLS hacia la base. Los certificados se cargan una sola vez y los comparten todas las conexiones: si se pasara `ca`, Node
+ * leería el paquete de Amazon (114 certificados) en cada conexión nueva y dejaría ocupados 0,85 MB por cada una. El pool
+ * abre una por minuto, así que el worker llegaba a su tope de 256 MB en unas horas y se reiniciaba.
+ */
 export function pgSsl() {
   if (!config.databaseSsl) return undefined;
-  if (config.databaseCaPath) return { ca: readFileSync(config.databaseCaPath, 'utf8'), rejectUnauthorized: true };
+  if (config.databaseCaPath) {
+    databaseContext ??= createSecureContext({ ca: readFileSync(config.databaseCaPath, 'utf8') });
+    return { secureContext: databaseContext, rejectUnauthorized: true };
+  }
   return { rejectUnauthorized: false };
 }
 

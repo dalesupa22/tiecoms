@@ -79,4 +79,6 @@ Se corrigieron en la web y en las dos apps tres fallas: mostraba borradores viej
 
 La App Store y Google Play siguen con la 1.7.28 (69) para el público. Las dos versiones móviles incluyen además lo de CH121 que no se había repartido: abrir los PDF dentro de Android y reducirlos en iPhone.
 
-Pendiente, visto de paso: el worker tiene un tope de 256 MB y Node calcula que puede usar 259, así que se reinicia cuando se llena. Hay que subir el tope o fijar `--max-old-space-size`.
+## Memoria del API y del worker
+
+Cada conexión nueva a la base volvía a leer el paquete de Amazon (114 certificados) y dejaba ocupados 0,85 MB. El pool abre una por minuto, así que el worker subía unos 55 MB por hora hasta su tope de 256 MB y se reiniciaba (38 veces entre el 3 y el 22 de diciembre). Ahora `pgSsl()` los carga una sola vez y todas las conexiones los comparten: 120 conexiones pasan de ocupar 102 MB a 4 MB. La verificación del servidor es la misma (`apps/api/test/database-tls.test.ts`).

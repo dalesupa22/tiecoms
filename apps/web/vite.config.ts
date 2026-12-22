@@ -54,5 +54,13 @@ export default defineConfig({
     port: 5173,
     proxy: { '/api': { target: process.env.VITE_API_PROXY ?? 'http://localhost:3020', ws: true } },
   },
-  build: { target: 'es2022', sourcemap: true, chunkSizeWarningLimit: 800 },
+  build: {
+    target: 'es2022', sourcemap: true, chunkSizeWarningLimit: 800,
+    // Lo de base va en pedazos propios. Casi no cambia entre versiones, así que el navegador lo conserva; y ninguna pantalla
+    // que se carga aparte termina con un pedazo de base adentro (eso hace un círculo y la app abre en blanco).
+    rolldownOptions: { output: { codeSplitting: { groups: [
+      { name: 'react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/ },
+      { name: 'base', test: /[\\/]packages[\\/](contracts|client-core)[\\/]/ },
+    ] } } },
+  },
 });

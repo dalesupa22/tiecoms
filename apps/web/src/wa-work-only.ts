@@ -11,6 +11,7 @@ export const WORK_CATEGORIES: readonly WaCategory[] = ['trabajo', 'clientes'];
 let on = (() => { try { return localStorage.getItem(KEY) === '1'; } catch { return false; } })();
 const listeners = new Set<() => void>();
 export const useWorkOnly = () => useSyncExternalStore((l) => { listeners.add(l); return () => { listeners.delete(l); }; }, () => on);
+export const isWorkOnly = () => on;
 export function setWorkOnly(v: boolean) {
   on = v; try { localStorage.setItem(KEY, v ? '1' : '0'); } catch { /* sin almacenamiento */ }
   listeners.forEach((l) => l());

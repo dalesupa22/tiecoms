@@ -1,0 +1,265 @@
+/* ==================================================================================================================
+   Chat más tranquilo (CH125, dic-2026). Se carga después de styles.css.
+   - El encabezado y la caja flotan sobre los mensajes (el material de vidrio está en glass.css) y van fuera de la
+     columna: escribir o abrir una franja ya no vuelve a acomodar todo el historial.
+   - Lo mío se reconoce por un fondo suave, el texto tiene un ancho cómodo de leer y las acciones no tapan nada.
+   ================================================================================================================== */
+
+/* ---------- Estructura: lo que flota ocupa --top-h y --bottom-h (los mide Conversation.tsx) ---------- */
+.conv-main { container-type: inline-size; overflow: hidden; }
+.conv-top { position: relative; z-index: 6; flex: none; margin: calc(8px + var(--safe-t)) 10px 0; border-radius: 18px; }
+.conv-bottom { position: relative; z-index: 5; flex: none; margin-top: auto; }
+.conv-main > .msgs-wrap { position: absolute; inset: 0; z-index: 0; display: block; }
+.conv-main > .msgs-wrap > .msgs {
+  position: absolute; inset: 0; gap: 1px;
+  padding: calc(var(--top-h, 64px) + 18px) 14px calc(var(--bottom-h, 72px) + 10px);
+  scroll-padding: calc(var(--top-h, 64px) + 14px) 0 calc(var(--bottom-h, 72px) + 10px);
+}
+.conv-main > .msgs-wrap > .jump-new { top: calc(var(--top-h, 64px) + 10px); }
+.conv-main > .msgs-wrap > .jump-stack { bottom: calc(var(--bottom-h, 72px) + 8px); }
+.conv-main > .msgs-wrap > .gg-sel-bar { bottom: calc(var(--bottom-h, 72px) + 10px); }
+.conv-main > .drop-hint { z-index: 8; }
+
+/* Encabezado: una sola pieza. Lo que se le suma (temas, llamada, búsqueda, franjas) son renglones suyos. */
+.conv-top > .conv-head { border: 0; background: transparent; }
+.conv .conv-top .conv-head.chat-header-compact { padding: 6px 8px 6px 12px; min-height: 48px; gap: 8px; }
+.conv-top > :not(.conv-head) { background: transparent; border: 0; border-top: 1px solid rgb(var(--ink-rgb) / .08); }
+.conv-top > .call-banner { margin: 0; border-radius: 0; }
+.conv-top > .side-anchor { border-left: 3px solid var(--teal); }
+.conv-top > .error { padding: 8px 14px; }
+.conv-top .topic-dock { background: transparent; border: 0; }
+.conv .conv-top .conv-head .icon-btn { border-radius: 99px; color: var(--ink-2); }
+.conv .conv-top .conv-head .icon-btn:hover { background: rgb(var(--ink-rgb) / .08); color: var(--ink); }
+.conv .conv-head.chat-header-compact .chat-header-primary-call > .icon-btn:not(.head-call-video),
+.conv .conv-head.chat-header-compact .chat-header-primary-control,
+.conv .conv-head.chat-header-compact .chat-header-more { width: 32px; height: 32px; }
+.conv-top .conv-head-title h2 { font-size: 15.5px; letter-spacing: -.01em; }
+
+.pane-pin-control:not(.is-on) .ico-line { opacity: .7; }
+/* En un panel angosto de la cuadrícula la foto sobra (el nombre ya está): así todo cabe en un renglón. */
+@container (max-width: 470px) { .split:not(.n1) .conv-top .conv-head-title > :is(.avatar, .conv-avatar) { display: none; } }
+.field-ico { flex: none; display: grid; color: var(--muted); }
+.rail-glyph { display: grid; place-items: center; }
+.with-ico { display: inline-flex; align-items: center; gap: 6px; }
+.conv-bottom .sched-strip { width: calc(100% - 12px); margin: 0 6px 8px; padding: 7px 14px; border-radius: 99px; }
+
+/* ---------- Opciones del chat ---------- */
+.chat-header-popover { width: min(372px, calc(100vw - 16px)); padding: 10px; border-radius: 20px; }
+.chat-header-popover-title { margin: 0 0 4px; padding: 0 0 0 10px; }
+.chat-header-identity { margin: 0 0 6px; padding: 0 10px; font-size: 12.5px; color: var(--muted); }
+.chat-header-actions { gap: 2px; margin: 0; }
+.chat-header-actions > button { display: flex; align-items: center; justify-content: flex-start; gap: 10px; min-height: 38px; padding: 7px 10px; border-radius: 12px; font-weight: 500; line-height: 1.25; }
+.chat-header-actions > button .ico-line, .chatbar-ico { flex: none; color: var(--ink-2); }
+.chatbar-ico { display: grid; }
+.chat-zoom { display: flex; align-items: center; gap: 2px; margin-top: 8px; padding: 8px 4px 4px 10px; border-top: 1px solid var(--line); font-size: 13px; }
+.chat-zoom button { min-width: 40px; height: 34px; padding: 0 8px; border: 0; border-radius: 99px; background: transparent; color: var(--ink); font-weight: 600; }
+.chat-zoom button:hover:not(:disabled) { background: rgb(var(--ink-rgb) / .07); }
+.chat-zoom button:disabled { opacity: .35; }
+.chat-zoom small { font-size: 12px; } .chat-zoom big { font-size: 18px; }
+.chat-zoom-now { font-variant-numeric: tabular-nums; }
+.chat-header-popover .chat-feed-tools { align-items: center; justify-content: space-between; padding: 4px 4px 8px 10px; font-size: 13px; }
+.chat-header-popover .chat-feed-tools .link-btn { display: inline-flex; align-items: center; gap: 6px; padding: 6px 8px; }
+.chat-header-popover .chatbar { padding: 8px 0 0; border-top: 1px solid var(--line); }
+.chat-header-popover .chatbar-btn { min-height: 38px; border: 0; border-radius: 12px; background: rgb(var(--ink-rgb) / .045); }
+.chat-header-popover .chatbar-btn.is-zero { background: transparent; }
+/* Plegar esta barra tenía sentido cuando vivía sobre los mensajes, no dentro del panel. */
+.chat-header-popover .chatbar-btn[aria-expanded] { display: none; }
+
+/* ---------- Mensajes ---------- */
+.conv-main .msg { grid-template-columns: 34px minmax(0, 1fr); gap: 12px; padding: 2px 8px; border-radius: 14px; }
+.conv-main .msg:not(.cont) { margin-top: 10px; }
+.conv-main .msg.cont { padding-top: 1px; }
+.msg-main { min-width: 0; }
+.conv-main .msg-body { font-size: 15px; line-height: 1.5; }
+/* Un renglón de casi 1.000 px se pierde al volver: 720 px son unas 90 letras. */
+.conv-main .msg-main > :is(.msg-body, .msg-quote, .msg-edit, .fwd-tag) { max-width: min(100%, 720px); }
+.conv-main .msg-main { padding-right: var(--act, 0px); }
+.msg-meta { gap: 7px; min-height: 20px; }
+.msg-time, .msg-org { color: var(--muted); }
+.msg-hour { display: block; padding-top: 5px; font-size: 10.5px; line-height: 1.4; text-align: right; white-space: nowrap; color: var(--muted); font-variant-numeric: tabular-nums; }
+
+/* Lo mío: fondo suave alineado con el texto de los demás. */
+.conv-main .msg.is-mine .msg-body:not(.is-jumbo) {
+  width: fit-content; margin: 1px 0 1px -9px; padding: 5px 12px 6px 9px; border-radius: 6px 16px 16px 16px;
+  background: var(--mine, rgb(var(--ink-rgb) / .055));
+}
+.conv-main .msg.is-mine.cont .msg-body:not(.is-jumbo) { border-radius: 6px 16px 16px 6px; }
+.conv-main .msg.is-mine .msg-body:not(.is-jumbo) + .msg-links { margin-top: 4px; }
+.conv-main .msg.is-selected, .conv-main .msg.is-highlight { border-radius: 14px; }
+
+/* Enviando: el mensaje se ve igual desde el primer instante. Solo si se demora sale el aviso, sin mover nada. */
+.msg.pending .msg-body { color: inherit; }
+.msg-sending { position: absolute; right: 12px; bottom: 4px; font-size: 11px; color: var(--muted); opacity: 0; animation: msg-late .2s .7s ease-out forwards; }
+.msg-sending.is-late { animation-delay: 0s; color: var(--amber-ink); }
+@keyframes chat-push { from { opacity: .3; transform: translateX(28px); } }
+@keyframes msg-late { to { opacity: 1; } }
+/* Lo que llega en vivo entra con un gesto corto; lo que ya estaba no se mueve. */
+.msg.is-live { animation: msg-in .22s cubic-bezier(.2, .8, .3, 1) both; }
+@keyframes msg-in { from { opacity: 0; transform: translateY(10px); } }
+
+/* Día: etiqueta corta en vez de una línea de lado a lado. */
+.msgs > .day { justify-content: center; margin: 16px 0 4px; font-size: 11.5px; font-weight: 650; letter-spacing: 0; text-transform: none; }
+.msgs > .day::before, .msgs > .day::after { content: none; }
+.msgs > .day > span { padding: 3px 12px; border-radius: 99px; background: rgb(var(--ink-rgb) / .06); color: var(--ink-2); }
+.msgs > .day > span::first-letter { text-transform: uppercase; }
+
+/* ---------- Acciones del mensaje: en su propio renglón, a la derecha, con el espacio reservado ----------
+   (2-oct-2026: «esos iconos me tapan» y «copiar siempre visible»; antes tapaban el texto de arriba.) */
+.msg-actions {
+  position: absolute; z-index: 4; top: -2px; right: 6px; display: flex; gap: 1px; padding: 3px; border-radius: 99px;
+  animation: act-in .12s ease-out both;
+}
+.msg:not(.cont) > .msg-main > .msg-actions { top: 0; }
+@keyframes act-in { from { opacity: 0; transform: scale(.94); } }
+.msg-actions button { display: grid; place-items: center; width: 30px; height: 28px; padding: 0; border: 0; border-radius: 99px; background: transparent; color: var(--ink-2); }
+.msg-actions button:hover, .msg-actions button:focus-visible { background: rgb(var(--ink-rgb) / .09); color: var(--ink); }
+.msg-actions .ico-line { width: 17px; height: 17px; }
+/* Seleccionando texto (msg-select.ts) la barra no aparece ni recibe clics. */
+.msgs.is-selecting .msg-actions { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .conv-main .msgs { --act: 34px; }
+  .msg-actions :is(.is-mid, .is-wide) { display: none; }
+  @container (min-width: 520px) { .conv-main .msgs { --act: 100px; } .msg-actions .is-mid { display: grid; } }
+  @container (min-width: 760px) { .conv-main .msgs { --act: 164px; } .msg-actions .is-wide { display: grid; } }
+}
+
+/* Elegir varios */
+.conv-main .msg .msg-sel { display: grid; place-items: center; top: auto; left: 8px; top: 40px; }
+.conv-main .msg.cont .msg-sel { top: 5px; left: 8px; }
+.conv-main .msg:is(:hover, .is-selected) .msg-sel ~ .msg-hour { visibility: hidden; }
+
+/* ---------- Caja de escribir ---------- */
+.conv-bottom .composer { padding: 0 12px calc(12px + var(--safe-b)); border: 0; background: none; }
+.conv-bottom > .typing { position: relative; padding: 0 28px 4px; }
+.conv-bottom > .typing:empty { min-height: 6px; padding: 0; }
+.composer-box { align-items: flex-end; gap: 2px; padding: 5px; border: 0; border-radius: 25px; background: transparent; }
+.composer-box:focus-within { background: transparent; }
+.composer textarea { padding: 9px 6px; min-height: 38px; line-height: 20px; }
+.composer-box .bring-btn, .composer-box .send { display: grid; place-items: center; width: 38px; height: 38px; margin: 0; border: 0; border-radius: 99px; background: transparent; color: var(--ink-2); }
+.composer-box .bring-btn:hover, .composer-box .send.mic:hover { background: rgb(var(--ink-rgb) / .08); color: var(--ink); }
+.composer-box .bring-btn.once-btn.is-on { background: var(--accent-fill); color: #fff; }
+.composer-box .send:not(.mic) { background: var(--accent-fill); color: #fff; transition: transform .12s ease-out; }
+.composer-box .send:not(.mic):active { transform: scale(.92); }
+.composer-box .send:not(.mic):disabled { background: rgb(var(--ink-rgb) / .1); color: var(--muted); }
+.composer-box .send.is-rec { background: var(--danger-fill); color: #fff; }
+.conv-bottom .reply-bar { -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); align-items: center; gap: 10px; min-height: 40px; margin: 0 6px 6px; padding: 2px 4px 2px 12px; border: 0; border-radius: 16px; background: color-mix(in srgb, var(--card) 92%, transparent); box-shadow: 0 0 0 1px var(--line); }
+.conv-bottom .reply-bar::before { content: ''; flex: none; align-self: stretch; width: 3px; margin: 8px 0; border-radius: 3px; background: var(--accent); }
+.conv-bottom .reply-bar.is-private { background: var(--teal-bg); }
+.conv-bottom .reply-bar.is-private::before { background: var(--teal); }
+.conv-bottom .gg-compose-row { padding: 0 6px 6px; }
+.conv-bottom .quick-replies { padding: 4px 14px 6px; }
+
+/* ---------- Menú de un mensaje: las reacciones de siempre, arriba y de un toque ---------- */
+.ctx-strip { display: flex; justify-content: space-between; gap: 2px; padding: 3px 2px 6px; margin-bottom: 4px; border-bottom: 1px solid rgb(var(--ink-rgb) / .09); }
+.ctx-strip button { display: grid; place-items: center; flex: 1; min-width: 34px; height: 36px; padding: 0; border: 0; border-radius: 99px; background: transparent; font-size: 20px; line-height: 1; transition: transform .12s ease-out, background .12s; }
+.ctx-strip button:is(:hover, .is-active) { background: rgb(var(--ink-rgb) / .08); transform: scale(1.14); }
+.ctx-strip button.is-on { background: var(--accent-soft); box-shadow: inset 0 0 0 1.5px var(--accent); }
+
+@media (max-width: 860px) {
+  /* Entrar a un chat se siente como avanzar: un empujón corto, solo al pasar de la lista al chat. */
+  .shell.has-moved.in-conv > .main { animation: chat-push .22s cubic-bezier(.2, .8, .25, 1); }
+  .conv-top { margin: calc(6px + var(--safe-t)) 8px 0; }
+  .conv .conv-top .conv-head.chat-header-compact { padding-left: 4px; }
+  .conv-main > .msgs-wrap > .msgs { padding-inline: 8px; }
+  .conv-main .msg { grid-template-columns: 32px minmax(0, 1fr); gap: 10px; padding-inline: 4px; }
+  .conv-main .msg-body { font-size: 16px; line-height: 1.45; }
+  .conv-bottom .composer { padding-inline: 8px; padding-bottom: calc(8px + var(--safe-b)); }
+}
+/* ---------- Lo que se descarga aparte (later.tsx) y los chats que apenas llegan ----------
+   El hueco tiene el tamaño de lo que viene y solo se ve si se demora: una carga corta no parpadea. */
+.later, .chat-wait { opacity: 0; animation: later-in .25s .16s ease-out forwards; }
+.later { display: grid; gap: 10px; align-content: start; }
+.later i, .chat-wait i { display: block; border-radius: 10px; background: linear-gradient(100deg, rgb(var(--ink-rgb) / .06) 30%, rgb(var(--ink-rgb) / .12) 50%, rgb(var(--ink-rgb) / .06) 70%) 0 0 / 220% 100%; animation: later-sheen 1.4s linear infinite; }
+@keyframes later-in { to { opacity: 1; } }
+@keyframes later-sheen { from { background-position: 120% 0; } to { background-position: -100% 0; } }
+.later-page { padding: 32px; max-width: 760px; } .later-page i { height: 74px; } .later-page i:first-child { width: 40%; height: 30px; }
+.later-pane { flex: 1; min-height: 0; width: 100%; height: 100%; padding: 16px; } .later-pane i { height: 52px; }
+.later-card { margin: 4px 8px 4px 54px; min-height: 92px; max-width: 460px; } .later-card i { height: 92px; border-radius: 14px; } .later-card i + i { display: none; }
+.later-retry { margin: 16px; }
+.chat-wait { display: grid; gap: 22px; margin-top: auto; padding: 0 8px 12px; }
+.chat-wait > span { display: grid; grid-template-columns: 34px 1fr; gap: 12px; align-items: center; }
+.chat-wait i { height: 40px; max-width: 560px; } .chat-wait i:first-child { width: 34px; height: 34px; border-radius: 99px; }
+
+@media (prefers-reduced-motion: reduce) { .later i, .chat-wait i, .shell.has-moved.in-conv > .main { animation: none; } }
+@media (prefers-reduced-motion: reduce) { .msg.is-live, .msg-actions { animation: none; } .ctx-strip button, .composer-box .send { transition: none; } }
+
+/* ---------- Contraste: todo lo que se lee llega a 4,5 ---------- */
+.rail-item:not(.lit):not(.on) { color: var(--ink-2); }
+.rail-item:not(.lit):not(.on) > :is(svg, .rail-glyph) { opacity: .82; }
+.quick-chat kbd { color: var(--ink-2); }
+.wa-item.me .wa-item-who { color: var(--green-ink); }
+
+/* ---------- «Responder por mí» ---------- */
+/* La ventana se ancla a la fila y no al botón: así cabe igual en el celular, en un panel angosto y en uno ancho. */
+.gg-compose-row { position: relative; }
+.gg-reply-wrap { position: static; }
+.gg-reply-btn { display: inline-flex; align-items: center; gap: 6px; }
+.gg-reply-pop {
+  right: 6px; bottom: calc(100% + 4px); width: min(430px, calc(100% - 12px)); max-height: min(62vh, 540px); padding: 12px; gap: 10px;
+  border-radius: 22px; overscroll-behavior: contain; transform-origin: 90% 100%; animation: reply-in .16s cubic-bezier(.2, .9, .3, 1.1) both;
+}
+@keyframes reply-in { from { opacity: 0; transform: translateY(8px) scale(.97); } }
+.gg-reply-head { display: flex; align-items: center; gap: 10px; padding: 0 0 0 2px; }
+.gg-reply-head > .grow { min-width: 0; display: grid; line-height: 1.3; }
+.gg-reply-head .ellipsis { font-size: 13px; color: var(--ink-2); }
+.gg-reply-foot { padding: 0 4px; font-size: 12.5px; color: var(--ink-2); }
+.gg-reply-new { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--accent-soft); color: var(--accent-ink); font: inherit; font-size: 13.5px; font-weight: 600; text-align: left; cursor: pointer; }
+.gg-reply-error { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 12px; background: var(--card); border: 1px solid var(--line); font-size: 14px; }
+.gg-draft { padding: 0; gap: 0; border-radius: 14px; background: var(--card); overflow: hidden; }
+.gg-draft-pick { display: grid; gap: 3px; width: 100%; padding: 10px 12px 11px; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.gg-draft-pick:hover, .gg-draft-act:hover { background: rgb(var(--ink-rgb) / .05); }
+.gg-draft-pick:active, .gg-draft-act:active { background: rgb(var(--ink-rgb) / .09); }
+.gg-draft-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.gg-draft-use { font-size: 12.5px; font-weight: 700; color: var(--accent-ink); }
+.gg-draft-text { font-size: 14.5px; line-height: 1.4; }
+.gg-draft-act { display: flex; align-items: center; gap: 7px; width: 100%; min-width: 0; padding: 9px 12px; border: 0; border-top: 1px solid var(--line); background: none; color: var(--ink-2); font: inherit; font-size: 13px; font-weight: 600; text-align: left; cursor: pointer; }
+.gg-draft-act svg { flex: none; }
+.gg-draft.is-wait { gap: 8px; padding: 12px; }
+.gg-draft.is-wait i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(100deg, rgb(var(--ink-rgb) / .06) 30%, rgb(var(--ink-rgb) / .13) 50%, rgb(var(--ink-rgb) / .06) 70%) 0 0 / 220% 100%; animation: later-sheen 1.3s linear infinite; }
+@media (max-width: 860px) { .gg-reply-pop { left: 6px; width: auto; transform-origin: 20% 100%; } }
+@media (prefers-reduced-motion: reduce) { .gg-reply-pop, .gg-draft.is-wait i { animation: none; } }
+html.gg-replying .ai-bubble { opacity: 0; pointer-events: none; transform: scale(.8); }
+
+/* ---------- Teclado del iPhone abierto (keyboard.ts) ---------- */
+html.kb-open #root { height: calc(100% - var(--kb, 0px)); }
+html.kb-open .ai-bubble.in-conv { bottom: calc(var(--kb, 0px) + 61px + var(--lift, 0px)); }
+/* El iPhone agranda la página al tocar un campo con letra de menos de 16 px, y la deja así: en pantallas táctiles ninguno baja de ahí. */
+@media (pointer: coarse) { :is(input:not([type=checkbox], [type=radio], [type=range], [type=color], [type=file], .code-input), select, textarea) { font-size: 16px !important; } }
+html.kb-open .toasts { margin-bottom: var(--kb, 0px); }
+.ai-bubble.in-conv { bottom: calc(104px + var(--lift, 0px) + var(--safe-b)); transition: transform .15s, opacity .15s, bottom .12s ease-out; }
+
+/* ---------- Diálogos en pila (actions.tsx) ---------- */
+.dialog-layer { display: contents; }
+.dialog-layer[hidden] { display: none; }
+/* Un enlace a la izquierda y botones cortos a la derecha, sin partirlos en dos renglones. */
+.modal-actions.is-row { align-items: center; } .modal-actions.is-row > .btn { flex: none; white-space: nowrap; } .modal-actions.is-row > .link-btn { margin-right: auto; text-align: left; }
+.modal-head { gap: 4px; min-height: 36px; }
+.modal-head .icon-btn { flex: none; border-radius: 99px; }
+.modal-back { margin-left: -8px; }
+
+.conv { grid-template-columns: minmax(0, 1fr) 340px; }
+@media (max-width: 860px) { .conv { grid-template-columns: minmax(0, 1fr); } }
+
+/* ---------- El rol junto al nombre ---------- */
+.role-chip { display: inline-block; max-width: 24ch; padding: 1px 7px; border: 0; border-radius: 99px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.5 var(--sans, inherit); color: var(--ink-2); background: rgb(var(--ink-rgb) / .065); align-self: center; }
+.role-chip.is-big { margin: 2px 0 1px; padding: 3px 11px; max-width: 100%; font-size: 12.5px; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
+button.role-chip:not(:disabled) { cursor: pointer; }
+/* Con poco ancho, el rol dice más que la empresa. */
+@container (max-width: 520px) { .msg-org.has-role { display: none; } }
+@media (max-width: 860px) { .msg-org.has-role { display: none; } }
+.msg-face { display: block; padding: 0; border: 0; border-radius: 99px; background: none; cursor: pointer; }
+.msg-face .avatar { transition: transform .14s ease-out; }
+@media (hover: hover) { .msg-face:hover .avatar { transform: scale(1.06); } }
+
+/* ---------- El nombre del chat, arriba, es la entrada ---------- */
+.conv-head .conv-head-title { position: relative; display: flex; align-items: center; gap: 9px; min-width: 0; border-radius: 12px; }
+.conv-head-title > :is(.avatar, .conv-avatar) { flex: none; }
+.conv-head-text { flex: 0 1 auto; min-width: 0; }
+.conv-head-text h2 { display: flex; align-items: center; gap: 4px; }
+.head-open { min-width: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; letter-spacing: inherit; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; cursor: pointer; }
+.head-open::after { content: ''; position: absolute; inset: -5px -4px; border-radius: 12px; }
+.head-open:hover::after { background: rgb(var(--ink-rgb) / .045); }
+.head-open:focus-visible { outline: none; }
+.head-open:focus-visible::after { outline: 2px solid var(--accent); }
+.head-mute { position: relative; z-index: 1; flex: none; }
+@media (prefers-reduced-motion: reduce) { .msg-face .avatar { transition: none; } }

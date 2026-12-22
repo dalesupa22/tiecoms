@@ -1,19 +1,18 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { MailPickDialog } from './Mail.tsx';
+import { MailPickDialog, NewIssueDialog, newEvent, newRoomDialog, startMeetingNow } from '../later.tsx';
 import type { BootstrapDTO, ChatSearchResultDTO, ConversationDTO, PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { openDialog } from '../actions.tsx';
 import { errorText, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { flashPane } from '../split.ts';
 import { Avatar, conversationSubtitle, conversationTitle, orgById, personById } from '../ui.tsx';
 import { directWith, issueDestinations, quickSearch, type Namer, type QuickResults } from '../quick-search.ts';
 import { NewChatDialog } from './Chats.tsx';
-import { ConvItem, JoinWithCodeDialog, openCreateGroup } from './Groups.tsx';
-import { NewIssueDialog } from './Issues.tsx';
-import { newEvent } from './Calendar.tsx';
-import { newRoomDialog, startMeetingNow } from './MyLinks.tsx';
+import { JoinWithCodeDialog, openCreateGroup } from './Groups.tsx';
+import { ChatRow, useRowData } from './InboxList.tsx';
 
 // ---------- Barra de arriba: ✎ Mensaje nuevo · ＋ Crear (docs/GRUPOS.md › Barra de arriba y búsqueda rápida) ----------
 export const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -51,7 +50,7 @@ export function QuickActions() {
   return (
     <div className="quick-actions" role="group">
       <button className="icon-btn quick-compose" onClick={openNewMessage} title={`${t('dms.new')} (${quickKey})`} aria-label={t('dms.new')}
-        aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}>✎</button>
+        aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}><Icon name="edit" size={19} /></button>
       <button className="btn small quick-create" aria-haspopup="menu" onClick={(e) => openCreateMenu(e.currentTarget)}>＋ {t('quick.create')}</button>
     </div>
   );
@@ -123,7 +122,7 @@ export function firstResult(r: QuickResults, order: Part[]): (() => void) | null
 
 /** Al buscar en Grupos o DMs también salen personas (clic = escribirle), grupos y chats; quien tiene su directo en Chats no se repite. */
 export function QuickSearchSections({ query, order, withMessages = false }: { query: string; order: Part[]; withMessages?: boolean }) {
-  const d = useClient((s) => s.data)!;
+  const { dir: d, groups, day } = useRowData();
   const r = useQuickResults(query);
   const empty = !r.people.length && !r.groups.length && !r.chats.length;
   // Si abajo se buscan mensajes, el «sin resultados» lo decide esa sección.
@@ -141,7 +140,8 @@ export function QuickSearchSections({ query, order, withMessages = false }: { qu
         if (!list.length) return null;
         return (
           <section key={part}>{head(part === 'groups' ? 'search.groups' : 'search.chats')}
-            {list.slice(0, LIMIT).map((c) => <ConvItem key={c.id} c={c} active={false} showWs={part === 'groups'} showOrg />)}
+            {/* Aquí la fila es solo ese chat (sin sus hilos): quien busca un grupo por su nombre quiere entrar al grupo. */}
+            {list.slice(0, LIMIT).map((c) => <ChatRow key={c.id} row={{ id: c.id, c, sum: c, kids: [], lead: c, place: c.workspaceId ? 'groups' : 'dms' }} dir={d} group={groups.get(c.id)} day={day} />)}
           </section>
         );
       })}
@@ -154,7 +154,7 @@ export function QuickSearchField({ value, onChange, placeholder, order, inputRef
   const r = useQuickResults(value);
   return (
     <div className="search-field">
-      <span aria-hidden className="muted">⌕</span>
+      <span className="field-ico"><Icon name="search" size={17} /></span>
       <input ref={inputRef} className="grow" type="search" value={value} placeholder={placeholder} aria-label={placeholder} autoComplete="off" spellCheck={false}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {

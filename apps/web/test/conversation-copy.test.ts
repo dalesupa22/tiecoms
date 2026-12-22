@@ -40,8 +40,8 @@ describe('copiar una conversación de Chaggu', () => {
     expect(text).not.toMatch(/Antes|Después/);
   });
 
-  it('mantiene el idioma, las líneas de código y los nombres de adjuntos sin URL ni créditos internos', () => {
-    setLang('en');
+  it('mantiene el idioma, las líneas de código y los nombres de adjuntos sin URL ni créditos internos', async () => {
+    await setLang('en');
     const displayBody = 'Prueba\n```js\n  const s = "**";\n```';
     const message = { ...m, authorId: 'me', displayBody, attachments: [file] };
     expect(fullMessageText(message)).toBe(displayBody + '\n📎 plan.pdf');

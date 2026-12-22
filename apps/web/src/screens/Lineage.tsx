@@ -2,6 +2,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import type { BootstrapDTO, ConversationDTO, DeriveKind, MessageDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, locale, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { navigate } from '../router.ts';
 import { Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
 
@@ -118,7 +119,7 @@ function ReturnDialog({ conv, parentName, onClose }: { conv: ConversationDTO; pa
           <div>
             <div className="eyebrow" style={{ marginBottom: 6 }}>{t('side.previewInGroup')}</div>
             <div className="card" style={{ padding: 10 }}>
-              <div className="merged-card"><span>↩ {t('side.fromSidechat')}</span></div>
+              <div className="merged-card"><span className="with-ico"><Icon name="reply" size={15} />{t('side.fromSidechat')}</span></div>
               <div className="small" style={{ whiteSpace: 'pre-wrap', marginTop: 6 }}><b>{d.me.name}</b> · {summary.trim()}</div>
             </div>
           </div>
@@ -148,7 +149,7 @@ export function LineageBar({ conv }: { conv: ConversationDTO }) {
       <span className="grow" />
       {conv.returnedAt && <span className="lin-done">✓ {t('lin.returned')}</span>}
       {conv.parentId && parent && !conv.returnedAt && conv.canPost && (
-        <button className="btn primary small" onClick={() => setReturning(true)}>{conv.deriveKind === 'side' ? `↩ ${t('side.return')}` : t('lin.return')}</button>
+        <button className="btn primary small" onClick={() => setReturning(true)}>{conv.deriveKind === 'side' ? <><Icon name="reply" size={15} /> {t('side.return')}</> : t('lin.return')}</button>
       )}
       <button className="btn ghost small" onClick={() => navigate('/trazo')}>{t('lin.trazo')}</button>
       {returning && parent && <ReturnDialog conv={conv} parentName={conversationTitle(d, parent)} onClose={() => setReturning(false)} />}
@@ -163,7 +164,7 @@ export function MergedCard({ childId, kind }: { childId: string; kind?: DeriveKi
   const side = kind === 'side' || child?.deriveKind === 'side';
   return (
     <div className={`merged-card ${side ? 'is-side' : ''}`}>
-      <span>↩ {side ? t('side.fromSidechat') : child ? t('lin.resultOf', { name: conversationTitle(d, child) }) : t('lin.resultHidden')}</span>
+      <span className="with-ico"><Icon name="reply" size={15} />{side ? t('side.fromSidechat') : child ? t('lin.resultOf', { name: conversationTitle(d, child) }) : t('lin.resultHidden')}</span>
       {child && <button className="btn ghost small" onClick={() => navigate(`/c/${child.id}`)}>{t('lin.open')}</button>}
     </div>
   );
@@ -212,7 +213,7 @@ export function TrazoScreen() {
                       <b className="ellipsis grow">{conversationTitle(d, c)}</b>
                       <KindBadge kind={c.deriveKind} />
                       {c.parentId && (c.returnedAt
-                        ? <span className="lin-done">↩ {t('trazo.returnedOn', { date: new Date(c.returnedAt).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) })}</span>
+                        ? <span className="lin-done with-ico"><Icon name="reply" size={13} />{t('trazo.returnedOn', { date: new Date(c.returnedAt).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) })}</span>
                         : <span className="lin-open">● {t('trazo.open')}</span>)}
                     </span>
                     {c.deriveReason && <span className="small muted" style={{ display: 'block' }}>{c.deriveReason}</span>}

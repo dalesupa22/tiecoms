@@ -6,7 +6,8 @@ import { getLang } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { Modal, ConvAvatar, conversationTitle } from '../ui.tsx';
 import { updatePersonalChat, updatePersonalPreferences, usePersonalPreferences } from '../personal-prefs.ts';
-import { openPersonProfile } from './Profile.tsx';
+import { openPersonProfile } from '../later.tsx';
+
 import '../personal.css';
 
 const tr = (es: string, en: string) => getLang() === 'en' ? en : es;

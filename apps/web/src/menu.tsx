@@ -1,5 +1,6 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent as RMouseEvent, type TouchEvent as RTouchEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as RMouseEvent, type TouchEvent as RTouchEvent } from 'react';
 import { t } from './i18n.ts';
+import { Glyph, Icon } from './icons.tsx';
 import './screens/Toasts.css';
 import { InOverlayHost } from './overlay-host.tsx';
 
@@ -17,7 +18,13 @@ export interface MenuItem {
   disabled?: boolean;
   divider?: boolean;
   hint?: string;
+  /** Una fila de opciones cortas en vez de un renglón (las reacciones de siempre, arriba del menú de un mensaje). */
+  strip?: { label: string; on?: boolean; hint?: string; onSelect: () => void }[];
 }
+
+/** Sin líneas dobles ni sueltas al principio o al final: las opciones que no aplican no dejan huecos. */
+const tidy = (items: MenuItem[]) => items.filter((i) => i.divider || i.label || i.strip?.length)
+  .filter((it, i, all) => !it.divider || (i > 0 && i < all.length - 1 && !all[i - 1]!.divider));
 
 interface MenuState { x: number; y: number; items: MenuItem[] }
 let menu: MenuState | null = null;
@@ -27,7 +34,7 @@ const menuListeners = new Set<() => void>();
 const emitMenu = () => menuListeners.forEach((l) => l());
 
 export function openMenuAt(x: number, y: number, items: MenuItem[]) {
-  menu = { x, y, items: items.filter((i) => i.divider || i.label) };
+  menu = { x, y, items: tidy(items) };
   emitMenu();
 }
 export function closeMenu() { if (menu) { menu = null; emitMenu(); } }
@@ -69,8 +76,11 @@ export function menuProps(build: () => MenuItem[]) {
   return { onContextMenu: contextHandler(build), ...longPress(build) };
 }
 
-function MenuList({ items, x, y, depth, onDone }: { items: MenuItem[]; x: number; y: number; depth: number; onDone: () => void }) {
+function MenuList({ items: all, x, y, depth, onDone }: { items: MenuItem[]; x: number; y: number; depth: number; onDone: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
+  const items = useMemo(() => tidy(all), [all]);
+  /** Con el teclado, cuál de la fila corta está señalada. */
+  const [cell, setCell] = useState(0);
   const [pos, setPos] = useState({ x, y });
   const [active, setActive] = useState(-1);
   const [sub, setSub] = useState<{ i: number; x: number; y: number } | null>(null);
@@ -95,6 +105,7 @@ function MenuList({ items, x, y, depth, onDone }: { items: MenuItem[]; x: number
   };
   const choose = (it: MenuItem, i: number) => {
     if (it.disabled || it.divider) return;
+    if (it.strip) { onDone(); it.strip[cell]?.onSelect(); return; }
     if (it.items) { openSub(i); return; }
     onDone();
     it.onSelect?.();
@@ -104,6 +115,7 @@ function MenuList({ items, x, y, depth, onDone }: { items: MenuItem[]; x: number
     if (e.key === 'ArrowDown') { e.preventDefault(); setActive(enabled[(at + 1) % enabled.length] ?? -1); }
     else if (e.key === 'ArrowUp') { e.preventDefault(); setActive(enabled[(at - 1 + enabled.length) % enabled.length] ?? -1); }
     else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); const it = items[active]; if (it) choose(it, active); }
+    else if ((e.key === 'ArrowRight' || e.key === 'ArrowLeft') && items[active]?.strip) { e.preventDefault(); const n = items[active]!.strip!.length; setCell((c) => (c + (e.key === 'ArrowRight' ? 1 : n - 1)) % n); }
     else if (e.key === 'ArrowRight' && items[active]?.items) { e.preventDefault(); openSub(active); }
     else if (e.key === 'ArrowLeft' && depth > 0) { e.preventDefault(); onDone(); }
     else if (e.key === 'Escape') { e.preventDefault(); onDone(); }
@@ -114,15 +126,20 @@ function MenuList({ items, x, y, depth, onDone }: { items: MenuItem[]; x: number
       <div ref={ref} className="ctx-menu" role="menu" tabIndex={-1} style={{ left: pos.x, top: pos.y }} onKeyDown={onKey} onContextMenu={(e) => e.preventDefault()}>
         {items.map((it, i) => it.divider
           ? <div key={i} className="ctx-sep" role="separator" />
-          : (
+          : it.strip ? (
+            <div key={i} data-mi={i} className="ctx-strip" role="group" onMouseEnter={() => { setActive(-1); setSub(null); }}>
+              {it.strip.map((s, k) => <button key={k} type="button" role="menuitem" title={s.hint} aria-label={s.hint ? `${s.label} ${s.hint}` : s.label}
+                className={`${s.on ? 'is-on' : ''} ${active === i && cell === k ? 'is-active' : ''}`} onClick={() => { onDone(); s.onSelect(); }}>{s.label}</button>)}
+            </div>
+          ) : (
             <button key={i} data-mi={i} type="button" role="menuitem" aria-haspopup={it.items ? 'menu' : undefined} disabled={it.disabled}
               className={`ctx-item${it.danger ? ' is-danger' : ''}${active === i ? ' is-active' : ''}`}
               onMouseEnter={() => { setActive(i); if (it.items) openSub(i); else setSub(null); }}
               onClick={() => choose(it, i)}>
-              <span className="ctx-ico">{it.icon ?? ''}</span>
+              <span className="ctx-ico"><Glyph of={it.icon} /></span>
               <span className="grow">{it.label}</span>
               {it.hint && <span className="ctx-hint">{it.hint}</span>}
-              {it.items && <span className="ctx-hint">›</span>}
+              {it.items && <span className="ctx-more"><Icon name="down" size={14} /></span>}
             </button>
           ))}
       </div>

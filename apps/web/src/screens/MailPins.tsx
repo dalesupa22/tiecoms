@@ -10,7 +10,7 @@ import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { openInGrid } from '../grid-actions.ts';
 import { splitAvailable } from '../split.ts';
-import { ProviderIcon } from './Mail.tsx';
+import { ProviderIcon } from '../mail-bits.tsx';
 import './MailPins.css';
 
 const EMPTY: MailPinDTO[] = [];
@@ -62,14 +62,14 @@ export function MailPinRows({ where, provider, onOpen }: { where: 'main' | 'mail
   if (!list.length) return null;
   return (
     <div className={`mail-pins is-${where}`}>
-      <div className="inbox-sep" role="separator">📌 {where === 'main' ? t('mail.pinnedMainTitle') : t('mail.pinnedSection')}</div>
+      <div className="inbox-sep" role="separator">{where === 'main' ? t('mail.pinnedMainTitle') : t('mail.pinnedSection')}</div>
       {list.map((p) => (
-        <button key={`${p.provider}|${p.threadKey}`} className="nav-item conv-row mail-pin-row" onClick={() => (onOpen ? onOpen(p.provider, asItem(p)) : openPinned(p))}
+        <button key={`${p.provider}|${p.threadKey}`} className="inbox-open mail-pin-row" onClick={() => (onOpen ? onOpen(p.provider, asItem(p)) : openPinned(p))}
           {...menuProps(() => mailPinItems(asItem(p), pins))}>
-          <ProviderIcon provider={p.provider} size={18} />
-          <span className="grow" style={{ minWidth: 0 }}>
-            <b className="ellipsis" style={{ display: 'block' }}>{p.subject || t('mail.noSubject')}</b>
-            {p.from && <span className="small muted ellipsis" style={{ display: 'block' }}>{p.from.name || p.from.email}</span>}
+          <span className="row-logo mail-pin-ico" aria-hidden><ProviderIcon provider={p.provider} size={20} /></span>
+          <span className="row-text">
+            <span className="row-line"><span className="row-who"><span className="row-name">{p.subject || t('mail.noSubject')}</span></span></span>
+            {p.from && <span className="row-line"><span className="row-said">{p.from.name || p.from.email}</span></span>}
           </span>
         </button>
       ))}

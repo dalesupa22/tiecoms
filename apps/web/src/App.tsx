@@ -1,9 +1,4 @@
 import { AnnouncementView, useAnnouncement } from './seasonal.tsx';
-import { AnnouncementsAdmin } from './screens/Announcements.tsx';
-import { NotesScreen } from './screens/Notes.tsx';
-import { PersonalChatsScreen } from './screens/PersonalChats.tsx';
-import { AlertsScreen } from './screens/Alerts.tsx';
-import { CommunityScreen } from './screens/Community.tsx';
 import { Suspense, lazy, useEffect, useRef } from 'react';
 import { notices, useClient } from './app-client.ts';
 import { handleNotice } from './notices.ts';
@@ -13,26 +8,16 @@ import { installRingback } from './ringback.ts';
 import { t, useLang } from './i18n.ts';
 import { sharedPath } from './app-links.ts';
 import { asset, navigate, parse, usePath } from './router.ts';
-import { AuthScreen, ConfirmSignupScreen, SsoReturnScreen } from './screens/Auth.tsx';
-import { McpAuthorizeScreen } from './screens/McpAuthorize.tsx';
 import { ConversationArea, GridScreen } from './screens/Split.tsx';
 import { DragTray } from './screens/Tray.tsx';
 import { useGridSide } from './split.ts';
-import { InviteScreen } from './screens/Invite.tsx';
-import { AgentsScreen } from './screens/Agents.tsx';
-import { InboxScreen, PeopleScreen, SettingsScreen, SpacesScreen, TodayScreen, WorkspaceScreen } from './screens/Pages.tsx';
+import { AgendaScreen, AgentsScreen, AlertsScreen, AnnouncementsAdmin, AuthScreen, CommunityScreen, CompanyAdminScreen, ConfirmSignupScreen, FilesScreen, InboxScreen, InviteScreen, IssuesScreen, MailScreen, McpAuthorizeScreen, NotesScreen, PeopleScreen, PersonalChatsScreen, SettingsScreen, ShareScreen, SpacesScreen, SsoReturnScreen, WaChatScreen, WhatsAppScreen, WorkspaceScreen } from './later.tsx';
+import { TodayScreen } from './screens/Today.tsx';
 import { Shell } from './screens/Shell.tsx';
-import { IssuesScreen } from './screens/Issues.tsx';
 import { TrazoScreen } from './screens/Lineage.tsx';
-import { AgendaScreen } from './screens/Calendar.tsx';
-import { ShareScreen } from './screens/Bring.tsx';
-import { WhatsAppScreen } from './screens/WhatsApp.tsx';
-import { WaChatScreen } from './screens/Panes.tsx';
-import { CompanyAdminScreen } from './screens/CompanyAdmin.tsx';
-import { MailScreen } from './screens/Mail.tsx';
-import { FilesScreen } from './screens/Files.tsx';
 import { DmsScreen, GroupsScreen, OversightScreen, ReadOnlyConversationScreen } from './screens/Groups.tsx';
 import { DialogHost } from './actions.tsx';
+import { SheetLayer } from './overlay-host.tsx';
 import { MenuHost, ToastHost } from './menu.tsx';
 import { BubbleHost, useTabBadge, NotifyBar } from './bubbles.tsx';
 import { UpdateBanner } from './update.tsx';
@@ -140,6 +125,7 @@ export function App() {
     <NotifyBar />
     <DragTray gridVisible={route.name === 'conversation' || route.name === 'grid' || (gridSide && (route.name === 'whatsapp' || route.name === 'mail'))} />
     <MenuHost />
+    <SheetLayer />
     <DialogHost />
     <ToastHost />
     <BubbleHost />

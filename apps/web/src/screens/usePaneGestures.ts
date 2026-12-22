@@ -12,7 +12,9 @@ interface GestureOptions {
   onResize: (key: string, rows: PaneExtent, columns: PaneExtent) => void;
 }
 const interactive = 'button,a,input,textarea,select,label,[contenteditable="true"],[role="button"],[role="menuitem"],[draggable="true"]';
-const primaryHeader = ':scope > .conv > .conv-main > .conv-head, :scope > .pane-typed > .pane-head, :scope > .section-pane > .pane-head';
+/** El nombre del chat es un botón (abre su ficha) y también el asa del panel: un toque abre, arrastrar lo mueve. */
+const blocks = (target: Element | null) => { const control = target?.closest(interactive); return !!control && !control.matches('.head-open'); };
+const primaryHeader = ':scope > .conv > .conv-main > .conv-top > .conv-head, :scope > .pane-typed > .pane-head, :scope > .section-pane > .pane-head';
 
 /** Delegated pointer gestures never reorder DOM or update external state before pointerup. */
 export function usePaneGestures(root: RefObject<HTMLDivElement | null>, options: GestureOptions) {
@@ -33,7 +35,7 @@ export function usePaneGestures(root: RefObject<HTMLDivElement | null>, options:
       if (!pane || !key || !el.contains(pane)) return;
       const handle = target?.closest<HTMLElement>('[data-pane-resize]');
       const header = target?.closest<HTMLElement>('.conv-head,.pane-head');
-      if (!handle && (!header || header !== pane.querySelector(primaryHeader) || target?.closest(interactive))) return;
+      if (!handle && (!header || header !== pane.querySelector(primaryHeader) || blocks(target))) return;
       // A second touch is a cancellation, never a second resize operation.
       const config = latest.current;
       const axis = handle?.dataset.paneResize as PaneResizeAxis | undefined;

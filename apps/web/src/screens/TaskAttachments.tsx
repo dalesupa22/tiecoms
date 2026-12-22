@@ -2,7 +2,7 @@ import type { AttachmentDTO } from '@tiecoms/contracts';
 import { useBlobUrl, downloadAttachment, fileSize, isImage } from './Attachments.tsx';
 import { MAX_TEXT_BYTES, isTextFile } from '../text-files.ts';
 import { openCodeViewer } from '../code-viewer.tsx';
-import { taskText } from './TaskReports.tsx';
+import { taskText } from '../issue-bits.tsx';
 function TaskImage({ file }: { file: AttachmentDTO }) {
   const { url: src } = useBlobUrl(file.thumbUrl ?? file.url);
   return src ? <img src={src} alt={file.name} style={{ width: 96, maxHeight: 96, objectFit: 'cover', borderRadius: 8 }} /> : <span>🖼</span>;

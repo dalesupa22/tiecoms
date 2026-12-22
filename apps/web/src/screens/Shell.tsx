@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from 'react';
 import type { BootstrapDTO } from '@tiecoms/contracts';
 import { client, platform, useClient } from '../app-client.ts';
 import { navigate, type Route } from '../router.ts';
@@ -6,16 +6,19 @@ import { DRAG_TYPE, useGridSide, useWide } from '../split.ts';
 import { GridArea } from './Split.tsx';
 import { Avatar, counterpartOrg, orgById, personById } from '../ui.tsx';
 import { MentionsInbox } from './Mentions.tsx';
-import type { ConversationDTO } from '@tiecoms/contracts';
 import { t } from '../i18n.ts';
-import { AllList, DmsList, GroupsBody, GroupsViewButton, dmConversations } from './Groups.tsx';
+import { Icon } from '../icons.tsx';
+import { GroupsBody, GroupsViewButton } from './Groups.tsx';
+import { InboxFilters, InboxList, MarkAllButton } from './InboxList.tsx';
+import { useInbox, useInboxFilter } from '../use-inbox.ts';
+import { goNextUnread } from '../read-actions.ts';
 import { QuickSearchField, QuickSearchSections, isMac, openCreateMenu, openNewMessage, quickKey, MessageSearchSection, useQuickResults } from './Quick.tsx';
-import { activityOf, isMuted, pendingOf } from '../home-order.ts';
 import { DndStrip, MeAvatar } from './Silence.tsx';
 import { AssistantBubble } from './Assistant.tsx';
 import { Rail, useSideMode, setSideMode } from './Rail.tsx';
 import { NotifyAsk, OsAlertsBlocked } from '../bubbles.tsx';
-import { InboxPane, WaListPane, type PaneFrame } from './Panes.tsx';
+import type { PaneFrame } from './Panes.tsx';
+import { InboxPane, WaListPane, warmUp } from '../later.tsx';
 import { useSleepTzSync } from './Sleep.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
 
@@ -30,88 +33,44 @@ export function groupWorkspaces(d: BootstrapDTO) {
   return [...groups.values()];
 }
 
-// Orden de Inicio: home-order.ts (puro, con pruebas); se reexporta aquí por compatibilidad.
-export { activityOf, pendingOf, compareConversations } from '../home-order.ts';
-
-/** Espacios y empresas: por no leído agregado y luego por la actividad más reciente de sus conversaciones. */
-function groupRank(convs: ConversationDTO[]) {
-  return { unread: convs.reduce((n, c) => n + pendingOf(c), 0), activity: convs.reduce((m, c) => (activityOf(c) > m ? activityOf(c) : m), '') };
-}
-function compareRank(a: { unread: number; activity: string }, b: { unread: number; activity: string }) {
-  if ((a.unread > 0) !== (b.unread > 0)) return a.unread > 0 ? -1 : 1;
-  return b.unread - a.unread || b.activity.localeCompare(a.activity);
-}
-export function sortHome(d: BootstrapDTO, groups: ReturnType<typeof groupWorkspaces>) {
-  const inWs = (id: string) => d.conversations.filter((c) => c.workspaceId === id);
-  return groups
-    .map((g) => {
-      const ws = [...g.workspaces].sort((a, b) => compareRank(groupRank(inWs(a.id)), groupRank(inWs(b.id))) || a.id.localeCompare(b.id));
-      return { ...g, workspaces: ws, rank: groupRank(ws.flatMap((w) => inWs(w.id))) };
-    })
-    .sort((a, b) => compareRank(a.rank, b.rank) || (a.org?.id ?? '').localeCompare(b.org?.id ?? ''));
-}
-
-// ---------- Filtros de la bandeja (mismas reglas en web, iOS y Android) ----------
-export type HomeTab = 'all' | 'unread' | 'mentions' | 'issues' | 'chats' | 'sides';
-/** En la barra lateral, «Sin leer» y «Menciones» son filtros pequeños junto al botón de vista. */
-const SIDE_FILTERS = ['unread', 'mentions'] as const;
-const TAB_KEY = 'tiecoms:homeTab';
-/** No leídos = unread > 0 y no silenciada; Asuntos = openIssues > 0; Chats = direct + multi; Laterales = deriveKind 'side'. */
-export function matchesTab(c: ConversationDTO, tab: HomeTab) {
-  switch (tab) {
-    case 'unread': return c.unread > 0 && (!isMuted(c) || (c.unreadMentions ?? 0) > 0);
-    case 'mentions': return (c.unreadMentions ?? 0) > 0;
-    case 'issues': return c.openIssues > 0;
-    case 'chats': return c.kind === 'direct' || c.kind === 'multi';
-    case 'sides': return c.deriveKind === 'side';
-    default: return true;
-  }
-}
-function storedFilter(): HomeTab { try { const v = localStorage.getItem(TAB_KEY); return v === 'unread' || v === 'mentions' ? v : 'all'; } catch { return 'all'; } }
-
-function SideFilters({ d, filter, onFilter }: { d: BootstrapDTO; filter: HomeTab; onFilter: (f: HomeTab) => void }) {
-  return (
-    <div className="side-filters" role="group" aria-label={t('inbox.filters')}>
-      {SIDE_FILTERS.map((k) => {
-        const n = k === 'mentions' ? d.conversations.reduce((s, c) => s + (c.unreadMentions ?? 0), 0) : d.conversations.filter((c) => matchesTab(c, k)).length;
-        return (
-          <button key={k} aria-pressed={filter === k} className={`side-filter ${filter === k ? 'on' : ''}`} onClick={() => onFilter(filter === k ? 'all' : k)}>
-            {k === 'mentions' ? '@' : '●'} {t(k === 'mentions' ? 'inbox.fMentions' : 'inbox.fUnread')}{n > 0 && <span className="home-tab-n">{n}</span>}
-          </button>
-        );
-      })}
-    </div>
-  );
-}
-
 /**
  * Arriba de la barra: ✎ Mensaje nuevo (también ⌘K / Ctrl+K desde cualquier pantalla) y «＋ Crear»
  * (grupo, asunto, reunión o unirme con código). Los mismos dos botones que en Grupos, DMs, Asuntos y Calendario.
  */
 function QuickChat() {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') {
-        if (document.querySelector('.modal')) return;
-        e.preventDefault(); openNewMessage();
-      }
-    };
-    window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, []);
   return (
     <div className="quick-bar">
       <button className="quick-chat" onClick={openNewMessage} title={t('chat.quickHint', { key: quickKey })} aria-keyshortcuts={isMac ? 'Meta+K' : 'Control+K'}>
-        <span aria-hidden>✎</span><span className="grow">{t('chat.quick')}</span><kbd>{quickKey}</kbd>
+        <Icon name="edit" size={17} /><span className="grow">{t('chat.quick')}</span><kbd>{quickKey}</kbd>
       </button>
-      <button className="quick-create-side" aria-haspopup="menu" title={t('quick.create')} aria-label={t('quick.create')} onClick={(e) => openCreateMenu(e.currentTarget)}>＋</button>
+      <button className="quick-create-side" aria-haspopup="menu" title={t('quick.create')} aria-label={t('quick.create')} onClick={(e) => openCreateMenu(e.currentTarget)}><Icon name="plus" size={19} /></button>
     </div>
   );
 }
 
+/**
+ * ⌘F / Ctrl+F: en un chat busca texto en la conversación; si ya estás ahí (o fuera de un chat), chats, grupos y personas.
+ * ⌘⇧F / Ctrl+Shift+F: siempre chats, grupos y personas.
+ */
+function useFindKeys(inConv: boolean, mode: ReturnType<typeof useSideMode>) {
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'f') return;
+      if (document.querySelector('.modal')) return;
+      e.preventDefault();
+      if (mode === 'whatsapp' || mode === 'mail') { const field = document.querySelector<HTMLInputElement>('.provider-sidebar:not([hidden]) input[type=search], .provider-sidebar:not([hidden]) .pane-search input'); field?.focus(); return; }
+      const inChatSearch = !!(document.activeElement as HTMLElement | null)?.closest('.chat-search');
+      if (!e.shiftKey && inConv && !inChatSearch) { dispatchEvent(new Event('chaggu:chat-search')); return; }
+      const side = document.querySelector<HTMLInputElement>('.side-search input');
+      side?.focus(); side?.select();
+    };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, [inConv, mode]);
+}
+
 function Sidebar({ route }: { route: Route }) {
-  const d = useClient((s) => s.data)!;
-  const [filter, setFilterState] = useState<HomeTab>(storedFilter);
+  const filter = useInboxFilter();
   // Todo, Grupos o DMs lo elige el riel (Rail.tsx).
   const sideTab = useSideMode();
   // Buscar un chat desde la barra (pedido de Danny, 29-sep-2026): chats, grupos y personas; se limpia al abrir uno.
@@ -121,49 +80,27 @@ function Sidebar({ route }: { route: Route }) {
   const quickHas = !!(quickR.people.length || quickR.groups.length || quickR.chats.length);
   const routeKey = route.name === 'conversation' ? route.id : route.name;
   useEffect(() => { setSq(''); }, [routeKey]);
-  const sideInput = useRef<HTMLInputElement>(null);
-  // ⌘F / Ctrl+F: en un chat busca texto en la conversación; si ya estás ahí (o fuera de un chat), chats, grupos y personas.
-  // ⌘⇧F / Ctrl+Shift+F: siempre chats, grupos y personas.
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.key.toLowerCase() !== 'f') return;
-      if (document.querySelector('.modal')) return;
-      e.preventDefault();
-      if (sideTab === 'whatsapp' || sideTab === 'mail') { const field = document.querySelector<HTMLInputElement>('.provider-sidebar:not([hidden]) input[type=search], .provider-sidebar:not([hidden]) .pane-search input'); field?.focus(); return; }
-      const inChatSearch = !!(document.activeElement as HTMLElement | null)?.closest('.chat-search');
-      if (!e.shiftKey && route.name === 'conversation' && !inChatSearch) { dispatchEvent(new Event('chaggu:chat-search')); return; }
-      sideInput.current?.focus(); sideInput.current?.select();
-    };
-    addEventListener('keydown', k);
-    return () => removeEventListener('keydown', k);
-  }, [route.name, sideTab]);
-  const setFilter = (v: HomeTab) => { setFilterState(v); try { localStorage.setItem(TAB_KEY, v); } catch {} };
-  const dms = dmConversations(d, filter);
+  const place = sideTab === 'groups' || sideTab === 'dms' ? sideTab : 'all';
   const activeConv = route.name === 'conversation' ? route.id : route.name === 'waChat' ? `wa:${route.accountId}:${route.jid}` : null;
   return (
     <aside className="side">
       <QuickChat />
       <DndStrip />
-      <div className="side-search"><QuickSearchField inputRef={sideInput} value={sq} onChange={setSq} placeholder={t('side.searchChats')} order={['chats', 'groups', 'people']} hint={isMac ? '⌘F' : 'Ctrl+F'} /></div>
+      <div className="side-search"><QuickSearchField value={sq} onChange={setSq} placeholder={t('side.searchChats')} order={['chats', 'groups', 'people']} hint={isMac ? '⌘F' : 'Ctrl+F'} /></div>
       {platform !== 'web' && <NotifyAsk />}
       <OsAlertsBlocked />
-      {!sideSearching && <div className="side-title">
-        <span className="grow">{t(sideTab === 'groups' ? 'nav.groups' : sideTab === 'dms' ? 'side.dmsTitle' : 'side.allTitle')}</span>
+      {!sideSearching && <div className="side-tools">
+        <InboxFilters place={place} slim />
+        <span className="grow" />
+        <MarkAllButton place={place} />
         {/* Lista | Árbol y plegar van en un solo botón de vista (solo en Grupos). */}
-        {sideTab === 'groups' && filter !== 'mentions' && <GroupsViewButton tab={filter} withView />}
-      </div>}
-      {!sideSearching && <div className="home-tabs-row side-tools">
-        <SideFilters d={d} filter={filter} onFilter={setFilter} />
+        {place === 'groups' && filter !== 'mentions' && <GroupsViewButton tab={filter} withView />}
       </div>}
       <div className="side-scroll">
         {sideSearching ? <><QuickSearchSections query={sq} order={['chats', 'groups', 'people']} withMessages /><MessageSearchSection query={sq} hasQuick={quickHas} /></>
           : filter === 'mentions' ? <MentionsInbox />
-          : sideTab === 'all' ? <AllList tab={filter} activeConv={activeConv} />
-          : sideTab === 'groups' ? <GroupsBody tab={filter} activeConv={activeConv} />
-          : <>
-            <DmsList tab={filter} activeConv={activeConv} />
-            {dms.length === 0 && <button className="side-conv" onClick={openNewMessage}><span className="hash">✎</span><span className="grow muted">{t('dms.new')}</span></button>}
-          </>}
+          : place === 'groups' ? <GroupsBody tab={filter} activeConv={activeConv} />
+          : <InboxList place={place} tab={filter} activeConv={activeConv} />}
       </div>
     </aside>
   );
@@ -185,24 +122,29 @@ function TabIcon({ name }: { name: string }) {
 function MobileTabs({ route }: { route: Route }) {
   const d = useClient((s) => s.data);
   const taskInbox = useClient((s) => s.taskInbox.length);
-  const unreadOf = (f: (c: ConversationDTO) => boolean) => d?.conversations.filter(f).reduce((n, c) => n + (isMuted(c) ? 0 : c.unread), 0) ?? 0;
+  const { unread } = useInbox();
   const me = d ? personById(d, d.me.id) : null;
   const tabs = [
-    { name: 'groups', label: t('nav.groups'), ico: 'groups', to: '/grupos', badge: unreadOf((c) => !!c.workspaceId) },
-    { name: 'dms', label: t('nav.dms'), ico: 'dms', to: '/dms', badge: unreadOf((c) => c.kind === 'direct' || c.kind === 'multi') },
-    { name: 'issues', label: t('nav.issues'), ico: 'tasks', to: '/asuntos', badge: taskInbox },
-    { name: 'agenda', label: t('nav.calendar'), ico: 'agenda', to: '/agenda', badge: 0 },
-    ...(d?.features?.calls ? [{ name: 'calls', label: t('nav.calls'), ico: 'calls', to: '/llamadas', badge: d.missedCalls ?? 0 }] : []),
-    { name: 'settings', label: t('nav.you'), ico: null, to: '/ajustes', badge: 0 },
+    { name: 'groups', label: t('nav.groups'), ico: 'groups', to: '/grupos', badge: unread.groups, at: unread.at.groups },
+    { name: 'dms', label: t('nav.dms'), ico: 'dms', to: '/dms', badge: unread.dms, at: unread.at.dms },
+    { name: 'issues', label: t('nav.issues'), ico: 'tasks', to: '/asuntos', badge: taskInbox, at: 0 },
+    { name: 'agenda', label: t('nav.calendar'), ico: 'agenda', to: '/agenda', badge: 0, at: 0 },
+    ...(d?.features?.calls ? [{ name: 'calls', label: t('nav.calls'), ico: 'calls', to: '/llamadas', badge: d.missedCalls ?? 0, at: 0 }] : []),
+    { name: 'settings', label: t('nav.you'), ico: null, to: '/ajustes', badge: 0, at: 0 },
   ];
+  const on = tabs.findIndex((x) => route.name === x.name || (x.name === 'groups' && route.name === 'today'));
+  // El lente se queda donde estaba mientras se desvanece, en vez de correrse a la primera pestaña.
+  const at = useRef(0);
+  if (on >= 0) at.current = on;
   return (
-    <nav className={`tabs ${tabs.length === 6 ? 'n6' : ''}`} aria-label={t('nav.mainNav')}>
-      {tabs.map((x) => (
-        <button key={x.name} className={route.name === x.name || (x.name === 'groups' && route.name === 'today') ? 'on' : ''} onClick={() => navigate(x.to)}
-          aria-label={x.label} title={x.label}>
+    <nav className={`tabs ${tabs.length === 6 ? 'n6' : ''}`} aria-label={t('nav.mainNav')} style={{ '--tab': at.current, '--tabs': tabs.length } as CSSProperties}>
+      <span className={`tabs-lens ${on < 0 ? 'is-off' : ''}`} aria-hidden />
+      {tabs.map((x, i) => (
+        <button key={x.name} className={i === on ? 'on' : ''} aria-current={i === on ? 'page' : undefined} onClick={() => navigate(x.to)}
+          aria-label={x.badge > 0 ? `${x.label}, ${x.badge}` : x.label} title={x.label}>
           {x.ico ? <span className="ico"><TabIcon name={x.ico} /></span> : <span className="ico">{d ? <MeAvatar size={24} /> : <Avatar person={me} org={null} size={24} />}</span>}
           {/* Solo íconos, sin texto (pedido de Danny, 29-sep-2026); el nombre va en aria-label y title. */}
-          {x.badge > 0 && <span className={`pill ${x.name === 'calls' ? 'is-missed' : ''}`}>{x.badge}</span>}
+          {x.badge > 0 && <span className={`pill ${x.name === 'calls' ? 'is-missed' : x.at ? 'is-at' : ''}`}>{x.badge > 99 ? '99+' : x.badge}</span>}
         </button>
       ))}
     </nav>
@@ -212,11 +154,42 @@ function MobileTabs({ route }: { route: Route }) {
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
   useSleepTzSync();
   const connection = useClient((s) => s.connection);
+  // Con la lista y el chat ya en pantalla, lo demás se va trayendo en los ratos libres.
+  useEffect(warmUp, []);
+  // ⌘K / Ctrl+K: mensaje nuevo desde cualquier pantalla.
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.shiftKey || e.altKey || e.key.toLowerCase() !== 'k' || document.querySelector('.modal')) return;
+      e.preventDefault(); openNewMessage();
+    };
+    window.addEventListener('keydown', k);
+    return () => window.removeEventListener('keydown', k);
+  }, []);
+  // ⌥⇧↓ / Alt+Mayús+↓: el siguiente chat por leer, desde cualquier pantalla (y con la caja de escribir vacía).
+  const here = route.name === 'conversation' ? route.id : route.name === 'waChat' ? `wa:${route.accountId}:${route.jid}` : null;
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if (!e.altKey || !e.shiftKey || e.metaKey || e.ctrlKey || e.key !== 'ArrowDown') return;
+      const el = e.target as HTMLElement | null;
+      if ((el as HTMLInputElement | null)?.value || (el?.isContentEditable && el.textContent) || document.querySelector('.modal, .ctx-menu')) return;
+      e.preventDefault(); goNextUnread(here);
+    };
+    addEventListener('keydown', k);
+    return () => removeEventListener('keydown', k);
+  }, [here]);
   const inConv = route.name === 'conversation';
+  // Abrir la app directo en un chat no lleva animación; pasar de la lista al chat, sí (chat.css).
+  const [moved, setMoved] = useState(false);
+  useEffect(() => {
+    const go = () => setMoved(true);
+    addEventListener('chaggu:navigate', go, { once: true });
+    return () => removeEventListener('chaggu:navigate', go);
+  }, []);
   // WhatsApp y Correo con la cuadrícula al lado (botón «Cuadrícula al lado»): arrastras directo a un cuadrito o a un chat.
   const wide = useWide();
   const mode = useSideMode();
   const provider = mode === 'whatsapp' || mode === 'mail' ? mode : null;
+  useFindKeys(inConv, mode);
   const shellRef = useRef<HTMLDivElement>(null);
   const [visited, setVisited] = useState<Set<string>>(() => new Set(provider ? [provider] : []));
   const [expandedProvider, setExpandedProvider] = useState<string | null>(() => new URLSearchParams(location.search).get('provider'));
@@ -233,10 +206,11 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   });
   const sideGrid = useGridSide() && wide && (route.name === 'whatsapp' || route.name === 'mail');
   return (
-    <div ref={shellRef} className={`shell ${inConv ? 'in-conv' : ''} ${provider ? 'has-provider' : ''} ${provider && expandedProvider !== provider && wide ? 'provider-resizable' : ''}`}>
+    <div ref={shellRef} className={`shell ${inConv || route.name === 'waChat' ? 'in-conv' : ''} ${moved ? 'has-moved' : ''} ${provider ? 'has-provider' : ''} ${provider && expandedProvider !== provider && wide ? 'provider-resizable' : ''}`}>
       <Rail route={route} />
       <div className="sidebar-host">
-        <div className="sidebar-chats" hidden={!!provider}><Sidebar route={route} /></div>
+        {/* En el celular la barra no se ve: tampoco se calcula. */}
+        {wide && <div className="sidebar-chats" hidden={!!provider}><Sidebar route={route} /></div>}
         {(['whatsapp', 'mail'] as const).filter((p) => visited.has(p) || p === provider).map((p) => <aside key={p} id={`provider-sidebar-${p}`} hidden={provider !== p} className={`provider-sidebar ${expandedProvider === p ? 'is-expanded' : ''}`} aria-label={p === 'mail' ? t('nav.mail') : 'WhatsApp'}>
           {p === 'whatsapp' ? <WaListPane frame={providerFrame(p)} /> : <InboxPane frame={providerFrame(p)} />}
         </aside>)}
@@ -251,7 +225,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       </main>
       <MobileTabs route={route} />
       {/* gg siempre a mano (Danny, 29-sep-2026): también dentro de un chat, por encima del campo de escribir. */}
-      <AssistantBubble hidden={false} inConv={inConv || route.name === 'grid' || route.name === 'waChat' || sideGrid || !!provider} />
+      <AssistantBubble hidden={false} inConv={inConv || route.name === 'grid' || route.name === 'waChat' || sideGrid || !!provider} inWa={route.name === 'waChat' && !sideGrid} />
     </div>
   );
 }

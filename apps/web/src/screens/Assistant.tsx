@@ -3,6 +3,7 @@ import type { AssistantActionDTO, AssistantTurnDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { asset, navigate } from '../router.ts';
 import { GG_ID, personById } from '../ui.tsx';
+import { bubbleRef } from '../bubble-lift.ts';
 import { toast } from '../menu.tsx';
 import { errorText, getLang as lang, t } from '../i18n.ts';
 import { Modal } from '../ui.tsx';
@@ -53,7 +54,7 @@ let openExternal: ((listen?: boolean) => void) | null = null;
 /** Abre el asistente desde otra parte de la app. */
 export const openAssistant = (listen = false) => openExternal?.(listen);
 
-export function AssistantBubble({ hidden, inConv = false }: { hidden: boolean; inConv?: boolean }) {
+export function AssistantBubble({ hidden, inConv = false, inWa = false }: { hidden: boolean; inConv?: boolean; inWa?: boolean }) {
   const me = useClient((s) => s.data?.me.id);
   const [open, setOpen] = useState(false);
   const [listenOnOpen, setListenOnOpen] = useState(false);
@@ -76,7 +77,7 @@ export function AssistantBubble({ hidden, inConv = false }: { hidden: boolean; i
   return (
     <>
       {!hidden && !open && (
-        <button className={`ai-bubble ${inConv ? 'in-conv' : ''}`} aria-label={t('ai.open')} title={t('ai.bubbleHint')}
+        <button ref={bubbleRef} className={`ai-bubble ${inConv ? 'in-conv' : ''} ${inWa ? 'in-wa' : ''}`} aria-label={t('ai.open')} title={t('ai.bubbleHint')}
           onPointerDown={down} onPointerUp={up} onPointerLeave={() => { if (press.current && !press.current.long) { clearTimeout(press.current.timer); press.current = null; } }}
           onContextMenu={(e) => e.preventDefault()}>
           <img src={asset('/gg-mark-animado.svg')} alt="" width={34} height={34} draggable={false} />

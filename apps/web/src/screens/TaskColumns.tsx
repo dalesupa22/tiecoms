@@ -7,7 +7,7 @@ import type { IssueFieldValue, TaskColumnDTO, TaskColumnType, TicketIntakeDTO } 
 import { client, useClient } from '../app-client.ts';
 import { errorText } from '../i18n.ts';
 import { Modal, conversationTitle, personById } from '../ui.tsx';
-import { taskText } from './TaskReports.tsx';
+import { taskText } from '../issue-bits.tsx';
 
 type Entry = { columns: TaskColumnDTO[]; canEdit: boolean };
 const cache = new Map<string, Entry>();

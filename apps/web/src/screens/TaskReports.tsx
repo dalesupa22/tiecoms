@@ -1,3 +1,4 @@
+import { taskText } from '../issue-bits.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { IssueDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
@@ -6,7 +7,6 @@ import { Modal, conversationTitle, personById } from '../ui.tsx';
 import { assignedTo, buildTaskReport, taskReportCsv, taskReportHtml, taskStats, mergeTaskSnapshot } from '../task-report.ts';
 import './task-improvements.css';
 
-export const taskText = (es: string, en: string) => getLang() === 'en' ? en : es;
 const dateToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 /** Hoy usa todas mis tareas, sin el límite de 500 de la lista, y aplica cambios en vivo. */
 export function TodayTaskStats() {

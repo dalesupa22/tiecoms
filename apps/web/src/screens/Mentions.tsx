@@ -5,6 +5,7 @@ import { ggRanges, segmentBody } from '../chat17.ts';
 import { openRef } from './Chat17.tsx';
 import { client, useClient } from '../app-client.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { openMenuAt, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { Avatar, GG_ID, conversationTitle, orgById, personById, personInk, timeLabel } from '../ui.tsx';
@@ -353,7 +354,7 @@ export function MentionsInbox() {
                   <span className="grow" />
                   {!it.read && !answered && <button type="button" className="btn ghost small" onClick={() => { client.markRead(it.conversationId, it.message.seq); setItems((x) => x?.map((y) => (y.message.id === it.message.id ? { ...y, read: true } : y)) ?? null); }} title={t('mention.markRead')}>✓ {t('mention.readShort')}</button>}
                   <button type="button" className="btn ghost small" onClick={goTo} title={t('mention.open')}>{t('mention.openShort')} ›</button>
-                  {canPost ? <button type="button" className="btn small primary" onClick={() => setOpen(it.message.id)}>↩ {t('mention.reply')}</button>
+                  {canPost ? <button type="button" className="btn small primary" onClick={() => setOpen(it.message.id)}><Icon name="reply" size={15} /> {t('mention.reply')}</button>
                     : <span className="hint small">{t('mention.cantPost')}</span>}
                 </div>
               )}

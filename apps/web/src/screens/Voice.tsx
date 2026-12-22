@@ -1,3 +1,4 @@
+import { Icon } from '../icons.tsx';
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import type { AttachmentDTO } from '@tiecoms/contracts';
 import { MAX_VOICE_MS } from '@tiecoms/contracts';
@@ -175,14 +176,14 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
         <span className="voice-dot" aria-hidden /><span className="voice-time">{state === 'starting' ? '…' : voiceDuration(elapsed)}</span>
         <span className="voice-live" aria-hidden>{live.map((v,i) => <i key={i} style={{height:`${Math.max(8,Math.min(100,v*300))}%`}} />)}</span>
         {state === 'holding' && <span className="small muted voice-hint">{t('voice.slideCancel')} · {t('voice.slideLock')}</span>}
-        {state === 'locked' && <><button className="btn ghost small" onClick={() => void cancel()}>{t('voice.discard')}</button><button className="send" onClick={() => void finish()} aria-label={t('voice.send')}>➤</button></>}
+        {state === 'locked' && <><button className="btn ghost small" onClick={() => void cancel()}>{t('voice.discard')}</button><button className="send" onClick={() => void finish()} aria-label={t('voice.send')}><Icon name="send" size={20} /></button></>}
       </div>
       <button className={`send mic ${recording ? 'is-rec' : ''}`} disabled={state === 'sending' || state === 'locked'}
         style={{ touchAction: 'none', userSelect: 'none' }} title={t('voice.hold')} aria-label={recording ? t('voice.recording') : t('voice.hold')}
         onClick={(e) => { if (e.detail !== 0 || currentState.current !== 'idle') return; held.current = true; const generation=++gesture.current; setState('starting'); currentState.current='starting'; void start(generation).then((ok)=>{ if(generation===gesture.current) { held.current=false; setState(ok ? 'locked' : 'idle'); } }).catch((error)=>{ void stop(true); held.current=false; setState('idle'); toast(errorText(error)); }); }}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => void cancel()}
         onLostPointerCapture={() => { if (held.current && currentState.current !== 'locked') void cancel(); }}
-        onContextMenu={(e) => e.preventDefault()}>{state === 'sending' || state === 'starting' ? '…' : '🎤'}</button>
+        onContextMenu={(e) => e.preventDefault()}>{state === 'sending' || state === 'starting' ? '…' : <Icon name="mic" size={20} />}</button>
     </div>
   );
 }

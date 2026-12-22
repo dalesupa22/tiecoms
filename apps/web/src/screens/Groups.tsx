@@ -1,137 +1,25 @@
-import { usePersonalPreferences } from '../personal-prefs.ts';
-import { CallDot } from './Call.tsx';
-import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent, type ReactNode } from 'react';
-import type { BootstrapDTO, ConversationDTO, CreateGroupRequest, InvitationPreviewDTO, IssueDTO, MessageDTO, OrganizationDTO, OversightDTO, WorkspaceDTO } from '@tiecoms/contracts';
+import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
+import type { BootstrapDTO, ConversationDTO, CreateGroupRequest, InvitationPreviewDTO, IssueDTO, MessageDTO, OversightDTO, WorkspaceDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, getLang, locale, t, tn } from '../i18n.ts';
 import { navigate, queryParam } from '../router.ts';
-import { convLink } from '../app-links.ts';
-import { DRAG_TYPE } from '../split.ts';
-import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, SideIcon, badgeColor, conversationPreview, conversationTitle, orgById, personById, timeLabel, isGgChat, isSelfChat } from '../ui.tsx';
+import { Avatar, Modal, OrgMark, conversationTitle, orgById, personById, timeLabel, isGgChat, isSelfChat } from '../ui.tsx';
 import { openGgChat, openSelfChat } from './Assistant.tsx';
 import { asset } from '../router.ts';
-import { conversationMenu, mutedText, openDialog } from '../actions.tsx';
+import { openDialog } from '../actions.tsx';
 import { DndStrip } from './Silence.tsx';
 import { copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
-import { newEvent } from './Calendar.tsx';
-import { InviteDialog } from './Dialogs.tsx';
-import { IssueCheck, NewIssueDialog, isClosed, issueQuickMenu, localIso } from './Issues.tsx';
-import { MessageText } from './Mentions.tsx';
-import { StackedAvatars } from './Chats.tsx';
-import { companyLine } from '../quick-search.ts';
-import { QuickActions, QuickSearchField, QuickSearchSections, openNewMessage } from './Quick.tsx';
-import { matchesTab, type HomeTab } from './Shell.tsx';
-import { isWorkChat, useWorkOnly } from '../wa-work-only.ts';
-import { MailPinRows } from './MailPins.tsx';
-import { activityOf, compareConversations, pendingOf, treeOnlyPending, waAsConversation, waInboxFor, withSeparators, withTree } from '../home-order.ts';
-import { WaRow } from './WaInbox.tsx';
+import { InviteDialog, NewIssueDialog } from '../later.tsx';
+import { IssueCheck, issueQuickMenu, localIso } from '../issue-bits.tsx';
+import { MentionsInbox, MessageText } from './Mentions.tsx';
+import { QuickActions, QuickSearchField, QuickSearchSections } from './Quick.tsx';
+import { inboxNow, useInbox, useInboxFilter, type HomeTab } from '../use-inbox.ts';
+import { arrange, isPending, type InboxRow } from '../inbox.ts';
+import { groupTree, type TreeCompany, type TreeSection } from '../group-tree.ts';
+import { placeWorkspace } from '../places.ts';
+import { ChatRow, Count, InboxFilters, InboxList, MarkAllButton, WaChatRow, openIssuesBy, useListSurface, useRowData, useSteadyPhotos } from './InboxList.tsx';
 import { companySetups } from '../company-setup.ts';
 import { CompanySetupList } from './Welcome.tsx';
-import type { WaChatDTO } from '@tiecoms/contracts';
-
-// ---------- Árbol de Grupos (mismas reglas en web, iOS y Android: docs/GRUPOS.md) ----------
-/** label: el nombre a mostrar; si dos grupos de la misma empresa se llaman igual, lleva delante el espacio de donde viene. */
-export interface GroupNode { conv: ConversationDTO; derived: ConversationDTO[]; issues: IssueDTO[]; label?: string }
-export interface WsNode { ws: WorkspaceDTO; header: boolean; groups: GroupNode[] }
-export interface CompanyNode { key: string; org: OrganizationDTO | null; name: string; pending: boolean; workspaces: WsNode[] }
-export interface GroupSection { key: string; kind: 'org' | 'relations' | 'guest'; org: OrganizationDTO | null; companies: CompanyNode[] }
-
-const isMuted = (c: ConversationDTO) => !!c.mutedUntil && Date.parse(c.mutedUntil) > Date.now();
-const openIssuesOf = (issues: Record<string, IssueDTO>, conversationId: string) =>
-  Object.values(issues).filter((i) => i.conversationId === conversationId && !isClosed(i) && !i.parentIssueId)
-    .sort((a, b) => (a.dueDate ?? '9999').localeCompare(b.dueDate ?? '9999') || b.updatedAt.localeCompare(a.updatedAt));
-
-// Empresas y espacios siguen el orden de la bandeja: con algo fijado arriba, luego menciones, no leídos y actividad.
-type Rank = { pinned: boolean; mention: boolean; unread: number; activity: string };
-function rankOf(convs: ConversationDTO[]): Rank {
-  return {
-    pinned: convs.some((c) => !!c.pinnedAt), mention: convs.some((c) => (c.unreadMentions ?? 0) > 0),
-    unread: convs.reduce((n, c) => n + pendingOf(c), 0), activity: convs.reduce((m, c) => (activityOf(c) > m ? activityOf(c) : m), ''),
-  };
-}
-function byRank(a: Rank, b: Rank) {
-  if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
-  if (a.mention !== b.mention) return a.mention ? -1 : 1;
-  if ((a.unread > 0) !== (b.unread > 0)) return a.unread > 0 ? -1 : 1;
-  return b.unread - a.unread || b.activity.localeCompare(a.activity);
-}
-const convsOfWs = (w: WsNode) => w.groups.flatMap((g) => [g.conv, ...g.derived]);
-const convsOfCompany = (c: CompanyNode) => c.workspaces.flatMap(convsOfWs);
-
-/** ¿Dónde va un espacio? Tu organización, Relaciones (con la otra empresa o pendiente) o Invitado en. */
-export function placeWorkspace(d: BootstrapDTO, w: WorkspaceDTO): { section: 'org' | 'relations' | 'guest'; companyKey: string; org: OrganizationDTO | null; name: string; pending: boolean } {
-  const mine = new Set(d.organizations.filter((o) => o.myRole).map((o) => o.id));
-  if (w.myRole === 'guest') {
-    const host = orgById(d, w.owningOrgId);
-    return { section: 'guest', companyKey: `guest:${w.owningOrgId}`, org: host, name: host?.name ?? w.name, pending: false };
-  }
-  const other = w.organizationIds.find((id) => !mine.has(id));
-  if (other) {
-    const org = orgById(d, other);
-    return { section: 'relations', companyKey: `org:${other}`, org, name: org?.name ?? w.name, pending: false };
-  }
-  if (w.counterpartName) {
-    return { section: 'relations', companyKey: `pending:${w.counterpartName.toLowerCase()}`, org: null, name: w.counterpartName, pending: true };
-  }
-  const own = orgById(d, w.owningOrgId);
-  return { section: 'org', companyKey: `org:${w.owningOrgId}`, org: own, name: own?.name ?? w.name, pending: false };
-}
-
-/**
- * Arma las secciones: Tu organización (una por empresa mía), Relaciones e Invitado en. Bajo cada grupo van
- * sus derivadas y sus asuntos abiertos; los sidechats no cuelgan aquí (van en DMs).
- */
-export function buildGroupTree(d: BootstrapDTO, issues: Record<string, IssueDTO>, tab: HomeTab = 'all'): GroupSection[] {
-  const visible = new Set(d.conversations.map((c) => c.id));
-  const shows = (c: ConversationDTO, derived: ConversationDTO[]) => matchesTab(c, tab) || derived.some((x) => matchesTab(x, tab));
-  const companies = new Map<string, CompanyNode & { section: GroupSection['kind'] }>();
-  for (const w of d.workspaces) {
-    const inWs = d.conversations.filter((c) => c.workspaceId === w.id && (c.kind === 'group' || c.kind === 'internal') && c.deriveKind !== 'side');
-    // Una derivada cuelga de su origen si lo veo en el mismo espacio.
-    const isChild = (c: ConversationDTO) => !!c.parentId && visible.has(c.parentId) && inWs.some((p) => p.id === c.parentId);
-    const groups = inWs.filter((c) => !isChild(c))
-      .map((conv) => ({ conv, derived: inWs.filter((x) => x.parentId === conv.id && isChild(x)).sort(compareConversations), issues: openIssuesOf(issues, conv.id) }))
-      .filter((g) => tab === 'all' || shows(g.conv, g.derived))
-      // El grupo se ordena con los pendientes de sus derivadas (un hilo sin leer sube el grupo).
-      .sort((a, b) => compareConversations(withTree(a.conv, a.derived), withTree(b.conv, b.derived)));
-    // Solo hay grupos y asuntos: un espacio sin grupos (archivado o vacío) no aparece.
-    if (!groups.length && !(tab === 'all' && w.counterpartName)) continue;
-    const p = placeWorkspace(d, w);
-    if (!companies.has(p.companyKey)) companies.set(p.companyKey, { key: p.companyKey, org: p.org, name: p.name, pending: p.pending, workspaces: [], section: p.section });
-    companies.get(p.companyKey)!.workspaces.push({ ws: w, header: !w.isOrgHome, groups });
-  }
-  const list = [...companies.values()];
-  for (const c of list) {
-    c.workspaces.sort((a, b) => Number(!!b.ws.isOrgHome) - Number(!!a.ws.isOrgHome) || byRank(rankOf(convsOfWs(a)), rankOf(convsOfWs(b))) || a.ws.id.localeCompare(b.ws.id));
-    // Solo grupos y asuntos: nunca cabecera de espacio. Si dos grupos de la empresa se llaman igual
-    // (p. ej. dos «General»), el nombre lleva delante el espacio de donde viene.
-    const count = new Map<string, number>();
-    for (const w of c.workspaces) { w.header = false; for (const g of w.groups) { const k = conversationTitle(d, g.conv).toLowerCase(); count.set(k, (count.get(k) ?? 0) + 1); } }
-    for (const w of c.workspaces) for (const g of w.groups) {
-      const title = conversationTitle(d, g.conv);
-      g.label = (count.get(title.toLowerCase()) ?? 0) > 1 && !w.ws.isOrgHome ? `${w.ws.name} · ${title}` : title;
-    }
-  }
-  const sorted = (xs: typeof list) => xs.sort((a, b) => byRank(rankOf(convsOfCompany(a)), rankOf(convsOfCompany(b))) || a.key.localeCompare(b.key));
-  // Mi empresa principal siempre primero (como en iOS y Android); las demás, las que tienen grupos antes que las vacías.
-  // Sin depender de la pestaña (Unread/Mentions), para que las secciones no salten de lugar.
-  const hasGroups = (id: string) => d.workspaces.some((w) => placeWorkspace(d, w).companyKey === `org:${id}`
-    && d.conversations.some((c) => c.workspaceId === w.id && (c.kind === 'group' || c.kind === 'internal')));
-  const myOrgs = d.organizations.filter((o) => o.myRole)
-    .map((o, i) => ({ o, i }))
-    .sort((a, b) => Number(b.o.id === d.me.primaryOrgId) - Number(a.o.id === d.me.primaryOrgId) || Number(hasGroups(b.o.id)) - Number(hasGroups(a.o.id)) || a.i - b.i)
-    .map((x) => x.o);
-  const sections: GroupSection[] = myOrgs.map((o) => ({ key: `org:${o.id}`, kind: 'org', org: o, companies: list.filter((c) => c.section === 'org' && c.key === `org:${o.id}`) }));
-  sections.push({ key: 'relations', kind: 'relations', org: null, companies: sorted(list.filter((c) => c.section === 'relations')) });
-  const guest = sorted(list.filter((c) => c.section === 'guest'));
-  if (guest.length) sections.push({ key: 'guest', kind: 'guest', org: null, companies: guest });
-  return sections;
-}
-
-/** DMs: directos y chats grupales, incluidos los sidechats (con su burbuja). Los hilos de un chat viven en su barra. */
-export function dmConversations(d: BootstrapDTO, tab: HomeTab = 'all') {
-  return d.conversations.filter((c) => (c.kind === 'direct' || c.kind === 'multi') && !(c.parentId && c.deriveKind !== 'side') && matchesTab(c, tab)).sort(compareConversations);
-}
 
 // ---------- Plegado (por dispositivo) ----------
 // Un solo estado para la barra lateral, la pantalla Grupos y su botón de vista (se guardan en este dispositivo).
@@ -156,21 +44,19 @@ function useFolded() {
     toggle: (k: string) => { const n = new Set(folded); if (n.has(k)) n.delete(k); else n.add(k); foldStore.set(n); },
   };
 }
-type IssuesOpen = { open: Set<string>; toggle: (id: string) => void };
-function useIssuesOpen(): IssuesOpen {
-  const open = useStore(issuesStore);
-  return { open, toggle: (id) => { const n = new Set(open); if (n.has(id)) n.delete(id); else n.add(id); issuesStore.set(n); } };
-}
+const toggleIssues = (id: string) => { const n = new Set(issuesStore.get()); if (n.has(id)) n.delete(id); else n.add(id); issuesStore.set(n); };
+/** Los chats con sus tareas a la vista. `toggle` es siempre la misma función: las filas no se vuelven a pintar por ella. */
+export const useIssuesOpen = () => ({ open: useStore(issuesStore), toggle: toggleIssues });
 
 /** Plegar y desplegar todo el árbol (botón de vista, cabeceras de sección y empresas). */
-function treeControls(sections: GroupSection[]): TreeMenu {
-  const allKeys = sections.flatMap((s) => s.companies.flatMap((c) => [c.key, ...c.workspaces.map((w) => `ws:${w.ws.id}`)]));
-  const withIssues = sections.flatMap((s) => s.companies.flatMap((c) => c.workspaces.flatMap((w) => w.groups.filter((g) => g.issues.length).map((g) => g.conv.id))));
+function treeControls(sections: TreeSection[]): TreeMenu {
+  const companies = sections.flatMap((x) => x.companies);
+  const withIssues = () => { const by = openIssuesBy(client.getState().issues); return companies.flatMap((c) => c.rows.map((r) => r.id)).filter((id) => by.has(id)); };
   return {
-    // Contraer todo deja visibles las secciones (solo pliega empresas y espacios).
-    foldAll: () => { foldStore.set(new Set([...foldStore.get(), ...allKeys])); issuesStore.set(new Set()); },
-    unfoldAll: () => { foldStore.set(new Set()); issuesStore.set(new Set(withIssues)); },
-    showIssues: () => issuesStore.set(new Set(withIssues)),
+    // Contraer todo deja visibles las secciones (solo pliega empresas).
+    foldAll: () => { foldStore.set(new Set([...foldStore.get(), ...companies.map((c) => c.key)])); issuesStore.set(new Set()); },
+    unfoldAll: () => { foldStore.set(new Set()); issuesStore.set(new Set(withIssues())); },
+    showIssues: () => issuesStore.set(new Set(withIssues())),
     hideIssues: () => issuesStore.set(new Set()),
   };
 }
@@ -189,69 +75,69 @@ export function GroupsViewButton({ tab = 'all', withView = false }: { tab?: Home
           ...(['list', 'tree'] as const).map((v) => ({ label: t(v === 'list' ? 'inbox.list' : 'inbox.tree'), icon: viewStore.get() === v ? '✓' : '', onSelect: () => viewStore.set(v) })),
           ...(tree ? [{ divider: true } as MenuItem] : []),
         ] : [];
-        openMenuAt(r.left, r.bottom + 4, [...view, ...(tree || !withView ? treeMenuItems(treeControls(buildGroupTree(s.data!, s.issues, tab))) : [])]);
+        openMenuAt(r.left, r.bottom + 4, [...view, ...(tree || !withView ? treeMenuItems(treeControls(groupTree(s.data!, inboxNow().rows, undefined, tab === 'unread'))) : [])]);
       }}>☰</button>
   );
 }
 
 // ---------- Vista del árbol ----------
 export function GroupsTree({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
-  const raw = useClient((s) => s.data)!;
-  const personal = usePersonalPreferences();
-  const d = useMemo(() => ({ ...raw, conversations: raw.conversations.filter((c) => !personal.conversations[c.id]?.archived) }), [raw, personal]);
-  const issues = useClient((s) => s.issues);
-  const sections = useMemo(() => buildGroupTree(d, issues, tab), [d, issues, tab]);
+  const d = useClient((s) => s.data)!;
+  const { rows } = useInbox();
+  const { dir, groups, day, issues } = useRowData();
   const { folded, toggle } = useFolded();
   const issuesOpen = useIssuesOpen();
+  const { still, surface } = useListSurface();
+  const photos = useSteadyPhotos(rows, activeConv, still);
+  const unreadOnly = tab === 'unread';
+  const sections = useMemo(() => groupTree(d, rows, (r) => photos.get(r.id) ?? r.sum, unreadOnly), [d, rows, photos, unreadOnly]);
+  // Los chats de WhatsApp movidos a Grupos van en su propio bloque arriba (no son de ninguna empresa).
+  const wa = useMemo(() => arrange(rows.filter((r) => r.wa), photos, { place: 'groups', unreadOnly }).flatMap((b) => b.rows), [rows, photos, unreadOnly]);
   const treeMenu = treeControls(sections);
-  // En el Árbol los chats de WhatsApp movidos a Grupos van en su propio bloque arriba (no son de ninguna empresa).
-  const waAll = useWaRows('groups', tab);
-  const wa = useMemo(() => [...waAll].sort((a, b) => compareConversations(a.c, b.c)), [waAll]);
+  const row = (r: InboxRow) => (
+    <ChatRow key={r.id} slim row={r} dir={dir} group={groups.get(r.id)} day={day} active={activeConv === r.id || (!!activeConv && r.kids.some((k) => k.id === activeConv))}
+      issues={issues.get(r.id)} issuesOpen={issuesOpen.open.has(r.id)} onIssues={issuesOpen.toggle} />
+  );
 
   return (
-    <div className="groups-tree">
+    <div className="groups-tree inbox" {...surface}>
       {wa.length > 0 && (
         <section className="groups-section">
           <div className="row groups-section-head"><span className="eyebrow grow">WhatsApp</span></div>
-          <Separated items={wa} convOf={(x) => x.c} render={(x) => <WaRow key={x.c.id} w={x.wa!} preview={false} active={activeConv === x.c.id} />} />
+          {wa.map((r) => <WaChatRow key={r.id} slim row={r} day={day} active={activeConv === r.id} />)}
         </section>
       )}
       {sections.map((s) => {
         const title = s.kind === 'org' ? t('groups.yourOrg', { org: s.org?.name ?? '' }) : s.kind === 'relations' ? t('groups.relations') : t('groups.guestIn');
         const plus = s.kind === 'org' ? () => openCreateGroup({ kind: 'org', orgId: s.org?.id }) : s.kind === 'relations' ? () => openCreateGroup({ kind: 'company' }) : null;
-        const empty = s.companies.every((c) => c.workspaces.every((w) => !w.groups.length));
+        const empty = s.companies.every((c) => !c.rows.length);
         const sKey = `sec:${s.key}`;
         const sFold = folded.has(sKey);
-        const sUnread = s.companies.reduce((n, c) => n + convsOfCompany(c).reduce((m, x) => m + (isMuted(x) ? 0 : x.unread), 0), 0);
         return (
           <section key={s.key} className="groups-section">
             <div className="row groups-section-head">
               <button className="groups-section-toggle grow" aria-expanded={!sFold} onClick={() => toggle(sKey)} {...menuProps(() => treeMenuItems(treeMenu))}>
                 <span className="eyebrow">{title}</span>
                 <span className="muted small" aria-hidden>{sFold ? '›' : '⌄'}</span>
-                {sFold && sUnread > 0 && <span className="pill">{sUnread}</span>}
+                {sFold && <ChatsPending rows={s.companies.flatMap((c) => c.rows)} />}
               </button>
               {plus && <button className="btn ghost small" onClick={plus} title={t('groups.new')} aria-label={`${t('groups.new')} · ${title}`}>＋</button>}
             </div>
             {!sFold && empty && tab === 'all' && <div className="hint" style={{ padding: '2px 10px 8px' }}>{s.kind === 'org' ? t('groups.emptyOrg') : t('groups.emptyRelations')}</div>}
             {!sFold && s.companies.map((c) => {
-              const cKey = c.key;
-              const fold = folded.has(cKey);
-              const unread = convsOfCompany(c).reduce((n, x) => n + (isMuted(x) ? 0 : x.unread), 0);
-              // Nunca hay cabecera de espacio: los grupos de todos los espacios de la empresa van juntos, en el orden de la bandeja.
-              const body = companyGroups(c).map(({ g, ws }) => <GroupEntry key={g.conv.id} g={g} ws={ws} issuesOpen={issuesOpen} active={activeConv === g.conv.id} />);
               // Tu organización: los grupos van directo, sin cabecera de empresa.
-              if (s.kind === 'org') return <div key={cKey}>{body}</div>;
+              if (s.kind === 'org') return <div key={c.key}>{c.rows.map(row)}</div>;
+              const fold = folded.has(c.key);
               return (
-                <div key={cKey} className="groups-company">
-                  <button className="side-org groups-company-head" aria-expanded={!fold} onClick={() => toggle(cKey)}
+                <div key={c.key} className="groups-company">
+                  <button className="side-org groups-company-head" aria-expanded={!fold} onClick={() => toggle(c.key)}
                     {...menuProps(() => companyMenu(c, treeMenu))}>
                     <OrgMark org={c.org} /><span className="grow ellipsis">{c.name}</span>
                     {c.pending && <span className="tag">{t('groups.pending')}</span>}
-                    {fold && unread > 0 && <span className="pill">{unread}</span>}
+                    {fold && <ChatsPending rows={c.rows} />}
                     <span className="muted small" aria-hidden>{fold ? '›' : '⌄'}</span>
                   </button>
-                  {!fold && <div className="side-ws">{body}</div>}
+                  {!fold && <div className="side-ws">{c.rows.map(row)}</div>}
                 </div>
               );
             })}
@@ -261,37 +147,23 @@ export function GroupsTree({ tab = 'all', activeConv = null }: { tab?: HomeTab; 
     </div>
   );
 }
-
-/** Los grupos de una empresa (de todos sus espacios) en el orden de la bandeja: fijados, menciones, no leídos, actividad. */
-function companyGroups(c: CompanyNode) {
-  return c.workspaces.flatMap((w) => w.groups.map((g) => ({ g, ws: w.ws }))).sort((a, b) => compareConversations(a.g.conv, b.g.conv));
+/** En una cabecera plegada: cuántos chats hay por leer adentro (la misma cuenta del riel y de los filtros). */
+function ChatsPending({ rows }: { rows: InboxRow[] }) {
+  return <Count chats n={rows.filter(isPending).length} at={rows.reduce((n, r) => n + (r.sum.unreadMentions ?? 0), 0)} />;
 }
-
-/** Fila de grupo y, si la persona los abrió con el chip ◆, sus asuntos activos debajo. */
-function GroupEntry({ g, ws, issuesOpen, active, label, preview, showOrg }: { g: GroupNode; ws: WorkspaceDTO; issuesOpen: IssuesOpen; active: boolean; label?: string; preview?: boolean; showOrg?: boolean }) {
-  return (
-    <div>
-      <ConvItem c={g.conv} active={active} label={label ?? g.label} preview={preview} showOrg={showOrg} threadUnread={treeOnlyPending(g.conv, g.derived)} treeMentions={g.derived.reduce((n, x) => n + (x.unreadMentions ?? 0), 0)} extraMenu={groupMenuExtra(g.conv, ws)}
-        issues={{ count: g.issues.length, overdue: overdueCount(g.issues), open: issuesOpen.open.has(g.conv.id), onToggle: () => issuesOpen.toggle(g.conv.id) }} />
-      {g.issues.length > 0 && issuesOpen.open.has(g.conv.id) && <IssueLines g={g} />}
-    </div>
-  );
-}
-
-const overdueCount = (list: IssueDTO[]) => { const today = localIso(); return list.filter((i) => i.dueDate && i.dueDate < today).length; };
 
 /**
  * Asuntos activos bajo el grupo, cuando la persona los abre con el chip ◆ de la fila: hasta 3 y «+N asuntos».
  * Clic derecho o pulsación larga en un asunto: completarlo o cambiar su estado.
  */
-function IssueLines({ g }: { g: GroupNode }) {
+export function IssueLines({ conv, issues }: { conv: ConversationDTO; issues: IssueDTO[] }) {
   const d = useClient((s) => s.data)!;
   const today = localIso();
-  const shown = g.issues.slice(0, 3);
+  const shown = issues.slice(0, 3);
   return (
     <div className="group-issues">
       {shown.map((i) => (
-        <div role="button" tabIndex={0} key={i.id} className="group-issue" onClick={() => navigate(`/c/${g.conv.id}?issue=${i.id}`)} onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/c/${g.conv.id}?issue=${i.id}`); }} {...menuProps(() => issueQuickMenu(i))}>
+        <div role="button" tabIndex={0} key={i.id} className="group-issue" onClick={() => navigate(`/c/${conv.id}?issue=${i.id}`)} onKeyDown={(e) => { if (e.key === 'Enter') navigate(`/c/${conv.id}?issue=${i.id}`); }} {...menuProps(() => issueQuickMenu(i))}>
           <IssueCheck i={i} size={16} />
           <span className="grow ellipsis">{i.title}</span>
           {(i.status === 'in_progress' || i.status === 'waiting') && <span className="tag">{t(`issue.st.${i.status}`)}</span>}
@@ -299,14 +171,14 @@ function IssueLines({ g }: { g: GroupNode }) {
           {i.dueDate && <span className={`small ${i.dueDate < today ? 'overdue' : 'muted'}`}>{new Date(`${i.dueDate}T12:00:00`).toLocaleDateString(locale(), { day: 'numeric', month: 'short' })}</span>}
         </div>
       ))}
-      {g.issues.length > 3 && (
-        <button className="group-issue more" onClick={() => navigate(`/c/${g.conv.id}`)}>{t('groups.moreIssues', { n: g.issues.length - 3 })}</button>
+      {issues.length > 3 && (
+        <button className="group-issue more" onClick={() => navigate(`/c/${conv.id}`)}>{t('groups.moreIssues', { n: issues.length - 3 })}</button>
       )}
     </div>
   );
 }
 
-function groupMenuExtra(c: ConversationDTO, ws: WorkspaceDTO): MenuItem[] {
+export function groupMenuExtra(c: ConversationDTO, ws: WorkspaceDTO): MenuItem[] {
   return [
     { divider: true },
     ...(ws.myRole !== 'guest' && c.canPost ? [{ label: t('issue.new'), icon: '◆', onSelect: () => openDialog((close) => <NewIssueDialog conversationId={c.id} onClose={close} onCreated={(i) => navigate(`/c/${c.id}?issue=${i.id}`)} />) }] : []),
@@ -329,139 +201,14 @@ function treeMenuItems(m: TreeMenu): MenuItem[] {
   ];
 }
 
-function companyMenu(c: CompanyNode, m: TreeMenu): MenuItem[] {
-  const first = c.workspaces[0]?.ws;
-  const canCreate = first && first.myRole !== 'guest';
+function companyMenu(c: TreeCompany, m: TreeMenu): MenuItem[] {
+  const { first } = c, canCreate = first.myRole !== 'guest';
   return [
     ...(canCreate ? [{ label: t('groups.newWith', { name: c.name }), icon: '#', onSelect: () => openCreateGroup({ kind: 'workspace', workspaceId: first.id }) }] : []),
     ...(canCreate ? [{ label: t('groups.inviteCompany', { name: c.name }), icon: '＋', onSelect: () => openDialog((close) => <InviteDialog workspaceId={first.id} onClose={close} />) }] : []),
     { divider: true },
     ...treeMenuItems(m),
   ];
-}
-
-/** La burbuja ya dice «Sidechat»: el título no lo repite. */
-const sideTitle = (title: string) => title.replace(/^(Sidechat|Consulta)\s*·\s*/i, '');
-
-/** Fila de conversación de la barra lateral (grupos y DMs). */
-/** Chip de asuntos en la fila del grupo: contraídos cada grupo ocupa una sola línea; el chip los muestra u oculta. */
-export interface IssuesChip { count: number; overdue: number; open: boolean; onToggle: () => void }
-
-/**
- * Fila de conversación (barra lateral, Grupos y DMs). Con `preview` ocupa dos líneas: título y hora arriba;
- * «Nombre: texto» del último mensaje, chips y globos abajo (vista Lista y «Todo»).
- */
-export function ConvItem({ c, active, showWs = false, label, threadUnread = 0, treeMentions = 0, extraMenu = [], issues, preview = false, showOrg = false }: { c: ConversationDTO; active: boolean; showWs?: boolean; label?: string; threadUnread?: number; treeMentions?: number; extraMenu?: MenuItem[]; issues?: IssuesChip; preview?: boolean; showOrg?: boolean }) {
-  const d = useClient((s) => s.data)!;
-  const muted = isMuted(c);
-  const other = c.kind === 'direct' ? personById(d, directOtherId(d, c)) : null;
-  const ws = showWs ? d.workspaces.find((w) => w.id === c.workspaceId) : null;
-  const side = c.deriveKind === 'side';
-  const origin = side && c.parentId ? d.conversations.find((x) => x.id === c.parentId) : null;
-  const orgOfWs = c.workspaceId ? (() => { const w = d.workspaces.find((x) => x.id === c.workspaceId); return w ? placeWorkspace(d, w).org : null; })() : null;
-  const title = label ?? (side ? sideTitle(conversationTitle(d, c)) : conversationTitle(d, c));
-  // Línea pequeña y gris bajo el nombre: la empresa (no en el Árbol, que ya agrupa por empresa). En la búsqueda
-  // de grupos también el espacio, si no es el de la casa de la empresa.
-  const company = showOrg ? companyLine(d, c, title) : null;
-  const orgLine = [company, ws && !ws.isOrgHome && ws.name.trim().toLowerCase() !== (company ?? '').trim().toLowerCase() ? ws.name : null].filter(Boolean).join(' · ');
-  const avatar = other ? <Avatar person={other} org={orgById(d, other.orgId)} size={preview ? 32 : 22} />
-    : c.kind === 'internal' ? <span className={`hash ${preview ? 'is-big' : ''}`} aria-hidden title={t('inbox.internal')}>🔒</span>
-    : side && !c.avatarUrl ? <SideIcon size={preview ? 32 : 22} />
-    : <ConvAvatar c={c} size={preview ? 32 : 22} fallback={c.kind === 'multi' && !side ? <StackedAvatars c={c} size={preview ? 28 : 20} /> : undefined} />;
-  const chips = <>
-    {threadUnread > 0 && <span className="chip-side" title={t('tree.chipHelp', { n: threadUnread })}>⑂ {threadUnread}{treeMentions > 0 ? ' @' : ''}</span>}
-    {issues && issues.count > 0 && (
-      // Va dentro del botón de la fila: un span con rol de botón (no se anidan botones).
-      <span role="button" tabIndex={0} aria-expanded={issues.open} className={`chip-issues ${issues.open ? 'on' : ''} ${issues.overdue ? 'is-late' : ''}`}
-        title={`${issues.open ? t('groups.hideIssues') : t('groups.showIssues')} · ${issues.count === 1 ? t('groups.issuesCountOne') : t('groups.issuesCount', { n: issues.count })}${issues.overdue ? ` · ${t('groups.issuesOverdue', { n: issues.overdue })}` : ''}`}
-        onClick={(e) => { e.stopPropagation(); issues.onToggle(); }}
-        onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); issues.onToggle(); } }}>
-        ◆ {issues.count}{issues.overdue > 0 && <b> · {issues.overdue}!</b>} <span aria-hidden>{issues.open ? '⌄' : '›'}</span>
-      </span>
-    )}
-    {muted && <span className="mute-ico" title={mutedText(c) ?? t('side.muted')} aria-label={t('side.muted')}>🔕</span>}
-    {(c.unreadMentions ?? 0) > 0 && <span className="pill mention-pill" title={t('mention.youMentioned')}>@</span>}
-    {c.unread > 0 && <span className={`pill ${muted ? 'is-muted' : ''}`} style={{ background: badgeColor(orgOfWs) }}>{c.unread}</span>}
-  </>;
-  const pin = <><CallDot conversationId={c.id} />{c.pinnedAt ? <span className="conv-pin" title={t('side.pinned')} aria-label={t('side.pinned')}>📌</span> : null}</>;
-  return (
-    <button className={`side-conv ${preview ? 'has-preview' : ''} ${active ? 'active' : ''} ${c.unread && !muted ? 'unread' : ''} ${muted ? 'is-muted' : ''}`} onClick={() => navigate(`/c/${c.id}`)}
-      // Se arrastra al área del chat para abrirla en paralelo (hasta 4, split.ts).
-      draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, c.id); e.dataTransfer.setData('text/uri-list', convLink(c.id)); e.dataTransfer.effectAllowed = 'copyMove'; }}
-      {...menuProps(() => [...conversationMenu(c, { onNewMeeting: () => newEvent({ conversationId: c.id }) }), ...extraMenu])}>
-      {avatar}
-      {preview ? (
-        <span className="conv-lines">
-          <span className="conv-line">
-            {side && <span className="chip-side is-sidechat">{t('groups.sidechat')}</span>}
-            <span className="grow ellipsis conv-title">{title}</span>
-            {pin}
-            <span className="conv-time">{timeLabel(activityOf(c) || null)}</span>
-          </span>
-          {orgLine && <span className="conv-org ellipsis">{orgLine}</span>}
-          <span className="conv-line">
-            <span className="grow ellipsis conv-sub">{conversationPreview(d, c) ?? ''}</span>
-            {chips}
-          </span>
-        </span>
-      ) : <>
-        {side && <span className="chip-side is-sidechat">{t('groups.sidechat')}</span>}
-        {orgLine ? (
-          <span className="grow conv-lines">
-            <span className="ellipsis">{title}</span>
-            <span className="conv-org ellipsis">{orgLine}</span>
-          </span>
-        ) : (
-          <span className="grow ellipsis">
-            {origin && <span className="muted small">{t('groups.fromOrigin', { name: conversationTitle(d, origin) })} · </span>}
-            {title}
-          </span>
-        )}
-        {pin}
-        {chips}
-      </>}
-    </button>
-  );
-}
-
-/** Separadores discretos «Fijados · Sin leer · Recientes» (un bloque vacío no sale). */
-function Separated<T>({ items, convOf, render, sepMenu }: { items: T[]; convOf: (x: T) => ConversationDTO; render: (x: T) => ReactNode; sepMenu?: () => MenuItem[] }) {
-  return <>{withSeparators(items, convOf).map((b) => (
-    <div key={b.bucket} className="inbox-block">
-      <div className="inbox-sep" role="separator" {...(sepMenu ? menuProps(sepMenu) : {})}>{t(`inbox.${b.bucket}`)}</div>
-      {b.items.map(render)}
-    </div>
-  ))}</>;
-}
-
-/** Fila mezclada: conversación de chaggu o chat de WhatsApp de la bandeja (con su conversación sintética para ordenar). */
-type MixItem = { c: ConversationDTO; wa?: WaChatDTO };
-/** Filas de WhatsApp de la bandeja para una sección, ya vistas como conversación y filtradas por el chip (Sin leer, etc.). */
-function useWaRows(place: 'groups' | 'dms' | 'all', tab: HomeTab): MixItem[] {
-  const list = useClient((s) => s.data?.waInbox);
-  // «Solo trabajo» también aquí; lo fijado en la pantalla principal se ve siempre (isWorkChat).
-  const workOnly = useWorkOnly();
-  return useMemo(() => waInboxFor(list, place).filter((wa) => !workOnly || isWorkChat(wa)).map((wa) => ({ c: waAsConversation(wa), wa })).filter((x) => matchesTab(x.c, tab)), [list, place, tab, workOnly]);
-}
-
-export function DmsList({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
-  const raw = useClient((s) => s.data)!;
-  const personal = usePersonalPreferences();
-  const d = useMemo(() => ({ ...raw, conversations: raw.conversations.filter((c) => !personal.conversations[c.id]?.archived) }), [raw, personal]);
-  // gg y «Tú» van fijos arriba (docs/GG-CHAT.md), no en la lista.
-  const list = dmConversations(d, tab).filter((c) => !isGgChat(c) && !isSelfChat(d, c));
-  // Los chats de WhatsApp movidos a DMs se mezclan con el mismo orden (docs/WA-BANDEJA-GG-CHAT.md).
-  const wa = useWaRows('dms', tab);
-  const items = useMemo<MixItem[]>(() => [...list.map((c) => ({ c })), ...wa].sort((a, b) => compareConversations(a.c, b.c)), [list, wa]);
-  return (
-    <>
-      {tab === 'all' && <AssistantRows activeConv={activeConv} />}
-      {tab === 'all' && <MailPinRows where="main" />}
-      <Separated items={items} convOf={(x) => x.c} render={(x) => x.wa
-        ? <WaRow key={x.c.id} w={x.wa} preview={false} active={activeConv === x.c.id} />
-        : <ConvItem key={x.c.id} c={x.c} showOrg active={activeConv === x.c.id} />} />
-    </>
-  );
 }
 
 /** Siempre a mano: tu chat con gg y «Tú» (notas para ti). Se crean al tocarlos. */
@@ -475,7 +222,7 @@ export function AssistantRows({ activeConv = null }: { activeConv?: string | nul
       <button className={`nav-item conv-row ${ggConv && activeConv === ggConv.id ? 'active' : ''}`} onClick={() => void openGgChat()}>
         <img src={asset('/gg-mark.svg')} alt="" width={22} height={22} />
         <span className="grow ellipsis"><b>gg</b> <span className="muted small">{t('gg.rowHint')}</span></span>
-        {!!ggConv?.unread && <span className="pill">{ggConv.unread}</span>}
+        {!!ggConv && <Count n={ggConv.unread} />}
       </button>
       <button className={`nav-item conv-row ${selfConv && activeConv === selfConv.id ? 'active' : ''}`} onClick={() => void openSelfChat()}>
         <Avatar person={me} org={null} size={22} />
@@ -483,62 +230,6 @@ export function AssistantRows({ activeConv = null }: { activeConv?: string | nul
       </button>
     </div>
   );
-}
-
-// ---------- Vista Lista: todos los grupos en una sola lista ----------
-export interface GroupListItem { g: GroupNode; ws: WorkspaceDTO; company: string; label: string }
-/** Las mismas filas de grupo que el árbol (sin hilos), en una sola lista con el orden de la bandeja; la empresa va debajo del nombre. */
-export function groupListItems(sections: GroupSection[]): GroupListItem[] {
-  const out: GroupListItem[] = [];
-  for (const s of sections) for (const c of s.companies) {
-    const company = s.kind === 'org' ? s.org?.name ?? c.name : c.name;
-    for (const w of c.workspaces) for (const g of w.groups) out.push({ g, ws: w.ws, company, label: g.label ?? g.conv.name ?? '' });
-  }
-  return out.sort((a, b) => compareConversations(withTree(a.g.conv, a.g.derived), withTree(b.g.conv, b.g.derived)));
-}
-
-export function GroupsList({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
-  const raw = useClient((s) => s.data)!;
-  const personal = usePersonalPreferences();
-  const d = useMemo(() => ({ ...raw, conversations: raw.conversations.filter((c) => !personal.conversations[c.id]?.archived) }), [raw, personal]);
-  const issues = useClient((s) => s.issues);
-  const items = useMemo(() => groupListItems(buildGroupTree(d, issues, tab)), [d, issues, tab]);
-  const issuesOpen = useIssuesOpen();
-  // Los chats de WhatsApp movidos a Grupos se mezclan con el mismo orden y separadores.
-  const wa = useWaRows('groups', tab);
-  const mixed = useMemo(() => [...items.map((x) => ({ c: withTree(x.g.conv, x.g.derived), x, wa: undefined as WaChatDTO | undefined })), ...wa.map((w) => ({ ...w, x: undefined }))]
-    .sort((a, b) => compareConversations(a.c, b.c)), [items, wa]);
-  if (!mixed.length) return <div className="hint" style={{ padding: '8px 10px' }}>{tab === 'all' ? t('groups.emptyOrg') : t('inbox.nothing')}</div>;
-  return (
-    <div className="groups-list">
-      {/* Menú de sección (clic derecho o pulsación larga en un separador): mostrar o contraer todos los asuntos. */}
-      <Separated items={mixed} convOf={(m) => m.c} sepMenu={() => treeMenuItems(treeControls(buildGroupTree(d, issues, tab))).slice(0, 2)}
-        render={(m) => m.wa ? <WaRow key={m.c.id} w={m.wa} active={activeConv === m.c.id} />
-          : <GroupEntry key={m.x!.g.conv.id} g={m.x!.g} ws={m.x!.ws} label={m.x!.label} preview showOrg issuesOpen={issuesOpen} active={activeConv === m.x!.g.conv.id} />} />
-    </div>
-  );
-}
-
-/** «Todo» de la barra lateral: grupos (como en Lista) y DMs juntos, con el orden de la bandeja. */
-export function AllList({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
-  const raw = useClient((s) => s.data)!;
-  const personal = usePersonalPreferences();
-  const d = useMemo(() => ({ ...raw, conversations: raw.conversations.filter((c) => !personal.conversations[c.id]?.archived) }), [raw, personal]);
-  const issues = useClient((s) => s.issues);
-  const issuesOpen = useIssuesOpen();
-  type Item = { c: ConversationDTO; group?: GroupListItem; wa?: WaChatDTO };
-  const wa = useWaRows('all', tab);
-  const items = useMemo<Item[]>(() => [
-    ...groupListItems(buildGroupTree(d, issues, tab)).map((group) => ({ c: group.g.conv, group })),
-    ...dmConversations(d, tab).map((c) => ({ c })),
-    ...wa,
-  ].sort((a, b) => compareConversations(a.c, b.c)), [d, issues, tab, wa]);
-  if (!items.length) return <div className="hint" style={{ padding: '8px 10px' }}>{t('inbox.nothing')}</div>;
-  return <>{tab === 'all' && <MailPinRows where="main" />}<Separated items={items} convOf={(x) => x.c}
-    render={(x) => x.wa ? <WaRow key={x.c.id} w={x.wa} active={activeConv === x.c.id} />
-      : x.group
-      ? <GroupEntry key={x.c.id} g={x.group.g} ws={x.group.ws} label={x.group.label} preview showOrg issuesOpen={issuesOpen} active={activeConv === x.c.id} />
-      : <ConvItem key={x.c.id} c={x.c} preview showOrg active={activeConv === x.c.id} />} /></>;
 }
 
 // ---------- Selector de vista «Lista | Árbol» (por dispositivo) ----------
@@ -555,63 +246,45 @@ const viewStore = (() => {
 })();
 export const useGroupsView = () => useSyncExternalStore(viewStore.subscribe, viewStore.get);
 
-export function GroupsViewToggle() {
-  const view = useGroupsView();
-  return (
-    <div className="seg" role="tablist" aria-label={t('inbox.view')}>
-      {(['list', 'tree'] as const).map((v) => (
-        <button key={v} role="tab" aria-selected={view === v} className={`seg-btn ${view === v ? 'on' : ''}`} onClick={() => viewStore.set(v)}>
-          {v === 'list' ? t('inbox.list') : t('inbox.tree')}
-        </button>
-      ))}
-    </div>
-  );
-}
-
 /** Grupos en la vista elegida. */
-export function GroupsBody({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
+export function GroupsBody({ tab = 'all', activeConv = null, roomy }: { tab?: HomeTab; activeConv?: string | null; roomy?: boolean }) {
   const view = useGroupsView();
-  return view === 'tree' ? <GroupsTree tab={tab} activeConv={activeConv} /> : <GroupsList tab={tab} activeConv={activeConv} />;
+  return view === 'tree' ? <GroupsTree tab={tab} activeConv={activeConv} /> : <InboxList place="groups" tab={tab} activeConv={activeConv} roomy={roomy} />;
 }
 
 // ---------- Pantallas Grupos y DMs (pestañas en móvil) ----------
 // Arriba siempre ✎ Mensaje nuevo y «＋ Crear»; al buscar también salen personas, grupos y chats (docs/GRUPOS.md).
 export function GroupsScreen() {
   const [q, setQ] = useState('');
-  const view = useGroupsView();
+  const filter = useInboxFilter();
   const searching = !!q.trim();
   const d = useClient((s) => s.data);
   const setups = useMemo(() => (d ? companySetups(d) : []), [d]);
   return (
     <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
-      <div className="row page-head">{view === 'tree' && <GroupsViewButton />}<h1 className="grow">{t('nav.groups')}</h1><QuickActions /></div>
+      <div className="row page-head"><h1 className="grow">{t('nav.groups')}</h1><MarkAllButton place="groups" /><GroupsViewButton tab={filter} withView /><QuickActions /></div>
       <DndStrip />
       <QuickSearchField value={q} onChange={setQ} placeholder={t('grp.search')} order={['groups', 'people', 'chats']} />
       {!searching && <CompanySetupList setups={setups} />}
-      {!searching && <div className="row groups-view-row"><GroupsViewToggle /></div>}
-      <div className="card" style={{ padding: 6, marginTop: 10 }}>
-        {searching ? <QuickSearchSections query={q} order={['groups', 'people', 'chats']} /> : <GroupsBody />}
+      {!searching && <InboxFilters place="groups" />}
+      <div className="inbox-page">
+        {searching ? <QuickSearchSections query={q} order={['groups', 'people', 'chats']} /> : filter === 'mentions' ? <MentionsInbox /> : <GroupsBody tab={filter} roomy />}
       </div>
     </div></div>
   );
 }
 
 export function DmsScreen() {
-  const d = useClient((s) => s.data)!;
   const [q, setQ] = useState('');
-  const n = dmConversations(d).length;
+  const filter = useInboxFilter(), searching = !!q.trim();
   return (
     <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
-      <div className="row page-head"><h1 className="grow">{t('nav.dms')}</h1><QuickActions /></div>
+      <div className="row page-head"><h1 className="grow">{t('nav.dms')}</h1><MarkAllButton place="dms" /><QuickActions /></div>
       <DndStrip />
       <QuickSearchField value={q} onChange={setQ} placeholder={t('dm.search')} order={['chats', 'people', 'groups']} />
-      <div className="card" style={{ padding: 6, marginTop: 10 }}>
-        {q.trim() ? <QuickSearchSections query={q} order={['chats', 'people', 'groups']} />
-          : n ? <DmsList /> : (
-            <div className="empty">{t('dms.empty')}
-              <div style={{ marginTop: 10 }}><button className="btn primary small" onClick={openNewMessage}>✎ {t('dms.new')}</button></div>
-            </div>
-          )}
+      {!searching && <InboxFilters place="dms" />}
+      <div className="inbox-page">
+        {searching ? <QuickSearchSections query={q} order={['chats', 'people', 'groups']} /> : filter === 'mentions' ? <MentionsInbox /> : <InboxList place="dms" tab={filter} roomy />}
       </div>
     </div></div>
   );

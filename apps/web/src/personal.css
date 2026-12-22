@@ -10,6 +10,3 @@
 .msgs[data-background="sky"] { background: linear-gradient(#4187bc20, #4187bc20), var(--paper); }
 .msgs[data-background="rose"] { background: linear-gradient(#b9708620, #b9708620), var(--paper); }
 .msgs[data-background="dusk"] { background: linear-gradient(135deg, #9b67ac22, #da865624), var(--paper); }
-.person-profile-details { display: grid; gap: 12px; margin: 0; }
-.person-profile-details dt { color: var(--muted); font-size: 12px; }
-.person-profile-details dd { margin: 3px 0 0; white-space: pre-wrap; }

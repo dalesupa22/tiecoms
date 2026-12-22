@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { BootstrapDTO, ConversationDTO, MessageDTO, PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { toast } from '../menu.tsx';
 import { openDialog } from '../actions.tsx';
 import { groupWorkspaces } from './Shell.tsx';
@@ -124,7 +125,7 @@ export function NewChatDialog({ onClose }: { onClose: () => void }) {
   return (
     <Modal title={t('dms.new')} onClose={onClose}>
       <div className={`search-field compose-search ${picked.length ? 'has-chips' : ''}`} onClick={() => search.current?.focus()}>
-        <span aria-hidden className="muted">⌕</span>
+        <span className="field-ico"><Icon name="search" size={17} /></span>
         {picked.map((id) => {
           const p = personById(d, id);
           return (

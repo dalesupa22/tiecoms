@@ -1,0 +1,209 @@
+/* ---------- Lista de chats (CH125): dos líneas, tres niveles de aviso, sin saltos ---------- */
+.inbox { display: flex; flex-direction: column; }
+.inbox-block { display: flex; flex-direction: column; gap: 1px; }
+.inbox-sep { font-size: 11.5px; font-weight: 700; letter-spacing: 0; text-transform: none; color: var(--muted); padding: 12px 10px 4px; }
+.inbox-block:first-child .inbox-sep { padding-top: 4px; }
+
+/* Las filas fuera de la vista no se dibujan hasta que haga falta: una bandeja de cientos de chats pesa lo mismo. */
+.inbox-row { position: relative; border-radius: 12px; content-visibility: auto; contain-intrinsic-size: auto 53px; }
+.inbox-open {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 10px 7px 8px; border: 0; border-radius: 12px;
+  background: transparent; color: inherit; text-align: left; -webkit-user-drag: element; transition: background .12s;
+}
+.inbox-open:hover { background: color-mix(in srgb, var(--paper-3) 72%, transparent); }
+.inbox-open:active { cursor: grabbing; }
+.inbox-open:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.inbox-row.is-active > .inbox-open { background: var(--card); box-shadow: inset 0 0 0 1px var(--line); }
+
+.row-text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.row-line { display: flex; align-items: center; gap: 6px; min-width: 0; }
+/* El nombre manda. La empresa usa lo que sobre a su lado y, si no cabe, no sale (se va a una línea que no se ve). */
+.row-who { flex: 1; min-width: 0; height: 1.4em; overflow: hidden; display: flex; flex-wrap: wrap; align-items: baseline; column-gap: 7px; font-size: 13.5px; line-height: 1.4; }
+.row-name { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+.row-co { flex: 1 0 44px; width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.row-time { flex: none; font-size: 11.5px; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.row-said { flex: 1; min-width: 0; min-height: 1.45em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; line-height: 1.45; color: var(--muted); }
+.row-said.is-typing { color: var(--green-ink); font-weight: 600; }
+.row-draft { color: var(--red-ink); font-weight: 700; }
+.row-thread { display: inline-block; vertical-align: -2px; margin-right: 4px; color: var(--ink-2); }
+.row-thread svg { display: block; }
+.row-ico { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
+.row-hash { flex: none; width: 18px; display: inline-grid; place-items: center; color: var(--muted); font-weight: 600; }
+.row-issues { flex: none; font-size: 11.5px; font-weight: 700; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; white-space: nowrap; cursor: pointer; }
+.row-issues:hover, .row-issues.on { background: var(--paper-3); color: var(--ink); }
+.row-issues.is-late { color: var(--red-ink); }
+
+/* Tres niveles: te mencionaron (color de acento y @), hay algo nuevo (oscuro) y silenciado (solo la cifra). */
+.count {
+  flex: none; display: inline-flex; align-items: center; justify-content: center; gap: 2px; min-width: 20px; height: 20px; padding: 0 6px; border-radius: 99px;
+  background: var(--ink); color: var(--paper); font-size: 11.5px; font-weight: 700; line-height: 1; font-variant-numeric: tabular-nums;
+}
+.count.is-at { background: var(--accent-fill); color: var(--on-accent); }
+.count.is-muted { background: transparent; color: var(--muted); padding: 0 1px; }
+.is-mention > .inbox-open .row-name, .is-unread > .inbox-open .row-name { font-weight: 750; }
+.is-mention > .inbox-open .row-said:not(.is-typing), .is-unread > .inbox-open .row-said:not(.is-typing) { color: var(--ink-2); font-weight: 500; }
+.is-mention > .inbox-open .row-time, .is-unread > .inbox-open .row-time { color: var(--ink); font-weight: 700; }
+.is-mention > .inbox-open .row-time { color: var(--accent-ink); }
+.is-muted > .inbox-open .row-name { color: var(--ink-2); font-weight: 500; }
+
+/* Con quién: el logo de la empresa o la foto de la persona, siempre del mismo tamaño. */
+.row-av { position: relative; flex: none; display: inline-block; }
+.row-logo { flex: none; display: grid; place-items: center; border-radius: 11px; object-fit: cover; font-weight: 800; letter-spacing: -.02em; }
+.row-logo.is-pending { background: var(--paper-3); color: var(--ink-2); border: 1px dashed var(--line-strong); }
+.row-av-badge { position: absolute; right: -4px; bottom: -4px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 99px; background: var(--card); color: var(--ink-2); box-shadow: 0 0 0 1.5px var(--paper-2); }
+.row-duo { position: relative; flex: none; display: inline-block; }
+.row-duo > span { position: absolute; line-height: 0; border-radius: 99px; }
+.row-duo > span:first-child { left: 0; top: 0; }
+.row-duo > span:last-child { right: 0; bottom: 0; box-shadow: 0 0 0 2px var(--paper-2); }
+
+/* Con el mouse encima: leído y más opciones, en el lugar de la hora. */
+.row-tools { position: absolute; top: 3px; right: 5px; display: flex; gap: 1px; padding: 1px; border-radius: 99px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 3px 10px -4px var(--shadow); animation: row-tools .12s ease-out; }
+.row-tools button { width: 25px; height: 22px; display: grid; place-items: center; border: 0; border-radius: 99px; background: transparent; color: var(--ink-2); cursor: pointer; }
+.row-tools button:hover { background: var(--paper-3); color: var(--ink); }
+.is-slim > .row-tools { top: 4px; }
+.is-roomy > .row-tools { top: 5px; right: 7px; }
+@keyframes row-tools { from { opacity: 0; transform: scale(.92); } }
+
+/* Una línea (Árbol). */
+.inbox-row.is-slim { contain-intrinsic-size: auto 33px; border-radius: 9px; }
+.is-slim > .inbox-open { min-height: 33px; padding: 4px 8px; gap: 8px; border-radius: 9px; }
+/* Celular: más aire y letra más grande. */
+.inbox-row.is-roomy { contain-intrinsic-size: auto 62px; border-radius: 14px; }
+.is-roomy > .inbox-open { padding: 8px 10px 8px 8px; gap: 12px; border-radius: 14px; }
+.is-roomy .row-who { font-size: 15.5px; }
+.is-roomy .row-co { font-size: 13px; }
+.is-roomy .row-said { font-size: 14px; }
+.is-roomy .row-time { font-size: 12.5px; }
+.is-roomy .row-logo { border-radius: 13px; }
+.is-roomy .count { height: 21px; min-width: 21px; font-size: 12px; }
+@media (hover: none) { .inbox-open:hover { background: transparent; } .inbox-open:active { background: var(--paper-3); } }
+
+.wa-inbox-badge { box-shadow: 0 0 0 2px var(--paper-2); }
+.inbox-row.is-off .wa-inbox-av { filter: grayscale(1); opacity: .6; }
+
+.inbox-page { margin: 8px -8px 0; }
+.inbox-page .row-duo > span:last-child, .inbox-page .wa-inbox-badge { box-shadow: 0 0 0 2px var(--paper); }
+.inbox-page .row-av-badge { box-shadow: 0 0 0 1.5px var(--paper); }
+.inbox-empty { padding: 8px 10px; }
+.inbox-new { display: flex; align-items: center; gap: 10px; padding: 10px; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); font-weight: 600; text-align: left; }
+.inbox-new:hover { background: var(--paper-3); }
+
+/* Nada pendiente. */
+.inbox-done { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 40px 16px; text-align: center; }
+.inbox-done-ico { width: 52px; height: 52px; display: grid; place-items: center; border-radius: 99px; background: var(--green-bg); color: var(--green-ink); }
+
+/* Filtros: Todos · Sin leer · Menciones. */
+.side-filters { display: flex; gap: 5px; flex: none; overflow-x: auto; scrollbar-width: none; }
+.side-filters::-webkit-scrollbar { display: none; }
+.side-filter { min-height: 28px; padding: 3px 11px; font-size: 12.5px; font-weight: 650; gap: 6px; transition: background .12s; }
+.side-filter:hover:not(.on) { background: var(--paper-3); }
+.home-tab-n { font-variant-numeric: tabular-nums; }
+.home-tab-n.is-at, .side-filter.on .home-tab-n.is-at { background: var(--accent-fill); color: var(--on-accent); }
+.page .side-filters { margin-top: 12px; }
+.page .side-filter { min-height: 34px; padding: 5px 14px; font-size: 14px; }
+
+/* Riel y barra del celular: el mismo código de color. */
+.rail-count.tone-ink { background: var(--ink); color: var(--paper); }
+.rail-count.tone-brand { background: var(--accent-fill); color: var(--on-accent); }
+.tabs .pill { background: var(--ink); color: var(--paper); }
+.tabs .pill.is-at { background: var(--accent-fill); color: var(--on-accent); }
+.tabs .pill.is-missed { background: #d93025; color: #fff; }
+
+/* Barra lateral: lo de arriba ocupa menos y la lista empieza antes. */
+.side { gap: 8px; }
+.side .quick-bar { margin: 0 2px; }
+.side-search { padding: 0 2px; }
+.side-search .search-field { margin-top: 0; }
+.side-tools { display: flex; align-items: center; gap: 0; padding: 2px 0 0 2px; flex-wrap: nowrap; }
+.side-tools .side-filters { flex: 0 1 auto; min-width: 0; gap: 4px; }
+.side-tools .side-filter { min-height: 27px; padding: 2px 9px; gap: 5px; font-size: 12px; }
+.side-tools .view-btn { flex: none; width: 28px; height: 28px; font-size: 14px; }
+
+/* ---------- Hoy ---------- */
+.today-head { display: flex; align-items: flex-end; gap: 16px; flex-wrap: wrap; margin-bottom: 18px; }
+.today-head > .grow { min-width: 240px; }
+.today-go { display: flex; align-items: center; gap: 6px; }
+.today-go .btn { display: inline-flex; align-items: center; gap: 8px; }
+.today-start { padding: 24px; display: flex; flex-direction: column; gap: 12px; align-items: flex-start; }
+.today-start .serif { font-size: 30px; }
+.today-chats { gap: 18px; min-width: 0; }
+.today-block { display: flex; flex-direction: column; gap: 1px; padding: 6px; border: 1px solid var(--line); border-radius: 20px; background: var(--card); }
+.today-block-head { display: flex; align-items: center; gap: 8px; padding: 8px 10px 6px; font-size: 13.5px; }
+.today-block > .btn { align-self: flex-start; margin: 4px 6px 6px; }
+.today-block .row-duo > span:last-child, .today-block .wa-inbox-badge { box-shadow: 0 0 0 2px var(--card); }
+.today-side > section { margin-bottom: 20px; }
+/* En la columna angosta, el título de la tarea va solo en su renglón y lo demás debajo. */
+.today-side .issue-row { flex-wrap: wrap; row-gap: 4px; }
+.today-side .issue-row > .grow { flex: 1 1 calc(100% - 44px); }
+/* La reunión igual: si no cabe la respuesta al lado, baja a su renglón y el título se lee completo. */
+.today-side > section { container-type: inline-size; }
+@container (max-width: 330px) {
+  .today-side .event-row { flex-wrap: wrap; row-gap: 6px; }
+  .today-side .event-row > .event-main { flex: 1 1 calc(100% - 90px); }
+  .today-side .event-row > :is(.ev-join, .event-answer) { margin-left: 86px; }
+}
+.today-side .task-today { gap: 14px; padding: 14px 16px; margin: 12px 0 0; }
+.today-side .task-progress-chart { width: 76px; height: 76px; }
+.today-side .task-progress-chart > span { width: 60px; height: 60px; }
+.today-side .task-progress-chart b { font-size: 18px; }
+.today-side .task-stat-grid { min-width: 200px; gap: 8px 12px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.today-side .task-stat b { font-size: 19px; line-height: 1.1; }
+/* En pantallas anchas los recientes ya están en la lista de al lado. */
+@media (min-width: 861px) { .today-recent { display: none; } }
+@media (max-width: 860px) {
+  .today-block { border: 0; background: transparent; padding: 0; margin: 0 -8px; }
+  .today-go { width: 100%; }
+  .today-go .btn { flex: 1; justify-content: center; }
+}
+
+/* ---------- Deslizar con el dedo (swipe.ts) ---------- */
+@media (pointer: coarse) { .inbox .inbox-open, .msgs[data-swipe] .msg { touch-action: pan-y pinch-zoom; } }
+/* En iPhone, `overscroll-behavior: contain` de lado hace que la lista se quede con el gesto (pointercancel): solo se contiene lo vertical. */
+.msgs[data-swipe] { overflow-x: hidden; overscroll-behavior: auto contain; }
+.swipe-mark { position: absolute; display: flex; align-items: center; gap: 7px; pointer-events: none; }
+.swipe-mark b { font-size: 11px; line-height: 1; opacity: var(--sp, 0); }
+/* Una fila: el color queda debajo y la fila se corre. El ícono va encima del nombre para que quepan en lo que se destapa. */
+.inbox-row > .swipe-mark { inset: 0; flex-direction: column; justify-content: center; align-items: flex-start; gap: 4px; border-radius: inherit; color: #fff; }
+.inbox-row > .swipe-mark.to-left { align-items: flex-end; }
+.inbox-row > .swipe-mark > * { width: 60px; text-align: center; }
+.inbox-row > .swipe-mark svg { transform: scale(calc(.6 + .4 * var(--sp, 0))); transition: transform .12s; }
+.inbox-row > .swipe-mark.is-armed svg { transform: scale(1.18); }
+.swipe-mark.tone-pin { background: var(--ink-2); }
+.swipe-mark.tone-read { background: #1a7f51; }
+.swipe-mark.tone-unread { background: #2f6fdb; }
+.inbox-row.is-swiping > .inbox-open { position: relative; background: var(--row-bg, var(--paper)); transform: translateX(var(--sx, 0)); }
+.inbox-row.is-swiping:not(.is-settling) > .inbox-open { transition: none; }
+.side .inbox-row { --row-bg: var(--paper-2); }
+/* Un mensaje: la flecha aparece a la izquierda y el mensaje se corre. */
+.msg > .swipe-mark { left: 4px; top: 50%; width: 32px; height: 32px; margin-top: -16px; justify-content: center; border-radius: 99px; background: var(--card); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--line); opacity: var(--sp, 0); transform: scale(calc(.55 + .45 * var(--sp, 0))); }
+.msg > .swipe-mark.is-armed { background: var(--accent-fill); color: var(--on-accent); transform: scale(1.1); transition: transform .12s, background .12s; }
+.msg.is-swiping > :not(.swipe-mark) { transform: translateX(var(--sx, 0)); }
+.is-settling > :not(.swipe-mark) { transition: transform .24s cubic-bezier(.2, .9, .3, 1.15); }
+.is-settling > .swipe-mark { transition: opacity .2s, transform .2s; }
+
+/* ---------- Siguiente sin leer: al final del chat ---------- */
+.next-chat { display: flex; justify-content: center; padding: 18px 8px 6px; }
+.next-unread { position: relative; isolation: isolate; display: inline-flex; align-items: center; gap: 10px; max-width: min(400px, 100%); min-height: 44px; padding: 6px 14px 6px 8px; border: 0; border-radius: 99px; background: transparent; color: var(--ink); text-align: left; transition: transform .14s ease-out; }
+.next-unread:hover { transform: translateY(-1px); }
+.next-unread:active { transform: scale(.97); }
+.next-unread > .ico-line { flex: none; color: var(--accent-ink); }
+.next-unread .row-logo { border-radius: 9px; }
+.next-text { min-width: 0; display: grid; line-height: 1.25; font-size: 13.5px; }
+.next-eyebrow { font-size: 11px; color: var(--muted); }
+.next-done { display: inline-flex; align-items: center; gap: 7px; color: var(--green-ink); font-size: 13px; font-weight: 600; }
+.next-chat { animation: later-in .25s ease-out both; }
+@media (max-width: 860px) { .next-unread { max-width: calc(100% - 132px); } }
+@media (prefers-reduced-motion: reduce) { .is-settling > * { transition: none !important; } .next-chat, .row-tools { animation: none; } }
+
+/* En el celular la bandeja va sobre el papel de la página, no sobre el tono de la barra lateral. */
+@media (max-width: 860px) { .mention-head { background: var(--paper); } }
+
+/* ---------- Recordatorios en Hoy ---------- */
+.rem-ico { flex: none; display: grid; place-items: center; width: 26px; color: var(--ink-2); }
+.reminder-row.is-due .rem-ico { color: var(--amber-ink); }
+/* En el celular «+1 hora» y «Listo» no dejaban leer el recordatorio: van en su propio renglón. */
+@media (max-width: 860px) {
+  .reminder-row.is-due { flex-wrap: wrap; }
+  .reminder-row.is-due > .grow { flex: 1 1 calc(100% - 36px); }
+  .reminder-row.is-due > .grow + .btn { margin-left: auto; }
+}

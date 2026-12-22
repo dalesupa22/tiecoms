@@ -10,6 +10,7 @@ import { errorText, t } from '../i18n.ts';
 import { openMenuAt, toast } from '../menu.tsx';
 import { asset } from '../router.ts';
 import { Modal } from '../ui.tsx';
+import { Icon } from '../icons.tsx';
 import { GgConsentBanner, openGgChat } from './Assistant.tsx';
 import { captureGgPrivacy, openWaMenuAt, useGgPrivacy } from '../wa-privacy-ui.tsx';
 import { waPrivacyAffected, waSourceScope } from '../wa-privacy.ts';
@@ -29,6 +30,8 @@ const isConsent = (e: unknown) => (e as { code?: string })?.code === 'ai_consent
 export interface GgHost {
   /** Pone el texto en la caja como «Borrador de gg». Nunca envía. */
   useDraft: (text: string) => void;
+  /** Aquí no hay caja (cuenta de WhatsApp en solo lectura): elegir un borrador lo copia. */
+  copies?: boolean;
   task: (p: { title: string; assigneeName?: string | null; due?: string | null; messageId?: string | null }) => void | Promise<void>;
   reminder: (p: { title: string; due?: string | null; messageId?: string | null }) => void | Promise<void>;
   /** Abre el directo con esa persona y le deja el borrador escrito (sin enviar). */
@@ -251,24 +254,23 @@ function GgSideBubble({ m, last, host, onJump, onTone, onAsk }: { m: GgSideMessa
   );
 }
 
-/** Corta · Cálida · Con acción. Elegir pone el texto en la caja; la acción abre su diálogo ya lleno. */
+/** Corta · Cálida · Con acción. Tocar una pone el texto en la caja; la acción abre su diálogo ya lleno. */
 function DraftCards({ drafts, host, onPicked }: { drafts: GgSideDraft[]; host: GgHost; onPicked?: () => void }) {
   return (
     <div className="gg-drafts">
       {drafts.map((d, i) => (
         <div key={i} className="gg-draft">
-          <span className="eyebrow">{t(`ggs.style.${d.style}`)}</span>
-          <div className="gg-draft-text">{d.text}</div>
-          <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-            <button className="btn small primary" onClick={() => { host.useDraft(d.text); onPicked?.(); }}>{t('ggs.use')}</button>
-            {d.action && (
-              <button className="btn small" onClick={() => {
-                if (d.action!.kind === 'task') host.task({ title: d.action!.title, assigneeName: d.action!.assigneeName, due: d.action!.due });
-                else host.reminder({ title: d.action!.title, due: d.action!.due });
-                onPicked?.();
-              }}>{d.action.kind === 'task' ? `◆ ${t('ggs.task')}` : `⏰ ${t('ggs.reminder')}`}: {d.action.title}</button>
-            )}
-          </div>
+          <button type="button" className="gg-draft-pick" onClick={() => { host.useDraft(d.text); onPicked?.(); }}>
+            <span className="gg-draft-top"><span className="eyebrow">{t(`ggs.style.${d.style}`)}</span><span className="gg-draft-use">{t(host.copies ? 'common.copy' : 'ggs.use')}</span></span>
+            <span className="gg-draft-text">{d.text}</span>
+          </button>
+          {d.action && (
+            <button type="button" className="gg-draft-act" onClick={() => {
+              if (d.action!.kind === 'task') host.task({ title: d.action!.title, assigneeName: d.action!.assigneeName, due: d.action!.due });
+              else host.reminder({ title: d.action!.title, due: d.action!.due });
+              onPicked?.();
+            }}><Icon name={d.action.kind === 'task' ? 'task' : 'alarm'} size={15} /><span className="ellipsis">{d.action.kind === 'task' ? t('ggs.task') : t('ggs.reminder')}: {d.action.title}</span></button>
+          )}
         </div>
       ))}
     </div>
@@ -317,38 +319,75 @@ function SuggestionList({ list, host, onAsk, onDone }: { list: GgSideSuggestion[
 }
 
 // ---------- «Responder por mí» junto a la caja ----------
-/** 3 borradores con chips de tono. Se cargan al tocar el botón (no solos, para no gastar IA). */
-export function ReplyForMe({ source, host }: { source: string; host: GgHost }) {
+/** Si gg pasa de este tiempo se avisa: el servidor lo espera hasta 60 s y sin esto parecía dañado. */
+const SLOW_MS = 12_000;
+/**
+ * 3 borradores con chips de tono. Se cargan al tocar el botón (no solos, para no gastar IA) y son de UN mensaje (`to`):
+ * si llega otro, los de antes ya no sirven y se piden de nuevo.
+ */
+export function ReplyForMe({ source, host, to }: { source: string; host: GgHost; to?: { id: string; author: string; text: string; /** Lo eligió la persona (está respondiendo a ese), no es solo el último. */ chosen?: boolean } | null }) {
   const [open, setOpen] = useState(false);
   const [drafts, setDrafts] = useState<GgSideDraft[] | null>(null);
   const [busy, setBusy] = useState(false);
+  const [slow, setSlow] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [needConsent, setNeedConsent] = useState(false);
+  const [answering, setAnswering] = useState(to ?? null);
   const consent = useClient((s) => s.data?.me.aiConsent === true);
   const generation = useRef(0);
-  const { visible, capture } = useGgPrivacy(source, () => { generation.current++; setOpen(false); setDrafts(null); setBusy(false); setNeedConsent(false); });
+  const root = useRef<HTMLDivElement>(null);
+  const reset = () => { generation.current++; setOpen(false); setDrafts(null); setBusy(false); setError(null); setNeedConsent(false); };
+  const { visible, capture } = useGgPrivacy(source, reset);
   const load = async (tone?: Tone) => {
     const valid = capture(), token = ++generation.current;
     if (!valid()) return;
-    setBusy(true);
-    try { const r = await client.ggSideReply(source, tone); if (valid() && token === generation.current) { setDrafts(r.drafts); setNeedConsent(false); } }
-    catch (e) { if (valid() && token === generation.current) { if (isConsent(e)) setNeedConsent(true); else toast(errorText(e)); } } finally { if (valid() && token === generation.current) setBusy(false); }
+    setAnswering(to ?? null); setBusy(true); setError(null);
+    try { const r = await client.ggSideReply(source, tone, to?.chosen ? [to.id] : undefined); if (valid() && token === generation.current) { setDrafts(r.drafts); setNeedConsent(false); } }
+    catch (e) { if (valid() && token === generation.current) { if (isConsent(e)) setNeedConsent(true); else setError(errorText(e)); } } finally { if (valid() && token === generation.current) setBusy(false); }
   };
   useEffect(() => { if (open && consent && needConsent) void load(); }, [consent]);
-  useEffect(() => { generation.current++; setOpen(false); setDrafts(null); setBusy(false); setNeedConsent(false); }, [source]);
+  useEffect(reset, [source]);
+  useEffect(() => {
+    setSlow(false);
+    if (!busy) return;
+    const h = setTimeout(() => setSlow(true), SLOW_MS);
+    return () => clearTimeout(h);
+  }, [busy]);
+  // La burbuja de gg se aparta mientras tanto: quedaría encima de la ventana.
+  useEffect(() => {
+    if (!open || !visible) return;
+    document.documentElement.classList.add('gg-replying');
+    return () => document.documentElement.classList.remove('gg-replying');
+  }, [open, visible]);
+  // Tocar fuera o Esc cierra, como cualquier menú.
+  useEffect(() => {
+    if (!open) return;
+    const away = (e: PointerEvent) => { if (!root.current?.contains(e.target as Node) && !(e.target as Element).closest?.('.modal, .toasts')) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); setOpen(false); } };
+    addEventListener('pointerdown', away, true); addEventListener('keydown', esc, true);
+    return () => { removeEventListener('pointerdown', away, true); removeEventListener('keydown', esc, true); };
+  }, [open]);
   if (!visible) return null;
+  const old = !!drafts && (answering?.id ?? null) !== (to?.id ?? null);
   return (
-    <div className="gg-reply-wrap">
+    <div className="gg-reply-wrap" ref={root}>
       {open && (
-        <div className="gg-reply-pop card" role="dialog" aria-label={t('ggs.replyForMe')}>
-          <div className="row"><GgMark size={20} /><b className="grow">{t('ggs.replyForMe')}</b><button className="icon-btn" aria-label={t('common.close')} onClick={() => setOpen(false)}>×</button></div>
-          <div className="small muted">{t('ggs.replyHint')}</div>
+        <div className="gg-reply-pop" role="dialog" aria-label={t('ggs.replyForMe')} aria-busy={busy}>
+          <div className="gg-reply-head"><GgMark size={24} /><span className="grow"><b>{t('ggs.replyForMe')}</b>
+            {answering && <span className="ellipsis">{t('ggs.replyTo', { name: answering.author })}: {answering.text}</span>}</span>
+            <button className="icon-btn" aria-label={t('common.close')} onClick={() => setOpen(false)}><Icon name="close" size={16} /></button></div>
           {needConsent && <GgConsentBanner />}
-          {busy && <div className="small muted">✨ {t('ggs.thinking')}</div>}
-          {drafts && !busy && <DraftCards drafts={drafts} host={host} onPicked={() => setOpen(false)} />}
+          {old && !busy && <button className="gg-reply-new" onClick={() => void load()}><Icon name="reply" size={15} />{t(to?.chosen ? 'ggs.replyChosen' : 'ggs.replyNewer', { name: to?.author ?? '' })}</button>}
+          {busy && <div className="gg-drafts" role="status" aria-label={t('ggs.thinking')}>{[72, 94, 86].map((w) => <div key={w} className="gg-draft is-wait"><i style={{ width: '28%' }} /><i style={{ width: `${w}%` }} /></div>)}
+            {slow && <span className="small muted">{t('ggs.slow')}</span>}</div>}
+          {error && !busy && <div className="gg-reply-error" role="alert"><span className="grow">{error}</span><button className="btn small" onClick={() => void load()}>{t('ai.retry')}</button></div>}
+          {drafts && !busy && !error && <DraftCards drafts={drafts} host={host} onPicked={() => setOpen(false)} />}
           {drafts && <ToneChips disabled={busy} onTone={(x) => void load(x)} />}
+          {drafts && !busy && !error && <div className="gg-reply-foot">{t(host.copies ? 'ggs.replyCopyHint' : 'ggs.replyHint')}</div>}
         </div>
       )}
-      <button className={`btn small gg-reply-btn ${open ? 'is-on' : ''}`} onClick={() => { const next = !open; setOpen(next); if (next && !drafts) void load(); }}>✨ {t('ggs.replyForMe')}</button>
+      <button className={`btn small gg-reply-btn ${open ? 'is-on' : ''}`} aria-expanded={open} onClick={() => { const next = !open; setOpen(next); if (next && !busy && (!drafts || old || error)) void load(); }}>
+        <Icon name="spark" size={16} /> {t('ggs.replyForMe')}</button>
     </div>
   );
 }

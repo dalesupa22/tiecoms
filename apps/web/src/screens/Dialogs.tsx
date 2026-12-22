@@ -6,6 +6,8 @@ import { Avatar, Modal, conversationTitle, orgById } from '../ui.tsx';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { addCandidates, cachedLink, filterPeople, inviteCall, inviteOptions, isEmail, linkKey, pendingForGroup, rememberLink, type CachedLink, type InviteKind } from '../add-invite.ts';
+import { canTag } from '../member-tags.ts';
+import { openRole } from '../later.tsx';
 import { InviteResult, PendingInvitations } from './Invitations.tsx';
 
 function useSubmit() {
@@ -250,7 +252,13 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
       {s.error && <div className="error">{s.error}</div>}
       {all.length > 0 && (
         <div className="modal-actions" style={{ marginTop: 0 }}>
-          <button className="btn primary" disabled={!picked.length || s.busy} onClick={() => void s.run(async () => { await client.addMembers(conversationId, picked, history); onClose(); })}>
+          <button className="btn primary" disabled={!picked.length || s.busy} onClick={() => void s.run(async () => {
+            await client.addMembers(conversationId, picked, history);
+            onClose();
+            // Recién agregada, lo que sigue es decir qué hace aquí.
+            const one = picked.length === 1 ? all.find((p) => p.id === picked[0]) : undefined;
+            toast(one ? t('add.addedOne', { name: one.name }) : t('add.addedN', { n: picked.length }), one && canTag(conv, one.id, d.me.id) ? { label: t('mtag.add'), run: () => openRole(conv.id, one.id) } : undefined, one ? 7000 : 3200);
+          })}>
             {picked.length ? t('add.addN', { n: picked.length }) : t('dlg.add')}
           </button>
         </div>

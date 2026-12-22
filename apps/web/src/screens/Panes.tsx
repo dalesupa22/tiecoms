@@ -23,11 +23,14 @@ import { setWaSend } from './WhatsApp.tsx';
 import { IssuesBody, NewIssueDialog } from './Issues.tsx';
 import { GgButton, GgSidePanel, ReplyForMe, SelectionBar, SuggestDialog, waSource, type GgHost, type Quote } from './GgSide.tsx';
 import { WaAvatar, waInboxMenu, waMainListMenu, useWaInboxRow } from './WaInbox.tsx';
+import { Icon } from '../icons.tsx';
+import { NextUnread } from './NextUnread.tsx';
+import { openedToRead } from '../read-actions.ts';
 import { ReminderDialog } from '../actions.tsx';
 import { isSelfChat } from '../ui.tsx';
 import { BASE, navigate } from '../router.ts';
 import { copyText, toast } from '../menu.tsx';
-import { AgendaScreen } from './Calendar.tsx';
+import { AgendaScreen } from './Agenda.tsx';
 import { TrazoScreen } from './Lineage.tsx';
 import { CallsScreen } from './Call.tsx';
 import { captureWaPrivacy, openWaDialog, openWaMenuAt, showWaDialogUntilClosed, useWaPrivacy, waMenuProps, waPrivacySyncing, waPrivacyUnavailable } from '../wa-privacy-ui.tsx';
@@ -53,12 +56,12 @@ function PaneHead({ icon, title, sub, frame, extra }: { icon: ReactNode; title: 
       <div className="pane-head-actions">
       {extra}
       <PaneSizeControl size={frame.size} />
-      {frame.presentation !== 'sidebar' && <button className="icon-btn head-keep" aria-label={t('tint.title')} title={t('tint.title')} onClick={(e) => frame.onTint(e.currentTarget)}>🎨</button>}
-      {frame.presentation !== 'sidebar' && <button className={`icon-btn head-keep pane-pin-control ${frame.pinned ? 'is-on' : ''}`} aria-pressed={frame.pinned} aria-label={t(frame.pinned ? 'grid.unpin' : 'grid.pin')} title={t(frame.pinned ? 'grid.unpin' : 'grid.pin')} onClick={frame.onPin}><span aria-hidden>📌</span>{frame.pinned && <span className="pane-pin-label">{locale().startsWith('en') ? 'Pinned' : 'Fijado'}</span>}</button>}
+      {frame.presentation !== 'sidebar' && <button className="icon-btn head-keep" aria-label={t('tint.title')} title={t('tint.title')} onClick={(e) => frame.onTint(e.currentTarget)}><Icon name="palette" size={17} /></button>}
+      {frame.presentation !== 'sidebar' && <button className={`icon-btn head-keep pane-pin-control ${frame.pinned ? 'is-on' : ''}`} aria-pressed={frame.pinned} aria-label={t(frame.pinned ? 'grid.unpin' : 'grid.pin')} title={t(frame.pinned ? 'grid.unpin' : 'grid.pin')} onClick={frame.onPin}><Icon name="pin" size={17} />{frame.pinned && <span className="pane-pin-label">{locale().startsWith('en') ? 'Pinned' : 'Fijado'}</span>}</button>}
       {frame.presentation === 'sidebar' && <button className="btn small" onClick={frame.onOnly}>{frame.expanded ? (locale().startsWith('en') ? '↙ Side panel' : '↙ Vista lateral') : (locale().startsWith('en') ? '⤢ Expand' : '⤢ Expandir')}</button>}
-      {frame.presentation !== 'sidebar' && frame.onCollapse && <button className="icon-btn head-keep pane-collapse-control" aria-label={t('split.collapse')} title={t('split.collapse')} onClick={frame.onCollapse}>▁</button>}
-      {frame.presentation !== 'sidebar' && frame.count > 1 && <button className="icon-btn head-keep" aria-label={t('split.only')} title={t('split.only')} onClick={frame.onOnly}>⤢</button>}
-      <button className="icon-btn head-keep" aria-label={t('split.close')} title={t('split.close')} onClick={frame.onClose}>×</button>
+      {frame.presentation !== 'sidebar' && frame.onCollapse && <button className="icon-btn head-keep pane-collapse-control" aria-label={t('split.collapse')} title={t('split.collapse')} onClick={frame.onCollapse}><Icon name="minimize" size={17} /></button>}
+      {frame.presentation !== 'sidebar' && frame.count > 1 && <button className="icon-btn head-keep" aria-label={t('split.only')} title={t('split.only')} onClick={frame.onOnly}><Icon name="expand" size={17} /></button>}
+      <button className="icon-btn head-keep" aria-label={t('split.close')} title={t('split.close')} onClick={frame.onClose}><Icon name="close" size={17} /></button>
       </div>
     </div>
   );
@@ -264,7 +267,7 @@ function WaReply({ accountId, jid, onSent, draft, fileDraft }: { accountId: stri
 /** Los mensajes de una conversación de WhatsApp (con el ⠿ de cada uno) y la caja para responder. */
 /** Lo que «gg de este chat» le pide a la vista: citar, marcar varios y el borrador para la caja. */
 interface WaGg { source: string; host: GgHost; selected: Set<string>; toggle: (m: WaMessageDTO) => void; ask: (m: WaMessageDTO) => void; draft: { text: string; key: number } | null; onSelectAsk: () => void; onClear: () => void }
-function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { accountId: string; jid: string; name: string; isGroup: boolean; gg?: WaGg; active?: boolean }) {
+function WaChatView({ accountId, jid, name, isGroup, gg, active = true, nextId }: { accountId: string; jid: string; name: string; isGroup: boolean; gg?: WaGg; active?: boolean; nextId?: string }) {
   const d = useClient((s) => s.data)!;
   const revision = useClient((s) => s.waRevision);
   const mailOn = d.features?.mail === true;
@@ -289,6 +292,8 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
   useEffect(() => () => { if (sentRefresh.current) clearTimeout(sentRefresh.current); }, [active, accountId, jid]);
   useEffect(() => { if (stickToBottom.current) box.current?.scrollTo({ top: box.current.scrollHeight }); }, [messages]);
   const last = messages?.[messages.length - 1] ?? null;
+  // Igual que en un chat de chaggu: al final sale el siguiente por leer, hasta que respondes.
+  const [catchingUp, setCatchingUp] = useState(() => !!nextId && openedToRead(nextId));
   const dim = useWaDim();
   // Soltar aquí un archivo de chaggu (Attachments.tsx): se crea un enlace para verlo y cae en la caja de responder.
   const [fileDraft, setFileDraft] = useState<{ link: FileLink; key: number } | null>(null);
@@ -321,7 +326,7 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
               {...waMenuProps({ accountId, jid }, () => [
                 ...(mailOn ? [{ label: t('wa.bring'), icon: '⤴', onSelect: bring }] : []),
                 { label: t('common.copy'), icon: '⧉', onSelect: () => void copyText(m.body).then(() => toast(t('common.copied'))) },
-                ...(gg ? [{ divider: true }, { label: t('ggs.ask'), onSelect: () => gg.ask(m) }, { label: gg.selected.has(m.id) ? t('ggs.clearSel') : t('ggs.select'), icon: '◯', hint: t('ggs.selectHint'), onSelect: () => gg.toggle(m) }] : []),
+                ...(gg ? [{ divider: true }, { label: t('ggs.ask').replace(/^✨\s*/, ''), icon: '✨', onSelect: () => gg.ask(m) }, { label: gg.selected.has(m.id) ? t('ggs.clearSel') : t('ggs.select'), icon: '◯', hint: t('ggs.selectHint'), onSelect: () => gg.toggle(m) }] : []),
               ])}
               {...(gg ? { onMouseDown: (e: React.MouseEvent) => { if (e.shiftKey) e.preventDefault(); }, onClickCapture: (e: React.MouseEvent) => { if (e.shiftKey) { e.preventDefault(); e.stopPropagation(); gg.toggle(m); } } } : {})}>
               {gg && <button className={`msg-sel wa-sel ${gg.selected.has(m.id) ? 'on' : ''}`} aria-pressed={gg.selected.has(m.id)} aria-label={t('ggs.select')} title={t('ggs.selectHint')} onClick={(e) => { e.stopPropagation(); gg.toggle(m); }}>{gg.selected.has(m.id) ? '✓' : ''}</button>}
@@ -341,6 +346,7 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
             </div>
           );
         })}
+        {nextId && catchingUp && messages && <NextUnread id={nextId} />}
       </div>
       {gg && <SelectionBar n={gg.selected.size} onAsk={gg.onSelectAsk} onClear={gg.onClear}
         // Varios mensajes a un chat en una sola tarjeta (pedido de Danny, 14-oct-2026), en el orden del chat.
@@ -348,9 +354,9 @@ function WaChatView({ accountId, jid, name, isGroup, gg, active = true }: { acco
           const picked = (messages ?? []).filter((m) => gg.selected.has(m.id));
           if (picked.length) openWaDialog({ accountId, jid }, (close) => <WaShareDialog accountId={accountId} jid={jid} chatName={name} isGroup={isGroup} messages={picked} onDone={gg.onClear} onClose={close} />);
         } } : {})} />}
-      {gg && last && !last.fromMe && <div className="row gg-compose-row"><span className="grow" /><ReplyForMe source={gg.source} host={gg.host} /></div>}
+      {gg && last && !last.fromMe && <div className="row gg-compose-row"><span className="grow" /><ReplyForMe source={gg.source} host={gg.host} to={{ id: last.id, author: (last.author ?? name).split(' ')[0]!, text: last.body.slice(0, 90) }} /></div>}
       {fileOver && <div className="flink-drop small" aria-hidden>🔗 {t('flink.dropHint')}</div>}
-      <div className="flink-wrap" {...fileDrop}><WaReply accountId={accountId} jid={jid} onSent={() => { if (sentRefresh.current) clearTimeout(sentRefresh.current); sentRefresh.current = setTimeout(load, 1500); }} draft={gg?.draft} fileDraft={fileDraft} /></div>
+      <div className="flink-wrap" {...fileDrop}><WaReply accountId={accountId} jid={jid} onSent={() => { setCatchingUp(false); if (sentRefresh.current) clearTimeout(sentRefresh.current); sentRefresh.current = setTimeout(load, 1500); }} draft={gg?.draft} fileDraft={fileDraft} /></div>
       <div className="pane-foot small muted">{t('grid.waFoot')}</div>
     </>
   );
@@ -379,7 +385,7 @@ async function selfConversation() {
  * Un chat de WhatsApp con «gg de este chat»: el botón va en la cabecera (head), el panel a la derecha. Lo usan el
  * panel de la cuadrícula y la pantalla /whatsapp/:accountId/:jid. Fuente wa:<acc>:<jid>.
  */
-function WaGgChat({ accountId, jid, name, isGroup, head, active = true }: { accountId: string; jid: string; name: string; isGroup: boolean; head: (gg: ReactNode) => ReactNode; active?: boolean }) {
+function WaGgChat({ accountId, jid, name, isGroup, head, active = true, nextId }: { accountId: string; jid: string; name: string; isGroup: boolean; head: (gg: ReactNode) => ReactNode; active?: boolean; nextId?: string }) {
   const source = waSource(accountId, jid);
   const { acc } = useWaAccount(accountId);
   const [open, setOpen] = useState(false);
@@ -398,6 +404,7 @@ function WaGgChat({ accountId, jid, name, isGroup, head, active = true }: { acco
   const host: GgHost = {
     // Solo cae en la caja si la cuenta puede responder desde chaggu; si no, se copia para pegarlo en WhatsApp.
     useDraft: (text) => { if (!hostValid()) return; if (canSend) setDraft({ text, key: Date.now() }); else void copyText(text).then(() => { if (hostValid()) toast(t('wa.copiedDraft')); }); },
+    copies: !canSend,
     task: (p) => { if (hostValid()) return showWaDialogUntilClosed({ accountId, jid }, (close) => <NewIssueDialog defaultTitle={p.title} defaultDue={p.due} wa={{ accountId, jid }} onClose={close} />); },
     reminder: (p) => { if (!hostValid()) return; return selfConversation().then((conv) => { if (hostValid() && conv) return showWaDialogUntilClosed({ accountId, jid }, (close) => <ReminderDialog conv={conv} defaultNote={`${name}: ${p.title}`} defaultDate={p.due} onClose={close} />); }).catch((e) => { if (hostValid()) toast(errorText(e)); }); },
   };
@@ -410,7 +417,7 @@ function WaGgChat({ accountId, jid, name, isGroup, head, active = true }: { acco
       {head(btn)}
       <div className={`wa-gg-body ${open ? 'has-gg' : ''}`}>
         <div className="wa-gg-chat">
-          <WaChatView active={active} accountId={accountId} jid={jid} name={name} isGroup={isGroup}
+          <WaChatView active={active} accountId={accountId} jid={jid} name={name} isGroup={isGroup} nextId={nextId}
             gg={{ source, host, selected, toggle, ask, draft, onSelectAsk: () => setSuggestFor([...selected]), onClear: () => setSelected(new Set()) }} />
         </div>
         {open && <GgSidePanel source={source} chatName={name} quoted={quotes} onClearQuote={(id) => setQuotes((q) => (id ? q.filter((x) => x.id !== id) : []))}
@@ -453,9 +460,9 @@ export function WaChatScreen({ accountId, jid }: { accountId: string; jid: strin
   return (
     <WaCompaniesContext.Provider value={coCtx}>
     <div className={`pane-typed wa-chat-screen${companies && coOpen ? ' has-co' : ''}`}>
-      <WaGgChat key={`${accountId}|${jid}`} accountId={accountId} jid={jid} name={name} isGroup={isGroup} head={(gg) => (
+      <WaGgChat key={`${accountId}|${jid}`} accountId={accountId} jid={jid} name={name} isGroup={isGroup} nextId={`wa:${accountId}:${jid}`} head={(gg) => (
         <div className="pane-head conv-head">
-          <button className="icon-btn" aria-label={t('common.back')} onClick={() => (history.length > 1 ? history.back() : navigate('/whatsapp'))}>‹</button>
+          <button className="icon-btn" aria-label={t('common.back')} onClick={() => (history.length > 1 ? history.back() : navigate('/whatsapp'))}><Icon name="back" size={20} /></button>
           <WaAvatar w={{ name, isGroup }} size={30} companies={companies?.companies} />
           <div className="pane-title"><b className="ellipsis">{name}</b>{companies && !off ? <CompanyStrip d={companies} onOpen={() => setCoOpen((v) => !v)} /> : <span className="small muted ellipsis">{off ? t('wa.disconnected') : `WhatsApp${chat ? ` · ${chat.accountLabel}` : ''}`}</span>}</div>
           {gg}
@@ -572,7 +579,7 @@ export function WaListPane({ frame }: { frame: PaneFrame }) {
                   <div key={`${c.accountId}|${c.jid}`} className={`wa-row ${c.unread ? 'unread' : ''}`} role="button" tabIndex={0} draggable
                     onClick={() => { if (client.isWaChatVisible(c.accountId, c.jid)) setOpen(c); }} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (client.isWaChatVisible(c.accountId, c.jid)) setOpen(c); } }}
                     onDragStart={(e) => setDrag(e, 'wa', { accountId: c.accountId, jid: c.jid, name: c.name, isGroup: c.isGroup }, c.name)}>
-                    <span className="wa-av" aria-hidden>{c.isGroup ? '👥' : '👤'}</span>
+                    <span className="wa-av" aria-hidden><Icon name={c.isGroup ? 'people' : 'person'} size={21} /></span>
                     <span className="grow" style={{ minWidth: 0 }}>
                       <span className="row" style={{ gap: 6 }}><b className="ellipsis grow">{c.pinned && <span aria-label={locale().startsWith('en') ? 'Pinned conversation' : 'Conversación fijada'}>📌 </span>}{c.name}</b><span className="small muted" title={c.lastMessageAt ? new Date(c.lastMessageAt).toLocaleString(locale()) : ''}>{when(c.lastMessageAt)}</span></span>
                       <span className="small muted ellipsis" style={{ display: 'block' }}>{c.lastPreview ?? ''}</span>

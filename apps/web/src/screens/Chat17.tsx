@@ -15,9 +15,9 @@ import { navigate } from '../router.ts';
 import { quickSearch } from '../quick-search.ts';
 import { compareConversations } from '../home-order.ts';
 import { Avatar, ConvAvatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
-import { EventChatCard, EventComments, openEvent } from './Calendar.tsx';
-import { CommentsNoticeLine } from './Mail.tsx';
-import { IssueChatCard, issueFlags } from './Issues.tsx';
+import { EventChatCard, EventComments, IssueChatCard, openEvent } from '../later.tsx';
+import { CommentsNoticeLine } from '../mail-bits.tsx';
+import { issueFlags } from '../issue-bits.tsx';
 import { openDialog } from '../actions.tsx';
 
 // ---------- #grupos ----------

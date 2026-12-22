@@ -5,28 +5,62 @@ import { errorText, locale, t } from './i18n.ts';
 import { copyLink, copyText, toast, type MenuItem } from './menu.tsx';
 import { convLink, messageLink, workspaceLink } from './app-links.ts';
 import { BASE, navigate } from './router.ts';
-import { Modal, conversationTitle, personById } from './ui.tsx';
+import { DialogBack, Modal, conversationTitle, personById } from './ui.tsx';
 import { previewModeMenu } from './screens/Links.tsx';
 import { SleepDialog, sleepSummary } from './screens/Sleep.tsx';
 import { MUTE_FOREVER, activeUntil, isForever, tomorrowAt8, untilText } from './silence.ts';
 import { DEFAULT_SOUND, playMessageSound } from './sound.ts';
 import { MAX_PANES, currentPanes, isOpenInPanes, openBeside, splitAvailable } from './split.ts';
-import { InOverlayHost } from './overlay-host.tsx';
+import { InDialog, InOverlayHost } from './overlay-host.tsx';
+import { openChatInfo, openPersonProfile } from './later.tsx';
 
 // ---------- Diálogos globales (se pueden abrir desde cualquier menú) ----------
-let dialog: ((close: () => void) => ReactNode) | null = null;
+type DialogRender = (close: () => void) => ReactNode;
+/** `card`: una ficha (persona, grupo, reunión). Lo que se abre desde una ficha queda encima, y al cerrarlo se vuelve a ella. */
+interface OpenDialog { id: number; render: DialogRender; card: boolean }
+let stack: OpenDialog[] = [];
+let opened = 0;
 const dl = new Set<() => void>();
-export function openDialog(render: (close: () => void) => ReactNode) { dialog = render; dl.forEach((l) => l()); }
-export const getDialogIdentity = () => dialog;
-const closeDialog = () => { dialog = null; dl.forEach((l) => l()); };
+/**
+ * En el celular, «atrás» (el botón o deslizar desde el borde) cierra la ficha de encima en vez de sacarte del chat: abrirla
+ * suma un paso al historial, y cerrarla o irse a otra parte (router.ts) lo quita.
+ */
+let leaving = false;
+const setStack = (next: OpenDialog[]) => {
+  const had = stack.length;
+  stack = next;
+  dl.forEach((l) => l());
+  if (next[0]?.card && !history.state?.card && !splitAvailable()) history.pushState({ card: true }, '');
+  else if (had && !next.length && history.state?.card) setTimeout(() => { if (!stack.length && history.state?.card) { leaving = true; history.back(); } });
+};
+if (typeof window !== 'undefined') window.addEventListener('popstate', (e) => {
+  const mine = leaving || (stack[0]?.card && !history.state?.card);
+  if (!mine) return;
+  e.stopImmediatePropagation();
+  if (leaving) leaving = false; else setStack(stack.slice(0, -1));
+}, true);
+// Ir a otra pantalla desde una ficha (un grupo en común, el calendario) las cierra todas.
+if (typeof window !== 'undefined') window.addEventListener('chaggu:navigate', () => { if (stack.some((x) => x.card)) closeAll(); });
+const under = () => (stack.at(-1)?.card ? stack : []);
+export function openDialog(render: DialogRender) { setStack([...under(), { id: ++opened, render, card: false }]); }
+/** Fichas enlazadas: del grupo a una persona, de ahí a una reunión… «‹» vuelve a la anterior y «×» las cierra todas. */
+export function openCard(render: DialogRender) { setStack([...under(), { id: ++opened, render, card: true }]); }
+export const getDialogIdentity = () => stack.at(-1)?.render ?? null;
+const closeAll = () => setStack([]);
 /** A sequential workflow awaits each form instead of replacing it with the next suggestion. */
-export function showDialogUntilClosed(render: (close: () => void) => ReactNode): Promise<void> {
+export function showDialogUntilClosed(render: DialogRender): Promise<void> {
   return new Promise((resolve) => openDialog((close) => render(() => { close(); resolve(); })));
 }
 export function DialogHost() {
-  const d = useSyncExternalStore((l) => { dl.add(l); return () => dl.delete(l); }, () => dialog);
-  // Con la llamada en pantalla completa, el diálogo sale dentro de ella (overlay-host.tsx).
-  return d ? <InOverlayHost>{d(closeDialog)}</InOverlayHost> : null;
+  const all = useSyncExternalStore((l) => { dl.add(l); return () => dl.delete(l); }, () => stack);
+  if (!all.length) return null;
+  const pop = (id: number) => () => setStack(stack.filter((x) => x.id < id));
+  // Con la llamada en pantalla completa, el diálogo sale dentro de ella (overlay-host.tsx). Las de abajo siguen montadas
+  // (sin verse) para volver a ellas tal como estaban.
+  return <InOverlayHost><InDialog.Provider value>{all.map((x, i) => {
+    const back = i > 0 && x.card ? pop(x.id) : null;
+    return <DialogBack.Provider key={x.id} value={back}><div className="dialog-layer" hidden={i < all.length - 1}>{x.render(x.card ? closeAll : pop(x.id))}</div></DialogBack.Provider>;
+  })}</InDialog.Provider></InOverlayHost>;
 }
 
 // ---------- Tiempos rápidos ----------
@@ -262,6 +296,8 @@ export function conversationMenu(conv: ConversationDTO, extra: { onNewMeeting?: 
     // Hasta 4 en paralelo (split.ts), solo en pantalla ancha y si no está ya abierta.
     ...(splitAvailable() && !isOpenInPanes(conv.id) && currentConversationId() !== conv.id
       ? [{ label: currentPanes().length >= MAX_PANES ? t('split.openReplace') : t('split.open'), icon: '⊞', onSelect: () => openBeside(conv.id, currentConversationId()) }] : []),
+    // Dentro del chat ya está al tocar el nombre.
+    ...(currentConversationId() !== conv.id ? [{ label: t(conv.kind === 'direct' ? 'info.person' : 'info.group'), icon: 'ⓘ', onSelect: () => openChatInfo(conv.id) }] : []),
     { divider: true },
     { label: pinned ? t('menu.unpinTop') : t('menu.pinTop'), icon: '📌', onSelect: () => client.setConversationPrefs(conv.id, { pinned: !pinned }).catch((e) => toast(errorText(e))) },
     // «Marcar como leído» mira el grupo y sus derivadas (hilos, ramas): así no queda «leído» con pendientes escondidos.
@@ -296,8 +332,9 @@ export function workspaceMenu(ws: WorkspaceDTO, extra: { onNewGroup?: () => void
   ];
 }
 
-export function personMenu(p: PersonDTO): MenuItem[] {
+export function personMenu(p: PersonDTO, conversationId?: string): MenuItem[] {
   const me = client.getState().data?.me.id;
-  if (p.id === me) return [];
-  return [{ label: t('people.sendMessage'), icon: '✉', onSelect: () => void client.openDirect(p.id).then((r) => navigate(`/c/${r.id}`)).catch((e) => toast(errorText(e))) }];
+  const card: MenuItem = { label: t('person.view'), icon: '👤', onSelect: () => openPersonProfile(p, conversationId) };
+  if (p.id === me) return [card];
+  return [{ label: t('people.sendMessage'), icon: '✉', onSelect: () => void client.openDirect(p.id).then((r) => navigate(`/c/${r.id}`)).catch((e) => toast(errorText(e))) }, card];
 }

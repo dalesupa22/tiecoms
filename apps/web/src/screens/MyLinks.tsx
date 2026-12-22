@@ -5,15 +5,14 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { BookingHostBookingDTO, BookingHours, BookingPageDTO, RoomDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
-import { openDialog } from '../actions.tsx';
+import { openCard, openDialog } from '../actions.tsx';
 import { startRoom } from '../call.ts';
 import { errorText, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
+import { Icon } from '../icons.tsx';
 import { navigate } from '../router.ts';
 import { Modal } from '../ui.tsx';
 
-const OPEN_KEY = 'chaggu.agenda.links';
-const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) === '1'; } catch { return false; } };
 
 // ---------- Salas ----------
 /** «Crear enlace de reunión»: una sala nueva y su enlace para compartir. */
@@ -146,14 +145,10 @@ function PageForm({ page, onClose, onSaved }: { page?: BookingPageDTO; onClose: 
 const day = (b: BookingHostBookingDTO) => new Date(b.startsAt).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
 const hour = (b: BookingHostBookingDTO) => new Date(b.startsAt).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });
 
-export function MyLinks() {
-  const me = useClient((s) => s.data?.me.id);
-  const enabled = useClient((s) => !!s.data?.features?.calls);
-  const [open, setOpenState] = useState(readOpen);
+function useLinks(live: boolean) {
   const [rooms, setRooms] = useState<RoomDTO[] | null>(null);
   const [pages, setPages] = useState<BookingPageDTO[] | null>(null);
   const [bookings, setBookings] = useState<BookingHostBookingDTO[]>([]);
-  const setOpen = (v: boolean) => { setOpenState(v); try { localStorage.setItem(OPEN_KEY, v ? '1' : '0'); } catch { /* sin almacenamiento */ } };
 
   const load = () => {
     void client.myRooms().then(setRooms).catch(() => setRooms([]));
@@ -162,92 +157,102 @@ export function MyLinks() {
   };
   useEffect(() => { load(); window.addEventListener('chaggu:links', load); return () => window.removeEventListener('chaggu:links', load); }, []);
   // Mientras está abierto, se refresca cada 30 s (quién entró a la sala, citas nuevas).
-  useEffect(() => { if (!open) return; const id = setInterval(load, 30_000); return () => clearInterval(id); }, [open]);
+  useEffect(() => { if (!live) return; const id = setInterval(load, 30_000); return () => clearInterval(id); }, [live]);
+  return { rooms, pages, bookings, load };
+}
 
+/** En la agenda es un botón; sus páginas, citas y salas se abren en una ficha, sin empujar el calendario hacia abajo (CH125). */
+export function MyLinks() {
+  const { rooms, pages, bookings } = useLinks(false);
   const total = (rooms?.length ?? 0) + (pages?.length ?? 0);
   const upcoming = bookings.filter((b) => b.status === 'confirmed' && Date.parse(b.endsAt) > Date.now());
+  return (
+    <button type="button" className="btn small agenda-links" aria-haspopup="dialog" aria-label={t('links.title')} onClick={() => openCard((close) => <LinksCard onClose={close} />)}>
+      <Icon name="link" size={16} /><span className="agenda-links-name">{t('links.title')}</span>
+      {upcoming.length > 0 ? <span className="links-badge ok">{t('links.upcoming', { n: upcoming.length })}</span> : total > 0 && <span className="muted">{total}</span>}
+    </button>
+  );
+}
+
+function LinksCard({ onClose }: { onClose: () => void }) {
+  const me = useClient((s) => s.data?.me.id);
+  const enabled = useClient((s) => !!s.data?.features?.calls);
+  const { rooms, pages, bookings, load } = useLinks(true);
   const copy = (url: string) => void copyText(url).then(() => toast(t('links.copied')));
   // Un solo aviso arriba si alguna de mis páginas no puede ofrecer horarios porque mi calendario no está conectado.
   const needsCal = (pages ?? []).some((p) => p.hostsStatus.some((h) => h.id === me && h.calendar !== 'google' && h.calendar !== 'microsoft'));
 
   return (
-    <section className="links-panel" aria-label={t('links.title')}>
-      <button className="links-head" aria-expanded={open} onClick={() => setOpen(!open)}>
-        <span aria-hidden>🔗</span><span className="grow">{t('links.title')}</span>
-        {upcoming.length > 0 && <span className="links-badge ok">{t('links.upcoming', { n: upcoming.length })}</span>}
-        <span className="count">{total}</span><span aria-hidden>{open ? '▾' : '▸'}</span>
-      </button>
-      {open && (
-        <div className="links-body">
-          {needsCal && (
-            <div className="links-connect" role="status">
-              <span className="grow">{t('links.connectHint')}</span>
-              <button className="btn small accent" onClick={() => navigate('/ajustes#reuniones')}>{t('links.connectCal')}</button>
-            </div>
-          )}
-          <div className="links-col links-wide">
-            <div className="row"><b className="grow">{t('links.pages')}</b><button className="btn small" onClick={() => openDialog((close) => <PageForm onClose={close} onSaved={load} />)}>{t('links.newPage')}</button></div>
-            <p className="small muted" style={{ margin: 0 }}>{t('links.pagesHint')}</p>
-            {(pages ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noPages')}</p>}
-            <div className="links-grid">
-              {(pages ?? []).map((p) => {
-                const mine = p.hostsStatus.some((h) => h.id === me);
-                return (
-                  <div key={p.id} className="links-item">
-                    <div className="row"><b className="grow ellipsis" title={p.title}>{p.title}</b>{!p.active && <span className="links-badge warn">off</span>}{p.upcoming > 0 && <span className="links-badge ok">{t('links.upcoming', { n: p.upcoming })}</span>}</div>
-                    <a className="url ellipsis" href={p.url} target="_blank" rel="noreferrer" title={p.url}>{p.url.replace(/^https?:\/\//, '')}</a>
-                    <div className="small muted">{p.mode === 'collective' ? t('links.collective') : t('links.roundRobin')} · {t('bk.minutes', { n: p.durationMin })}</div>
-                    <div className="badges">
-                      {p.hostsStatus.map((h) => <span key={h.id} className={`links-badge ${h.calendar === 'google' || h.calendar === 'microsoft' ? 'ok' : 'warn'}${h.id === me ? ' me' : ''}`} title={h.calendar === 'none' ? t('links.calNone') : h.calendar === 'reconnect' ? t('links.calReconnect') : t('links.calOk')}>
-                        {h.name.split(' ')[0]} {h.calendar === 'google' || h.calendar === 'microsoft' ? '✓' : '!'}</span>)}
-                    </div>
-                    <div className="links-actions">
-                      <button className="btn small" onClick={() => copy(p.url)}>{t('links.copy')}</button>
-                      {(p.ownerId === me || mine) && <button className="btn small ghost" onClick={() => openDialog((close) => <PageForm page={p} onClose={close} onSaved={load} />)}>{t('links.f.edit')}</button>}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+    <Modal title={t('links.title')} onClose={onClose} className="card-modal links-modal">
+      <div className="links-body">
+        {needsCal && (
+          <div className="links-connect" role="status">
+            <span className="grow">{t('links.connectHint')}</span>
+            <button className="btn small accent" onClick={() => navigate('/ajustes#reuniones')}>{t('links.connectCal')}</button>
           </div>
-          <div className="links-col links-wide">
-            <b>{t('links.bookings')}</b>
-            {bookings.length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noBookings')}</p>}
-            {bookings.map((b) => (
-              <div key={b.id} className={`links-item links-booking${b.status === 'cancelled' ? ' cancelled' : ''}`}>
-                <div className="when"><b>{day(b)}</b><span>{hour(b)}</span></div>
-                <div className="info">
-                  <b className="ellipsis">{b.guestName}</b>
-                  <span className="small muted ellipsis" title={b.guestEmail}>{b.pageTitle} · {b.guestEmail}</span>
-                  {b.note && <span className="small muted ellipsis" title={b.note}>“{b.note}”</span>}
-                </div>
-                {b.status === 'cancelled' ? <span className="links-badge">{t('links.cancelled')}</span> : (
+        )}
+        <div className="links-col links-wide">
+          <div className="row"><b className="grow">{t('links.pages')}</b><button className="btn small" onClick={() => openDialog((close) => <PageForm onClose={close} onSaved={load} />)}>{t('links.newPage')}</button></div>
+          <p className="small muted" style={{ margin: 0 }}>{t('links.pagesHint')}</p>
+          {(pages ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noPages')}</p>}
+          <div className="links-grid">
+            {(pages ?? []).map((p) => {
+              const mine = p.hostsStatus.some((h) => h.id === me);
+              return (
+                <div key={p.id} className="links-item">
+                  <div className="row"><b className="grow ellipsis" title={p.title}>{p.title}</b>{!p.active && <span className="links-badge warn">off</span>}{p.upcoming > 0 && <span className="links-badge ok">{t('links.upcoming', { n: p.upcoming })}</span>}</div>
+                  <a className="url ellipsis" href={p.url} target="_blank" rel="noreferrer" title={p.url}>{p.url.replace(/^https?:\/\//, '')}</a>
+                  <div className="small muted">{p.mode === 'collective' ? t('links.collective') : t('links.roundRobin')} · {t('bk.minutes', { n: p.durationMin })}</div>
+                  <div className="badges">
+                    {p.hostsStatus.map((h) => <span key={h.id} className={`links-badge ${h.calendar === 'google' || h.calendar === 'microsoft' ? 'ok' : 'warn'}${h.id === me ? ' me' : ''}`} title={h.calendar === 'none' ? t('links.calNone') : h.calendar === 'reconnect' ? t('links.calReconnect') : t('links.calOk')}>
+                      {h.name.split(' ')[0]} {h.calendar === 'google' || h.calendar === 'microsoft' ? '✓' : '!'}</span>)}
+                  </div>
                   <div className="links-actions">
-                    {b.joinUrl && <a className="btn small primary" href={b.joinUrl} target="_blank" rel="noreferrer" aria-label={t('links.enter')}>🎥</a>}
-                    <button className="btn small ghost" onClick={() => { if (confirm(t('links.cancelBookingAsk', { name: b.guestName }))) void client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.cancelBooking')}</button>
+                    <button className="btn small" onClick={() => copy(p.url)}>{t('links.copy')}</button>
+                    {(p.ownerId === me || mine) && <button className="btn small ghost" onClick={() => openDialog((close) => <PageForm page={p} onClose={close} onSaved={load} />)}>{t('links.f.edit')}</button>}
                   </div>
-                )}
-              </div>
-            ))}
-          </div>
-          <div className="links-col links-wide">
-            <div className="row"><b className="grow">{t('links.rooms')}</b>{enabled && <button className="btn small" onClick={() => newRoomDialog()}>{t('links.newRoom')}</button>}</div>
-            <p className="small muted" style={{ margin: 0 }}>{t('links.roomsHint')}</p>
-            {(rooms ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.empty')}</p>}
-            {(rooms ?? []).map((r) => (
-              <div key={r.id} className="links-item">
-                <div className="row"><b className="grow ellipsis">{r.title || `🎥 ${r.code}`}</b>{r.live && <span className="links-badge ok">{t('links.live', { n: r.guests })}</span>}</div>
-                <span className="url">{r.url}</span>
-                <div className="links-actions">
-                  <button className="btn small" onClick={() => copy(r.url)}>{t('links.copy')}</button>
-                  <button className="btn small primary" onClick={() => void startRoom(r.id).catch((e) => toast(errorText(e)))}>🎥 {t('links.enter')}</button>
-                  <button className="btn small ghost" onClick={() => { if (confirm(t('links.deleteAsk'))) void client.deleteRoom(r.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.delete')}</button>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         </div>
-      )}
-    </section>
+        <div className="links-col links-wide">
+          <b>{t('links.bookings')}</b>
+          {bookings.length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.noBookings')}</p>}
+          {bookings.map((b) => (
+            <div key={b.id} className={`links-item links-booking${b.status === 'cancelled' ? ' cancelled' : ''}`}>
+              <div className="when"><b>{day(b)}</b><span>{hour(b)}</span></div>
+              <div className="info">
+                <b className="ellipsis">{b.guestName}</b>
+                <span className="small muted ellipsis" title={b.guestEmail}>{b.pageTitle} · {b.guestEmail}</span>
+                {b.note && <span className="small muted ellipsis" title={b.note}>“{b.note}”</span>}
+              </div>
+              {b.status === 'cancelled' ? <span className="links-badge">{t('links.cancelled')}</span> : (
+                <div className="links-actions">
+                  {b.joinUrl && <a className="btn small primary" href={b.joinUrl} target="_blank" rel="noreferrer" aria-label={t('links.enter')}><Icon name="video" size={16} /></a>}
+                  <button className="btn small ghost" onClick={() => { if (confirm(t('links.cancelBookingAsk', { name: b.guestName }))) void client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.cancelBooking')}</button>
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+        <div className="links-col links-wide">
+          <div className="row"><b className="grow">{t('links.rooms')}</b>{enabled && <button className="btn small" onClick={() => newRoomDialog()}>{t('links.newRoom')}</button>}</div>
+          <p className="small muted" style={{ margin: 0 }}>{t('links.roomsHint')}</p>
+          {(rooms ?? []).length === 0 && <p className="small muted" style={{ margin: 0 }}>{t('links.empty')}</p>}
+          {(rooms ?? []).map((r) => (
+            <div key={r.id} className="links-item">
+              <div className="row"><b className="grow ellipsis">{r.title || `🎥 ${r.code}`}</b>{r.live && <span className="links-badge ok">{t('links.live', { n: r.guests })}</span>}</div>
+              <span className="url">{r.url}</span>
+              <div className="links-actions">
+                <button className="btn small" onClick={() => copy(r.url)}>{t('links.copy')}</button>
+                <button className="btn small primary" onClick={() => void startRoom(r.id).catch((e) => toast(errorText(e)))}>🎥 {t('links.enter')}</button>
+                <button className="btn small ghost" onClick={() => { if (confirm(t('links.deleteAsk'))) void client.deleteRoom(r.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.delete')}</button>
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </Modal>
   );
 }

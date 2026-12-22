@@ -1,14 +1,14 @@
 import type { WaChatDTO } from '@tiecoms/contracts';
-import { CompanyLogo, type WaCompany } from './WaCompanies.tsx';
+import { CompanyLogo } from '../company-logo.tsx';
+import type { WaCompany } from './WaCompanies.tsx';
 import { client, useClient } from '../app-client.ts';
 import { errorText, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { toast, type MenuItem } from '../menu.tsx';
-import { captureWaPrivacy, guardWaMenu, useWaPrivacy, waMenuProps } from '../wa-privacy-ui.tsx';
+import { captureWaPrivacy, guardWaMenu } from '../wa-privacy-ui.tsx';
 import { navigate } from '../router.ts';
-import { setDrag } from '../grid-actions.ts';
-import { initials, timeLabel } from '../ui.tsx';
-import { waKey } from '../home-order.ts';
-import { WaIcon } from './Mail.tsx';
+import { initials } from '../ui.tsx';
+import { WaIcon } from '../mail-bits.tsx';
 
 /**
  * WhatsApp en la bandeja (docs/WA-BANDEJA-GG-CHAT.md): un chat de WhatsApp «movido a mi lista principal» vive en
@@ -18,7 +18,7 @@ import { WaIcon } from './Mail.tsx';
 export const waChatPath = (w: Pick<WaChatDTO, 'accountId' | 'jid'>) => `/whatsapp/${w.accountId}/${encodeURIComponent(w.jid)}`;
 const suggested = (w: Pick<WaChatDTO, 'isGroup'>) => (w.isGroup ? 'groups' : 'dms');
 
-async function setInbox(w: Pick<WaChatDTO, 'accountId' | 'jid'>, patch: { inboxPlace?: 'groups' | 'dms' | 'auto' | null; inboxPinned?: boolean }, done?: string) {
+export async function setInbox(w: Pick<WaChatDTO, 'accountId' | 'jid'>, patch: { inboxPlace?: 'groups' | 'dms' | 'auto' | null; inboxPinned?: boolean }, done?: string) {
   const valid = captureWaPrivacy(w.accountId, w.jid);
   if (!valid()) return null;
   try {
@@ -88,49 +88,9 @@ export function WaAvatar({ w, size = 32, companies }: { w: Pick<WaChatDTO, 'name
   const cos = companies ?? (w as WithCompanies).companies;
   return (
     <span className={`wa-inbox-av${cos?.length ? ' co-mosaic' : ''}`} style={{ width: size, height: size, fontSize: Math.round(size * 0.38) }} aria-hidden>
-      {cos?.length ? cos.slice(0, 4).map((c) => <CompanyLogo key={c.id} c={c} size={Math.round(size * (cos.length > 1 ? 0.5 : 0.9))} />) : w.isGroup ? '👥' : initials(w.name)}
+      {cos?.length ? cos.slice(0, 4).map((c) => <CompanyLogo key={c.id} c={c} size={Math.round(size * (cos.length > 1 ? 0.5 : 0.9))} />) : w.isGroup ? <Icon name="people" size={Math.round(size * 0.58)} /> : initials(w.name)}
       <span className="wa-inbox-badge"><WaIcon size={Math.max(12, Math.round(size * 0.45))} /></span>
     </span>
-  );
-}
-
-/** Fila de WhatsApp en Grupos, DMs y Todo/Hoy. Se abre en /whatsapp/:accountId/:jid y se arrastra a la cuadrícula. */
-export function WaRow({ w, active, preview = true }: { w: WaChatDTO; active: boolean; preview?: boolean }) {
-  const visible = useWaPrivacy(() => {}, w);
-  if (!visible) return null;
-  const off = !!w.accountStatus && w.accountStatus !== 'connected';
-  const sub = off ? t('wa.disconnected') : `WhatsApp · ${w.accountLabel}`;
-  const pin = w.inboxPinnedAt ? <span className="conv-pin" title={t('side.pinned')} aria-label={t('side.pinned')}>📌</span> : null;
-  const count = w.unread > 0 ? <span className="pill wa-pill">{w.unread}</span> : null;
-  return (
-    <button className={`side-conv wa-inbox-row ${preview ? 'has-preview' : ''} ${active ? 'active' : ''} ${w.unread ? 'unread' : ''} ${off ? 'is-off' : ''}`}
-      data-wa={waKey(w)} onClick={() => { if (!client.isWaChatVisible(w.accountId, w.jid)) return; client.markWaInboxRead(w.accountId, w.jid); navigate(waChatPath(w)); }}
-      draggable onDragStart={(e) => setDrag(e, 'wa', { accountId: w.accountId, jid: w.jid, name: w.name, isGroup: w.isGroup }, w.name)}
-      {...waMenuProps(w, () => waInboxMenu(w))}>
-      <WaAvatar w={w} size={preview ? 32 : 22} />
-      {preview ? (
-        <span className="conv-lines">
-          <span className="conv-line">
-            <span className="grow ellipsis conv-title">{w.name}</span>
-            {pin}
-            <span className="conv-time">{timeLabel(w.lastMessageAt)}</span>
-          </span>
-          {(w as WithCompanies).companies?.length && !off
-            ? <span className="conv-org ellipsis co-row-orgs"><WaIcon size={11} /> {(w as WithCompanies).companies!.map((c) => <span key={c.id} className="co-row-org"><CompanyLogo c={c} size={12} />{c.name}</span>)}</span>
-            : <span className="conv-org ellipsis">{sub}</span>}
-          <span className="conv-line">
-            <span className="grow ellipsis conv-sub">{off ? '' : w.lastPreview ?? ''}</span>
-            {count}
-          </span>
-        </span>
-      ) : <>
-        <span className="grow conv-lines">
-          <span className="ellipsis">{w.name}</span>
-          <span className="conv-org ellipsis">{sub}</span>
-        </span>
-        {pin}{count}
-      </>}
-    </button>
   );
 }
 

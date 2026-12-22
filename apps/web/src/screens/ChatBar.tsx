@@ -3,9 +3,10 @@ import { useContext, useEffect, useState } from 'react';
 import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type IssueDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { getLang, locale, t } from '../i18n.ts';
+import { Glyph } from '../icons.tsx';
 import { Avatar, Modal, childrenByParent, conversationTitle, personById, timeLabel } from '../ui.tsx';
-import { EventRow, newEvent } from './Calendar.tsx';
-import { ConversationIssues, isClosed, localIso } from './Issues.tsx';
+import { ConversationIssues, EventRow, newEvent } from '../later.tsx';
+import { isClosed, localIso } from '../issue-bits.tsx';
 import { updatePersonalChat, usePersonalPreferences } from '../personal-prefs.ts';
 import { ChatHeaderVisibility } from './ChatHeaderPopover.tsx';
 
@@ -72,7 +73,7 @@ export function ChatBar({ conv, pinnedCount, canOpenIssues, onPins, onLinks, onO
 
   const btn = (key: string, icon: string, label: string, n: number, onClick: () => void, alert = false) => (
     <button key={key} className={`chatbar-btn ${n ? '' : 'is-zero'} ${alert ? 'is-alert' : ''}`} onClick={onClick} aria-label={`${label}: ${n}`}>
-      <span aria-hidden>{icon}</span><b>{n}</b><span className="chatbar-label">{label}</span>
+      <span className="chatbar-ico" aria-hidden><Glyph of={icon} size={16} /></span><b>{n}</b><span className="chatbar-label">{label}</span>
     </button>
   );
   return (
@@ -125,9 +126,9 @@ export function ChatBar({ conv, pinnedCount, canOpenIssues, onPins, onLinks, onO
               );
             })}
           </div>
-          <div className="modal-actions">
+          <div className="modal-actions is-row">
+            <button className="link-btn" onClick={() => { setPane(null); navigate(`/agenda?grupo=${conv.id}`); }}>{t('info.calendar')}</button>
             {canOpenIssues && <button className="btn" onClick={() => { setPane(null); onNewIssue(); }}>＋ {t('bar.newIssue')}</button>}
-            <button className="btn" onClick={() => { setPane(null); navigate(`/agenda?grupo=${conv.id}`); }}>📅 {getLang() === 'en' ? 'Group calendar' : 'Calendario del grupo'}</button>
             {conv.canPost && <button className="btn primary" onClick={() => { setPane(null); newEvent({ conversationId: conv.id }); }}>＋ {t('bar.newEvent')}</button>}
           </div>
         </Modal>

@@ -2,6 +2,7 @@
  * Llamadas en la web: botones del encabezado, franja «llamada en curso», aviso de llamada entrante,
  * panel flotante de la llamada (con subtítulos y el interruptor de transcripción) y la transcripción guardada.
  */
+import { Icon } from '../icons.tsx';
 import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
 import { flashTitle } from '../bubbles.tsx';
@@ -34,7 +35,7 @@ export function CallButtons({ conv }: { conv: ConversationDTO }) {
   useEffect(() => { if (on && active === undefined) void client.loadCall(conv.id).catch(() => {}); }, [on, conv.id, active]);
   if (!on || !conv.canPost) return null;
   return <>
-    <button className="icon-btn" aria-label={t('call.audio')} title={t('call.audio')} onClick={() => void startCall(conv.id, 'audio').catch(fail)}>📞</button>
+    <button className="icon-btn" aria-label={t('call.audio')} title={t('call.audio')} onClick={() => void startCall(conv.id, 'audio').catch(fail)}><Icon name="phone" /></button>
     <button className="icon-btn head-call-video" aria-label={t('call.video')} title={t('call.video')} onClick={() => void startCall(conv.id, 'video').catch(fail)}>🎥</button>
   </>;
 }

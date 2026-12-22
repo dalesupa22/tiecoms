@@ -19,7 +19,7 @@ import {
   MAX_PANES, type DragKind, dragKindOf, fitsChat, fitsSlot, setDragging, setGridSide, splitAvailable, togglePin, useDragging, useGridSide, useMetas, usePanes, usePinned, useWide, rememberBack,
 } from '../split.ts';
 import { CLASSIC_PANES, TASKS_KEY, TASKS_SLOT, slots, splitMain } from '../grid-keys.ts';
-import { ProviderIcon, WaIcon } from './Mail.tsx';
+import { ProviderIcon, WaIcon } from '../mail-bits.tsx';
 
 /** Lo que dice un cuadrito: qué es y cómo se llama. */
 function useSlotLabels() {

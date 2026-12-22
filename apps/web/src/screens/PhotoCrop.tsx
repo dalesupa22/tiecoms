@@ -8,10 +8,11 @@ const OUT = 512;
 const VIEW = 280;
 
 /**
- * Editor de recorte circular (mover y zoom) con vista previa, Cancelar y Guardar.
+ * Editor de recorte (mover y zoom) con vista previa, Cancelar y Guardar. Redondo para una persona; `group`, con las
+ * esquinas de la foto de un grupo: lo que ves es lo que queda.
  * Mismo patrón que las apps: el resultado es un JPEG/WebP cuadrado de 512 px (siempre < 3 MB).
  */
-export function PhotoCropDialog({ file, title, onSave, onClose }: { file: File; title: string; onSave: (image: Blob) => Promise<void>; onClose: () => void }) {
+export function PhotoCropDialog({ file, title, group = false, onSave, onClose }: { file: File; title: string; group?: boolean; onSave: (image: Blob) => Promise<void>; onClose: () => void }) {
   const [bmp, setBmp] = useState<ImageBitmap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -79,10 +80,10 @@ export function PhotoCropDialog({ file, title, onSave, onClose }: { file: File; 
       {!bmp && !error && <div className="muted">{t('common.loading')}</div>}
       {bmp && (
         <>
-          <div className="crop-stage" style={{ width: VIEW, height: VIEW }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
+          <div className={`crop-stage ${group ? 'is-group' : ''}`} style={{ width: VIEW, height: VIEW }} onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={onUp}
             onWheel={(e) => setZ(Math.max(1, Math.min(4, zoom - e.deltaY / 400)))}>
             <canvas ref={canvas} width={VIEW} height={VIEW} />
-            <div className="crop-mask" aria-hidden />
+            {!group && <div className="crop-mask" aria-hidden />}
           </div>
           <div className="hint" style={{ textAlign: 'center' }}>{t('photo.cropHint')}</div>
           <label className="row small" style={{ gap: 10 }}>
@@ -90,7 +91,7 @@ export function PhotoCropDialog({ file, title, onSave, onClose }: { file: File; 
             <input className="grow" type="range" min={1} max={4} step={0.01} value={zoom} onChange={(e) => setZ(Number(e.target.value))} aria-label={t('photo.zoom')} />
           </label>
           <div className="row" style={{ gap: 12 }}>
-            <canvas ref={preview} width={72} height={72} className="crop-preview" aria-label={t('photo.preview')} />
+            <canvas ref={preview} width={72} height={72} className={`crop-preview ${group ? 'is-group' : ''}`} aria-label={t('photo.preview')} />
             <span className="small muted grow">{t('photo.preview')}{file.size > MAX_BYTES ? ` · ${t('photo.compressed')}` : ''}</span>
           </div>
         </>

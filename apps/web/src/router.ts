@@ -14,7 +14,8 @@ export function navigate(path: string, replace = false) {
     if (!replace && location.search && sharedPath(location.pathname.slice(BASE.length), location.search)) window.dispatchEvent(new Event('chaggu:navigate'));
     return;
   }
-  if (replace) history.replaceState(null, '', to); else history.pushState(null, '', to);
+  // Desde una ficha abierta en el celular (actions.tsx), la pantalla nueva ocupa su paso: «atrás» vuelve al chat.
+  if (replace || history.state?.card) history.replaceState(null, '', to); else history.pushState(null, '', to);
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   window.dispatchEvent(new Event('chaggu:navigate'));
   notify();

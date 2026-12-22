@@ -6,7 +6,7 @@ import { toast } from './menu.tsx';
 import { BASE, navigate } from './router.ts';
 import { isOpenInPanes } from './split.ts';
 import { conversationTitle, personById } from './ui.tsx';
-import { placeWorkspace } from './screens/Groups.tsx';
+import { placeWorkspace } from './places.ts';
 import type { BootstrapDTO, ConversationDTO } from '@tiecoms/contracts';
 import { activeUntil, mayAlert, shouldSound } from './silence.ts';
 import { playMessageSound, soundEnabled } from './sound.ts';

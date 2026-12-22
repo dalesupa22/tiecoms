@@ -182,9 +182,12 @@ export function SideConnector({ host, anchorId, color }: { host: HTMLElement | n
       raf = requestAnimationFrame(tick);
       const panel = host.querySelector<HTMLElement>(':scope > .side-panel');
       const list = host.querySelector<HTMLElement>('.conv-main .msgs');
+      const over = host.querySelector<HTMLElement>(':scope > .conv-main > .conv-top'), under = host.querySelector<HTMLElement>(':scope > .conv-main > .conv-bottom');
       const bubble = anchorId ? host.querySelector<HTMLElement>(`:scope > .conv-main [data-mid="${anchorId}"] .msg-body`) ?? host.querySelector<HTMLElement>(`[data-mid="${anchorId}"]`) : null;
       if (!panel || !list || getComputedStyle(panel).position === 'fixed') { setPath(null); return; }
-      const hb = host.getBoundingClientRect(), pb = panel.getBoundingClientRect(), lb = list.getBoundingClientRect();
+      const hb = host.getBoundingClientRect(), pb = panel.getBoundingClientRect(), box = list.getBoundingClientRect();
+      // El conector no pasa por encima del encabezado ni de la caja, que flotan sobre los mensajes.
+      const lb = { top: over?.getBoundingClientRect().bottom ?? box.top, bottom: under?.getBoundingClientRect().top ?? box.bottom };
       let x1: number, y1: number;
       if (bubble) {
         // El texto de la burbuja (no el bloque entero): así el conector sale de donde termina el mensaje.

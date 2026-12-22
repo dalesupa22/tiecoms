@@ -1,6 +1,6 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { platform, useClient } from './app-client.ts';
-import { pendingOf } from './home-order.ts';
+import { platform } from './app-client.ts';
+import { useInbox } from './use-inbox.ts';
 import { badgeWriter } from './badge.ts';
 import { t } from './i18n.ts';
 import { navigate } from './router.ts';
@@ -79,13 +79,13 @@ const syncAppBadge = badgeWriter((n) => {
 });
 
 export function useTabBadge() {
-  const n = useClient((s) => (s.data?.conversations ?? []).reduce((k, c) => k + (pendingOf(c) > 0 || (c.unreadMentions ?? 0) > 0 ? 1 : 0), 0));
+  const n = useInbox().unread.all;
   const flash = useSyncExternalStore((l) => { titleListeners.add(l); return () => titleListeners.delete(l); }, titleNow);
   useEffect(() => {
     document.title = flash ?? (n > 0 ? `(${n > 99 ? '99+' : n}) chaggu` : 'chaggu');
   }, [n, flash]);
   useEffect(() => {
-    // El Dock de Tauri tiene su propio contador de mensajes en desktop.ts.
+    // El Dock de Tauri lo pone desktop.ts, con esta misma cuenta.
     if (platform === 'macos' || platform === 'windows') return;
     const sync = () => { void syncAppBadge(n); };
     sync();

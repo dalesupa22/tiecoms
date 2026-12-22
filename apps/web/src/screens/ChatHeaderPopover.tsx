@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { locale } from '../i18n.ts';
 import './ChatHeader.css';
 import { InOverlayHost } from '../overlay-host.tsx';
+import { Icon } from '../icons.tsx';
 
 /** null keeps standalone resource bars unchanged. */
 export const ChatHeaderVisibility = createContext<boolean | null>(null);
@@ -41,7 +42,7 @@ export function ChatHeaderPopover({ children }: { children: ReactNode }) {
     if (panel.current) observer.observe(panel.current);
     const outside = (event: PointerEvent) => {
       const target = event.target as Node | null;
-      if (target && !trigger.current?.contains(target) && !panel.current?.contains(target) && !(target instanceof Element && target.closest('.ctx-menu'))) close();
+      if (target && !trigger.current?.contains(target) && !panel.current?.contains(target) && !(target instanceof Element && target.closest('.ctx-menu, .overlay'))) close();
     };
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || document.querySelector('.modal, .ctx-menu')) return;
@@ -57,7 +58,7 @@ export function ChatHeaderPopover({ children }: { children: ReactNode }) {
     return () => { observer.disconnect(); window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape, true); window.removeEventListener('resize', place); window.removeEventListener('chaggu:navigate', navigated); document.removeEventListener('focusin', focus); };
   }, [open]);
   return <>
-    <button ref={trigger} className="icon-btn chat-header-more" aria-label={english ? 'More chat options' : 'Más opciones del chat'} title={english ? 'More chat options' : 'Más opciones del chat'} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={() => setOpen((value) => !value)}>⋯</button>
+    <button ref={trigger} className="icon-btn chat-header-more" aria-label={english ? 'More chat options' : 'Más opciones del chat'} title={english ? 'More chat options' : 'Más opciones del chat'} aria-haspopup="dialog" aria-expanded={open} aria-controls={id} onClick={() => setOpen((value) => !value)}><Icon name="more" size={20} /></button>
     {createPortal(<InOverlayHost><div ref={panel} id={id} className="chat-header-popover" role="dialog" aria-label={english ? 'Chat options and resources' : 'Opciones y recursos del chat'} hidden={!open} style={position} onClick={(event) => { if (event.target instanceof Element && event.target.closest('[data-close-header]')) closeAfterCommand(); }}>
       <div className="chat-header-popover-title"><b>{english ? 'Chat options' : 'Opciones del chat'}</b><button className="icon-btn" aria-label={english ? 'Close chat options' : 'Cerrar opciones del chat'} onClick={() => close(true)}>×</button></div>
       <ChatHeaderVisibility.Provider value={open}>{children}</ChatHeaderVisibility.Provider>

@@ -1,14 +1,14 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
-import type { BootstrapDTO, ConversationDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { t } from '../i18n.ts';
+import { Glyph } from '../icons.tsx';
 import { openMenuAt, type MenuItem } from '../menu.tsx';
 import { BASE, asset, navigate, type Route } from '../router.ts';
 import { rememberBack, usePanes, usePulse } from '../split.ts';
 import { setDrag } from '../grid-actions.ts';
 import { splitMain, type Section } from '../grid-keys.ts';
 import { GridGlyph } from './Tray.tsx';
-import { pendingOf } from '../home-order.ts';
+import { useInbox } from '../use-inbox.ts';
 import { openAccountMenu } from './Profile.tsx';
 import { MeAvatar } from './Silence.tsx';
 
@@ -36,14 +36,13 @@ export const setSideMode = (mode: SideMode) => {
   history.replaceState(null, '', u); modeStore.set(mode); window.dispatchEvent(new Event('chaggu:provider'));
 };
 
-export const isDmRow = (c: ConversationDTO) => (c.kind === 'direct' || c.kind === 'multi') && !(c.parentId && c.deriveKind !== 'side');
-const isGroupRow = (c: ConversationDTO) => !!c.workspaceId && c.deriveKind !== 'side';
-const sum = (d: BootstrapDTO, f: (c: ConversationDTO) => boolean) => d.conversations.filter(f).reduce((n, c) => n + pendingOf(c), 0);
-
 // ---------- WhatsApp y correo: chats con no leídos (WhatsApp) y correos sin leer en Principal (Gmail/Outlook) ----------
+const inboxUnread = (list?: readonly { unread: number }[]) => (list ?? []).reduce((k, c) => k + (c.unread ? 1 : 0), 0);
 function useWaUnread() {
   const rev = useClient((s) => s.waRevision);
-  const [n, setN] = useState(0);
+  // El total viene del servidor cada tanto; lo que se lee en la bandeja se descuenta al instante.
+  const here = useClient((s) => inboxUnread(s.data?.waInbox));
+  const [n, setN] = useState({ total: 0, here: 0 });
   const lastLoad = useRef(0);
   useEffect(() => {
     let live = true;
@@ -51,12 +50,12 @@ function useWaUnread() {
     const timer = setTimeout(() => {
     lastLoad.current = Date.now();
     client.request<{ categories: Record<string, { unread: number }> }>('/whatsapp/chats?limit=1')
-      .then((r) => live && setN(Object.values(r.categories ?? {}).reduce((k, c) => k + (c?.unread ?? 0), 0)))
+      .then((r) => live && setN({ total: Object.values(r.categories ?? {}).reduce((k, c) => k + (c?.unread ?? 0), 0), here: inboxUnread(client.getState().data?.waInbox) }))
       .catch(() => {});
     }, wait);
     return () => { live = false; clearTimeout(timer); };
   }, [rev]);
-  return n;
+  return Math.max(0, n.total + here - n.here);
 }
 function useMailUnread(on: boolean) {
   const [n, setN] = useState(0);
@@ -89,7 +88,7 @@ const Icon = ({ name }: { name: string }) => (
   <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden>{ICONS[name]}</svg>
 );
 
-type Tone = 'brand' | 'wa' | 'mail' | 'call' | 'missed';
+type Tone = 'ink' | 'brand' | 'wa' | 'mail' | 'call' | 'missed';
 function RailItem({ icon, label, on, count, tone = 'brand', dot, at, drag, onClick }: {
   icon: string; label: string; on: boolean; count?: number; tone?: Tone; dot?: boolean; at?: number; drag?: Section; onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
 }) {
@@ -100,7 +99,7 @@ function RailItem({ icon, label, on, count, tone = 'brand', dot, at, drag, onCli
     // Tareas, Correo y WhatsApp se arrastran enteros a la cuadrícula (o a la bandeja que sube al arrastrar).
     <button className={`rail-item ${on ? 'on' : ''} ${lit ? `lit tone-${tone}` : ''}`} onClick={onClick} title={drag ? `${label} · ${t('grid.railDrag')}` : label} aria-label={aria} aria-current={on ? 'page' : undefined}
       {...(drag ? { draggable: true, onDragStart: (e: React.DragEvent) => setDrag(e, 'section', { section: drag }, label) } : {})}>
-      {ICONS[icon] ? <Icon name={icon} /> : <span aria-hidden>{icon}</span>}
+      {ICONS[icon] ? <Icon name={icon} /> : <span className="rail-glyph" aria-hidden><Glyph of={icon} size={22} /></span>}
       <span className="rail-label">{label}</span>
       {(at ?? 0) > 0 ? <span className="rail-count tone-brand">@{at! > 1 ? at : ''}</span>
         : n > 0 ? <span className={`rail-count tone-${tone}`}>{n > 99 ? '99+' : n}</span>
@@ -111,12 +110,12 @@ function RailItem({ icon, label, on, count, tone = 'brand', dot, at, drag, onCli
 
 const PAGES_MORE: { name: Route['name']; label: string; icon: string; to: string }[] = [
   { name: 'notes', label: 'nav.notes', icon: '📝', to: '/notas' },
-  { name: 'files', label: 'nav.files', icon: '▣', to: '/archivos' },
+  { name: 'files', label: 'nav.files', icon: '📁', to: '/archivos' },
   { name: 'people', label: 'nav.directory', icon: '◎', to: '/participantes' },
   { name: 'agents', label: 'nav.agents', icon: '🤖', to: '/agentes' },
   { name: 'alerts', label: 'nav.alerts', icon: '⏰', to: '/alertas' },
   { name: 'community', label: 'nav.community', icon: '📣', to: '/comunidad' },
-  { name: 'organize', label: 'nav.organize', icon: '▤', to: '/organizar' },
+  { name: 'organize', label: 'nav.organize', icon: '🗂', to: '/organizar' },
   { name: 'saved', label: 'nav.saved', icon: '🔖', to: '/ver-despues' },
   { name: 'scheduled', label: 'nav.scheduled', icon: '🕒', to: '/programados' },
   { name: 'signed', label: 'nav.signed', icon: '✍️', to: '/firmas' },
@@ -131,9 +130,8 @@ export function Rail({ route }: { route: Route }) {
   const mailOn = d.features?.mail === true;
   const wa = useWaUnread();
   const mail = useMailUnread(mailOn);
-  const groups = sum(d, isGroupRow);
-  const dms = sum(d, isDmRow);
-  const mentions = d.conversations.reduce((n, c) => n + (c.unreadMentions ?? 0), 0);
+  // Chats por leer, no mensajes: el mismo número que vas a encontrar en la lista. Naranja solo si te mencionaron.
+  const { unread } = useInbox();
   // Agenda: una reunión mía que empieza en las próximas 2 horas (o ya empezó y no ha terminado).
   const soon = useClient((s) => Object.values(s.events).some((e) => {
     if (e.cancelledAt) return false;
@@ -182,14 +180,14 @@ export function Rail({ route }: { route: Route }) {
     <nav ref={railRef} className="rail" aria-label={t('nav.mainNav')}>
       <button className="rail-logo" onClick={() => pick('all')} aria-label="chaggu" title="chaggu"><img src={asset('/icon.svg')} alt="" width={30} height={30} /></button>
       <div className="rail-scroll">
-      <RailItem icon="today" label={t('nav.today')} on={mode === 'all'} at={mentions} onClick={() => pick('all')} />
+      <RailItem icon="today" label={t('nav.today')} on={mode === 'all'} at={unread.mentions} onClick={() => pick('all')} />
       <button className={`rail-item rail-grid ${route.name === 'grid' ? 'on' : ''} ${panes.length ? 'lit tone-brand' : ''}`} onClick={goGrid} title={t('nav.grid')} aria-label={panes.length ? `${t('nav.grid')}, ${splitMain(panes).main.length}/4${splitMain(panes).tasks ? ` + ${t('nav.issues')}` : ''}` : t('nav.grid')} aria-current={route.name === 'grid' ? 'page' : undefined}>
         <span key={pulse} className={pulse ? 'glyph-pulse' : ''}><GridGlyph /></span>
         <span className="rail-label">{t('nav.grid')}</span>
         {panes.length > 0 && <span className="rail-count tone-brand">{splitMain(panes).main.length}/4{splitMain(panes).tasks ? '+☑' : ''}</span>}
       </button>
-      <RailItem icon="groups" label={t('nav.groups')} on={mode === 'groups'} count={groups} onClick={() => pick(mode === 'groups' ? 'all' : 'groups')} />
-      <RailItem icon="dms" label={t('nav.dms')} on={mode === 'dms'} count={dms} onClick={() => pick(mode === 'dms' ? 'all' : 'dms')} />
+      <RailItem icon="groups" label={t('nav.groups')} on={mode === 'groups'} count={unread.groups} tone={unread.at.groups ? 'brand' : 'ink'} onClick={() => pick(mode === 'groups' ? 'all' : 'groups')} />
+      <RailItem icon="dms" label={t('nav.dms')} on={mode === 'dms'} count={unread.dms} tone={unread.at.dms ? 'brand' : 'ink'} onClick={() => pick(mode === 'dms' ? 'all' : 'dms')} />
       <RailItem icon="whatsapp" label={t('nav.whatsapp')} on={mode === 'whatsapp'} count={wa} tone="wa" drag="wachats" onClick={() => setSideMode('whatsapp')} />
       {mailOn && <RailItem icon="mail" label={t('nav.mail')} on={mode === 'mail'} count={mail} tone="mail" drag="inbox" onClick={() => setSideMode('mail')} />}
       <span className="rail-sep" aria-hidden />

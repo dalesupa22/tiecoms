@@ -14,7 +14,7 @@ import { hideSetup, hiddenSetups, setupFor, type CompanySetup } from '../company
 import { errorText, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { OrgMark, orgById, personById } from '../ui.tsx';
-import { AddMembersDialog } from './Dialogs.tsx';
+import { AddMembersDialog } from '../later.tsx';
 import { InviteToGroupDialog, openCreateGroup } from './Groups.tsx';
 
 const myOrgIds = (orgs: { id: string; myRole?: string }[]) => new Set(orgs.filter((o) => o.myRole).map((o) => o.id));

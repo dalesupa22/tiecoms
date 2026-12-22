@@ -1,3 +1,4 @@
+import { Icon } from '../icons.tsx';
 import { useEffect, useMemo, useState } from 'react';
 import type { ForwardSource, ReminderDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
@@ -199,7 +200,7 @@ export function ReminderRow({ r }: { r: ReminderDTO }) {
   const act = (p: Promise<unknown>) => p.catch((e) => toast(errorText(e)));
   return (
     <div className={`card reminder-row ${due ? 'is-due' : ''}`}>
-      <span className="rem-ico">⏰</span>
+      <span className="rem-ico"><Icon name="alarm" size={18} /></span>
       <button className="grow" style={{ minWidth: 0, textAlign: 'left', border: 0, background: 'none', padding: 0 }} onClick={() => navigate(`/c/${r.conversationId}${r.messageSeq ? `?m=${r.messageSeq}` : ''}`)}>
         <b className="ellipsis" style={{ display: 'block' }}>{r.note || (conv ? conversationTitle(d, conv) : '')}</b>
         <span className="small muted ellipsis" style={{ display: 'block' }}>{conv ? conversationTitle(d, conv) : ''} · {new Date(r.remindAt).toLocaleString(locale(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}</span>

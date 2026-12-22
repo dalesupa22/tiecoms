@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactElement } from 'react';
 import { TASK_STATES, taskState, taskStateLabel, type TaskState } from '@tiecoms/contracts';
 import type { BootstrapDTO, IssueDTO, IssueEventDTO, IssueFieldValue, IssueReview, IssueStatus, IssueVisibility, TaskInboxReason } from '@tiecoms/contracts';
-import { taskLink } from '../app-links.ts';
 import { client, useClient } from '../app-client.ts';
 import { updateIssuePreferences, usePersonalPreferences } from '../personal-prefs.ts';
 import { PinToGrid } from './Tray.tsx';
@@ -9,13 +8,15 @@ import { setDrag } from '../grid-actions.ts';
 import { errorText, locale, t } from '../i18n.ts';
 import { navigate, onRoute, queryParam } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
-import { copyLink, menuProps, toast, type MenuItem } from '../menu.tsx';
+import { menuProps, toast } from '../menu.tsx';
 import { destinationLabel, issueDestinations } from '../quick-search.ts';
 import { QuickActions } from './Quick.tsx';
 import { openDialog } from '../actions.tsx';
-import { IssueTopicTag, issueTopicMenu } from './Topics.tsx';
+import { IssueTopicTag } from './Topics.tsx';
 import { assignedTo, taskAssignees } from '../task-report.ts';
-import { TaskReportButton, taskText } from './TaskReports.tsx';
+import { TaskReportButton } from './TaskReports.tsx';
+import { canDeleteTask, copyTaskLink, deleteTask, isClosed, isPersonal, issueFlags, issueQuickMenu, IssueCheck, localIso, taskText, toggleDone } from '../issue-bits.tsx';
+export { canDeleteTask, copyTaskLink, deleteTask, isClosed, isPersonal, issueFlags, issueQuickMenu, IssueCheck, localIso, toggleDone };
 import { TaskAttachments } from './TaskAttachments.tsx';
 import { FieldControl, TaskColumnsDialog, columnsOf, useTaskColumns } from './TaskColumns.tsx';
 import { historicalPerson } from '../historical-author.ts';
@@ -28,25 +29,7 @@ function issueEventPerson(d: BootstrapDTO, e: IssueEventDTO) {
 
 /** Destino «Personal · solo tú» en los selectores de «¿Dónde?». */
 export const PERSONAL_DEST = '__personal';
-export const isPersonal = (i: Pick<IssueDTO, 'conversationId'>) => !i.conversationId;
 export const ISSUE_STATUSES: IssueStatus[] = ['open', 'in_progress', 'waiting', 'done', 'cancelled'];
-const CLOSED = new Set<IssueStatus>(['done', 'cancelled']);
-const STALL_DAYS = 2;
-
-export const isClosed = (i: IssueDTO) => CLOSED.has(i.status);
-const daysSince = (iso: string) => Math.floor((Date.now() - Date.parse(iso)) / 86_400_000);
-/** Fecha local (no UTC): en Colombia, de noche, UTC ya es mañana y todo saldría vencido. */
-export const localIso = (x = new Date()) => `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
-const todayIso = () => localIso();
-
-/** Señal de cuello de botella: lleva días sin moverse, o se venció. */
-export function issueFlags(i: IssueDTO) {
-  if (isClosed(i)) return { stalledDays: 0, overdue: false, dueToday: false };
-  const stalledDays = daysSince(i.statusSince);
-  const overdue = !!i.dueDate && i.dueDate < todayIso();
-  return { stalledDays: stalledDays >= STALL_DAYS ? stalledDays : 0, overdue, dueToday: i.dueDate === todayIso() };
-}
-
 export function dueLabel(i: IssueDTO) {
   if (!i.dueDate) return t('issue.noDue');
   return new Date(`${i.dueDate}T12:00:00`).toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
@@ -535,76 +518,6 @@ export function visibilityLabel(d: BootstrapDTO, i: Pick<IssueDTO, 'visibility' 
   return t('task.visAll');
 }
 
-/** Completar o reabrir con un toque, y «Deshacer» en el aviso: los asuntos se manejan como tareas. */
-export function toggleDone(i: IssueDTO) {
-  const prev = i.status;
-  const next: IssueStatus = isClosed(i) || i.review === 'approved' ? 'open' : 'done';
-  return (next === 'open' && i.review ? client.reviewIssue(i.id, null) : Promise.resolve()).then(() => client.updateIssue(i.id, { status: next }))
-    .then(() => toast(next === 'done' ? t('issue.completed') : t('issue.reopenedToast'), { label: t('issue.undo'), run: () => void client.updateIssue(i.id, { status: prev }).catch((e) => toast(errorText(e))) }))
-    .catch((e) => toast(errorText(e)));
-}
-
-export function copyTaskLink(i: IssueDTO) {
-  void copyLink(taskLink(i.id), taskText('Enlace de la tarea copiado', 'Task link copied'));
-}
-/** Quien la creó o administra el chat; los tickets de integración se cancelan, no se borran. */
-export function canDeleteTask(d: BootstrapDTO, i: IssueDTO) {
-  if (i.integrationId) return false;
-  const c = d.conversations.find((x) => x.id === i.conversationId);
-  return i.createdBy === d.me.id || (!!c?.canManage && !!c.workspaceId);
-}
-export async function deleteTask(i: IssueDTO, after?: () => void) {
-  const kids = Object.values(client.getState().issues).filter((x) => x.parentIssueId === i.id).length;
-  const msg = taskText(`¿Eliminar «${i.title}»${kids ? ` y sus ${kids} subtareas` : ''}? Se borran sus comentarios y archivos. No se puede deshacer.`,
-    `Delete «${i.title}»${kids ? ` and its ${kids} subtasks` : ''}? Its comments and files are deleted. This can't be undone.`);
-  if (!confirm(msg)) return;
-  try { await client.deleteIssue(i.id); toast(taskText('Tarea eliminada', 'Task deleted')); after?.(); } catch (e) { toast(errorText(e)); }
-}
-
-export function issueQuickMenu(i: IssueDTO): MenuItem[] {
-  const set = (status: IssueDTO['status']) => client.updateIssue(i.id, { status }).catch((e) => toast(errorText(e)));
-  const d = client.getState().data;
-  const tail: MenuItem[] = [
-    { label: taskText('Copiar enlace', 'Copy link'), icon: '🔗', onSelect: () => copyTaskLink(i) },
-    ...(d && canDeleteTask(d, i) ? [{ label: taskText('Eliminar tarea', 'Delete task'), icon: '🗑', danger: true, onSelect: () => void deleteTask(i) } as MenuItem] : []),
-  ];
-  if (isClosed(i)) return [
-    { label: t('issue.reopen'), icon: '↺', onSelect: () => void toggleDone(i) },
-    { divider: true },
-    { label: t('issue.open'), icon: '◆', onSelect: () => navigate(i.conversationId ? `/c/${i.conversationId}?issue=${i.id}` : `/asuntos?issue=${i.id}`) },
-    ...tail,
-  ];
-  const top = !i.parentIssueId && !isPersonal(i);
-  return [
-    { label: t('issue.complete'), icon: '✓', onSelect: () => void toggleDone(i) },
-    ...(top ? [
-      { label: t('task.add'), icon: '＋', onSelect: () => openDialog((close) => <TasksDialog parentId={i.id} onClose={close} />) },
-      ...(i.visibility !== 'org' && i.visibility !== 'private' ? [{ label: t('task.sidechat'), icon: '💬', onSelect: () => openDialog((close) => <SideFromIssueDialog issue={i} onClose={close} />) }] : []),
-      { divider: true },
-    ] : []),
-    ...(i.status !== 'in_progress' ? [{ label: t('issue.markInProgress'), icon: '▶', onSelect: () => void set('in_progress') }] : []),
-    ...(i.status !== 'waiting' ? [{ label: t('issue.markWaiting'), icon: '⏸', onSelect: () => void set('waiting') }] : []),
-    ...(i.status !== 'open' ? [{ label: t('issue.markOpen'), icon: '○', onSelect: () => void set('open') }] : []),
-    ...(i.conversationId ? [issueTopicMenu(i.id, i.topicId, client.getState().topics[i.conversationId] ?? [])].filter((x): x is MenuItem => !!x) : []),
-    { divider: true },
-    { label: t('issue.open'), icon: '◆', onSelect: () => navigate(i.conversationId ? `/c/${i.conversationId}?issue=${i.id}` : `/asuntos?issue=${i.id}`) },
-    ...tail,
-  ];
-}
-
-/** Casilla redonda: completa o reabre sin abrir el asunto. */
-export function IssueCheck({ i, size = 20 }: { i: IssueDTO; size?: number }) {
-  const done = isClosed(i);
-  return (
-    <span role="checkbox" tabIndex={0} aria-checked={done} aria-label={done ? t('issue.reopen') : t('issue.complete')} title={done ? t('issue.reopen') : t('issue.complete')}
-      className={`issue-check ${done ? 'on' : ''} ${i.status === 'in_progress' ? 'is-doing' : ''}`} style={{ width: size, height: size }}
-      onClick={(e) => { e.stopPropagation(); void toggleDone(i); }}
-      onKeyDown={(e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); void toggleDone(i); } }}>
-      {done ? '✓' : ''}
-    </span>
-  );
-}
-
 export function IssueRow({ i, showWhere = true, showOwner = true, child = false, hideFields = false, onOpen }: { i: IssueDTO; showWhere?: boolean; showOwner?: boolean; child?: boolean; hideFields?: boolean; onOpen: (id: string) => void }) {
   const d = useClient((s) => s.data)!;
   const all = useClient((s) => s.issues);
@@ -768,7 +681,9 @@ export function byUrgency(a: IssueDTO, b: IssueDTO) {
 }
 
 /** Sin conversationId (desde «＋ Crear») se elige el grupo o chat: donde escribo y no soy tercero, el más reciente primero. */
-export function NewIssueDialog({ conversationId, originMessageId, defaultTitle = '', defaultAssigneeName, defaultDue, topicId, wa, onClose, onCreated }: {
+export function NewIssueDialog({ conversationId, originMessageId, defaultTitle = '', assigneeIds: forWhom, defaultAssigneeName, defaultDue, topicId, wa, onClose, onCreated }: {
+  /** Desde la ficha de alguien: queda elegido. */
+  assigneeIds?: string[];
   /** CH102: creada desde un grupo de WhatsApp (queda en el panel de tareas del grupo). */
   wa?: { accountId: string; jid: string };
   conversationId?: string; originMessageId?: string; defaultTitle?: string; topicId?: string | null; onClose: () => void; onCreated?: (i: IssueDTO) => void;
@@ -781,6 +696,7 @@ export function NewIssueDialog({ conversationId, originMessageId, defaultTitle =
   const members = membersOf(d, conv, { agents: true });
   const [title, setTitle] = useState(defaultTitle);
   const [assigneeIds, setAssigneeIds] = useState<string[]>(() => {
+    if (forWhom?.length) return forWhom;
     const fold = (x: string) => x.normalize('NFD').replace(/\p{Diacritic}/gu, '').toLowerCase().trim();
     const want = defaultAssigneeName ? fold(defaultAssigneeName) : '';
     const hit = want ? members.find((p) => fold(p.name) === want || fold(p.name).split(' ')[0] === want.split(' ')[0]) : null;

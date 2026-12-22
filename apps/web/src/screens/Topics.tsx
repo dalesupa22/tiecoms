@@ -80,7 +80,7 @@ export function issueTopicMenu(issueId: string, current: string | null | undefin
   };
 }
 
-export function TopicTag({ topic, onClick, by }: { topic: TopicDTO | undefined; onClick?: () => void; by?: string | null }) {
+export function TopicTag({ topic, onClick, by }: { topic: TopicDTO | undefined; onClick?: (e: React.MouseEvent<HTMLButtonElement>) => void; by?: string | null }) {
   if (!topic) return null;
   const cls = `topic-tag c-${topic.archivedAt ? 'gray' : topic.color}`;
   const body = <>{topic.archivedAt ? '🗄' : topic.icon} {topic.name}</>;

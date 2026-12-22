@@ -2,23 +2,29 @@
  * Arnés solo para desarrollo (vite dev, no entra al build): monta la app con un
  * estado ficticio para revisar pantallas sin backend ni sesión. /harness.html?to=/c/general
  */
+import { installKeyboardFit } from './keyboard.ts';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import type { BootstrapDTO, ConversationDTO, IssueDTO, MessageDTO, TopicDTO } from '@tiecoms/contracts';
 import { showMessageBubble } from './bubbles.tsx';
 import { App } from './App.tsx';
-import { showIncomingCall } from './screens/Call.tsx';
 import { openDialog } from './actions.tsx';
-import { IssueDrawer } from './screens/Issues.tsx';
+import { IssueDrawer } from './later.tsx';
 import { client } from './app-client.ts';
 import { setLang } from './i18n.ts';
 import { initTheme, setThemePreference } from './theme.ts';
 import './styles.css';
+import './chat.css';
+import './inbox.css';
+import './glass.css';
+import { ampliar } from './caso.ts';
+import { ggDeEjemplo } from './gg-ejemplo.ts';
+import { conRoles, reunionesDeEjemplo, tareasDeEjemplo, vidaDeEjemplo } from './agenda-ejemplo.ts';
 
 const q = new URLSearchParams(location.search);
 // En el arnés no hay avisos reales: sin esto, la barra de avisos recarga la página y se sale del arnés.
 try { if (typeof Notification !== 'undefined') Object.defineProperty(Notification, 'permission', { get: () => 'granted' }); } catch { /* sin avisos */ }
-if (q.get('lang') === 'en' || q.get('lang') === 'es') setLang(q.get('lang') as 'en' | 'es');
+if (q.get('lang') === 'en' || q.get('lang') === 'es') void setLang(q.get('lang') as 'en' | 'es');
 initTheme();
 const qt = q.get('theme');
 if (qt === 'dark' || qt === 'light' || qt === 'system') setThemePreference(qt);
@@ -476,7 +482,7 @@ async function annRequest(path: string, init: any) {
     files: [
       { attachment: { id: 'f1', name: 'Matriz de riesgos ISO 27001.xlsx', contentType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', sizeBytes: 48211, width: null, height: null, url: '/api/v1/whatsapp/media/a/g/f1', thumbUrl: null, kind: 'file', durationMs: null }, image: false, author: 'Juana Carrillo', at: iso(8 * H) },
       { attachment: { id: 'f2', name: 'Declaración de aplicabilidad.pdf', contentType: 'application/pdf', sizeBytes: 812000, width: null, height: null, url: '/api/v1/whatsapp/media/a/g/f2', thumbUrl: null, kind: 'file', durationMs: null }, image: false, author: 'Danny Suarez', at: iso(26 * H) }],
-    group: { conversationId: 'internal', name: '🔐 Certificación ISO 27001' },
+    group: { conversationId: q.get('caso') ? 'kiggu-audit' : 'internal', name: '🔐 Certificación ISO 27001' },
   };
   if (/\/invite-link$/.test(path)) return { url: 'https://app.chaggu.com/invite/Xk3pQ9mZ2vR7wT1yL5', code: 'KIG-7Q2', conversationId: 'internal', groupName: '🔐 Certificación ISO 27001', company: 'Kiggu', created: true, expiresAt: new Date(Date.now() + 14 * 864e5).toISOString() };
   if (path === '/agents/waitlist') return { joined: (init.json as any).join, waitlist: 7 };
@@ -542,7 +548,7 @@ async function annRequest(path: string, init: any) {
       : { workspaceId: null, canManageAll: true, folders: [fo('f1', 'Contratos', null), fo('f2', '2026', 'f1'), fo('f3', 'Facturas', null)],
           files: [fi('a1', 'Propuesta Estudio Norte.pdf', null, 'application/pdf', 812_000), fi('a2', 'Contrato marco.docx', 'f2', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 96_000), fi('a3', 'Notas.txt', null, 'text/plain', 1_200)] };
   }
-  throw new Error('arnés sin backend');
+  throw new Error('Esto no se puede hacer en la versión de prueba');
 };
 // Nightly regression fixtures are deliberately isolated from production and real recipients.
 if (q.has('nightly')) {
@@ -590,12 +596,43 @@ if (q.has('nightly')) {
     { id: 'bk2', pageId: 'dannypersonal', pageTitle: 'Reunión con Danny Suarez', startsAt: iso(-50 * H), endsAt: iso(-50.5 * H), guestName: 'Otra persona', guestEmail: 'otra@example.test', note: '', joinUrl: null, status: 'confirmed', hostIds: ['danny'] },
   ];
   (client as any).myRooms = async () => [];
-  try { localStorage.setItem('chaggu.agenda.links', '1'); } catch { /* sin almacenamiento */ }
+}
+// CH125 (solo en la copia de pruebas): bandeja de un día real.
+if (q.get('caso')) {
+  const st = client.getState() as any;
+  const x = ampliar(st.data, q);
+  (client as any).set({ data: { ...x.data, features: { ...x.data.features, calls: true }, conversations: x.data.conversations.map(conRoles) }, conversations: { ...st.conversations, ...x.conversations },
+    events: { ...st.events, ...reunionesDeEjemplo() }, issues: { ...st.issues, ...tareasDeEjemplo(issues.i2!) } });
+  const prefs = { sections: [], conversations: Object.fromEntries(x.archived.map((id) => [id, { archived: true }])) };
+  const base = client.request.bind(client);
+  const listMentions = client.listMentions.bind(client);
+  (client as any).listMentions = async (...a: any[]) => {
+    const r = await (listMentions as any)(...a);
+    const mias = Object.entries(x.conversations).flatMap(([conversationId, c]) => c.messages.filter((m: any) => m.mentions?.length).map((m: any) => ({ message: m, conversationId, all: false, read: false, createdAt: m.createdAt })));
+    return { ...r, mentions: [...mias, ...r.mentions].sort((p: any, k: any) => k.createdAt.localeCompare(p.createdAt)) };
+  };
+  const ats = new Map<string, { n: number; seq: number }>(x.data.conversations.map((c: any) => [c.id, { n: c.unreadMentions ?? 0, seq: c.lastMessageSeq }]));
+  const gg = ggDeEjemplo(base), vida = vidaDeEjemplo();
+  (client as any).request = async (path: string, init: any = {}) => {
+    const deGg = await gg(path, init);
+    if (deGg !== undefined) return deGg;
+    const deVida = await vida(path, init);
+    if (deVida !== undefined) return deVida;
+    if (path === '/me/personal-preferences') return prefs;
+    if (/^\/conversations\/[^/]+\/call$/.test(path) && !init.method) return { call: null };
+    if (path.startsWith('/calls?')) return { calls: [], hasMore: false };
+    if (/^\/conversations\/[^/]+\/read$/.test(path) && init.method === 'POST') { const c = (client.getState() as any).data.conversations.find((k: any) => k.id === path.split('/')[2]); return { lastReadSeq: init.json.seq, readRevision: (c?.readRevision ?? 0) + 1, unreadMentions: 0 }; }
+    if (/^\/conversations\/[^/]+\/unread$/.test(path) && init.method === 'POST') { const c = (client.getState() as any).data.conversations.find((k: any) => k.id === path.split('/')[2]); return { lastReadSeq: init.json.seq - 1, readRevision: (c?.readRevision ?? 0) + 1 }; }
+    if (path === '/bootstrap') { const d = client.getState().data as any; return { ...d, conversations: d.conversations.map((c: any) => ({ ...c, unreadMentions: c.lastReadSeq < (ats.get(c.id)?.seq ?? 0) ? ats.get(c.id)!.n : 0 })) }; }
+    if (/^\/conversations\/[^/]+\/topics$/.test(path) && !path.includes('/temas/')) return { topics: [] };
+    return base(path, init);
+  };
 }
 // Para las pruebas en el navegador: el cliente y la burbuja de mensaje nuevo.
 Object.assign(window, { __client: client, __bubble: showMessageBubble });
 history.replaceState(null, '', q.get('to') ?? '/');
+installKeyboardFit();
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);
 // ?ring=audio|video: el aviso de llamada entrante (CH038).
 const ring = q.get('ring');
-if (ring === 'audio' || ring === 'video') setTimeout(() => showIncomingCall({ id: 'k1', conversationId: 'general', kind: ring, startedBy: 'laura', startedAt: new Date().toISOString(), activeUserIds: ['laura'], guests: [] } as any, 'Laura Gómez', ring === 'video' ? 'Estudio Norte - General' : null), 300);
+if (ring === 'audio' || ring === 'video') setTimeout(async () => (await import('./screens/Call.tsx')).showIncomingCall({ id: 'k1', conversationId: 'general', kind: ring, startedBy: 'laura', startedAt: new Date().toISOString(), activeUserIds: ['laura'], guests: [] } as any, 'Laura Gómez', ring === 'video' ? 'Estudio Norte - General' : null), 300);

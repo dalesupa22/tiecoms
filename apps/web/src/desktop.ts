@@ -10,7 +10,8 @@ import { client } from './app-client.ts';
 import { badgeWriter } from './badge.ts';
 import { clearDesktopNotice } from './notices.ts';
 import { navigate } from './router.ts';
-import { pendingOf } from './screens/Shell.tsx';
+import { isPending } from './inbox.ts';
+import { inboxNow } from './use-inbox.ts';
 import { currentTheme, subscribeTheme, themePreference } from './theme.ts';
 import { setOsAlerts, type OsAlerts } from './webpush.ts';
 
@@ -68,19 +69,23 @@ export async function initDesktop() {
   const win = getCurrentWindow();
   const mac = navigator.userAgent.includes('Mac');
   const syncDock = badgeWriter((n) => win.setBadgeCount(n > 0 ? n : undefined));
-  let lastUnread = -1;
+  let lastChats = -1, lastMessages = 0, lastRows: unknown;
   const update = () => {
-    const d = client.getState().data;
-    const unread = d ? d.conversations.reduce((n, c) => n + pendingOf(c), 0) : 0;
-    // Windows no tiene globo en el ícono: la barra de tareas parpadea cuando llega algo nuevo con la ventana en segundo plano.
-    if (!mac && unread > 0 && unread > lastUnread && !document.hasFocus()) void win.requestUserAttention(2).catch(() => {});
-    if (unread === lastUnread) return;
-    lastUnread = unread;
-    if (mac) void syncDock(unread);
+    const { rows, unread } = inboxNow();
+    if (rows === lastRows) return;
+    lastRows = rows;
+    // Windows no tiene globo en el ícono: la barra de tareas parpadea cuando llega algo nuevo con la ventana en segundo
+    // plano. Aquí sí se miran los mensajes: uno más en un chat que ya estaba sin leer también debe avisar.
+    const messages = rows.reduce((n, r) => n + (isPending(r) ? r.sum.unread : 0), 0);
+    if (!mac && messages > lastMessages && !document.hasFocus()) void win.requestUserAttention(2).catch(() => {});
+    lastMessages = messages;
+    if (unread.all === lastChats) return;
+    lastChats = unread.all;
+    if (mac) void syncDock(unread.all);
   };
   client.subscribe(update);
   update();
-  if (mac) window.addEventListener('focus', () => { void syncDock(lastUnread); });
+  if (mac) window.addEventListener('focus', () => { void syncDock(lastChats); });
 
   // Sin el menú nativo del WebView («Atrás / Recargar»): donde la app no pone el suyo, no sale nada. Se deja en
   // campos de texto y con texto seleccionado (copiar, pegar, revisar ortografía).

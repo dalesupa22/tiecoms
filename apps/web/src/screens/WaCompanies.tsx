@@ -9,13 +9,15 @@
  * Datos: GET /whatsapp/chats/:acc/:jid/companies (modules/wa-companies.ts); rol y empresa: PUT …/people; agentes: POST /agents/waitlist.
  */
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
-import { apiUrl, client, useClient } from '../app-client.ts';
+import { client, useClient } from '../app-client.ts';
 import { AttachmentsView } from './Attachments.tsx';
 import { EventRow, newEvent } from './Calendar.tsx';
 import type { AttachmentDTO, OrgProfileDTO, WaGroupCompaniesDTO } from '@tiecoms/contracts';
 import { errorText, locale } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
+import { CompanyLogo } from '../company-logo.tsx';
+export { CompanyLogo };
 
 export interface WaOffer { icon: string; name: string; desc: string; tag?: string }
 export interface WaCompany {
@@ -104,12 +106,6 @@ export function useWaDim() {
     const p = personByAuthor(ctx.d, author, fromMe);
     return ctx.focus.kind === 'person' ? p?.name !== ctx.focus.name : p?.companyId !== ctx.focus.id;
   };
-}
-
-export function CompanyLogo({ c, size = 20 }: { c: WaCompany; size?: number }) {
-  const style = { width: size, height: size, '--c': c.color, fontSize: Math.round(size * 0.46) } as CSSProperties;
-  if (c.logoUrl) return <img className="co-logo" src={c.logoUrl.startsWith('/api/') ? apiUrl(c.logoUrl) : c.logoUrl} alt="" style={style} title={c.name} />;
-  return <span className="co-logo mono" style={style} title={c.name}>{c.name.slice(0, 1).toUpperCase()}</span>;
 }
 
 /** Nombre de quien escribió + su empresa; con datos de empresas, el nombre abre su ficha en el panel. */

@@ -1,19 +1,22 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import type { BootstrapDTO, CalendarEventDTO, ConversationDTO, EventCommentDTO, Rsvp } from '@tiecoms/contracts';
+import type { CalendarEventDTO, EventCommentDTO, Rsvp } from '@tiecoms/contracts';
+import { groupColorIndex, isAllDayEvent } from '@tiecoms/client-core';
+import { attendance, byStart, canJoin, clashes, countdown, momentOf, nextUp, rsvpOf } from '../agenda.ts';
 import { client, useClient } from '../app-client.ts';
-import { openDialog } from '../actions.tsx';
+import { openCard, openDialog } from '../actions.tsx';
+import { addDays, startOfDay } from '../calendar-grid.ts';
+import { prefill } from '../drafts.ts';
 import { errorText, locale, t } from '../i18n.ts';
-import { contextHandler, copyLink, toast, type MenuItem } from '../menu.tsx';
+import { Icon } from '../icons.tsx';
+import { openPersonProfile } from '../later.tsx';
+import { memberTag } from '../member-tags.ts';
+import { contextHandler, copyLink, openMenuAt, toast, type MenuItem } from '../menu.tsx';
+import { useMinuteClock } from '../minute-clock.ts';
 import { convLink } from '../app-links.ts';
 import { navigate } from '../router.ts';
-import { Avatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
-import { QuickActions } from './Quick.tsx';
-import { MyLinks } from './MyLinks.tsx';
-import { isMeetingUrl } from './Meetings.tsx';
-import { addDays, startOfDay, storedView, viewRange, VIEW_KEY, type CalView } from '../calendar-grid.ts';
-import { groupColorIndex, isAllDayEvent } from '@tiecoms/client-core';
-import { CAL_EVENT_MIN_COLUMN, CAL_EVENT_MIN_HEIGHT, layoutTimedDay, timedHourRange } from '../calendar-event-layout.ts';
-import './CalendarLayout.css';
+import { Avatar, Modal, conversationSubtitle, conversationTitle, personById, timeLabel } from '../ui.tsx';
+import '../info.css';
+import '../agenda.css';
 
 // ---------- Zonas horarias sin librerías ----------
 const BROWSER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota';
@@ -38,12 +41,36 @@ function partsIn(tz: string, at: Date) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: tz, hourCycle: 'h23', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }).formatToParts(at).map((x) => [x.type, x.value]));
   return { date: `${p.year}-${p.month}-${p.day}`, time: `${p.hour}:${p.minute}` };
 }
-const fmtTime = (iso: string, tz?: string) => new Date(iso).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', ...(tz ? { timeZone: tz } : {}) });
-const fmtDay = (d: Date) => d.toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' });
-export const fmtWhen = (ev: CalendarEventDTO) => {
-  const day = new Date(ev.startsAt).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
-  return `${day.charAt(0).toUpperCase()}${day.slice(1)} · ${fmtTime(ev.startsAt)}–${fmtTime(ev.endsAt)}`;
-};
+/** «8:45 pm» y no «08:45 p. m.»: en una lista, ese ancho es del título. */
+const tidy = (x: string) => x.replace(/\s?([ap])\.\s?m\./gi, ' $1m');
+const clockOf = (tz?: string) => new Intl.DateTimeFormat(locale(), { hour: 'numeric', minute: '2-digit', ...(tz ? { timeZone: tz } : {}) });
+export const fmtTime = (iso: string | Date, tz?: string) => tidy(clockOf(tz).format(new Date(iso)));
+/** «8:45 – 9:15 pm»: el am/pm se dice una sola vez cuando es el mismo. */
+export function fmtRange(ev: Pick<CalendarEventDTO, 'startsAt' | 'endsAt'>, tz?: string) {
+  const a = new Date(ev.startsAt), b = new Date(ev.endsAt);
+  const half = (d: Date) => clockOf(tz).formatToParts(d).find((p) => p.type === 'dayPeriod')?.value;
+  const from = fmtTime(a, tz), to = fmtTime(b, tz);
+  return `${half(a) && half(a) === half(b) ? from.replace(/\s?[ap]m$/i, '') : from} – ${to}`;
+}
+const cap = (x: string) => x.charAt(0).toUpperCase() + x.slice(1);
+/** «Hoy», «Mañana», «Jueves 24» o, en otro mes, «Lunes 4 de enero». */
+export function dayName(d: Date, now = new Date()) {
+  const n = Math.round((startOfDay(d).getTime() - startOfDay(now).getTime()) / 86400_000);
+  if (n === 0) return t('day.today');
+  if (n === 1) return t('issue.dTomorrow');
+  if (n === -1) return t('day.yesterday');
+  return cap(d.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', ...(d.getMonth() === now.getMonth() ? {} : { month: 'long' }) }));
+}
+export const fmtWhen = (ev: CalendarEventDTO) => `${cap(new Date(ev.startsAt).toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' }))} · ${allDay(ev) ? t('cal.allDay') : fmtRange(ev)}`;
+/** Lo que falta, dicho como lo diría alguien: «En 35 min», «En curso · termina en 12 min». */
+export function leftText(ev: CalendarEventDTO, now: number) {
+  const left = countdown(ev, now);
+  if (!left || (allDay(ev) && left.unit === 'now')) return null;
+  if (left.unit === 'now') return left.n < 60 ? `${t('cal.now')} · ${t('cal.endsIn', { n: left.n })}` : t('cal.now');
+  if (left.unit === 'day') return left.n === 1 ? t('issue.dTomorrow') : t('cal.inDays', { n: left.n });
+  return t(left.unit === 'min' ? 'cal.inMin' : 'cal.inHour', { n: left.n });
+}
+const lasts = (ev: CalendarEventDTO) => { const n = Math.round((Date.parse(ev.endsAt) - Date.parse(ev.startsAt)) / 60_000); return n < 60 ? t('cal.min', { n }) : n % 60 ? `${t('cal.hours', { n: Math.floor(n / 60) })} ${n % 60}` : t('cal.hours', { n: n / 60 }); };
 
 // ---------- Otras apps de calendario ----------
 const gstamp = (iso: string) => new Date(iso).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
@@ -62,54 +89,83 @@ export function downloadIcs(ev: CalendarEventDTO) {
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-const isUrl = (s: string | null) => !!s && /^https?:\/\//i.test(s.trim());
+export const isUrl = (s: string | null) => !!s && /^https?:\/\//i.test(s.trim());
 
 /**
  * Un color por grupo (el mismo en web, iOS y Android: docs/AGENDA-COLORES.md). Como variables de la hoja
  * (--gc-N-bg/fg): en tema claro son los de GROUP_COLORS y en oscuro un tono profundo con texto claro (AA).
  */
-const groupColor = (id: string) => { const i = groupColorIndex(id); return { bg: `var(--gc-${i}-bg)`, fg: `var(--gc-${i}-fg)` }; };
-function eventColors(_d: BootstrapDTO, ev: CalendarEventDTO) {
-  return groupColor(ev.conversationId);
+export const groupColor = (id: string) => { const i = groupColorIndex(id); return { bg: `var(--gc-${i}-bg)`, fg: `var(--gc-${i}-fg)` }; };
+export const allDay = (e: CalendarEventDTO) => isAllDayEvent(e.startsAt, e.endsAt);
+
+// ---------- Piezas ----------
+const RSVPS = ['yes', 'maybe', 'no'] as const;
+type Answer = (typeof RSVPS)[number];
+const RSVP_ICON: Record<Rsvp, string> = { yes: '✓', no: '✕', maybe: '?', pending: '·' };
+const reply = (ev: CalendarEventDTO, r: Answer) => client.rsvp(ev.id, r).catch((e) => toast(errorText(e)));
+const answerMenu = (ev: CalendarEventDTO): MenuItem[] => RSVPS.map((r) => ({ label: t(`cal.ans.${r}`), icon: RSVP_ICON[r], onSelect: () => void reply(ev, r) }));
+const under = (el: HTMLElement, items: MenuItem[]) => { const r = el.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, items); };
+
+/** El día en una hojita con el color del grupo. */
+export function DateTile({ ev }: { ev: CalendarEventDTO }) {
+  const c = groupColor(ev.conversationId), d = new Date(ev.startsAt);
+  const today = d.toDateString() === new Date().toDateString();
+  return <span className="ev-tile" style={{ background: c.bg, color: c.fg }} aria-hidden><span>{today ? t('day.today') : d.toLocaleDateString(locale(), { weekday: 'short' }).replace('.', '')}</span><b>{d.getDate()}</b></span>;
 }
-const allDay = (e: CalendarEventDTO) => isAllDayEvent(e.startsAt, e.endsAt);
-/** Hora del evento o «Todo el día». */
-const evTime = (e: CalendarEventDTO) => (allDay(e) ? t('cal.allDay') : fmtTime(e.startsAt));
-
-// Grupos ocultos en la Agenda (preferencia de este navegador).
-const HIDDEN_KEY = 'chaggu.agenda.hidden';
-function readHidden(): string[] { try { return JSON.parse(localStorage.getItem(HIDDEN_KEY) ?? '[]'); } catch { return []; } }
-
-/** Leyenda: los grupos con eventos en lo que se ve, con su color; tocar uno lo oculta o lo muestra. */
-function GroupLegend({ d, ids, hidden, onToggle, onShowAll }: { d: BootstrapDTO; ids: string[]; hidden: Set<string>; onToggle: (id: string) => void; onShowAll: () => void }) {
-  if (!ids.length) return null;
+/** ¿Vas? Se responde de un toque y se ve de una, sin esperar al servidor. */
+export function RsvpSwitch({ ev }: { ev: CalendarEventDTO }) {
+  const me = useClient((s) => s.data)!.me.id;
+  const [sent, setSent] = useState<Answer | null>(null);
+  const now = sent ?? rsvpOf(ev, me);
   return (
-    <div className="cal-legend" role="group" aria-label={t('cal.groups')}>
-      {ids.map((id) => {
-        const conv = d.conversations.find((c) => c.id === id);
-        if (!conv) return null;
-        const c = groupColor(id), off = hidden.has(id);
-        return (
-          <button key={id} className={`cal-legend-chip ${off ? 'is-off' : ''}`} aria-pressed={!off} onClick={() => onToggle(id)} title={off ? t('cal.showGroup') : t('cal.hideGroup')}>
-            <i style={{ background: off ? 'transparent' : c.fg, borderColor: c.fg }} /><span className="ellipsis">{conversationTitle(d, conv)}</span>
-          </button>
-        );
-      })}
-      {hidden.size > 0 && <button className="btn ghost small" onClick={onShowAll}>{t('cal.showAll')}</button>}
+    <div className="rsvp-switch" role="radiogroup" aria-label={t('cal.areYouGoing')}>
+      {RSVPS.map((r) => <button key={r} type="button" role="radio" aria-checked={now === r} className={now === r ? `is-on is-${r}` : ''} onClick={() => { setSent(r); void reply(ev, r).finally(() => setSent(null)); }}>{now === r && <Icon name={r === 'yes' ? 'check' : r === 'no' ? 'close' : 'clock'} size={14} />}{t(`cal.ans.${r}`)}</button>)}
+    </div>
+  );
+}
+/** Caritas de quienes van (y, si nadie ha dicho que sí, de los invitados). */
+export function Faces({ ev, max = 4, size = 22 }: { ev: CalendarEventDTO; max?: number; size?: number }) {
+  const d = useClient((s) => s.data)!;
+  const going = attendance(ev), ids = [...going.yes, ...going.maybe, ...going.pending].slice(0, max), step = Math.round(size * .82);
+  return <span className="ev-faces" style={{ width: size + Math.max(0, ids.length - 1) * step, height: size }}>{ids.map((id, i) => <span key={id} className={going.yes.includes(id) ? '' : 'is-off'} style={{ left: i * step, zIndex: max - i }}><Avatar person={personById(d, id)} org={null} size={size} /></span>)}</span>;
+}
+export const joinLink = (ev: CalendarEventDTO, label = t('cal.join')) => <a className="btn small primary ev-join" href={ev.location!.trim()} target="_blank" rel="noopener noreferrer"><Icon name="video" size={15} />{label}</a>;
+
+/** Un renglón de agenda. Con `day` lleva la hojita del día; dentro de una lista por días, la hora. */
+export function EventRow({ ev, showConv = true, day = true, people = false }: { ev: CalendarEventDTO; showConv?: boolean; day?: boolean; people?: boolean }) {
+  const d = useClient((s) => s.data)!;
+  useMinuteClock();
+  const now = Date.now(), moment = momentOf(ev, now), mine = rsvpOf(ev, d.me.id), open = moment === 'live' || moment === 'soon' || moment === 'ahead';
+  const conv = d.conversations.find((x) => x.id === ev.conversationId);
+  const live = moment === 'live' && !allDay(ev);
+  const soon = live ? t('cal.endsInCap', { n: countdown(ev, now)?.n ?? 0 }) : moment === 'soon' ? leftText(ev, now) : null;
+  const joinable = canJoin(ev, now) && isUrl(ev.location);
+  const meta = [!day || live ? null : allDay(ev) ? t('cal.allDay') : soon ? fmtTime(ev.startsAt) : fmtRange(ev), showConv && conv ? conversationTitle(d, conv) : null, !day && !showConv && ev.location && !isUrl(ev.location) ? ev.location : null,
+    moment === 'cancelled' ? t('cal.cancelled') : null].filter(Boolean).join(' · ');
+  return (
+    <div className={`event-row is-${moment} rsvp-is-${mine ?? 'none'}`} onContextMenu={contextHandler(() => eventMenu(ev))}>
+      {day ? <DateTile ev={ev} /> : <span className="event-hours" style={{ color: groupColor(ev.conversationId).fg }}>{allDay(ev) ? <b>{t('cal.allDay')}</b> : <><b>{fmtTime(ev.startsAt)}</b><span>{fmtTime(ev.endsAt)}</span></>}</span>}
+      <span className="event-main">
+        <button type="button" className="event-open" onClick={() => openEvent(ev.id)}>{ev.title}</button>
+        <span className="event-meta">{soon && <span className={`event-soon ${live ? 'is-live' : ''}`}>{live && <i />}{soon}</span>}{meta && <span className="ellipsis">{meta}</span>}{open && !joinable && isUrl(ev.location) && <Icon name="video" size={13} />}</span>
+      </span>
+      {people && <Faces ev={ev} max={3} />}
+      {joinable ? joinLink(ev) : open && mine ? <button type="button" className={`event-answer is-${mine}`} aria-label={`${t('cal.areYouGoing')} ${t(`cal.ans.${mine}`)}`} aria-haspopup="menu" onClick={(e) => under(e.currentTarget, answerMenu(ev))}>{t(`cal.ans.${mine}`)}</button> : null}
     </div>
   );
 }
 
 // ---------- Crear / editar ----------
-export function EventDialog({ conversationId, originMessageId, defaultTitle = '', event, defaultStart, onClose }: {
-  conversationId?: string; originMessageId?: string; defaultTitle?: string; event?: CalendarEventDTO; defaultStart?: Date; onClose: () => void;
-}) {
+const LASTS = [15, 30, 45, 60] as const;
+interface NewEvent { conversationId?: string; originMessageId?: string; defaultTitle?: string; defaultStart?: Date; defaultEnd?: Date }
+export function EventDialog({ conversationId, originMessageId, defaultTitle = '', event, defaultStart, defaultEnd, onClose }: NewEvent & { event?: CalendarEventDTO; onClose: () => void }) {
   const d = client.getState().data!;
+  const all = useClient((s) => s.events);
   // También directos y chats grupales (SPEC v4 E).
   const groups = d.conversations.filter((c) => c.canPost);
   const tz0 = event?.timezone ?? BROWSER_TZ;
   const start0 = event ? new Date(event.startsAt) : defaultStart ? new Date(defaultStart) : (() => { const x = new Date(Date.now() + 86400_000); x.setMinutes(0, 0, 0); x.setHours(10); return x; })();
-  const end0 = event ? new Date(event.endsAt) : new Date(start0.getTime() + 3600_000);
+  const end0 = event ? new Date(event.endsAt) : defaultEnd ?? new Date(start0.getTime() + 30 * 60_000);
   const [conv, setConv] = useState(event?.conversationId ?? conversationId ?? groups[0]?.id ?? '');
   const [title, setTitle] = useState(event?.title ?? defaultTitle);
   const [tz, setTz] = useState(tz0);
@@ -123,8 +179,22 @@ export function EventDialog({ conversationId, originMessageId, defaultTitle = ''
   const [invitees, setInvitees] = useState<string[] | null>(event ? event.invitees.map((i) => i.userId) : null);
   const chosen = invitees ?? humans.map((p) => p.id);
   const [busy, setBusy] = useState(false);
+  const [linking, setLinking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const toggle = (id: string) => setInvitees(chosen.includes(id) ? chosen.filter((x) => x !== id) : [...chosen, id]);
+  const mins = (x: string) => { const [h, m] = x.split(':').map(Number) as [number, number]; return h * 60 + m; };
+  const clock = (n: number) => { const x = ((n % 1440) + 1440) % 1440; return `${String(Math.floor(x / 60)).padStart(2, '0')}:${String(x % 60).padStart(2, '0')}`; };
+  const long = ((mins(end) - mins(start)) + 1440) % 1440 || 1440;
+  const [free, setFree] = useState(!LASTS.includes(long as 15));
+  /** Mover el inicio mueve el fin: dura lo mismo. */
+  const moveStart = (x: string) => { if (!x) return; setEnd(clock(mins(x) + long)); setStart(x); };
+  const busyThen = useMemo(() => {
+    if (!date || !start || !end) return [];
+    const from = zonedToUtc(date, start, tz).getTime();
+    return clashes(Object.values(all), chosen, from, from + long * 60_000, event?.id).slice(0, 2);
+  }, [all, chosen.join(), date, start, end, tz]);
+  // La agenda de ese día, para saber si alguien ya está ocupado.
+  useEffect(() => { if (date) { const x = new Date(`${date}T00:00:00`); client.loadEvents(x, addDays(x, 1)).catch(() => {}); } }, [date]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -138,10 +208,12 @@ export function EventDialog({ conversationId, originMessageId, defaultTitle = ''
       onClose();
     } catch (err) { setError(errorText(err)); } finally { setBusy(false); }
   }
+  const makeLink = () => { setLinking(true); client.createRoom(title.trim() || t('cal.newTitle')).then((r) => setLoc(r.url)).catch((e) => toast(errorText(e))).finally(() => setLinking(false)); };
+  const names = (ids: string[]) => ids.map((id) => (id === d.me.id ? t('common.youShort') : personById(d, id)?.name.split(' ')[0])).join(', ');
   return (
     <Modal title={event ? t('cal.editTitle') : t('cal.newTitle')} onClose={onClose}>
-      <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <label className="field"><span>{t('cal.title')}</span><input className="input" required minLength={2} maxLength={200} autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>
+      <form onSubmit={submit} className="event-form">
+        <input className="input event-form-title" required minLength={2} maxLength={200} autoFocus value={title} placeholder={t('cal.titlePh')} aria-label={t('cal.title')} onChange={(e) => setTitle(e.target.value)} />
         {!event && (
           <label className="field"><span>{t('cal.conversation')}</span>
             <select className="input" value={conv} onChange={(e) => { setConv(e.target.value); setInvitees(null); }}>
@@ -149,23 +221,31 @@ export function EventDialog({ conversationId, originMessageId, defaultTitle = ''
             </select>
           </label>
         )}
-        <div className="row" style={{ gap: 10, flexWrap: 'wrap' }}>
-          <label className="field grow"><span>{t('cal.date')}</span><input className="input" type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></label>
-          <label className="field"><span>{t('cal.start')}</span><input className="input" type="time" required value={start} onChange={(e) => setStart(e.target.value)} /></label>
-          <label className="field"><span>{t('cal.end')}</span><input className="input" type="time" required value={end} onChange={(e) => setEnd(e.target.value)} /></label>
+        <div className="event-form-when">
+          <label className="field"><span>{t('cal.date')}</span><input className="input" type="date" required value={date} onChange={(e) => setDate(e.target.value)} /></label>
+          <label className="field"><span>{t('cal.start')}</span><input className="input" type="time" required value={start} onChange={(e) => moveStart(e.target.value)} /></label>
+          {free && <label className="field"><span>{t('cal.end')}</span><input className="input" type="time" required value={end} onChange={(e) => setEnd(e.target.value)} /></label>}
         </div>
-        <label className="field"><span>{t('cal.tz')}</span>
-          <select className="input" value={tz} onChange={(e) => setTz(e.target.value)}>{tzList.map((z) => <option key={z} value={z}>{z.replace(/_/g, ' ')}</option>)}</select>
-        </label>
-        <label className="field"><span>{t('cal.location')}</span><input className="input" placeholder={t('cal.locationPh')} value={loc} onChange={(e) => setLoc(e.target.value)} /></label>
-        <div className="eyebrow">{t('cal.invitees')} · {chosen.length}</div>
-        <div className="invitee-grid">
-          {humans.map((p) => (
-            <label key={p.id} className="check"><input type="checkbox" checked={chosen.includes(p.id)} disabled={p.id === d.me.id} onChange={() => toggle(p.id)} />
-              <Avatar person={p} org={orgById(d, p.orgId)} size={24} /><span className="grow ellipsis">{p.name}</span></label>
-          ))}
+        <div className="event-form-lasts" role="radiogroup" aria-label={t('cal.lasts')}>
+          {LASTS.map((n) => <button key={n} type="button" role="radio" aria-checked={!free && long === n} className={!free && long === n ? 'is-on' : ''} onClick={() => { setFree(false); setEnd(clock(mins(start) + n)); }}>{n === 60 ? t('cal.hours', { n: 1 }) : t('cal.min', { n })}</button>)}
+          <button type="button" role="radio" aria-checked={free} className={free ? 'is-on' : ''} onClick={() => setFree(true)}>{t('cal.other')}</button>
         </div>
-        <label className="field"><span>{t('cal.description')}</span><textarea className="input" rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} /></label>
+        {busyThen.map(({ event: e, who }) => <p key={e.id} className="event-form-clash"><Icon name="clock" size={15} /> {t(who.length === 1 && who[0] === d.me.id ? 'cal.clashMe' : who.length === 1 ? 'cal.clashOne' : 'cal.clashMany', { who: names(who), title: e.title, when: fmtRange(e) })}</p>)}
+        <div className="field"><span>{t('cal.invitees')} · {chosen.length}</span>
+          <div className="chips">{humans.map((p) => (
+            <button key={p.id} type="button" className={`chip-person ${chosen.includes(p.id) ? 'on' : ''}`} aria-pressed={chosen.includes(p.id)} disabled={p.id === d.me.id} onClick={() => toggle(p.id)}><Avatar person={p} org={null} size={20} />{p.id === d.me.id ? t('common.youShort') : p.name.split(' ').slice(0, 2).join(' ')}</button>
+          ))}</div>
+        </div>
+        <div className="field"><span>{t('cal.location')}</span>
+          <div className="event-form-place"><input className="input" placeholder={t('cal.locationPh')} aria-label={t('cal.location')} value={loc} onChange={(e) => setLoc(e.target.value)} />
+            {!loc && <button type="button" className="btn small" disabled={linking} onClick={makeLink}><Icon name="video" size={15} />{linking ? t('common.wait') : t('cal.makeLink')}</button>}</div>
+        </div>
+        <details className="event-form-more" open={!!desc || tz !== BROWSER_TZ}><summary>{t('cal.moreOptions')}</summary>
+          <label className="field"><span>{t('cal.description')}</span><textarea className="input" rows={3} value={desc} onChange={(e) => setDesc(e.target.value)} /></label>
+          <label className="field"><span>{t('cal.tz')}</span>
+            <select className="input" value={tz} onChange={(e) => setTz(e.target.value)}>{tzList.map((z) => <option key={z} value={z}>{z.replace(/_/g, ' ')}</option>)}</select>
+          </label>
+        </details>
         {error && <div className="error">{error}</div>}
         <div className="modal-actions"><button type="button" className="btn ghost" onClick={onClose}>{t('common.cancel')}</button><button className="btn primary" disabled={busy || !conv}>{event ? t('cal.save') : t('cal.create')}</button></div>
       </form>
@@ -173,280 +253,143 @@ export function EventDialog({ conversationId, originMessageId, defaultTitle = ''
   );
 }
 
-// ---------- Detalle ----------
-const RSVP_ICON: Record<Rsvp, string> = { yes: '✓', no: '✕', maybe: '?', pending: '·' };
+// ---------- Ficha de la reunión ----------
+const inCalendars = (ev: CalendarEventDTO): MenuItem[] => [
+  { label: t('cal.addGoogle'), icon: '📅', onSelect: () => window.open(googleLink(ev), '_blank', 'noopener') },
+  { label: t('cal.addOutlook'), icon: '✉', onSelect: () => window.open(outlookLink(ev), '_blank', 'noopener') },
+  { label: t('cal.ics'), icon: '⤓', onSelect: () => downloadIcs(ev) },
+];
+/** Quién va, quién no ha dicho y quién no puede. Cada persona lleva a su ficha. */
+function Guests({ ev, canRemind, onRemind }: { ev: CalendarEventDTO; canRemind: boolean; onRemind: () => void }) {
+  const d = useClient((s) => s.data)!;
+  const conv = d.conversations.find((c) => c.id === ev.conversationId), by = attendance(ev), waiting = by.pending.filter((x) => x !== d.me.id).length;
+  return (
+    <section className="info-sec">
+      <div className="info-sec-head"><h4>{t('cal.invitees')}<span>{ev.invitees.length}</span></h4>{canRemind && waiting > 0 && <button type="button" className="link-btn" onClick={onRemind}>{t(waiting === 1 ? 'cal.remindOne' : 'cal.remind')}</button>}</div>
+      <div className="info-box">
+        {(['yes', 'maybe', 'pending', 'no'] as const).map((r) => by[r].length > 0 && (
+          <div key={r} role="group" aria-label={t(`cal.att.${r}`)}>
+            <div className={`guest-head is-${r}`}><i />{t(`cal.att.${r}`)}<span>{by[r].length}</span></div>
+            {by[r].map((id) => { const p = personById(d, id), role = memberTag(conv, id) ?? p?.title; return (
+              <button key={id} type="button" className="info-line guest" disabled={!p} onClick={() => p && openPersonProfile(p, ev.conversationId)}>
+                <Avatar person={p} org={null} size={32} /><span className="grow"><span className="info-label ellipsis">{p?.name ?? t('common.participant')}{id === d.me.id ? <span className="muted"> {t('common.you')}</span> : null}</span>{role && <span className="info-value ellipsis">{role}</span>}</span>
+                {ev.organizerId === id && <span className="member-admin">{t('cal.organizes')}</span>}
+              </button>
+            ); })}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
 
 export function EventDrawer({ id, onClose }: { id: string; onClose: () => void }) {
   const d = useClient((s) => s.data)!;
   const ev = useClient((s) => s.events[id]);
+  useMinuteClock();
   const [error, setError] = useState<string | null>(null);
-  useEffect(() => { if (!ev) client.loadEvent(id).catch((e) => setError(errorText(e))); }, [id]);
-  if (!ev) return <Modal title={t('nav.agenda')} onClose={onClose}><div className="muted">{error ?? t('common.loading')}</div></Modal>;
+  useEffect(() => { client.loadEvent(id).catch((e) => setError(errorText(e))); }, [id]);
+  if (!ev) return <Modal title={t('cal.event')} onClose={onClose} className="card-modal"><div className="info"><div className={error ? 'error' : 'info-wait'}>{error ?? <><i /><i /></>}</div></div></Modal>;
+  const now = Date.now(), moment = momentOf(ev, now), open = moment !== 'cancelled' && moment !== 'past';
   const conv = d.conversations.find((c) => c.id === ev.conversationId);
-  const mine = ev.invitees.find((i) => i.userId === d.me.id);
-  const canEdit = ev.organizerId === d.me.id || !!conv?.canManage;
-  const organizer = personById(d, ev.organizerId);
-  const otherTz = ev.timezone !== BROWSER_TZ;
-  const answer = (r: Exclude<Rsvp, 'pending'>) => client.rsvp(ev.id, r).catch((e) => setError(errorText(e)));
+  const mine = rsvpOf(ev, d.me.id), canEdit = ev.organizerId === d.me.id || !!conv?.canManage;
+  const otherTz = ev.timezone !== BROWSER_TZ && fmtTime(ev.startsAt, ev.timezone) !== fmtTime(ev.startsAt);
+  const url = isUrl(ev.location) ? ev.location!.trim() : null;
+  const left = leftText(ev, now), c = groupColor(ev.conversationId);
+  const chat = () => { onClose(); navigate(`/c/${ev.conversationId}`); };
+  const remind = () => {
+    const people = attendance(ev).pending.filter((x) => x !== d.me.id).map((x) => personById(d, x)).filter((p): p is NonNullable<typeof p> => !!p);
+    const when = `${dayName(new Date(ev.startsAt)).toLowerCase()}${allDay(ev) ? '' : `, ${fmtRange(ev)}`}`;
+    prefill(ev.conversationId, t(people.length === 1 ? 'cal.remindOneText' : 'cal.remindText', { names: people.map((p) => `@${p.name}`).join(' '), title: ev.title, when }), people.map((p) => ({ userId: p.id, label: p.name })));
+    chat();
+  };
   return (
-    <Modal title={ev.title} onClose={onClose}>
-      {ev.cancelledAt && <div className="jam-alert">{t('cal.cancelled')}</div>}
-      <div>
-        <b>{fmtWhen(ev)}</b>
-        {otherTz && <div className="small muted">{t('cal.eventTz')}: {fmtTime(ev.startsAt, ev.timezone)}–{fmtTime(ev.endsAt, ev.timezone)} ({ev.timezone.replace(/_/g, ' ')})</div>}
-        <div className="small muted">{conv ? conversationTitle(d, conv) : ''} · {t('cal.organizer', { name: organizer?.name ?? '' })}</div>
-      </div>
-      {ev.location && (isUrl(ev.location)
-        ? <a className="btn primary" href={ev.location} target="_blank" rel="noopener noreferrer" style={{ alignSelf: 'flex-start' }}>▶ {t('cal.join')}</a>
-        : <div>📍 {ev.location}</div>)}
-      {ev.description && <div className="issue-comment">{ev.description}</div>}
-      {mine && !ev.cancelledAt && (
-        <div className="seg" role="radiogroup">
-          {(['yes', 'maybe', 'no'] as const).map((r) => <button key={r} className={mine.rsvp === r ? 'on' : ''} onClick={() => answer(r)}>{t(`cal.rsvp.${r}`)}</button>)}
+    <Modal title={t('cal.event')} onClose={onClose} className="card-modal event-modal">
+      <div className="info" style={{ '--ev-bg': c.bg, '--ev-fg': c.fg } as React.CSSProperties}>
+        <div className={`event-hero is-${moment}`}>
+          <DateTile ev={ev} />
+          <div className="event-hero-text">
+            <h2>{ev.title}</h2>
+            <div className="event-hero-when">{fmtWhen(ev)}{!allDay(ev) && <span className="muted"> · {lasts(ev)}</span>}</div>
+            {otherTz && <div className="info-value">{t('cal.eventTz')}: {fmtRange(ev, ev.timezone)} ({ev.timezone.replace(/_/g, ' ')})</div>}
+            <span className={`event-pill is-${moment}`}>{moment === 'cancelled' ? t('cal.cancelled') : moment === 'past' ? t('cal.past') : left}</span>
+          </div>
         </div>
-      )}
-      <div className="eyebrow">{t('cal.invitees')} · {ev.invitees.length}</div>
-      <div className="invitee-grid">
-        {ev.invitees.map((i) => { const p = personById(d, i.userId); return (
-          <div key={i.userId} className="member"><Avatar person={p} org={orgById(d, p?.orgId)} size={26} /><span className="grow ellipsis small">{p?.name ?? t('common.participant')}</span><span className={`rsvp rsvp-${i.rsvp}`} title={t(`cal.rsvp.${i.rsvp}`)}>{RSVP_ICON[i.rsvp]}</span></div>
-        ); })}
-      </div>
-      <div className="eyebrow">{t('cal.addTo')}</div>
-      <div className="row" style={{ flexWrap: 'wrap' }}>
-        <a className="btn small" href={googleLink(ev)} target="_blank" rel="noopener noreferrer">{t('cal.addGoogle')}</a>
-        <a className="btn small" href={outlookLink(ev)} target="_blank" rel="noopener noreferrer">{t('cal.addOutlook')}</a>
-        <button className="btn small" onClick={() => downloadIcs(ev)}>{t('cal.ics')}</button>
-      </div>
-      <EventComments ev={ev} canPost={!!conv?.canPost} />
-      {error && <div className="error">{error}</div>}
-      <div className="modal-actions">
-        {conv && <button className="btn ghost" onClick={() => { onClose(); navigate(`/c/${conv.id}`); }}>{t('cal.openChat')}</button>}
-        {canEdit && !ev.cancelledAt && <button className="btn ghost" onClick={() => { onClose(); openDialog((close) => <EventDialog event={ev} onClose={close} />); }}>{t('cal.edit')}</button>}
-        {canEdit && !ev.cancelledAt && <button className="btn" onClick={() => { if (confirm(t('cal.cancelConfirm'))) void client.cancelEvent(ev.id).catch((e) => setError(errorText(e))); }}>{t('cal.cancel')}</button>}
+        <div className="info-actions">
+          {url && open && <a className={`info-action ${canJoin(ev, now) || moment === 'soon' ? 'is-main' : ''}`} href={url} target="_blank" rel="noopener noreferrer"><Icon name="video" size={20} /><span>{t('cal.join')}</span></a>}
+          {url && <button type="button" className="info-action" onClick={() => void copyLink(url)}><Icon name="link" size={20} /><span>{t('cal.copyLink')}</span></button>}
+          <button type="button" className="info-action" onClick={chat}><Icon name="thread" size={20} /><span>{t('cal.toChat')}</span></button>
+          {open && <button type="button" className="info-action" aria-haspopup="menu" onClick={(e) => under(e.currentTarget, inCalendars(ev))}><Icon name="calendar" size={20} /><span>{t('cal.toCalendar')}</span></button>}
+          {canEdit && open && <button type="button" className="info-action" onClick={() => openDialog((close) => <EventDialog event={ev} onClose={close} />)}><Icon name="edit" size={20} /><span>{t('cal.edit')}</span></button>}
+        </div>
+        {mine && open && <div className="event-ask"><b>{t('cal.areYouGoing')}</b><RsvpSwitch ev={ev} /></div>}
+        <section className="info-sec"><div className="info-box">
+          {conv && <button type="button" className="info-line" onClick={chat}><span className="event-dot" style={{ background: c.fg }} /><span className="grow"><span className="info-label ellipsis">{conversationTitle(d, conv)}</span><span className="info-value ellipsis">{conversationSubtitle(d, conv)}</span></span><Icon name="down" size={16} /></button>}
+          {ev.location && !url && <div className="info-line"><span className="info-ico" aria-hidden><Icon name="globe" size={18} /></span><span className="grow"><span className="info-label">{ev.location}</span></span></div>}
+          {ev.description && <div className="info-line"><span className="info-ico" aria-hidden><Icon name="note" size={18} /></span><span className="grow"><span className="event-notes">{ev.description}</span></span></div>}
+        </div></section>
+        <Guests ev={ev} canRemind={open && !!conv?.canPost} onRemind={remind} />
+        <section className="info-sec"><div className="info-sec-head"><h4>{t('comments.title')}{ev.commentCount ? <span>{ev.commentCount}</span> : null}</h4></div><div className="info-box"><EventComments ev={ev} canPost={!!conv?.canPost} bare /></div></section>
+        {error && <div className="error">{error}</div>}
+        {canEdit && open && <section className="info-sec"><div className="info-box"><button type="button" className="info-line is-danger" onClick={() => { if (confirm(t('cal.cancelConfirm'))) void client.cancelEvent(ev.id).catch((e) => setError(errorText(e))); }}><span className="info-ico" aria-hidden><Icon name="close" size={18} /></span><span className="grow"><span className="info-label">{t('cal.cancel')}</span></span></button></div></section>}
       </div>
     </Modal>
   );
 }
 
-export const openEvent = (id: string) => openDialog((close) => <EventDrawer id={id} onClose={close} />);
-export const newEvent = (opts: { conversationId?: string; originMessageId?: string; defaultTitle?: string } = {}) => openDialog((close) => <EventDialog {...opts} onClose={close} />);
+export const openEvent = (id: string) => openCard((close) => <EventDrawer id={id} onClose={close} />);
+export const newEvent = (opts: NewEvent = {}) => openDialog((close) => <EventDialog {...opts} onClose={close} />);
 
-function eventMenu(ev: CalendarEventDTO): MenuItem[] {
+export function eventMenu(ev: CalendarEventDTO): MenuItem[] {
+  const d = client.getState().data!, open = !['past', 'cancelled'].includes(momentOf(ev, Date.now()));
   return [
     { label: t('menu.open'), icon: '↗', onSelect: () => openEvent(ev.id) },
     { label: t('cal.openChat'), icon: '◍', onSelect: () => navigate(`/c/${ev.conversationId}`) },
-    ...(isUrl(ev.location) ? [{ label: t('cal.join'), icon: '▶', onSelect: () => window.open(ev.location!, '_blank', 'noopener') }] : []),
+    ...(isUrl(ev.location) && open ? [{ label: t('cal.join'), icon: '▶', onSelect: () => window.open(ev.location!, '_blank', 'noopener') }] : []),
+    ...(rsvpOf(ev, d.me.id) && open ? [{ label: t('cal.areYouGoing'), icon: '✓', items: answerMenu(ev) }] : []),
     { divider: true },
-    { label: t('cal.addGoogle'), icon: 'G', onSelect: () => window.open(googleLink(ev), '_blank', 'noopener') },
-    { label: t('cal.addOutlook'), icon: 'O', onSelect: () => window.open(outlookLink(ev), '_blank', 'noopener') },
-    { label: t('cal.ics'), icon: '⤓', onSelect: () => downloadIcs(ev) },
+    ...inCalendars(ev),
     { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(convLink(ev.conversationId)) },
   ];
 }
 
-// ---------- Agenda: Día · Semana · Mes (Semana por defecto) ----------
-const PX = 48;
-const overlaps = (e: CalendarEventDTO, day: Date) => Date.parse(e.startsAt) < addDays(day, 1).getTime() && Date.parse(e.endsAt) > day.getTime();
-const meetIcon = (e: CalendarEventDTO) => (isMeetingUrl(e.location) ? '📹 ' : '');
-
-export function AgendaScreen() {
-  const d = useClient((s) => s.data)!;
-  const all = useClient((s) => s.events);
-  const [view, setViewState] = useState<CalView>(storedView);
-  const [anchor, setAnchor] = useState(() => startOfDay(new Date()));
-  const [error, setError] = useState<string | null>(null);
-  const setView = (v: CalView) => { setViewState(v); try { localStorage.setItem(VIEW_KEY, v); } catch { /* sin almacenamiento */ } };
-  const { from, to, days } = useMemo(() => viewRange(view, anchor), [view, anchor]);
-  useEffect(() => { client.loadEvents(from, to).catch((e) => setError(errorText(e))); }, [from.getTime(), to.getTime()]);
-  const [hiddenList, setHiddenList] = useState<string[]>(readHidden);
-  const hidden = new Set(hiddenList);
-  const saveHidden = (next: string[]) => { setHiddenList(next); try { localStorage.setItem(HIDDEN_KEY, JSON.stringify(next)); } catch { /* sin almacenamiento */ } };
-  const visible = new Set(d.conversations.map((c) => c.id));
-  // CH102g Calendario de un grupo (?grupo=<id>): solo sus reuniones; el general muestra todo.
-  const [only, setOnly] = useState<string | null>(() => { const g = new URLSearchParams(location.search).get('grupo'); return g && visible.has(g) ? g : null; });
-  const onlyConv = only ? d.conversations.find((c) => c.id === only) : undefined;
-  const showAll = () => { setOnly(null); history.replaceState(history.state, '', location.pathname); };
-  const inRange = Object.values(all).filter((e) => visible.has(e.conversationId) && (!only || e.conversationId === only) && Date.parse(e.startsAt) < to.getTime() && Date.parse(e.endsAt) > from.getTime())
-    .sort((a, b) => Number(allDay(b)) - Number(allDay(a)) || a.startsAt.localeCompare(b.startsAt));
-  const legendIds = [...new Set(inRange.map((e) => e.conversationId))];
-  const events = only ? inRange : inRange.filter((e) => !hidden.has(e.conversationId));
-  const timed = events.filter((e) => !allDay(e));
-  const timeDays = view === 'month' ? [] : days;
-  const { startHour: H0, endHour: H1 } = timedHourRange(timeDays, timed);
-  const layouts = timeDays.map((day) => layoutTimedDay(timed, day, H0, PX));
-  const dayWidths = layouts.map((list) => list.reduce((columns, p) => Math.max(columns, p.columns), 1) * CAL_EVENT_MIN_COLUMN);
-  const timeColumns = `56px ${dayWidths.map((width) => `minmax(${width}px, 1fr)`).join(' ')}`;
-  const timeGridMinWidth = 56 + dayWidths.reduce((sum, width) => sum + width, 0);
-  const gridTime = (at: Date) => at.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const today = new Date().toDateString();
-  const shift = (n: number) => setAnchor(view === 'day' ? addDays(anchor, n) : view === 'week' ? addDays(anchor, 7 * n) : new Date(anchor.getFullYear(), anchor.getMonth() + n, 1));
-  const newAt = (at: Date) => openDialog((close) => <EventDialog defaultStart={at} conversationId={only ?? undefined} onClose={close} />);
-  const heading = view === 'day'
-    ? anchor.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
-    : view === 'week' ? t('cal.week', { date: from.toLocaleDateString(locale(), { day: 'numeric', month: 'long', year: 'numeric' }) })
-    : anchor.toLocaleDateString(locale(), { month: 'long', year: 'numeric' });
-  const prevNext = view === 'day' ? ['cal.prevDay', 'cal.nextDay'] : view === 'week' ? ['cal.prev', 'cal.next'] : ['cal.prevMonth', 'cal.nextMonth'];
-
-  return (
-    <div className="page"><div className="page-narrow" style={{ maxWidth: 1180 }}>
-      <div className="row page-head"><h1 className="grow">{t('nav.agenda')}</h1><QuickActions /></div>
-      <MyLinks />
-      <div className="row cal-toolbar">
-        <div className="seg" role="radiogroup" aria-label={t('cal.view')}>
-          {(['day', 'week', 'month'] as const).map((v) => <button key={v} role="radio" aria-checked={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{t(`cal.v.${v}`)}</button>)}
-        </div>
-        <span className="muted grow cal-heading">{heading}</span>
-        <button className="btn small" onClick={() => setAnchor(startOfDay(new Date()))}>{t('cal.today')}</button>
-        <button className="icon-btn" aria-label={t(prevNext[0] as 'cal.prev')} onClick={() => shift(-1)}>‹</button>
-        <button className="icon-btn" aria-label={t(prevNext[1] as 'cal.next')} onClick={() => shift(1)}>›</button>
-      </div>
-      {error && <div className="error">{error}</div>}
-      {onlyConv
-        ? <div className="row cal-only"><span className="grow">📅 {locale().startsWith('en') ? `Only “${conversationTitle(d, onlyConv)}”` : `Solo «${conversationTitle(d, onlyConv)}»`}</span>
-            <button className="btn small" onClick={() => newEvent({ conversationId: onlyConv.id })}>＋ {t('bar.newEvent')}</button>
-            <button className="btn small ghost" onClick={showAll}>{locale().startsWith('en') ? 'See whole calendar' : 'Ver todo el calendario'}</button></div>
-        : <GroupLegend d={d} ids={legendIds} hidden={hidden}
-            onToggle={(id) => saveHidden(hidden.has(id) ? hiddenList.filter((x) => x !== id) : [...hiddenList, id])} onShowAll={() => saveHidden([])} />}
-
-      {view === 'month' ? (
-        <div className="month" role="grid" aria-label={heading}>
-          <div className="month-head">{days.slice(0, 7).map((x) => <span key={x.toISOString()}>{x.toLocaleDateString(locale(), { weekday: 'short' })}</span>)}</div>
-          <div className="month-body">
-            {days.map((x) => {
-              const list = events.filter((e) => overlaps(e, x));
-              const out = x.getMonth() !== anchor.getMonth();
-              return (
-                <div key={x.toISOString()} role="gridcell" className={`month-day ${out ? 'is-out' : ''} ${x.toDateString() === today ? 'is-today' : ''}`}
-                  onDoubleClick={() => { const at = new Date(x); at.setHours(10); newAt(at); }}>
-                  <button className="month-num" onClick={() => { setAnchor(x); setView('day'); }} aria-label={x.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' })}>{x.getDate()}</button>
-                  {list.slice(0, 3).map((e) => {
-                    const c = eventColors(d, e);
-                    return <button key={e.id} className={`month-ev ${e.cancelledAt ? 'is-cancelled' : ''}`} style={{ background: c.bg, color: c.fg }} onClick={() => openEvent(e.id)} onContextMenu={contextHandler(() => eventMenu(e))}>
-                      <span className="ellipsis">{meetIcon(e)}{allDay(e) ? '' : `${fmtTime(e.startsAt)} `}{e.title}</span></button>;
-                  })}
-                  {list.length > 3 && <button className="month-more" onClick={() => { setAnchor(x); setView('day'); }}>{t('cal.more', { n: list.length - 3 })}</button>}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        <>
-          <div className="cal-time-scroll only-desktop"><div className={`week cal-time-grid ${view === 'day' ? 'is-day' : ''}`} style={{ minWidth: timeGridMinWidth }}>
-            <div className="week-head" style={{ gridTemplateColumns: timeColumns }}><span />{days.map((x) => <span key={x.toISOString()} className={x.toDateString() === today ? 'is-today' : ''}>{fmtDay(x)}</span>)}</div>
-            {events.some(allDay) && (
-              <div className="week-allday" style={{ gridTemplateColumns: timeColumns }}><span className="small muted">{t('cal.allDay')}</span>{days.map((x) => (
-                <div key={x.toISOString()}>{events.filter((e) => allDay(e) && overlaps(e, x)).map((e) => {
-                  const c = eventColors(d, e);
-                  return <button key={e.id} className="month-ev" style={{ background: c.bg, color: c.fg }} onClick={() => openEvent(e.id)} onContextMenu={contextHandler(() => eventMenu(e))}><span className="ellipsis">{e.title}</span></button>;
-                })}</div>
-              ))}</div>
-            )}
-            <div className="week-body" style={{ height: (H1 - H0) * PX + CAL_EVENT_MIN_HEIGHT, gridTemplateColumns: timeColumns }}>
-              <div className="week-hours">{Array.from({ length: H1 - H0 }, (_, i) => <span key={i} style={{ top: i * PX }}>{String(H0 + i).padStart(2, '0')}:00</span>)}</div>
-              {days.map((x, dayIndex) => {
-                return (
-                  <div key={x.toISOString()} className={`week-day ${x.toDateString() === today ? 'is-today' : ''}`}
-                    onDoubleClick={(ev) => { if (ev.target !== ev.currentTarget) return; const r = ev.currentTarget.getBoundingClientRect(); const h = H0 + Math.floor((ev.clientY - r.top) / PX); const at = new Date(x); at.setHours(h, 0, 0, 0); newAt(at); }}>
-                    {Array.from({ length: H1 - H0 }, (_, i) => <i key={i} style={{ top: i * PX }} />)}
-                    {layouts[dayIndex]!.map((p) => {
-                      const e = p.event, c = eventColors(d, e);
-                      const conv = conversationTitle(d, d.conversations.find((cv) => cv.id === e.conversationId)!);
-                      const time = `${gridTime(p.startsAt)}–${p.endMinute === 1440 ? '24:00' : gridTime(p.endsAt)}`;
-                      const full = `${e.title} · ${fmtDay(new Date(e.startsAt))} ${gridTime(new Date(e.startsAt))} – ${fmtDay(new Date(e.endsAt))} ${gridTime(new Date(e.endsAt))} · ${conv}`;
-                      return (
-                        <button key={e.id} className={`week-ev ${p.compact ? 'is-compact' : ''} ${e.cancelledAt ? 'is-cancelled' : ''}`} onContextMenu={contextHandler(() => eventMenu(e))}
-                          title={full} aria-label={full}
-                          style={{ top: p.top, height: p.height, left: `${(p.column / p.columns) * 100}%`, width: `calc(${100 / p.columns}% - 4px)`, background: c.bg, color: c.fg }}
-                          onClick={() => openEvent(e.id)}>
-                          <b className="ellipsis">{p.continuesBefore ? '↥ ' : ''}{meetIcon(e)}{e.title}{p.continuesAfter ? ' ↧' : ''}</b>
-                          {p.compact ? <span className="cal-ev-time">{time}</span> : <span className="ellipsis cal-ev-detail">{time} · {conv}</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })}
-            </div>
-          </div></div>
-
-          <div className="only-mobile list">
-            {events.length === 0 && <div className="empty">{t(view === 'day' ? 'cal.dayEmpty' : 'cal.empty')}</div>}
-            {days.map((x) => {
-              const list = events.filter((e) => overlaps(e, x));
-              if (!list.length) return null;
-              return (
-                <section key={x.toISOString()}>
-                  <div className="eyebrow" style={{ margin: '10px 0 6px' }}>{fmtDay(x)}</div>
-                  <div className="list">{list.map((e) => <EventRow key={e.id} ev={e} />)}</div>
-                </section>
-              );
-            })}
-          </div>
-          {events.length === 0 && <div className="empty only-desktop" style={{ marginTop: 12 }}>{t(view === 'day' ? 'cal.dayEmpty' : 'cal.empty')}</div>}
-          <div className="row" style={{ marginTop: 10 }}><button className="btn small" onClick={() => { const at = new Date(view === 'day' ? anchor : from); at.setHours(10, 0, 0, 0); newAt(at); }}>{t('cal.new')}</button></div>
-        </>
-      )}
-    </div></div>
-  );
-}
-
-export function EventRow({ ev, showConv = true }: { ev: CalendarEventDTO; showConv?: boolean }) {
-  const d = useClient((s) => s.data)!;
-  const c = eventColors(d, ev);
-  const conv = d.conversations.find((x) => x.id === ev.conversationId);
-  const mine = ev.invitees.find((i) => i.userId === d.me.id);
-  return (
-    <button className={`card event-row ${ev.cancelledAt ? 'is-cancelled' : ''}`} onClick={() => openEvent(ev.id)} onContextMenu={contextHandler(() => eventMenu(ev))}>
-      <span className="event-time" style={{ background: c.bg, color: c.fg }}>{evTime(ev)}</span>
-      <span className="grow" style={{ minWidth: 0 }}>
-        <b className="ellipsis" style={{ display: 'block' }}>{ev.title}</b>
-        <span className="small muted ellipsis" style={{ display: 'block' }}>
-          {[showConv && conv ? conversationTitle(d, conv) : null, new Date(ev.startsAt).toLocaleDateString(locale(), { weekday: 'short', day: 'numeric', month: 'short' }), ev.cancelledAt ? t('cal.cancelled') : null].filter(Boolean).join(' · ')}
-        </span>
-      </span>
-      {mine && <span className={`rsvp rsvp-${mine.rsvp}`} title={t(`cal.rsvp.${mine.rsvp}`)}>{RSVP_ICON[mine.rsvp]}</span>}
-    </button>
-  );
-}
-
-/** Reuniones próximas de una conversación (panel de detalles). */
-export function ConversationAgenda({ conv }: { conv: ConversationDTO }) {
-  const all = useClient((s) => s.events);
-  useEffect(() => { client.loadEvents(new Date(Date.now() - 3600_000), new Date(Date.now() + 60 * 86400_000), conv.id).catch(() => {}); }, [conv.id]);
-  const list = Object.values(all).filter((e) => e.conversationId === conv.id && !e.cancelledAt && Date.parse(e.endsAt) > Date.now()).sort((a, b) => a.startsAt.localeCompare(b.startsAt)).slice(0, 5);
-  return (
-    <div>
-      <div className="row" style={{ marginBottom: 6 }}>
-        <span className="eyebrow grow">{t('cal.upcoming')} · {list.length}</span>
-        {conv.canPost && <button className="btn small" onClick={() => newEvent({ conversationId: conv.id })}>{t('cal.new')}</button>}
-      </div>
-      {list.length === 0 && <div className="hint">{t('cal.noUpcoming')}</div>}
-      <div className="list" style={{ gap: 6 }}>{list.map((e) => <EventRow key={e.id} ev={e} showConv={false} />)}</div>
-    </div>
-  );
-}
-
+// ---------- Dentro del chat ----------
 /** Reuniones de hoy (pantalla Hoy). */
 export function TodayAgenda() {
   const all = useClient((s) => s.events);
   const d = useClient((s) => s.data)!;
-  useEffect(() => { const s = new Date(); s.setHours(0, 0, 0, 0); const e = new Date(s); e.setDate(e.getDate() + 1); client.loadEvents(s, e).catch(() => {}); }, []);
+  useMinuteClock();
+  useEffect(() => { const s = startOfDay(new Date()); client.loadEvents(s, addDays(s, 1)).catch(() => {}); }, []);
   const visible = new Set(d.conversations.map((c) => c.id));
-  const today = new Date().toDateString();
-  const list = Object.values(all).filter((e) => visible.has(e.conversationId) && new Date(e.startsAt).toDateString() === today).sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  const from = startOfDay(new Date()).getTime(), to = from + 86400_000;
+  const list = Object.values(all).filter((e) => visible.has(e.conversationId) && Date.parse(e.startsAt) < to && Date.parse(e.endsAt) > from && !e.cancelledAt).sort(byStart);
   return (
-    <section>
-      <div className="row" style={{ marginBottom: 10 }}><span className="eyebrow grow">{t('cal.todayList')}</span><button className="btn ghost small" onClick={() => navigate('/agenda')}>{t('nav.agenda')} ›</button></div>
-      <div className="list" style={{ marginBottom: 20 }}>{list.length ? list.map((e) => <EventRow key={e.id} ev={e} />) : <div className="empty">{t('cal.todayEmpty')}</div>}</div>
+    <section className="today-agenda">
+      <div className="row"><span className="eyebrow grow">{t('cal.todayList')}</span><button className="btn ghost small" onClick={() => navigate('/agenda')}>{t('nav.agenda')} ›</button></div>
+      <div className="agenda-box">{list.length ? list.map((e) => <EventRow key={e.id} ev={e} day={false} />) : <div className="info-none">{t('cal.todayEmpty')}</div>}</div>
     </section>
   );
 }
 
-/**
- * Tarjeta del evento dentro del chat (reemplaza el aviso «Agendó…»): fecha y hora, enlace para unirse,
- * quiénes van y los botones para responder ahí mismo.
- */
+/** Bajo el encabezado del chat, solo cuando su reunión está por empezar o en curso: entrar queda a un toque. */
+export function MeetingStrip({ conversationId }: { conversationId: string }) {
+  const events = useClient((s) => s.events), me = useClient((s) => s.data)!.me.id;
+  useMinuteClock();
+  const [gone, setGone] = useState<string | null>(null);
+  const now = Date.now();
+  const ev = nextUp(Object.values(events).filter((e) => e.conversationId === conversationId), me, now, 0);
+  if (!ev || ev.id === gone || (momentOf(ev, now) === 'soon' && Date.parse(ev.startsAt) - now > 45 * 60_000)) return null;
+  return (
+    <div className={`meet-strip is-${momentOf(ev, now)}`}>
+      <span className="event-dot" style={{ background: groupColor(ev.conversationId).fg }} />
+      <button type="button" className="meet-strip-main" onClick={() => openEvent(ev.id)}><b className="ellipsis">{ev.title}</b><span>{leftText(ev, now)}</span></button>
+      {isUrl(ev.location) && joinLink(ev)}
+      <button type="button" className="icon-btn" aria-label={t('common.close')} onClick={() => setGone(ev.id)}><Icon name="close" size={15} /></button>
+    </div>
+  );
+}
+
+/** La reunión como tarjeta del chat: cuándo es, quién va, y responder o entrar ahí mismo. */
 export function EventChatCard({ eventId, creatorId, banner, tone, footer }: {
   eventId: string; creatorId: string;
   /** Tanda 1.7: «📅 ES HOY · 3:00 p. m.» o «💬 2 comentarios nuevos». */
@@ -454,49 +397,37 @@ export function EventChatCard({ eventId, creatorId, banner, tone, footer }: {
 }) {
   const d = useClient((s) => s.data)!;
   const ev = useClient((s) => s.events[eventId]);
+  useMinuteClock();
   const [missing, setMissing] = useState(false);
+  const [changing, setChanging] = useState(false);
   useEffect(() => {
     if (ev) return;
     // Compartido: las tarjetas del mismo evento (creado, es hoy, comentarios) piden una sola vez.
     client.loadEvent(eventId).catch(() => setMissing(true));
   }, [eventId, !!ev]);
-  if (!ev) return missing ? null : <div className="card event-card is-loading" aria-busy>…</div>;
-  const c = eventColors(d, ev);
-  const creator = personById(d, creatorId);
-  const mine = ev.invitees.find((i) => i.userId === d.me.id);
-  const past = Date.parse(ev.endsAt) < Date.now();
-  const start = new Date(ev.startsAt);
-  const day = start.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
-  const time = allDay(ev) ? t('cal.allDay') : `${fmtTime(ev.startsAt)} – ${fmtTime(ev.endsAt)}`;
-  const going = ev.invitees.filter((i) => i.rsvp === 'yes').length;
-  const answer = (r: Exclude<Rsvp, 'pending'>) => void client.rsvp(ev.id, r).catch((e) => toast(errorText(e)));
+  const mine = ev ? rsvpOf(ev, d.me.id) : null;
+  useEffect(() => setChanging(false), [mine]);
+  if (!ev) return missing ? null : <div className="event-card is-loading" aria-busy><i /><i /></div>;
+  const now = Date.now(), moment = momentOf(ev, now), open = moment !== 'cancelled' && moment !== 'past';
+  const by = attendance(ev), left = leftText(ev, now), start = new Date(ev.startsAt);
+  const count = [by.yes.length ? t(by.yes.length === 1 ? 'cal.goingOne' : 'cal.goingN', { n: by.yes.length }) : null, by.maybe.length ? t('cal.maybeN', { n: by.maybe.length }) : null, by.pending.length && open ? t('cal.pendingN', { n: by.pending.length }) : null].filter(Boolean).join(' · ');
   return (
-    <div className={`card event-card ${ev.cancelledAt ? 'is-cancelled' : ''} ${past ? 'is-past' : ''} ${tone ? `tone-${tone}` : ''}`} style={{ borderLeftColor: c.fg }} onContextMenu={contextHandler(() => eventMenu(ev))}>
+    <div className={`event-card is-${moment} ${tone ? `tone-${tone}` : ''}`} onContextMenu={contextHandler(() => eventMenu(ev))}>
       {banner && <div className={`event-card-banner ${tone ? `is-${tone}` : ''}`}>{banner}</div>}
-      <div className="event-card-kind">📅 {t('cal.card', { name: creator?.name.split(' ')[0] ?? '' })}{ev.cancelledAt ? ` · ${t('cal.cancelled')}` : ''}</div>
       <div className="event-card-main">
-        <div className="event-card-date" style={{ background: c.bg, color: c.fg }}>
-          <span>{start.toLocaleDateString(locale(), { month: 'short' }).replace('.', '')}</span><b>{start.getDate()}</b>
-        </div>
-        <div style={{ minWidth: 0 }}>
-          <button className="event-card-title" onClick={() => openEvent(ev.id)}>{ev.title}</button>
-          <div className="small muted">{day} · {time}</div>
-        </div>
-      </div>
-      {ev.location && (isMeetingUrl(ev.location)
-        ? <a className="btn small primary event-card-join" href={ev.location} target="_blank" rel="noreferrer">📹 {t('cal.join')}</a>
-        : <div className="small">📍 {ev.location}</div>)}
-      <div className="event-card-people">
-        <span className="stack" style={{ width: 20 + Math.max(0, Math.min(ev.invitees.length, 5) - 1) * 12, height: 22 }}>
-          {ev.invitees.slice(0, 5).map((i, k) => <span key={i.userId} style={{ left: k * 12, zIndex: 5 - k }} title={`${personById(d, i.userId)?.name ?? ''} · ${t(`cal.rsvp.${i.rsvp}`)}`}><Avatar person={personById(d, i.userId)} org={null} size={22} /></span>)}
+        <DateTile ev={ev} />
+        <span className="event-main">
+          <button type="button" className="event-open" onClick={() => openEvent(ev.id)}>{ev.title}</button>
+          <span className="event-meta"><span>{dayName(start)} · {allDay(ev) ? t('cal.allDay') : fmtRange(ev)}</span></span>
         </span>
-        <span className="small muted">{t('cal.cardGoing', { n: going, total: ev.invitees.length })}</span>
+        {(moment === 'live' || moment === 'soon' || !open) && <span className={`event-pill is-${moment}`}>{moment === 'cancelled' ? t('cal.cancelled') : moment === 'past' ? t('cal.past') : moment === 'live' ? t('cal.now') : left}</span>}
       </div>
-      {mine && !ev.cancelledAt && !past && (
-        <div className="event-card-rsvp">
-          {(['yes', 'maybe', 'no'] as const).map((r) => (
-            <button key={r} className={`btn small ${mine.rsvp === r ? 'is-on' : 'ghost'}`} onClick={() => answer(r)}>{RSVP_ICON[r]} {t(`cal.rsvp.${r}`)}</button>
-          ))}
+      {ev.location && !isUrl(ev.location) && <div className="event-card-place">{ev.location}</div>}
+      <button type="button" className="event-card-people" onClick={() => openEvent(ev.id)}><Faces ev={ev} max={5} /><span>{count || t('cal.card', { name: personById(d, creatorId)?.name.split(' ')[0] ?? '' })}</span></button>
+      {open && (mine || isUrl(ev.location)) && (
+        <div className="event-card-foot">
+          {mine && (mine === 'pending' || changing ? <RsvpSwitch ev={ev} /> : <span className={`event-said is-${mine}`}><Icon name={mine === 'yes' ? 'check' : mine === 'no' ? 'close' : 'clock'} size={15} />{t(`cal.said.${mine}`)}<button type="button" className="link-btn" onClick={() => setChanging(true)}>{t('cal.change')}</button></span>)}
+          {isUrl(ev.location) && !changing && <a className={`btn small ev-join ${canJoin(ev, now) || moment === 'soon' ? 'primary' : ''}`} href={ev.location!.trim()} target="_blank" rel="noopener noreferrer"><Icon name="video" size={15} />{t('cal.join')}</a>}
         </div>
       )}
       {footer}
@@ -505,7 +436,7 @@ export function EventChatCard({ eventId, creatorId, banner, tone, footer }: {
 }
 
 /** Comentarios del evento (tanda 1.7): lista y campo para comentar; el chat recibe el aviso agrupado. */
-export function EventComments({ ev, canPost, autoFocus }: { ev: CalendarEventDTO; canPost: boolean; autoFocus?: boolean }) {
+export function EventComments({ ev, canPost, autoFocus, bare }: { ev: CalendarEventDTO; canPost: boolean; autoFocus?: boolean; /** Sin título: ya lo pone la ficha. */ bare?: boolean }) {
   const d = useClient((s) => s.data)!;
   const [list, setList] = useState<EventCommentDTO[] | null>(null);
   const [text, setText] = useState('');
@@ -519,24 +450,22 @@ export function EventComments({ ev, canPost, autoFocus }: { ev: CalendarEventDTO
     const body = text.trim();
     if (!body || busy) return;
     setBusy(true);
-    try { const r = await client.commentEvent(ev.id, body); setText(''); setList((x) => [...(x ?? []), r.comment]); }
+    try { const r = await client.commentEvent(ev.id, body); setText(''); setList((x) => [...(x ?? []).filter((k) => k.id !== r.comment.id), r.comment]); }
     catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
   return (
-    <div className="event-comments">
-      <div className="eyebrow">{t('comments.title')}{list?.length ? ` · ${list.length}` : ''}</div>
-      {list === null && <div className="hint">{t('common.loading')}</div>}
+    <div className={`event-comments ${bare ? 'is-bare' : ''}`}>
+      {!bare && <div className="eyebrow">{t('comments.title')}{list?.length ? ` · ${list.length}` : ''}</div>}
+      {list === null && <div className="info-wait"><i /><i /></div>}
       {list?.length === 0 && <div className="hint">{t('comments.empty')}</div>}
-      {list?.map((c) => (
-        <div key={c.id} className="task-card-comment">
-          <b>{c.authorId === d.me.id ? t('common.youShort') : personById(d, c.authorId)?.name.split(' ')[0]}</b> {c.body}
-        </div>
-      ))}
+      {list?.map((c) => { const p = personById(d, c.authorId); return (
+        <div key={c.id} className="event-comment"><Avatar person={p} org={null} size={26} /><div><span className="event-comment-who"><b>{c.authorId === d.me.id ? t('common.youShort') : p?.name.split(' ')[0]}</b> <span className="muted">{timeLabel(c.createdAt)}</span></span><div>{c.body}</div></div></div>
+      ); })}
       {canPost && (
-        <div className="task-card-reply">
-          <input className="input" value={text} autoFocus={autoFocus} placeholder={t('comments.placeholder')} onChange={(e) => setText(e.target.value)}
+        <div className="event-comment-new">
+          <input className="input" value={text} autoFocus={autoFocus} placeholder={t('comments.placeholder')} aria-label={t('comments.placeholder')} onChange={(e) => setText(e.target.value)}
             onKeyDown={(e) => { if (e.key === 'Enter' && !e.nativeEvent.isComposing) { e.preventDefault(); void send(); } }} />
-          <button className="btn small" disabled={!text.trim() || busy} onClick={() => void send()}>{t('comments.send')}</button>
+          <button type="button" className="icon-btn event-comment-send" aria-label={t('comments.send')} title={t('comments.send')} disabled={!text.trim() || busy} onClick={() => void send()}><Icon name="send" size={17} /></button>
         </div>
       )}
     </div>

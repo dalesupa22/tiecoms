@@ -100,8 +100,8 @@ describe('selector de GIFs', () => {
     expect(html).toContain('Resultados para «gato»');
     expect(html).toContain('role="listbox"');
   });
-  it('pestaña Memes y textos en inglés', () => {
-    setLang('en');
+  it('pestaña Memes y textos en inglés', async () => {
+    await setLang('en');
     const html = renderToStaticMarkup(<GifPicker conversationId="c1" tab="memes" onSend={() => {}} onClose={() => {}} />);
     expect(html).toMatch(/aria-selected="true"[^>]*>Memes</);
     expect(html).toContain('Popular templates');

@@ -1,10 +1,12 @@
 import { useMinuteClock } from './minute-clock.ts';
 import { asset } from './router.ts';
-import { useEffect, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
 import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
 import { attachmentSummaryText, locale, systemText, t } from './i18n.ts';
 import { apiUrl } from './app-client.ts';
 import { companyLine, companyOf } from './quick-search.ts';
+import { Icon } from './icons.tsx';
+import { InDialog, OverPage } from './overlay-host.tsx';
 
 export function initials(name: string) {
   // Solo palabras que empiezan con letra o número: «Laura (cliente)» → LC, no «L(».
@@ -25,18 +27,6 @@ export function OrgMark({ org, size = 26 }: { org?: OrganizationDTO | null; size
 // Todos cumplen AA (≥ 4.5:1) con texto blanco.
 export const PERSON_COLORS = ['#2F6FDB', '#1A7F51', '#7C4DDB', '#0A7C87', '#B83280', '#4C51BF', '#52606D', '#C53030'] as const;
 
-/** Contraste WCAG entre un color y el blanco. */
-export function contrastWithWhite(hex: string): number {
-  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return 1;
-  const ch = [0, 2, 4].map((i) => parseInt(m[1]!.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
-  const lum = 0.2126 * ch[0]! + 0.7152 * ch[1]! + 0.0722 * ch[2]!;
-  return 1.05 / (lum + 0.05);
-}
-/** Naranja sobrio que sí cumple AA con texto blanco (#E8710A no alcanza en letra pequeña). */
-export const BADGE_ORANGE = '#B45309';
-/** Fondo del globo de no leídos: el color de la empresa solo si el texto blanco cumple AA; si no, el naranja sobrio. */
-export const badgeColor = (org?: OrganizationDTO | null) => (org && contrastWithWhite(org.colorBg) >= 4.5 ? org.colorBg : BADGE_ORANGE);
 function personIndex(id: string): number {
   let h = 0x811c9dc5;
   for (const ch of id.toLowerCase()) { h ^= ch.charCodeAt(0); h = Math.imul(h, 0x01000193) >>> 0; }
@@ -130,20 +120,31 @@ export function SideIcon({ size = 22 }: { size?: number }) {
   );
 }
 
-export function Modal({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+/** «Volver» de una ficha a la que se llegó desde otra (actions.tsx). */
+export const DialogBack = createContext<(() => void) | null>(null);
+/** Los diálogos abiertos, el de encima al final: Esc cierra solo ese. */
+const openModals: object[] = [];
+
+export function Modal({ title, onClose, children, className = '', actions }: { title: string; onClose: () => void; children: ReactNode; className?: string; /** Botones junto a la «×». */ actions?: ReactNode }) {
+  const back = useContext(DialogBack);
+  const leave = useRef(onClose);
+  leave.current = back ?? onClose;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
+    const me = {};
+    openModals.push(me);
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && openModals.at(-1) === me) { e.preventDefault(); leave.current(); } };
     window.addEventListener('keydown', k);
-    return () => window.removeEventListener('keydown', k);
-  }, [onClose]);
-  return (
+    return () => { window.removeEventListener('keydown', k); openModals.splice(openModals.indexOf(me), 1); };
+  }, []);
+  return <OverPage>
     <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
-        <div className="row"><h3 className="grow">{title}</h3><button className="icon-btn" onClick={onClose} aria-label={t('common.close')}>×</button></div>
-        {children}
+      <div className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}>
+        <div className="row modal-head">{back && <button className="icon-btn modal-back" onClick={back} aria-label={t('common.back')} title={t('common.back')}><Icon name="back" size={19} /></button>}
+          <h3 className="grow">{title}</h3>{actions}<button className="icon-btn" onClick={onClose} aria-label={t('common.close')}><Icon name="close" size={18} /></button></div>
+        <DialogBack.Provider value={null}><InDialog.Provider value>{children}</InDialog.Provider></DialogBack.Provider>
       </div>
     </div>
-  );
+  </OverPage>;
 }
 
 // ---------- Selectores sobre el snapshot ----------
@@ -214,12 +215,27 @@ export function counterpartOrg(d: BootstrapDTO, workspaceId: string) {
   return orgById(d, other ?? ws.owningOrgId);
 }
 
-export function timeLabel(iso: string | null) {
+// Un formateador por idioma: crear uno por mensaje costaba más que pintar la hora.
+let clock: { lang: string; fmt: Intl.DateTimeFormat } | null = null;
+/** «6:38 p. m.». */
+export function clockLabel(iso: string) {
+  const lang = locale();
+  if (clock?.lang !== lang) clock = { lang, fmt: new Intl.DateTimeFormat(lang, { hour: 'numeric', minute: '2-digit' }) };
+  return clock!.fmt.format(new Date(iso));
+}
+
+const DAY = 86_400_000;
+const midnight = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+/** Cuándo fue, como lo diría una persona: la hora si es de hoy, «Ayer», el día de esta semana y luego la fecha. */
+export function timeLabel(iso: string | null, now = new Date()) {
   if (!iso) return '';
   const d = new Date(iso);
-  const now = new Date();
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' });
-  return d.toLocaleDateString(locale(), { day: 'numeric', month: 'short' });
+  const days = Math.round((midnight(now) - midnight(d)) / DAY);
+  // «5:55 pm» y no «5:55 p. m.»: en una lista angosta, ese ancho es del nombre.
+  if (days === 0) return clockLabel(iso).replace(/\s([ap])\.\s?m\.$/i, ' $1m');
+  if (days === 1) return t('day.yesterday');
+  if (days > 1 && days < 7) return d.toLocaleDateString(locale(), { weekday: 'long' });
+  return d.toLocaleDateString(locale(), { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: '2-digit' }) });
 }
 
 export function dayLabel(iso: string) {

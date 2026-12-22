@@ -7,7 +7,7 @@ import { useClient } from '../app-client.ts';
 import { t } from '../i18n.ts';
 import { MAX_PANES, currentPanes, openBeside } from '../split.ts';
 import { Avatar, ConvAvatar, Modal, conversationTitle, directOtherId, personById } from '../ui.tsx';
-import { activityOf } from './Shell.tsx';
+import { activityOf } from '../home-order.ts';
 
 export function SplitPicker({ activeId, onClose }: { activeId: string; onClose: () => void }) {
   const d = useClient((s) => s.data);

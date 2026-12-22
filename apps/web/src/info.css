@@ -20,6 +20,7 @@
 .info-photo { position: relative; display: inline-grid; padding: 0; margin-bottom: 8px; border: 0; background: none; border-radius: 28px; }
 .info-photo .row-logo { border-radius: 26px; }
 .info-photo .avatar { border-radius: 99px; }
+.info-add-photo { margin: -2px 0 4px; padding: 4px 10px; font-size: 13.5px; }
 button.info-photo { cursor: pointer; transition: transform .16s ease-out; }
 button.info-photo:hover { transform: scale(1.025); }
 .info-photo-edit { position: absolute; right: -6px; bottom: -6px; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; color: var(--ink); background: var(--glass-sheen), var(--glass-thick); -webkit-backdrop-filter: var(--glass-blur); backdrop-filter: var(--glass-blur); box-shadow: 0 0 0 1px var(--glass-edge), inset 0 1px 0 var(--glass-hi), var(--glass-drop); }

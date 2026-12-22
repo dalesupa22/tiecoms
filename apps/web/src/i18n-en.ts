@@ -587,6 +587,7 @@ export const en: Record<Key, string> = {
   // Group photo and photo cropping
   'group.photo': 'Group photo', 'group.addPhoto': 'Add group photo', 'group.changePhoto': 'Change group photo', 'group.removePhoto': 'Remove photo',
   'group.removeConfirm': 'Remove the group photo?', 'group.photoSaved': 'Group photo updated', 'group.photoRemoved': 'Group photo removed',
+  'group.photoShort': 'Photo', 'group.photoLater': 'The group was created, but the photo didn’t upload. Add it from the group info.',
   'group.photoOnlyAdmins': 'Only the group admins can change its photo.',
   'sys.group.photo_changed': 'Changed the group photo.', 'sys.group.photo_removed': 'Removed the group photo.',
   'photo.cropTitle': 'Adjust your photo', 'photo.cropGroupTitle': 'Adjust the group photo', 'photo.cropHint': 'Drag to move and use zoom to frame it.',

@@ -619,6 +619,7 @@ const es = {
   // Foto de grupo y recorte de fotos
   'group.photo': 'Foto del grupo', 'group.addPhoto': 'Poner foto del grupo', 'group.changePhoto': 'Cambiar foto del grupo', 'group.removePhoto': 'Quitar foto',
   'group.removeConfirm': '¿Quitar la foto del grupo?', 'group.photoSaved': 'Foto del grupo actualizada', 'group.photoRemoved': 'Foto del grupo quitada',
+  'group.photoShort': 'Foto', 'group.photoLater': 'El grupo quedó creado, pero la foto no subió. Ponla desde la info del grupo.',
   'group.photoOnlyAdmins': 'Solo quien administra el grupo puede cambiar su foto.',
   'sys.group.photo_changed': 'Cambió la foto del grupo.', 'sys.group.photo_removed': 'Quitó la foto del grupo.',
   'photo.cropTitle': 'Ajusta tu foto', 'photo.cropGroupTitle': 'Ajusta la foto del grupo', 'photo.cropHint': 'Arrastra para mover y usa el zoom para encuadrar.',

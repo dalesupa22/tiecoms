@@ -313,6 +313,13 @@ a:hover { color: var(--accent-ink); }
 .seg { display: flex; gap: 2px; padding: 3px; background: var(--paper-3); border-radius: 10px; }
 .seg button { flex: 1; border: 0; background: transparent; border-radius: 8px; padding: 7px 8px; font-size: 13px; font-weight: 600; }
 .seg button.on { background: var(--card); box-shadow: 0 1px 0 var(--line); }
+/* Al crear un grupo, la foto se elige junto al nombre. */
+.new-group-name { gap: 10px; align-items: center; }
+.new-group-photo { flex: none; display: grid; place-items: center; align-content: center; gap: 2px; width: 56px; height: 56px; padding: 0; overflow: hidden; border: 1.5px dashed var(--line-strong); border-radius: 16px; background: var(--paper-2); color: var(--ink-2); cursor: pointer; }
+.new-group-photo:hover { border-color: var(--accent); color: var(--accent); }
+.new-group-photo span { font-size: 11px; font-weight: 600; line-height: 1; }
+.new-group-photo.has-photo { border: 0; }
+.new-group-photo img { width: 100%; height: 100%; object-fit: cover; }
 .linkbox { display: flex; gap: 8px; }
 .linkbox input { font-size: 12px; }
 

@@ -19,6 +19,8 @@ import { groupTree, type TreeCompany, type TreeSection } from '../group-tree.ts'
 import { placeWorkspace } from '../places.ts';
 import { ChatRow, Count, InboxFilters, InboxList, MarkAllButton, WaChatRow, openIssuesBy, useListSurface, useRowData, useSteadyPhotos } from './InboxList.tsx';
 import { companySetups } from '../company-setup.ts';
+import { Icon } from '../icons.tsx';
+import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
 import { CompanySetupList } from './Welcome.tsx';
 
 // ---------- Plegado (por dispositivo) ----------
@@ -320,6 +322,10 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
   const [share, setShare] = useState(preset ? preset.kind !== 'org' : false);
   // Canal propio: un grupo solo de mi empresa dentro de la relación (la otra empresa no lo ve).
   const [ownOnly, setOwnOnly] = useState(false);
+  // La foto se recorta aquí y se sube cuando el grupo ya existe.
+  const [crop, setCrop] = useState<File | null>(null);
+  const [photo, setPhoto] = useState<{ image: Blob; url: string } | null>(null);
+  useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [done, setDone] = useState<{ conversationId: string; url: string; code: string | null } | null>(null);
@@ -336,12 +342,22 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
   const bad = list.filter((e) => !looksEmail(e));
   const inviteRole = forWhom === 'org' ? 'guest' : role;
   const toggle = (id: string) => setPicked((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
+  const choosePhoto = () => void pickImage().then((f) => { if (f?.type.startsWith('image/')) setCrop(f); else if (f) toast(t('photo.invalid')); });
+  const onPhoto = (el: HTMLElement) => {
+    if (!photo) return choosePhoto();
+    const r = el.getBoundingClientRect();
+    openMenuAt(r.left, r.bottom + 4, [{ label: t('group.changePhoto'), icon: '📷', onSelect: choosePhoto }, { label: t('group.removePhoto'), icon: '🗑', danger: true, onSelect: () => setPhoto(null) }]);
+  };
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
     setBusy(true); setError(null);
     client.createGroup({ name: name.trim(), target, internal, memberIds: picked.filter((p) => candidates.some((c) => c.id === p)), inviteEmails: internal ? [] : list, inviteRole, shareLink: share && !internal, lang: getLang() })
-      .then((r) => { if (r.inviteUrl) setDone({ conversationId: r.conversationId, url: r.inviteUrl, code: r.inviteCode ?? null }); else { onClose(); navigate(`/c/${r.conversationId}`); } })
+      .then(async (r) => {
+        // El grupo ya quedó: si la foto no sube, se avisa y se puede poner desde su info.
+        if (photo) await client.setConversationAvatar(r.conversationId, photo.image).catch(() => toast(t('group.photoLater')));
+        if (r.inviteUrl) setDone({ conversationId: r.conversationId, url: r.inviteUrl, code: r.inviteCode ?? null }); else { onClose(); navigate(`/c/${r.conversationId}`); }
+      })
       .catch((err) => setError(errorText(err)))
       .finally(() => setBusy(false));
   };
@@ -355,6 +371,7 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
     );
   }
   return (
+    <>
     <Modal title={t('groups.new')} onClose={onClose}>
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="field"><span>{t('groups.forWhom')}</span>
@@ -389,9 +406,14 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
             <span className="grow">{t('groups.ownOnly', { org: orgName })}<span className="small muted" style={{ display: 'block' }}>{t('groups.ownOnlyHint')}</span></span>
           </label>
         )}
-        <label className="field"><span>{t('groups.name')}</span>
-          <input className="input" required minLength={2} autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t('groups.namePh')} />
-        </label>
+        <div className="field"><span>{t('groups.name')}</span>
+          <div className="row new-group-name">
+            <button type="button" className={`new-group-photo ${photo ? 'has-photo' : ''}`} aria-label={t(photo ? 'group.changePhoto' : 'group.addPhoto')} title={t(photo ? 'group.changePhoto' : 'group.addPhoto')} onClick={(e) => onPhoto(e.currentTarget)}>
+              {photo ? <img src={photo.url} alt="" /> : <><Icon name="photo" size={19} /><span>{t('group.photoShort')}</span></>}
+            </button>
+            <input className="input grow" required minLength={2} autoFocus value={name} aria-label={t('groups.name')} onChange={(e) => setName(e.target.value)} placeholder={t('groups.namePh')} />
+          </div>
+        </div>
         <div className="field"><span>{target.kind === 'workspace' ? t('groups.peopleHere') : t('groups.peopleOf', { org: orgName })}</span>
           {candidates.length === 0 && <span className="hint">{t('dlg.noCandidates')}</span>}
           <div className="list" style={{ maxHeight: 200, overflow: 'auto' }}>
@@ -418,6 +440,8 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
         <div className="modal-actions"><button type="button" className="btn ghost" onClick={onClose}>{t('common.cancel')}</button><button className="btn primary" disabled={busy || bad.length > 0}>{busy ? t('common.wait') : t('groups.create')}</button></div>
       </form>
     </Modal>
+    {crop && <PhotoCropDialog group quiet file={crop} title={t('photo.cropGroupTitle')} onSave={async (image) => setPhoto({ image, url: URL.createObjectURL(image) })} onClose={() => setCrop(null)} />}
+    </>
   );
 }
 

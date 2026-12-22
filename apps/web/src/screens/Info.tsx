@@ -274,6 +274,7 @@ function GroupHero({ d, conv }: { d: BootstrapDTO; conv: ConversationDTO }) {
     <div className="info-hero">
       {canEdit ? <button type="button" className="info-photo" aria-label={t(conv.avatarUrl ? 'group.changePhoto' : 'group.addPhoto')} title={t(conv.avatarUrl ? 'group.changePhoto' : 'group.addPhoto')} onClick={(e) => photo(e.currentTarget)}>{face}<span className="info-photo-edit" aria-hidden><Icon name="photo" size={15} /></span></button>
         : <span className="info-photo">{face}</span>}
+      {canEdit && !conv.avatarUrl && <button type="button" className="link-btn info-add-photo" onClick={choose}>{t('group.addPhoto')}</button>}
       {name !== null ? (
         <form className="info-rename" onSubmit={save}>
           <input className="input" autoFocus value={name} minLength={2} maxLength={120} aria-label={t('group.nameLabel')} onChange={(e) => setName(e.target.value)} onFocus={(e) => e.target.select()}

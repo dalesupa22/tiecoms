@@ -11,8 +11,9 @@ const VIEW = 280;
  * Editor de recorte (mover y zoom) con vista previa, Cancelar y Guardar. Redondo para una persona; `group`, con las
  * esquinas de la foto de un grupo: lo que ves es lo que queda.
  * Mismo patrón que las apps: el resultado es un JPEG/WebP cuadrado de 512 px (siempre < 3 MB).
+ * `quiet`: la foto se guarda para después (un grupo que todavía no existe), así que no avisa «Foto actualizada».
  */
-export function PhotoCropDialog({ file, title, group = false, onSave, onClose }: { file: File; title: string; group?: boolean; onSave: (image: Blob) => Promise<void>; onClose: () => void }) {
+export function PhotoCropDialog({ file, title, group = false, quiet = false, onSave, onClose }: { file: File; title: string; group?: boolean; quiet?: boolean; onSave: (image: Blob) => Promise<void>; onClose: () => void }) {
   const [bmp, setBmp] = useState<ImageBitmap | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [zoom, setZoom] = useState(1);
@@ -70,7 +71,7 @@ export function PhotoCropDialog({ file, title, group = false, onSave, onClose }:
       if (!blob) throw new Error(t('photo.failed'));
       if (blob.size > MAX_BYTES) blob = await new Promise<Blob | null>((r) => out.toBlob(r, 'image/jpeg', 0.7)) ?? blob;
       await onSave(blob);
-      toast(t('photo.saved'));
+      if (!quiet) toast(t('photo.saved'));
       onClose();
     } catch (e) { setError(errorText(e) || t('photo.failed')); } finally { setBusy(false); }
   }

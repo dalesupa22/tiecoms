@@ -71,7 +71,7 @@ Se corrigieron en la web y en las dos apps tres fallas: mostraba borradores viej
 
 | Dónde | Versión | Estado |
 | --- | --- | --- |
-| API y worker | `chaggu-api:ch125-d621016c`, migración 136 | Producción |
+| API y worker | `chaggu-api:ch125-45b5e5ab`, migración 136 | Producción |
 | Web | `f4237436`, compilación `20261222054434-dd2b5y` | Producción |
 | Escritorio | 0.3.32 (`579403e4`), Windows y Mac | Publicado |
 | iPhone | 1.7.32 (73), `5d35f191` en `ch121/ios` | TestFlight, grupo interno |

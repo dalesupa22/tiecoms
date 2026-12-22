@@ -33,7 +33,7 @@ async function postgres(pair: { key: string; cert: string }) {
     });
   });
   servers.push(server);
-  await new Promise<void>((ready) => server.listen(0, 'localhost', ready));
+  await new Promise<void>((ready) => server.listen(0, '127.0.0.1', ready));
   return (server.address() as AddressInfo).port;
 }
 

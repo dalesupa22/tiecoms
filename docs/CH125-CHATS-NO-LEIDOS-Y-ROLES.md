@@ -10,6 +10,10 @@ La regla vive en un solo sitio, `apps/web/src/inbox.ts` (`buildRows` y `countUnr
 - Lo silenciado cuenta solo si me mencionan. Lo que archivé no cuenta.
 - Suman los chats de WhatsApp que puse en la bandeja.
 
+Si lo único pendiente de un grupo está en un hilo, la fila muestra ese mensaje y tocarla abre el hilo (`lead` en `inbox.ts`; primero las menciones y luego lo más nuevo). Al grupo se entra desde el menú de la fila o desde «N sin leer en…», arriba del chat. Funciona igual en la web, en iOS (`InboxChat.lead`) y en Android (`ReadTree.lead`).
+
+`POST …/read-tree` solo acepta el chat de la ruta y sus hijos directos. Para marcar como leído un hilo dentro de otro hilo hay que hacer una llamada por cada padre: `client.markTreeRead` ya lo hace.
+
 El servidor calcula lo mismo para el globo del ícono en `badges()` (`apps/api/src/modules/push.ts`). Devuelve las dos cuentas, `messages` y `chats`, y a cada teléfono le manda la que su versión entiende: si la app registró su token con `badge: 'chats'` recibe chats; si no, mensajes como antes. Así el número no cambia solo al abrir una versión anterior. **Si cambia la regla, hay que cambiarla en los dos sitios**: `apps/api/test/member-tags.test.ts` compara el servidor con el código real de la web.
 
 ## Rol en el grupo
@@ -18,6 +22,11 @@ El servidor calcula lo mismo para el globo del ícono en `badges()` (`apps/api/s
 - Hasta 40 letras, una línea, sin marcas invisibles (`cleanMemberTag` en `packages/contracts`). Vacío lo quita.
 - No da permisos ni deja aviso en el chat. A los demás les llega con el evento `members.changed` (`memberTags`), y va en `bootstrap`.
 - Se borra al salir del grupo: quien vuelve entra sin rol.
+
+## Foto del grupo
+
+- Se pone, se cambia y se quita en la info del grupo, y también se puede elegir al crearlo. En grupos la cambia quien los administra; en un chat grupal, cualquier participante. En directos no aplica.
+- El API acepta PNG, JPG o WebP de hasta 3 MB, pero nginx cortaba en 128 KB y respondía 413: por eso casi ningún grupo tenía foto. La ruta de la foto tiene su propio límite en `infra/nginx` y en producción (`~/chaggu-stage/nginx/api-locations.conf`). **El archivo de producción no es igual al del repo: se edita, nunca se reemplaza.** Si se agrega otra ruta que reciba archivos, necesita su propia excepción.
 
 ## Servidor
 
@@ -37,13 +46,37 @@ El servidor calcula lo mismo para el globo del ícono en `badges()` (`apps/api/s
 
 Medido en el Mac Studio, sin red, con un chat de 500 mensajes: cada tecla pasó de 46,9 a 4,0 ms, abrir el chat de 247 a 98 ms y recibir un mensaje en otro chat de 22,7 a 2,9 ms. El código de arranque bajó de 519,6 a 374,3 kB comprimidos.
 
+## iPhone y Android
+
+Las mismas reglas, con código nativo: iOS 1.7.32 (73) en `ch121/ios` y Android 1.7.32 (73) en `ch121/android`. El detalle por archivo está en el README de cada app.
+
+- Los dos registran el token de avisos con `badge: 'chats'`, así que el ícono cuenta chats.
+- Desarchivar un grupo todavía es solo de la web.
+- iOS, corregido de paso: al volver a un chat largo la lista saltaba al primer mensaje, porque la rueda de «mensajes anteriores» pedía otra página al reaparecer.
+- Android, corregido de paso: con el tema claro, la hora y los íconos del teléfono quedaban blancos sobre crema.
+
 ## gg y «Responder por mí»
 
-Se corrigieron en la web tres fallas: mostraba borradores viejos después de un mensaje nuevo, quedaba vacío si algo fallaba y borraba lo que la persona llevaba escrito. gg todavía no entiende notas de voz ni adjuntos sin texto.
+Se corrigieron en la web y en las dos apps tres fallas: mostraba borradores viejos después de un mensaje nuevo, quedaba vacío si algo fallaba y borraba lo que la persona llevaba escrito. gg todavía no entiende notas de voz ni adjuntos sin texto.
 
 ## Pruebas
 
 - Web y cliente: 60 y 5 archivos de vitest, y comprobación de tipos en los cuatro paquetes.
 - API: el conjunto completo en `xertiflow-fidel-pruebas` contra un Postgres desechable con las migraciones reales de producción (incluidas 114 a 124, que solo están en la imagen) más la 136. La misma corrida se hizo con el código que estaba en producción (`2ca405fc`): ninguna prueba falla aquí que no falle también allá. Las que fallan en ambas necesitan IA, audio o correo reales, o bases dedicadas.
 - De noche en Bogotá las pruebas de avisos fallan porque el descanso (22 a 7) está prendido por defecto; hay que correrlas con una zona horaria donde sea de día.
-- La web se usó contra ese servidor de prueba con cuentas inventadas: entrar, leer, roles en vivo entre dos personas, responder una reunión, abrir un directo y gg con error y reintento.
+- iOS: 792 pruebas unitarias pasan (38 omitidas por necesitar servidor o cuentas) y las de desplazamiento del chat en simulador. Android: 699 pruebas unitarias sin fallas (10 omitidas).
+- La web y las dos apps se usaron contra ese servidor de prueba con cuentas inventadas: entrar, leer, roles en vivo entre dos personas, responder una reunión, abrir un directo y gg con error y reintento.
+
+## Entrega (22 de diciembre de 2026)
+
+| Dónde | Versión | Estado |
+| --- | --- | --- |
+| API y worker | `chaggu-api:ch125-d621016c`, migración 136 | Producción |
+| Web | `f4237436`, compilación `20261222054434-dd2b5y` | Producción |
+| Escritorio | 0.3.32 (`579403e4`), Windows y Mac | Publicado |
+| iPhone | 1.7.32 (73), `5d35f191` en `ch121/ios` | TestFlight, grupo interno |
+| Android | 1.7.32 (73), `f1f3c3fb` en `ch121/android` | Pruebas internas de Google Play |
+
+La App Store y Google Play siguen con la 1.7.28 (69) para el público. Las dos versiones móviles incluyen además lo de CH121 que no se había repartido: abrir los PDF dentro de Android y reducirlos en iPhone.
+
+Pendiente, visto de paso: el worker tiene un tope de 256 MB y Node calcula que puede usar 259, así que se reinicia cuando se llena. Hay que subir el tope o fijar `--max-old-space-size`.

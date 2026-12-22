@@ -84,16 +84,16 @@ class Ch028UiTest {
         }
         compose.waitUntil(15_000) { compose.onAllNodesWithTag("msg-3").fetchSemanticsNodes().isNotEmpty() }
         compose.onNodeWithTag("avatar-1", useUnmergedTree = true).performClick()
-        compose.onNodeWithTag("personDirect").assertIsDisplayed()
+        compose.onNodeWithTag("personMessage").assertIsDisplayed()
         shot("tarjeta")
-        compose.onNodeWithTag("personDirect").performClick()
+        compose.onNodeWithTag("personMessage").performClick()
         compose.waitUntil(10_000) { opened != null }
         assertEquals("dm-ana", opened)
         assertEquals(listOf("chats {\"userIds\":[\"ana\"]}"), posts.toList())
         // También tocando el nombre.
         compose.onNodeWithTag("author-2", useUnmergedTree = true).performClick()
-        compose.onNodeWithTag("personCard").assertExists()
-        compose.onNodeWithTag("personDirect").assertIsDisplayed()
+        compose.onNodeWithTag("personProfile").assertExists()
+        compose.onNodeWithTag("personMessage").assertIsDisplayed()
     }
 
     @Test fun participantesArribaEnDetallesYTocarmeAbreTu() {

@@ -837,6 +837,9 @@ class TieComsClient(
             is ConversationEvent.TopicsChanged -> putTopics(e.conversationId, e.topics)
             is ConversationEvent.CallUpdated -> putCall(e.call)
             is ConversationEvent.MailUpdated -> putMailLive(e.email)
+            // CH125: quiénes están y sus roles también cambian con el chat cerrado (la ficha de una persona los muestra desde
+            // otro chat). Con el chat abierto lo hace applyEvent, en orden.
+            is ConversationEvent.MembersChanged -> if (s.conversations[e.conversationId]?.loaded != true && e.eventSeq > meta.lastEventSeq) applyMembers(e)
             is ConversationEvent.CalendarUpdated -> {
                 val prev = s.events[e.event.id]
                 putEvents(listOf(e.event))
@@ -906,13 +909,16 @@ class TieComsClient(
         return true
     }
 
+    private fun applyMembers(e: ConversationEvent.MembersChanged) =
+        patchMeta(e.conversationId) { copy(memberIds = e.memberIds, adminIds = e.adminIds ?: adminIds, memberTags = e.memberTags ?: memberTags) }
+
     private fun applyEvent(e: ConversationEvent) {
         val local = s.conversations[e.conversationId] ?: return
         var messages = local.messages
         when (e) {
             is ConversationEvent.MessageCreated -> messages = upsertMessage(messages, e.message)
             is ConversationEvent.MessageUpdated -> { messages = upsertMessage(messages, e.message); patchPreviewIfLast(e.message) }
-            is ConversationEvent.MembersChanged -> { patchMeta(e.conversationId) { copy(memberIds = e.memberIds, adminIds = e.adminIds ?: adminIds) }; scheduleBootstrap() }
+            is ConversationEvent.MembersChanged -> { applyMembers(e); scheduleBootstrap() }
             is ConversationEvent.IssueUpdated -> putIssues(listOf(e.issue))
             is ConversationEvent.PinsChanged -> setState { copy(pins = pins + (e.conversationId to e.messageIds)) }
             is ConversationEvent.CalendarUpdated -> putEvents(listOf(e.event))
@@ -1544,7 +1550,8 @@ class TieComsClient(
     }
     /**
      * «Marcar como leído» desde la lista (docs/TANDA-LECTURA-REUNIONES.md §1): el grupo y sus derivadas pendientes,
-     * cada una hasta el lastMessageSeq que este cliente conoce (POST /conversations/:id/read-tree). Es una acción
+     * cada una hasta el lastMessageSeq que este cliente conoce (POST /conversations/:id/read-tree; lo que cuelga de un
+     * hilo va en otra llamada, [ReadTree.batches]). Es una acción
      * explícita: marca lo que la lista mostraba; lo que llegue mientras tanto (seq mayor) sigue sin leer.
      * Sólo aplica los cursores confirmados; un rechazo deja todos los pendientes intactos.
      * Devuelve cuántas conversaciones marcó el servidor.
@@ -1552,13 +1559,17 @@ class TieComsClient(
     suspend fun markTreeRead(rootId: String): Int = withContext(dispatcher) {
         val d = s.data ?: return@withContext 0
         val root = d.conversations.firstOrNull { it.id == rootId } ?: return@withContext 0
-        val items = ReadTree.items(d, root, now())
+        val batches = ReadTree.batches(d, root, now())
         val generation = sessionGeneration
-        val intents = items.associate { it.conversationId to nextReadIntent(it.conversationId) }
-        val r = request("POST", "/conversations/$rootId/read-tree", TcJson.encodeToString(ReadTreeBody.serializer(), ReadTreeBody(items)), ReadTreeResult.serializer())
-        if (generation != sessionGeneration) return@withContext 0
-        for (m in r.marked) applyReadCursor(m.conversationId, m.lastReadSeq, m.readRevision, intents[m.conversationId])
-        r.marked.size
+        val intents = batches.flatMap { it.second }.associate { it.conversationId to nextReadIntent(it.conversationId) }
+        var marked = 0
+        for ((parent, items) in batches) {
+            val r = request("POST", "/conversations/$parent/read-tree", TcJson.encodeToString(ReadTreeBody.serializer(), ReadTreeBody(items)), ReadTreeResult.serializer())
+            if (generation != sessionGeneration) return@withContext 0
+            for (m in r.marked) applyReadCursor(m.conversationId, m.lastReadSeq, m.readRevision, intents[m.conversationId])
+            marked += r.marked.size
+        }
+        marked
     }
 
     private fun patchPreviewIfLast(m: MessageDTO) {
@@ -2063,19 +2074,23 @@ class TieComsClient(
     }
 
     // ---------- Push (SPEC-v3 §6) ----------
-    /** PUT /push/token de esta sesión (reemplaza el anterior). */
+    /**
+     * PUT /push/token de esta sesión (reemplaza el anterior). `badge: "chats"` (CH125): el globo que manda el servidor
+     * cuenta chats, como la app ([InboxCount]); sin él seguiría contando mensajes, que es lo que esperan las versiones viejas.
+     */
     suspend fun registerPushToken(token: String, lang: String?) = withContext(dispatcher) {
         if (accessToken == null) return@withContext
         val body = buildJsonObject {
             put("provider", JsonPrimitive("fcm")); put("token", JsonPrimitive(token)); put("environment", JsonPrimitive("production"))
+            put("badge", JsonPrimitive("chats"))
             lang?.takeIf { it == "es" || it == "en" }?.let { put("lang", JsonPrimitive(it)) }
         }
         req("PUT", "/push/token", body, JsonElement.serializer()); Unit
     }
     suspend fun unregisterPushToken() = withContext(dispatcher) { runCatching { req("DELETE", "/push/token", null, JsonElement.serializer()) }; Unit }
 
-    /** Badge local = suma de no leídos de las conversaciones no silenciadas (igual que el servidor). */
-    fun badge(): Int = s.data?.conversations?.sumOf { if (it.mutedAt(now())) 0 else it.unread } ?: 0
+    /** Número del ícono: chats con algo por leer, no mensajes (igual que el globo del servidor, [InboxCount]). */
+    fun badge(): Int = s.data?.let { InboxCount.of(it, now()).all } ?: 0
 
     // ---------- Espacios ----------
     /** POST /workspaces: crea un espacio (tema de trabajo) con su grupo general. */
@@ -2194,6 +2209,18 @@ class TieComsClient(
         requireSession(expectedSession)
         patchMeta(conversationId) { copy(adminIds = r.adminIds) }
         loadBootstrapInternal(); r.adminIds
+    }
+
+    /**
+     * CH125 · El rol de una persona en el grupo (el mío, o el de otra si lo administro). [tag] null lo quita. Queda como lo
+     * guardó el servidor; a los demás les llega con `members.changed`. Devuelve los roles del grupo.
+     */
+    suspend fun setMemberTag(conversationId: String, userId: String, tag: String?, expectedSession: Long = sessionGeneration): Map<String, String> = withContext(dispatcher) {
+        requireSession(expectedSession)
+        val r = req("PUT", "/conversations/$conversationId/members/$userId/tag", buildJsonObject { put("tag", MemberTags.clean(tag)?.let { JsonPrimitive(it) } ?: JsonNull) }, MemberTagsResult.serializer())
+        requireSession(expectedSession)
+        patchMeta(conversationId) { copy(memberTags = r.memberTags) }
+        r.memberTags
     }
 
     // ---------- Seguridad de la comunidad ----------

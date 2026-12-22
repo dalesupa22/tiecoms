@@ -79,8 +79,8 @@
     <string name="photo_invalid">Unsupported format. Use a PNG, JPG, WebP or HEIC photo.</string>
     <string name="photo_tap_to_change">Tap your photo to change it</string>
     <string name="group_photo">Group photo</string>
-    <string name="group_add_photo">Add group photo</string>
-    <string name="group_change_photo">Change group photo</string>
+    <string name="group_add_photo">Add photo</string>
+    <string name="group_change_photo">Change photo</string>
     <string name="group_remove_photo">Remove photo</string>
     <string name="group_remove_confirm">Remove the group photo?</string>
     <string name="group_photo_saved">Group photo updated</string>

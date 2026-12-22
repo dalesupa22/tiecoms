@@ -130,6 +130,8 @@ class AppContainer(private val app: Application) {
     /** Salto sin reabrir el chat. Los enlaces seleccionan el tema del mensaje incluso desde «Todo». */
     data class ChatJump(val conversationId: String, val seq: Long, val fromLink: Boolean = false)
     val chatJump = MutableStateFlow<ChatJump?>(null)
+    /** Chat que debe abrir su buscador (la acción «Buscar» de su info). */
+    val chatSearch = MutableStateFlow<String?>(null)
 
     val foreground: Boolean get() = ProcessLifecycleOwner.get().lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
 

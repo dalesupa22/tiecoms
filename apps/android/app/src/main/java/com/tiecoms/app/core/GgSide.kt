@@ -56,6 +56,29 @@ object GgSide {
         return list.filter { s -> seen.add(s.kind + "|" + s.title.trim().lowercase()) }
     }
 
+    /**
+     * CH125 · El mensaje que espera mi respuesta: el último del chat, si es de otra persona. null si ya contesté yo o no
+     * hay nada. Un borrador de «Responder por mí» sirve solo mientras siga siendo el mismo ([draftState]).
+     */
+    data class Target(val id: String, val at: String)
+    fun target(messages: List<MessageDTO>, me: String): Target? =
+        messages.lastOrNull { it.kind == "text" && it.deletedAt == null }?.takeIf { it.authorId != me }?.let { Target(it.id, it.createdAt) }
+
+    /** FRESH: responde a lo último. NEWER: llegó otro mensaje después. ANSWERED: ya contesté, no hay a qué responder. */
+    enum class DraftState { FRESH, NEWER, ANSWERED }
+    /** [writtenFor]: el mensaje para el que se pidieron los borradores (null si no se supo: no se da por viejo). */
+    fun draftState(writtenFor: Target?, now: Target?): DraftState = when {
+        writtenFor == null -> DraftState.FRESH
+        now == null -> DraftState.ANSWERED
+        now.id == writtenFor.id -> DraftState.FRESH
+        else -> DraftState.NEWER
+    }
+    /** Los borradores guardados en el hilo de gg solo traen su fecha: son viejos si después llegó algo de otra persona. */
+    fun writtenBefore(draftAt: String, now: Target?): Boolean {
+        fun ms(x: String) = runCatching { java.time.Instant.parse(x).toEpochMilli() }.getOrNull()
+        return (ms(now?.at ?: return false) ?: return false) > (ms(draftAt) ?: return false)
+    }
+
     /** El último mensaje visible es de otra persona: el móvil ofrece ✨ para las 3 burbujitas de respuesta. */
     fun lastIsFromOther(messages: List<MessageDTO>, me: String): Boolean =
         messages.lastOrNull { it.kind == "text" && it.deletedAt == null }?.let { it.authorId != me } == true

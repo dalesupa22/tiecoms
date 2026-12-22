@@ -70,8 +70,9 @@ class ReadTreeTest {
         // El filtro «No leídos» lo muestra; «otro» no.
         val unreadRows = GroupsTree.buildList(d, emptyList(), "", null, emptySet(), title, now, tab = GroupsTree.Tab.UNREAD).filterIsInstance<GroupsTree.Group>()
         assertEquals(listOf("general"), unreadRows.map { it.c.id })
-        // Globo de Grupos: 11 (el sidechat va a DMs).
-        assertEquals(11, GroupsTree.groupsUnread(d, now))
+        // Globo de Grupos (CH125): 1 chat, el grupo; no 11 mensajes. El sidechat cuenta en DMs.
+        assertEquals(1, GroupsTree.groupsUnread(d, now))
+        assertEquals(1, GroupsTree.dmsUnread(d, now))
     }
 
     @Test fun `sin nada pendiente el menu ofrece marcar como no leido`() {

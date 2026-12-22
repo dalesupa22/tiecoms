@@ -158,6 +158,8 @@ fun GroupsScreen(
     val issues = state.issues.values
     val counts = remember(data, state.issues) { GroupsTree.counts(data, issues) }
     val tree = remember(data) { com.tiecoms.app.core.ReadTree.all(data) }
+    val archived = remember(data) { GroupsTree.archived(data, groups = true) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     val rows = remember(data, state.issues, query, workspaceFilter, collapsed, tab, view) {
         val title: (ConversationDTO) -> String = { Names.conversationTitle(it, data, internalFallback, convFallback) }
         if (view == GroupsTree.View.LIST) GroupsTree.buildList(data, issues, query, workspaceFilter, collapsed, title, tab = tab)
@@ -240,7 +242,7 @@ fun GroupsScreen(
             SearchField(query) { query = it }
             FilterPills(
                 GroupsTree.Tab.entries.map { t -> t.name to when (t) { GroupsTree.Tab.ALL -> R.string.home_tab_all; GroupsTree.Tab.UNREAD -> R.string.home_tab_unread; GroupsTree.Tab.ISSUES -> R.string.home_tab_issues } },
-                tab.name, counts.mapKeys { it.key.name }, mentions = data.conversations.sumOf { it.unreadMentions }, onMentions = onMentions,
+                tab.name, counts.mapKeys { it.key.name }, mentions = com.tiecoms.app.core.InboxCount.mentions(data), onMentions = onMentions,
                 access = access, reminders = dueReminders, onReminders = onReminders,
             ) { tab = GroupsTree.Tab.valueOf(it); container.settings.homeTab = it }
             if (filterWs != null) {
@@ -339,6 +341,11 @@ fun GroupsScreen(
                     }
                     if (query.isNotBlank()) quickSearchSections(data, quickResults, hidePeople = emptySet(), internalFallback, convFallback,
                         onPerson = { p -> openPerson(p) }, onConv = onOpen)
+                    if (query.isBlank() && filterWs == null && tab == GroupsTree.Tab.ALL) archivedRows(archived, showArchived, { showArchived = !showArchived }) { c ->
+                        ConversationRow(c, data, internalFallback, convFallback, indent = 16.dp, iconSize = 32.dp, showIssuesChip = false,
+                            menuOpen = menuKey == "ar:" + c.id, onDismissMenu = { menuKey = null }, onLongPress = { menuKey = "ar:" + c.id }, onIssues = {},
+                            menuItems = { conversationMenu(ctx, c, data, onMeeting = null, onRemindCustom = { remindFor = c }, onLeave = { leaveFor = c }, onOpen = { onOpen(c.id) }) }) { onOpen(c.id) }
+                    }
                     item { Spacer(Modifier.heightIn(min = 24.dp)) }
                 }
             }
@@ -446,6 +453,8 @@ fun DmsScreen(onOpen: (String) -> Unit, onNewMessage: () -> Unit, onDetails: (St
     val convFallback = stringResource(R.string.conversation)
     val list = remember(data, query, unreadOnly) { GroupsTree.dms(data, query, { Names.conversationTitle(it, data, internalFallback, convFallback) }, unreadOnly = unreadOnly) }
     val threadTree = remember(data) { com.tiecoms.app.core.ReadTree.all(data) }
+    val archived = remember(data) { GroupsTree.archived(data, groups = false) }
+    var showArchived by rememberSaveable { mutableStateOf(false) }
     var menuFor by remember { mutableStateOf<String?>(null) }
     var meetingFor by remember { mutableStateOf<String?>(null) }
     var remindFor by remember { mutableStateOf<ConversationDTO?>(null) }
@@ -475,10 +484,11 @@ fun DmsScreen(onOpen: (String) -> Unit, onNewMessage: () -> Unit, onDetails: (St
             DndBanner()
             PushHealthBanner()
             SearchField(query, placeholder = stringResource(R.string.dm_search)) { query = it }
-            val all = data.conversations.count { GroupsTree.isDm(data, it) } + com.tiecoms.app.core.WaInbox.inPlace(data, com.tiecoms.app.core.WaInbox.DMS).size
+            // CH125: filas de la lista (un hilo no es otro chat); lo archivado no cuenta.
+            val all = remember(data) { GroupsTree.dmRows(data).size + com.tiecoms.app.core.WaInbox.inPlace(data, com.tiecoms.app.core.WaInbox.DMS).size }
             val unread = GroupsTree.dmsUnreadCount(data)
             FilterPills(listOf("ALL" to R.string.home_tab_all, "UNREAD" to R.string.home_tab_unread), if (unreadOnly) "UNREAD" else "ALL",
-                mapOf("ALL" to all, "UNREAD" to unread), mentions = data.conversations.sumOf { it.unreadMentions }, onMentions = onMentions, access = access) { unreadOnly = it == "UNREAD" }
+                mapOf("ALL" to all, "UNREAD" to unread), mentions = com.tiecoms.app.core.InboxCount.mentions(data), onMentions = onMentions, access = access) { unreadOnly = it == "UNREAD" }
             PullToRefreshBox(
                 isRefreshing = refreshing,
                 onRefresh = { scope.launch { refreshing = true; try { client.loadBootstrap() } catch (e: Exception) { snackbar.showSnackbar(errorText(ctx, e)) } finally { refreshing = false } } },
@@ -532,6 +542,11 @@ fun DmsScreen(onOpen: (String) -> Unit, onNewMessage: () -> Unit, onDetails: (St
                     if (lastPinned >= 0 && lastPinned == list.lastIndex) items(mainPins, key = { "mp:" + it.key }, contentType = { "mp" }) { p -> Box(Modifier.animateItem()) { MailPinRow(p, indent = 16.dp, iconSize = 44.dp) } }
                     if (searching) quickSearchSections(data, quickResults, hidePeople = QuickSearch.directPeople(data, list), internalFallback, convFallback,
                         onPerson = { p -> openPerson(p) }, onConv = onOpen)
+                    if (!searching && !unreadOnly) archivedRows(archived, showArchived, { showArchived = !showArchived }) { c ->
+                        ConversationRow(c, data, internalFallback, convFallback, indent = 16.dp, iconSize = 44.dp, showIssuesChip = false,
+                            menuOpen = menuFor == "ar:" + c.id, onDismissMenu = { menuFor = null }, onLongPress = { menuFor = "ar:" + c.id }, onIssues = {},
+                            menuItems = { conversationMenu(ctx, c, data, onMeeting = null, onRemindCustom = { remindFor = c }, onLeave = { leaveFor = c }, onOpen = { onOpen(c.id) }) }) { onOpen(c.id) }
+                    }
                     item { Spacer(Modifier.heightIn(min = 24.dp)) }
                 }
             }
@@ -541,6 +556,17 @@ fun DmsScreen(onOpen: (String) -> Unit, onNewMessage: () -> Unit, onDetails: (St
 }
 
 // ---------- Piezas compartidas ----------
+/** CH125: los chats que archivé para mí, plegados al final. No cuentan en los globos; la fila no sale si no hay. */
+private fun androidx.compose.foundation.lazy.LazyListScope.archivedRows(list: List<ConversationDTO>, open: Boolean, onToggle: () -> Unit, row: @Composable (ConversationDTO) -> Unit) {
+    if (list.isEmpty()) return
+    item(key = "archivedHead", contentType = "block") {
+        TextButton(onClick = onToggle, modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp).testTag("archivedChats")) {
+            Text("🗄  " + stringResource(R.string.archived_n, list.size) + if (open) "  ⌃" else "  ⌄", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    if (open) items(list, key = { "ar:" + it.id }, contentType = { "archived" }) { c -> row(c) }
+}
+
 /** Tocar a una persona en la búsqueda: su directo (el que existe o uno nuevo, POST /chats). */
 @Composable
 private fun rememberOpenPerson(data: BootstrapDTO, onOpen: (String) -> Unit): (com.tiecoms.app.core.PersonDTO) -> Unit {

@@ -197,9 +197,9 @@ class GroupsTreeTest {
         assertEquals(listOf("s1", "d1", "m1"), dms.map { it.id })
         assertEquals("g-a1", GroupsTree.sideOrigin(data, dms[0])?.id)
         assertNull(GroupsTree.sideOrigin(data, dms[1]))
-        // Globos: Grupos solo cuenta grupos no silenciados (g-a1); DMs, s1 + d1.
-        assertEquals(2, GroupsTree.groupsUnread(data, 0))
-        assertEquals(4, GroupsTree.dmsUnread(data, 0))
+        // Globos (CH125: chats, no mensajes): Grupos solo cuenta los no silenciados (g-a1); DMs, s1 y d1.
+        assertEquals(1, GroupsTree.groupsUnread(data, 0))
+        assertEquals(2, GroupsTree.dmsUnread(data, 0))
     }
 
     @Test fun `hilos de un directo o chat grupal no van a DMs`() {
@@ -208,9 +208,9 @@ class GroupsTreeTest {
         val d = data.copy(conversations = data.conversations + t)
         assertTrue(GroupsTree.isChatThread(d, t)); assertFalse(GroupsTree.isDm(d, t))
         assertEquals(listOf("s1", "d1", "m1"), GroupsTree.dms(d, "", { it.name ?: it.id }, nowMs = 0).map { it.id })
-        // Su no leído va al chip «💬 N» de su chat y sigue sumando en el globo de DMs.
+        // Su no leído va al chip «💬 N» de su chat; en el globo de DMs cuenta por su chat (d1, que ya contaba), no aparte.
         assertEquals(2, GroupsTree.threadUnread(d, 0)["d1"])
-        assertEquals(6, GroupsTree.dmsUnread(d, 0))
+        assertEquals(2, GroupsTree.dmsUnread(d, 0))
         // El sidechat sí sigue en DMs.
         assertTrue(GroupsTree.isDm(d, d.conversations.first { it.id == "s1" }))
     }
@@ -219,7 +219,8 @@ class GroupsTreeTest {
         val folded = build(collapsed = setOf(GroupsTree.companyKey(GroupsTree.Kind.RELATIONS, "acme"))).map { it.key }
         assertTrue("o:RELATIONS:acme" in folded); assertFalse("c:g-a1" in folded)
         val acme = build(collapsed = setOf(GroupsTree.companyKey(GroupsTree.Kind.RELATIONS, "acme"))).first { it.key == "o:RELATIONS:acme" } as GroupsTree.Company
-        assertTrue(acme.collapsed); assertEquals(2, acme.unread)
+        // CH125: el globo de una cabecera plegada también cuenta chats (g-a1), no mensajes.
+        assertTrue(acme.collapsed); assertEquals(1, acme.unread)
         val sec = build(collapsed = setOf(GroupsTree.sectionKey(GroupsTree.Kind.RELATIONS))).map { it.key }
         assertTrue("s:RELATIONS" in sec); assertFalse("o:RELATIONS:acme" in sec); assertTrue("s:GUEST" in sec)
         // Buscar abre todo y oculta lo vacío.

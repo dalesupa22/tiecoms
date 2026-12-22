@@ -79,8 +79,8 @@
     <string name="photo_invalid">Formato no válido. Usa una foto PNG, JPG, WebP o HEIC.</string>
     <string name="photo_tap_to_change">Toca tu foto para cambiarla</string>
     <string name="group_photo">Foto del grupo</string>
-    <string name="group_add_photo">Poner foto del grupo</string>
-    <string name="group_change_photo">Cambiar foto del grupo</string>
+    <string name="group_add_photo">Agregar foto</string>
+    <string name="group_change_photo">Cambiar foto</string>
     <string name="group_remove_photo">Quitar foto</string>
     <string name="group_remove_confirm">¿Quitar la foto del grupo?</string>
     <string name="group_photo_saved">Foto del grupo actualizada</string>

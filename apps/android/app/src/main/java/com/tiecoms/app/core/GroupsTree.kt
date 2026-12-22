@@ -23,7 +23,7 @@ object GroupsTree {
     const val MAX_ISSUES = 3
 
     sealed interface Row { val key: String }
-    /** Cabecera de sección. En ORG lleva la empresa («Tu organización · X»). */
+    /** Cabecera de sección. En ORG lleva la empresa («Tu organización · X»). [unread]: chats con algo por leer (CH125), no mensajes. */
     data class Section(val kind: Kind, val org: OrganizationDTO?, val collapsed: Boolean, val unread: Int, override val key: String) : Row
     /** Empresa de una relación o anfitriona («Invitado en»). [pendingName]: relación cuya empresa aún no entra. */
     data class Company(val kind: Kind, val id: String, val org: OrganizationDTO?, val pendingName: String?, val workspaces: List<WorkspaceDTO>,
@@ -112,6 +112,18 @@ object GroupsTree {
     /** Conversación de Grupos: tiene un espacio conocido y no es chat ni sidechat. */
     fun isGroup(d: BootstrapDTO, c: ConversationDTO): Boolean =
         c.workspaceId != null && !c.isChat && !c.isSide && d.workspaces.any { it.id == c.workspaceId }
+    fun isGroup(spaces: Set<String>, c: ConversationDTO): Boolean = c.workspaceId in spaces && !c.isChat && !c.isSide
+
+    /**
+     * Filas de Grupos y de DMs (CH125): lo que no cuelga de otro chat que veo y no archivé ([ReadTree.rows]). Un hilo
+     * cuyo grupo no veo, archivé o es de otro espacio sale con fila propia: antes no se veía en ninguna parte.
+     */
+    fun groupRows(d: BootstrapDTO): List<ConversationDTO> = d.workspaces.mapTo(HashSet()) { it.id }.let { spaces -> ReadTree.rows(d).filter { isGroup(spaces, it) } }
+    fun dmRows(d: BootstrapDTO): List<ConversationDTO> = d.workspaces.mapTo(HashSet()) { it.id }.let { spaces -> ReadTree.rows(d).filter { !isGroup(spaces, it) } }
+
+    /** Lo que archivé, para la fila «Archivados» al final de cada lista: lo más reciente primero. */
+    fun archived(d: BootstrapDTO, groups: Boolean): List<ConversationDTO> =
+        d.conversations.filter { it.archived && isGroup(d, it) == groups && (it.parentId == null || it.isSide) }.sortedWith(compareByDescending<ConversationDTO> { HomeTree.activity(it) }.thenBy { it.id })
 
     /**
      * DMs: directos y chats `multi`, incluidos los sidechats (y cualquier conversación sin espacio conocido).
@@ -127,9 +139,9 @@ object GroupsTree {
     fun threadUnread(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Map<String, Int> =
         ReadTree.all(d, nowMs).mapValues { it.value.threads }.filterValues { it > 0 }
 
-    /** Globo de Grupos y de DMs: no leídos que cuentan (sin silenciadas). */
-    fun groupsUnread(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Int = d.conversations.filter { isGroup(d, it) }.sumOf { HomeTree.pending(it, nowMs) }
-    fun dmsUnread(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Int = d.conversations.filter { isDm(d, it) || isChatThread(d, it) }.sumOf { HomeTree.pending(it, nowMs) }
+    /** Globo de cada pestaña: chats con algo por leer, no mensajes ([InboxCount]). */
+    fun groupsUnread(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Int = InboxCount.of(d, nowMs).groups
+    fun dmsUnread(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Int = InboxCount.of(d, nowMs).dms
 
     /** DMs en el orden de Inicio (compareConversations), con búsqueda por título, vista previa o personas. */
     fun dms(d: BootstrapDTO, query: String, title: (ConversationDTO) -> String, nowMs: Long = System.currentTimeMillis(), unreadOnly: Boolean = false): List<ConversationDTO> {
@@ -138,7 +150,7 @@ object GroupsTree {
         val tree = ReadTree.all(d, nowMs)
         // WhatsApp en DMs (contrato 1-oct-2026): mismas reglas de orden; buscan por nombre, vista previa o cuenta.
         val wa = WaInbox.inPlace(d, WaInbox.DMS).filter { (!unreadOnly || it.unread > 0) && WaInbox.matches(d, it, q) }
-        return HomeTree.order(d.conversations.filter { isDm(d, it) }
+        return HomeTree.order(dmRows(d)
             .filter { !unreadOnly || HomeTree.pendingOf(it, nowMs, tree) > 0 || HomeTree.mentionsOf(it, tree) > 0 }
             .filter { c -> q.isEmpty() || matchesText(d, c, q, title) } + wa, nowMs, tree)
     }
@@ -146,7 +158,7 @@ object GroupsTree {
     /** Contador del filtro «No leídos» de DMs: con pendientes del árbol. */
     fun dmsUnreadCount(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Int {
         val tree = ReadTree.all(d, nowMs)
-        return d.conversations.count { isDm(d, it) && (HomeTree.pendingOf(it, nowMs, tree) > 0 || HomeTree.mentionsOf(it, tree) > 0) } + WaInbox.unreadIn(d, WaInbox.DMS)
+        return dmRows(d).count { HomeTree.pendingOf(it, nowMs, tree) > 0 || HomeTree.mentionsOf(it, tree) > 0 } + WaInbox.unreadIn(d, WaInbox.DMS)
     }
 
     /** Origen visible de un sidechat («desde #Grupo»); null si no lo puedo ver. */
@@ -185,7 +197,7 @@ object GroupsTree {
     fun counts(d: BootstrapDTO, issues: Collection<IssueDTO>, nowMs: Long = System.currentTimeMillis()): Map<Tab, Int> {
         // Solo las filas de la lista (sin derivadas): una derivada con no leídos cuenta en su grupo.
         val tree = ReadTree.all(d, nowMs)
-        val groups = d.conversations.filter { isGroup(d, it) && it.parentId == null }
+        val groups = groupRows(d)
         // WhatsApp en Grupos: cuenta en Todo y en Sin leer; nunca en Tareas.
         val wa = WaInbox.inPlace(d, WaInbox.GROUPS)
         return Tab.entries.associateWith { t -> groups.count { inTab(t, it, issues, nowMs, tree) } + when (t) {
@@ -249,7 +261,7 @@ object GroupsTree {
         val showAllIssues = q.isNotEmpty() || tab == Tab.ISSUES
         val mine = myOrgIds(d)
         val tree = ReadTree.all(d, nowMs)
-        val all = d.conversations.filter { isGroup(d, it) && it.parentId == null && (wsFilter == null || it.workspaceId == wsFilter) }
+        val all = groupRows(d).filter { wsFilter == null || it.workspaceId == wsFilter }
         // WhatsApp movido a Grupos (contrato 1-oct-2026): filas mezcladas con el mismo orden; no en un espacio filtrado ni en Tareas.
         val wa = if (wsFilter != null || tab == Tab.ISSUES) emptyList()
             else WaInbox.inPlace(d, WaInbox.GROUPS).filter { (tab != Tab.UNREAD || it.unread > 0) && WaInbox.matches(d, it, q) }
@@ -283,12 +295,14 @@ object GroupsTree {
         val showAllIssues = q.isNotEmpty() || tab == Tab.ISSUES
         val tree = ReadTree.all(d, nowMs)
         fun matches(c: ConversationDTO) = (q.isEmpty() || matchesText(d, c, q, title)) && inTab(tab, c, issues, nowMs, tree)
-        val groupsByWs = d.conversations.filter { isGroup(d, it) }.groupBy { it.workspaceId!! }
+        val groupsByWs = d.conversations.filter { !it.archived && isGroup(d, it) }.groupBy { it.workspaceId!! }
         fun convsOf(w: WorkspaceDTO) = groupsByWs[w.id].orEmpty()
-        fun unread(list: List<ConversationDTO>) = list.sumOf { HomeTree.pending(it, nowMs) }
+        val rowsByWs = groupRows(d).groupBy { it.workspaceId!! }
+        fun listed(w: WorkspaceDTO) = rowsByWs[w.id].orEmpty()
+        /** Globo de una cabecera plegada: chats con algo por leer ahí dentro, como el de la pestaña. */
+        fun unread(spaces: List<WorkspaceDTO>) = spaces.sumOf { w -> listed(w).count { HomeTree.pendingOf(it, nowMs, tree) > 0 } }
         // Los hilos (derivadas) no se listan: viven en la barra de su chat; su no leído va como «⑂ N» en el grupo.
         val threadUnread = tree.mapValues { it.value.threads }
-        fun listed(w: WorkspaceDTO) = convsOf(w).filter { it.parentId == null }
         val rows = mutableListOf<Row>()
 
         /**
@@ -316,7 +330,7 @@ object GroupsTree {
                 rows += Section(Kind.WHATSAPP, null, false, 0, key = "s:WHATSAPP")
                 wa.forEach { rows += Group(it, 0, pinnedSection = true, key = "wc:" + it.id) }
             }
-            val pinned = HomeTree.order(d.conversations.filter { it.pinnedAt != null && isGroup(d, it) && it.parentId == null }, nowMs, tree)
+            val pinned = HomeTree.order(groupRows(d).filter { it.pinnedAt != null }, nowMs, tree)
             if (pinned.isNotEmpty()) {
                 rows += Section(Kind.PINNED, null, false, 0, key = "s:PINNED")
                 // Los fijados van fuera de su empresa: llevan la empresa debajo, como en la Lista.
@@ -337,7 +351,7 @@ object GroupsTree {
             if (searching && !hasVisible(r)) continue
             val k = sectionKey(Kind.ORG, r.id)
             val folded = !searching && k in collapsed
-            rows += Section(Kind.ORG, r.org, folded, unread(convs(r)), key = "s:ORG:" + r.id)
+            rows += Section(Kind.ORG, r.org, folded, unread(r.workspaces), key = "s:ORG:" + r.id)
             if (!folded) addGroups(r.workspaces, 0)
         }
 
@@ -348,12 +362,12 @@ object GroupsTree {
             if (list.isEmpty()) continue
             val sk = sectionKey(kind)
             val sFolded = !searching && sk in collapsed
-            rows += Section(kind, null, sFolded, unread(list.flatMap { convs(it) }), key = "s:" + kind.name)
+            rows += Section(kind, null, sFolded, unread(list.flatMap { it.workspaces }), key = "s:" + kind.name)
             if (sFolded) continue
             for (r in list) {
                 val ck = companyKey(kind, r.id)
                 val folded = !searching && ck in collapsed
-                rows += Company(kind, r.id, r.org, r.pendingName, r.workspaces, folded, unread(convs(r)), key = "o:" + kind.name + ":" + r.id)
+                rows += Company(kind, r.id, r.org, r.pendingName, r.workspaces, folded, unread(r.workspaces), key = "o:" + kind.name + ":" + r.id)
                 if (!folded) addGroups(r.workspaces, 1)
             }
         }
@@ -372,7 +386,7 @@ object GroupsTree {
 
     /** Claves «asuntos desplegados» de todos los grupos con asuntos activos («Mostrar todos los asuntos»). */
     fun allIssueKeys(d: BootstrapDTO, issues: Collection<IssueDTO>): Set<String> =
-        d.conversations.filter { isGroup(d, it) && it.parentId == null }
+        groupRows(d)
             .filter { c -> if (issues.isEmpty()) c.openIssues > 0 else issues.any { it.conversationId == c.id && isActive(it) } }
             .map { issuesKey(it.id) }.toSet()
 
@@ -388,7 +402,7 @@ object GroupsTree {
     fun hideAllIssues(collapsed: Set<String>, d: BootstrapDTO? = null): Set<String> =
         collapsed.filterNot { it.startsWith(ISSUES_PREFIX) }.toSet() + (d?.let { allHiddenKeys(it) } ?: emptySet())
     private fun allHiddenKeys(d: BootstrapDTO): Set<String> =
-        d.conversations.filter { isGroup(d, it) && it.parentId == null }.map { issuesHiddenKey(it.id) }.toSet()
+        groupRows(d).map { issuesHiddenKey(it.id) }.toSet()
     /** ¿Hay asuntos desplegados? (con [forced], buscando o en el filtro Asuntos). */
     fun anyIssuesShown(collapsed: Set<String>, d: BootstrapDTO, issues: Collection<IssueDTO>, forced: Boolean): Boolean =
         if (forced) allIssueKeys(d, issues).any { issuesHiddenKey(it.removePrefix(ISSUES_PREFIX)) !in collapsed } else collapsed.any { it.startsWith(ISSUES_PREFIX) }

@@ -186,6 +186,13 @@ data class ConversationDTO(
     val createdBy: String? = null,
     /** Sonido de este chat (docs/SONIDOS.md): uno de [Sounds.MESSAGE] o "none"; null = mi predeterminado. */
     val sound: String? = null,
+    /**
+     * CH125 Rol de cada persona en el grupo, con sus palabras («Líder de proyecto»): userId → texto. No da permisos.
+     * null en directos y en servidores anteriores: la app no muestra ni ofrece roles ([MemberTags]).
+     */
+    @Serializable(with = MemberTags.Tolerant::class) val memberTags: Map<String, String>? = null,
+    /** CH125 Lo archivé yo (preferencia personal): sale de la lista y no cuenta en los globos. */
+    val archived: Boolean = false,
 ) {
     /** Directos y chats grupales van juntos en la lista: no pertenecen a un espacio. */
     val isChat: Boolean get() = kind == "direct" || kind == "multi"
@@ -709,6 +716,8 @@ data class IssueEventDTO(
 @Serializable data class ReadResult(val lastReadSeq: Long = 0, val readRevision: Long? = null, val unreadMentions: Int? = null)
 @Serializable data class IdResult(val id: String = "")
 @Serializable data class AdminIdsResult(val adminIds: List<String> = emptyList())
+/** CH125 PUT /conversations/:id/members/:userId/tag → los roles del grupo como quedaron. */
+@Serializable data class MemberTagsResult(@Serializable(with = MemberTags.Tolerant::class) val memberTags: Map<String, String> = emptyMap())
 @Serializable data class ReturnSuggestion(val summary: String = "", val source: String = "fallback")
 @Serializable data class ReturnResult(val parentId: String = "", val messageId: String = "")
 

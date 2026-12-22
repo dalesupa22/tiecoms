@@ -458,8 +458,13 @@ internal fun MainNav() {
                 val data by client.selectRef { it.data }
                 val issues by client.selectRef { it.issues }
                 val dndUntil by client.select { it.dndUntil }
-                val groupsBadge = remember(data) { data?.let { com.tiecoms.app.core.GroupsTree.groupsUnread(it, System.currentTimeMillis()) } ?: 0 }
-                val dmsBadge = remember(data) { data?.let { com.tiecoms.app.core.GroupsTree.dmsUnread(it, System.currentTimeMillis()) } ?: 0 }
+                // CH125: chats con algo sin leer, no mensajes; sobre lo mismo que muestran las listas («solo trabajo» de WhatsApp).
+                val workOnly = com.tiecoms.app.ui.WaWorkOnly.value
+                val inbox = remember(data, workOnly) { data?.let { d ->
+                    com.tiecoms.app.core.InboxCount.of(d.copy(waInbox = com.tiecoms.app.core.WaView.inboxFilter(d.waInbox, workOnly)), System.currentTimeMillis())
+                } }
+                val groupsBadge = inbox?.groups ?: 0
+                val dmsBadge = inbox?.dms ?: 0
                 val tasksBadge = remember(issues, data?.me?.id) { com.tiecoms.app.core.IssueTasks.myOpenCount(issues.values, data?.me?.id) }
                 // Solo íconos de línea, sin texto (pedido de Danny, 29-sep-2026): [label] es el nombre completo para lectores de pantalla.
                 val items = listOfNotNull(
@@ -591,7 +596,12 @@ internal fun MainNav() {
                     onOpenIssue = { i -> nav.navigate("issue/$i") }, onOpenEvent = { e -> nav.navigate("event/$e") },
                     onOpenConversation = { c -> openConv(c) },
                     onAddMembers = { c -> nav.navigate("addmembers/$c") { launchSingleTop = true } },
-                    onLeft = { nav.popBackStack(nav.graph.findStartDestination().id, false) })
+                    onLeft = { nav.popBackStack(nav.graph.findStartDestination().id, false) },
+                    onSearch = { c ->
+                        container.chatSearch.value = c
+                        val back = nav.previousBackStackEntry
+                        if (back?.destination?.route?.startsWith("conv/") == true && back.arguments?.getString("id") == c) nav.popBackStack() else openConv(c)
+                    })
             }
             composable("issue/{id}") {
                 IssueDetailScreen(it.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenOrigin = { c, seq -> openConv(c, seq) },

@@ -105,7 +105,9 @@ import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -279,7 +281,7 @@ fun ConversationScreen(
     var sideStart by remember { mutableStateOf<MessageDTO?>(null) }
     var sidePreselect by remember { mutableStateOf(listOf<String>()) }
     /** Tarjeta de la persona al tocar una mención. */
-    var personCard by remember { mutableStateOf<String?>(null) }
+    var personCard by rememberSaveable(id) { mutableStateOf<String?>(null) }
     var sideOpen by rememberSaveable(openSide) { mutableStateOf(openSide) }
     var convMenu by rememberSaveable { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<MessageDTO?>(null) }
@@ -628,6 +630,10 @@ fun ConversationScreen(
         jumpTo(jump.seq, jump.fromLink)
     }
 
+    // CH125: «Buscar» en la info del chat vuelve aquí con el buscador abierto.
+    val searchAsked by container.chatSearch.collectAsStateWithLifecycle()
+    LaunchedEffect(searchAsked) { if (searchAsked == id && !embedded) { container.chatSearch.value = null; searchOpen = true } }
+
     // Tras agotar los reintentos, el socket de vuelta en línea reintenta la carga (el borrador sigue en el compositor).
     LaunchedEffect(state.connection) {
         if (state.connection == com.tiecoms.app.core.ConnectionStatus.ONLINE && loadTransient && loadError != null &&
@@ -865,7 +871,17 @@ fun ConversationScreen(
         topBar = { if (!embedded)
             TopAppBar(
                 navigationIcon = { IconButton(onClick = leaveChat, modifier = Modifier.testTag("back")) { Icon(Icons.AutoMirrored.Filled.ArrowBack, stringResource(R.string.back)) } },
-                title = {
+                title = { Row(verticalAlignment = Alignment.CenterVertically) {
+                    // CH125: la foto del grupo, o de la persona en un directo. Sin foto de grupo no se pone nada: el nombre gana sitio.
+                    val face = if (meta.isSide) null else if (meta.kind == "direct") Names.otherInDirect(meta, data) else null
+                    if (face != null || (meta.kind != "direct" && meta.avatarUrl != null)) {
+                        // Personas y chats grupales en círculo; los grupos, en cuadro redondeado, igual que en la lista.
+                        val shape = if (face != null || meta.kind == "multi") CircleShape else RoundedCornerShape(12.dp)
+                        Box(Modifier.clip(shape).clickable(onClick = onDetails).clearAndSetSemantics { testTag = "headerPhoto" }) {
+                            if (face != null) PersonAvatar(face, data, size = 34.dp) else ConversationIcon(meta, data, 34.dp)
+                        }
+                        Spacer(Modifier.width(10.dp))
+                    }
                     Column {
                         Column(Modifier.clickable(onClick = onDetails).semantics(mergeDescendants = true) { heading() }.testTag("details")) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -899,7 +915,7 @@ fun ConversationScreen(
                                 modifier = Modifier.testTag("chatPath"))
                         }
                     }
-                },
+                } },
                 actions = {
                     // 📞 · 🔎 · ⋯ (1.7.13): gg salió de la cabecera y vive abajo, en la píldora sobre la caja; ⓘ salió en 1.7.10
                     // (tocar el nombre abre los detalles, y también está en ⋯), así el nombre gana sitio y termina en «…».
@@ -922,6 +938,8 @@ fun ConversationScreen(
                 onOlder = { searchOlder() }, onNewer = { searchNav = searchNav.newer() }, onClose = { searchOpen = false; searchQ = "" })
             // «Llamada en curso · Unirse» (GET /conversations/:id/call y el evento call.updated).
             if (!embedded) CallBanner(id, data)
+            // CH125: la reunión de este chat que está pasando o empieza en 45 minutos o menos.
+            if (!embedded) MeetingStrip(id, data, onOpenEvent)
             // Dentro del panel del sidechat, «Llevar al hilo» ya está en ⋯ y la tarjeta del ancla hace de linaje.
             if (!(embedded && meta.isSide)) LineageBar(meta, data, onOpenConversation, onReturn = { returning = true }, onTrazo = onTrazo)
             // Barra de accesos (docs/GRUPOS.md): Fijados · Asuntos · Hilos · Agenda. Dentro de un hilo al lado no se muestra.
@@ -1037,6 +1055,7 @@ fun ConversationScreen(
                                     onReact = { e, on -> react(item.m, e, on) }, onMoreReactions = { pickerFor = item.m },
                                     topic = if (!showTopics || item.m.deletedAt != null) null else item.m.topicId?.let { topicById[it] },
                                     highlightQuery = searchHighlight,
+                                    role = com.tiecoms.app.core.MemberTags.of(meta, item.m.authorId),
                                     topicBy = com.tiecoms.app.core.Topics.setBy(item.m)?.let { by -> if (by == me) stringResource(R.string.common_you_short) else Names.person(rowData, by)?.name?.substringBefore(' ') ?: "" },
                                 ) }
                                 is ChatItem.Pending -> PendingBubble(item.p, onRetry = { client.retry(item.p.clientMessageId) }, onDiscard = { client.discard(item.p.clientMessageId) })
@@ -1110,6 +1129,9 @@ fun ConversationScreen(
                 ScheduledStrip(id)
                 // gg abajo (1.7.13): «✨ Preguntar a gg» / «✨ Continuar con gg» con su ✕ (se esconde en este chat).
                 GgAskPill(gg)
+                // CH125: los borradores de gg son para este mensaje; si llega otro, dejan de servir.
+                val ggTarget = remember(conv?.messages, state.blockedUserIds, me) { com.tiecoms.app.core.GgSide.target(conv?.messages.orEmpty().filter { it.authorId !in state.blockedUserIds }, me) }
+                LaunchedEffect(gg, ggTarget) { gg?.target = ggTarget }
                 GgQuickReplies(gg) { t -> GgDrafts.put(id, t) }
                 val composerReplyId = replyTo?.id
                 Composer(
@@ -1138,7 +1160,7 @@ fun ConversationScreen(
                 autoFocus = embedded, focusSignal = replyFocus,
                 canSchedule = privateHere == null, onScheduled = { replyTo = null },
                 // «✨ Responder por mí» en el «＋»: las 3 burbujitas, solo si lo último es de otra persona y al tocar (no gasta IA solo).
-                onGgSpark = if (gg != null && gg.available != false && com.tiecoms.app.core.GgSide.lastIsFromOther(conv?.messages.orEmpty().filter { it.authorId !in state.blockedUserIds }, me)) ({ gg.loadQuick() }) else null,
+                onGgSpark = if (gg != null && gg.available != false && ggTarget != null) ({ gg.target = ggTarget; gg.loadQuick() }) else null,
             ) } else ReadOnlyNotice()
         }
     }
@@ -1179,7 +1201,9 @@ fun ConversationScreen(
         // Hilo: «✓ Resolver y dejar el resultado» deja el resumen en este chat.
         else ReturnDialog(sideMeta, title, onClose = { sideReturn = false }, onReturned = { _, seq -> sideOpen = null; seq?.let { jumpTo(it) } })
     }
-    personCard?.let { pid -> PersonCardSheet(pid, onClose = { personCard = null }, onDirect = { uid -> act { val cid = openDirect(client, data, uid); kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onOpenConversation(cid, null) } } }) }
+    personCard?.let { pid -> Names.person(data, pid)?.let { p ->
+        PersonProfileSheet(p, id, onDismiss = { personCard = null }, onOpenConversation = { onOpenConversation(it, null) }, onOpenEvent = onOpenEvent, onOpenIssue = onOpenIssue)
+    } }
     sideStart?.let { m -> SideStartSheet(meta, m, onClose = { sideStart = null; sidePreselect = emptyList() }, onStarted = { sid -> sideOpen = sid }, preselect = sidePreselect) }
 
     // ---------- gg de este chat: hoja, sugerencias de varios mensajes y su cola de diálogos ----------
@@ -1580,9 +1604,13 @@ private fun Composer(
     // Borrador de gg (contrato 1-oct-2026): cae en la caja para editarlo; NUNCA se envía solo.
     val ggPending by GgDrafts.pending.collectAsStateWithLifecycle()
     var ggLabel by remember(id) { mutableStateOf(false) }
+    val ggSnackbar = LocalSnackbar.current
     LaunchedEffect(ggPending[id]) {
         val d = GgDrafts.take(id) ?: return@LaunchedEffect
+        val before = text; val beforeMents = ments
         text = d; ments = emptyList(); sel = androidx.compose.ui.text.TextRange(d.length); ggLabel = true
+        // CH125: lo que ya estaba escrito no se pierde. En el alcance del compositor: este efecto se reinicia al tomar el borrador.
+        if (before.isNotBlank() && before != d) scope.launch { offerUndoReplaced(ctx, ggSnackbar) { text = before; ments = beforeMents; sel = androidx.compose.ui.text.TextRange(before.length); ggLabel = false } }
         withFrameNanos { }; runCatching { focus.requestFocus() }
     }
     LaunchedEffect(text.isBlank()) { if (text.isBlank()) ggLabel = false }
@@ -1985,6 +2013,8 @@ internal fun MessageBubble(
     topicBy: String? = null,
     /** Búsqueda en el chat abierta (tanda 1.7): resalta lo que coincide. */
     highlightQuery: String? = null,
+    /** CH125: qué hace en este grupo quien escribió; va junto a su nombre, en lugar de la empresa. */
+    role: String? = null,
 ) {
     com.tiecoms.app.platform.Perf.composed("bubble")
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -2001,21 +2031,23 @@ internal fun MessageBubble(
     val body = if (deleted) stringResource(R.string.deleted) else m.displayBody ?: com.tiecoms.app.core.LongContent.visibleBody(m.body, m.attachments)
     val time = timeText(m.createdAt)
     val menuLabel = stringResource(R.string.menu_more)
-    val a11y = (if (item.mine) "" else "$authorName${orgName?.let { " ($it)" } ?: ""}: ") + body + ". " + time + if (m.editedAt != null && !deleted) ". " + stringResource(R.string.msg_edited) else ""
+    val a11y = (if (item.mine) "" else "$authorName${(role ?: orgName)?.let { " ($it)" } ?: ""}: ") + body + ". " + time + if (m.editedAt != null && !deleted) ". " + stringResource(R.string.msg_edited) else ""
     val hl by animateColorAsState(if (highlighted) Brand.Orange.copy(alpha = 0.18f) else Color.Transparent, label = "hl")
     Column(
         Modifier.fillMaxWidth().background(hl, RoundedCornerShape(8.dp)).padding(top = if (item.showAuthor) 8.dp else 2.dp),
         horizontalAlignment = if (item.mine) Alignment.End else Alignment.Start,
     ) {
         val avatarGap = if (showAvatars && !item.mine) 34.dp else 0.dp
-        // En un grupo, tocar el nombre o la foto de quien escribió abre su tarjeta con «Enviar mensaje» (su directo).
-        val tapAuthor = if (showAvatars && !item.mine && author != null) Modifier.clickable(onClickLabel = stringResource(R.string.person_send_message)) { onPerson(m.authorId) } else Modifier
+        // En un grupo, tocar el nombre o la foto de quien escribió abre su ficha (CH125: la misma de los participantes).
+        val tapAuthor = if (showAvatars && !item.mine && author != null) Modifier.clickable(onClickLabel = stringResource(R.string.person_view)) { onPerson(m.authorId) } else Modifier
         if (!item.mine && item.showAuthor) {
             Row(Modifier.padding(start = 12.dp + avatarGap, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(authorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
                     color = if (showAvatars) personColor(m.authorId) else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false).then(tapAuthor).testTag("author-${m.seq}"))
-                Text(buildString { orgName?.let { append(" · "); append(it) }; if (pinnedHere) append("  📌") },
+                // Con tope: un rol largo no deja sin sitio al nombre.
+                if (role != null) RolePill(role, Modifier.padding(start = 6.dp).widthIn(max = 168.dp).testTag("role-${m.seq}"))
+                Text(buildString { if (role == null) orgName?.let { append(" · "); append(it) }; if (pinnedHere) append("  📌") },
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
         }

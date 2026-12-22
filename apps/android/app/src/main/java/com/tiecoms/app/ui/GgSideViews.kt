@@ -70,6 +70,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -152,13 +153,23 @@ class GgSideModel(private val client: TieComsClient, val source: String, private
     /** Las 3 burbujitas sobre la caja (se piden al tocar ✨, nunca solas). */
     var quick by mutableStateOf<List<GgDraft>?>(null)
     var quickBusy by mutableStateOf(false)
+    /** CH125: no se pudieron pedir; antes no se veía nada. */
+    var quickError by mutableStateOf(false)
+    /** CH125: el mensaje para el que se redactaron: si llega otro, ya no responden a lo último ([GgSide.draftState]). */
+    var quickFor by mutableStateOf<GgSide.Target?>(null)
+        private set
+    /** El mensaje que ahora espera mi respuesta (lo pone el chat). */
+    var target by mutableStateOf<GgSide.Target?>(null)
+    private var quickJob: kotlinx.coroutines.Job? = null
+    /** Lo que falló, para «Reintentar». */
+    private var failed: (suspend () -> Unit)? = null
     /** Pedido que espera el permiso de IA (403 ai_consent_required). */
     var consentFor by mutableStateOf<(suspend () -> Unit)?>(null)
     private var opened = false
 
     fun purgePrivacy() {
         purged = true
-        messages.clear(); quoted.clear(); quick = null; pending = 0; open = false; opened = false
+        messages.clear(); quoted.clear(); closeQuick(); pending = 0; open = false; opened = false; failed = null; target = null
         closedWithHistory = false; hasConversation = false; consentFor = null; available = false
     }
 
@@ -195,23 +206,26 @@ class GgSideModel(private val client: TieComsClient, val source: String, private
 
     private fun run(block: suspend () -> Unit) {
         scope.launch {
-            busy = true; error = false
+            busy = true; error = false; failed = null
             try { requireOwner(); block(); requireOwner(); saveSummary() } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
                 opened = false
-                if (e is ApiException && e.status == 403 && e.code == "ai_consent_required") consentFor = block else error = true
+                if (e is ApiException && e.status == 403 && e.code == "ai_consent_required") consentFor = block else { failed = block; error = true }
             } finally { busy = false }
         }
     }
+    /** Repite lo que falló (abrir, la pregunta o los borradores), sin volver a escribirlo. */
+    fun retry() { val again = failed ?: return; if (!busy) run(again) }
 
     fun allowConsent() {
         val again = consentFor ?: return
         consentFor = null
         scope.launch {
             busy = true
+            error = false; failed = null
             try { requireOwner(); client.setAiConsent(true); requireOwner(); again(); saveSummary() } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                error = true
+                failed = again; error = true
             } finally { busy = false }
         }
     }
@@ -235,7 +249,7 @@ class GgSideModel(private val client: TieComsClient, val source: String, private
 
     fun ask(text: String, quotedIds: List<String> = quoted.map { it.id }) {
         val t = text.trim()
-        if (t.isEmpty()) return
+        if (t.isEmpty() || busy) return
         val q = quoted.toList().filter { it.id in quotedIds }
         val local = GgSideMessageDTO(id = "local-" + System.nanoTime(), role = "user", body = t, quoted = q.ifEmpty { null })
         messages.add(local)
@@ -250,6 +264,7 @@ class GgSideModel(private val client: TieComsClient, val source: String, private
 
     /** «Responder por mí»: 3 borradores; quedan guardados también en el hilo de gg. */
     fun replyForMe(tone: String? = null, quotedIds: List<String> = quoted.map { it.id }) {
+        if (busy) return
         run {
             val drafts = client.ggReplyForMe(source, tone, quotedIds)
             // El servidor lo guarda como mensaje de gg: se vuelve a pedir el hilo; si falla, se muestra igual.
@@ -260,18 +275,26 @@ class GgSideModel(private val client: TieComsClient, val source: String, private
         }
     }
 
-    /** Las burbujitas sobre la caja (atajo de «Responder por mí»). */
+    /** Las burbujitas sobre la caja (atajo de «Responder por mí»): son para el último mensaje que hay AL PEDIRLAS. */
     fun loadQuick() {
         if (quickBusy) return
-        scope.launch {
-            quickBusy = true
-            try { requireOwner(); val result = client.ggReplyForMe(source, null, emptyList()).take(3); requireOwner(); quick = result } catch (e: Exception) {
+        quickJob = scope.launch {
+            quickBusy = true; quickError = false; quick = null
+            val asked = target
+            val ask: suspend () -> Unit = {
+                requireOwner()
+                val result = client.ggReplyForMe(source, null, emptyList()).filter { it.text.isNotBlank() }.take(3)
+                requireOwner()
+                quickFor = asked; quick = result.ifEmpty { null }; quickError = result.isEmpty()
+            }
+            try { ask() } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
-                if (e is ApiException && e.status == 403 && e.code == "ai_consent_required") consentFor = { val result = client.ggReplyForMe(source, null, emptyList()).take(3); requireOwner(); quick = result }
-                else error = true
+                if (e is ApiException && e.status == 403 && e.code == "ai_consent_required") consentFor = ask else quickError = true
             } finally { quickBusy = false }
         }
     }
+    /** ✕ de las burbujitas: también deja de esperar si gg todavía estaba pensando. */
+    fun closeQuick() { quickJob?.cancel(); quickJob = null; quick = null; quickError = false; quickFor = null }
 
     fun newSession() { run { client.ggSideNew(source); requireOwner(); val greeting = client.ggSideOpen(source); requireOwner(); messages.clear(); quoted.clear(); messages.add(greeting) } }
 
@@ -371,16 +394,19 @@ fun GgSideSheet(
             }
             LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = list, contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 items(model.messages, key = { it.id.ifEmpty { it.createdAt + it.body.hashCode() } }) { m ->
-                    GgSideBubble(m, last = m === model.messages.lastOrNull(), onUseDraft = { t -> model.hide(); onUseDraft(t) }, onAction = { a -> model.hide(); onAction(a) },
-                        onTone = { tone -> model.replyForMe(tone) }, onJump = { mid -> model.hide(); onJump(mid) })
+                    val last = m === model.messages.lastOrNull()
+                    GgSideBubble(m, last = last, onUseDraft = { t -> model.hide(); onUseDraft(t) }, onAction = { a -> model.hide(); onAction(a) },
+                        onTone = { tone -> model.replyForMe(tone) }, onJump = { mid -> model.hide(); onJump(mid) },
+                        // CH125: después de estos borradores llegó otro mensaje.
+                        onNewer = if (last && !model.busy && GgSide.writtenBefore(m.createdAt, model.target)) ({ model.replyForMe() }) else null)
                 }
                 if (model.busy) item(key = "busy") {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.ggs_thinking), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(stringResource(if (rememberSlow(model.busy)) R.string.ggs_slow else R.string.ggs_thinking), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
-                if (model.error && !model.busy) item(key = "error") { Text(stringResource(R.string.ggs_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                if (model.error && !model.busy) item(key = "error") { GgFailed(onRetry = { model.retry() }) }
             }
             // Chips de arranque y «siguientes preguntas» (2 a 4) del último mensaje de gg.
             val follow = GgSide.followUps(model.messages)
@@ -419,7 +445,8 @@ fun GgSideSheet(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun GgSideBubble(m: GgSideMessageDTO, last: Boolean, onUseDraft: (String) -> Unit, onAction: (com.tiecoms.app.core.GgActionDTO) -> Unit, onTone: (String) -> Unit, onJump: (String) -> Unit) {
+private fun GgSideBubble(m: GgSideMessageDTO, last: Boolean, onUseDraft: (String) -> Unit, onAction: (com.tiecoms.app.core.GgActionDTO) -> Unit, onTone: (String) -> Unit, onJump: (String) -> Unit,
+                         onNewer: (() -> Unit)? = null) {
     val mine = m.role == "user"
     val data = LocalClient.current.state.value.data
     var reading by remember(m.id) { mutableStateOf(false) }
@@ -451,6 +478,7 @@ private fun GgSideBubble(m: GgSideMessageDTO, last: Boolean, onUseDraft: (String
             }
             if (ex.drafts.isNotEmpty()) {
                 Column(Modifier.padding(top = 6.dp).fillMaxWidth().testTag("ggSideDrafts"), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (onNewer != null) GgNewer(onNewer)
                     ex.drafts.forEach { d -> DraftCard(d, onUseDraft, onAction) }
                 }
                 if (last) FlowRow(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -575,23 +603,81 @@ fun GgSideModel.reopenFromMenu(ctx: android.content.Context) {
     show()
 }
 
-/** Las 3 burbujitas de respuesta sobre la caja (cargadas al tocar ✨). Tocar una = borrador en la caja. */
+/** El servidor espera a gg hasta 60 s: pasado este rato se avisa, para que no parezca dañado. */
+private const val SLOW_MS = 12_000L
+@Composable
+private fun rememberSlow(busy: Boolean): Boolean {
+    var slow by remember { mutableStateOf(false) }
+    LaunchedEffect(busy) { slow = false; if (busy) { kotlinx.coroutines.delay(SLOW_MS); slow = true } }
+    return slow && busy
+}
+
+/** «gg no pudo responder…» con Reintentar. */
+@Composable
+private fun GgFailed(onRetry: () -> Unit, modifier: Modifier = Modifier) {
+    Row(modifier.fillMaxWidth().semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite }.testTag("ggFailed"), verticalAlignment = Alignment.CenterVertically) {
+        Text(stringResource(R.string.ggs_error), color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+        TextButton(onClick = onRetry, modifier = Modifier.testTag("ggRetry")) { Text(stringResource(R.string.ai_retry), fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+/** «Llegó otro mensaje: redactar para ese»: lo de abajo respondía al anterior. */
+@Composable
+private fun GgNewer(onClick: () -> Unit) {
+    Surface(onClick = onClick, shape = RoundedCornerShape(12.dp), color = GgSpark.copy(alpha = 0.12f), contentColor = MaterialTheme.colorScheme.onSurface, modifier = Modifier.heightIn(min = 40.dp).testTag("ggNewer")) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("↻", color = GgSpark, fontWeight = FontWeight.Bold); Spacer(Modifier.width(8.dp))
+            Text(stringResource(R.string.ggs_reply_newer), style = MaterialTheme.typography.labelLarge)
+        }
+    }
+}
+
+/**
+ * Las 3 burbujitas de respuesta sobre la caja (cargadas al tocar ✨). Tocar una = borrador en la caja. CH125: dicen si
+ * gg tarda o falla (con Reintentar), avisan si ya llegó otro mensaje y se van solas cuando contesto.
+ */
 @Composable
 fun GgQuickReplies(model: GgSideModel?, onUse: (String) -> Unit) {
     if (model == null) return
     val q = model.quick
-    if (q == null && !model.quickBusy) return
+    val state = if (q == null) GgSide.DraftState.FRESH else GgSide.draftState(model.quickFor, model.target)
+    LaunchedEffect(state) { if (state == GgSide.DraftState.ANSWERED) model.closeQuick() }
+    if ((q == null && !model.quickBusy && !model.quickError) || state == GgSide.DraftState.ANSWERED) return
     val cd = stringResource(R.string.ggs_quick_cd)
-    LazyRow(Modifier.fillMaxWidth().semantics { contentDescription = cd }.testTag("ggQuick"), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        if (model.quickBusy) item { CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp) }
-        items(q.orEmpty()) { d ->
-            Surface(onClick = { model.quick = null; onUse(d.text) }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer,
-                modifier = Modifier.widthIn(max = 240.dp).testTag("ggQuick-${d.style}")) {
-                Text(d.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+    val close: @Composable () -> Unit = { IconButton(onClick = { model.closeQuick() }, modifier = Modifier.size(40.dp).testTag("ggQuickClose")) { Icon(Icons.Filled.Close, stringResource(R.string.close), Modifier.size(16.dp)) } }
+    Column(Modifier.fillMaxWidth().semantics { contentDescription = cd }.testTag("ggQuick")) {
+        if (model.quickBusy) Row(Modifier.fillMaxWidth().heightIn(min = 40.dp).padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp); Spacer(Modifier.width(10.dp))
+            Text(stringResource(if (rememberSlow(true)) R.string.ggs_slow else R.string.ggs_thinking), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f).semantics { liveRegion = androidx.compose.ui.semantics.LiveRegionMode.Polite })
+            close()
+        }
+        else if (model.quickError) Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            GgFailed(onRetry = { model.loadQuick() }, Modifier.weight(1f)); close()
+        }
+        else {
+            if (state == GgSide.DraftState.NEWER) Box(Modifier.padding(start = 12.dp, top = 4.dp)) { GgNewer { model.loadQuick() } }
+            LazyRow(Modifier.fillMaxWidth(), contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp), horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                items(q.orEmpty()) { d ->
+                    Surface(onClick = { model.closeQuick(); onUse(d.text) }, shape = RoundedCornerShape(16.dp), color = MaterialTheme.colorScheme.secondaryContainer,
+                        modifier = Modifier.widthIn(max = 240.dp).testTag("ggQuick-${d.style}")) {
+                        Text(d.text, style = MaterialTheme.typography.bodySmall, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp))
+                    }
+                }
+                item { close() }
             }
         }
-        if (q != null) item { IconButton(onClick = { model.quick = null }, modifier = Modifier.size(32.dp)) { Icon(Icons.Filled.Close, stringResource(R.string.close), Modifier.size(16.dp)) } }
     }
+}
+
+/**
+ * CH125 · Un borrador de gg nunca borra lo que la persona llevaba escrito: se cambia, se avisa y se puede deshacer.
+ * [undo] recupera lo de antes.
+ */
+suspend fun offerUndoReplaced(ctx: android.content.Context, snackbar: androidx.compose.material3.SnackbarHostState, undo: () -> Unit) {
+    snackbar.currentSnackbarData?.dismiss()
+    val r = snackbar.showSnackbar(ctx.getString(R.string.ggs_replaced), actionLabel = ctx.getString(R.string.undo), duration = androidx.compose.material3.SnackbarDuration.Long)
+    if (r == androidx.compose.material3.SnackbarResult.ActionPerformed) undo()
 }
 
 /**

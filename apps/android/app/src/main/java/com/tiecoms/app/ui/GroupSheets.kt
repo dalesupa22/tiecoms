@@ -138,6 +138,11 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
         base.filter { it.kind == "human" && it.id != data.me.id }.sortedBy { it.name.lowercase() }
     }
     LaunchedEffect(candidates) { picked = picked.filter { id -> candidates.any { it.id == id } } }
+    // CH125: la foto se elige y se recorta aquí; se sube cuando el grupo ya existe.
+    val container = LocalContainer.current
+    var photo by rememberSaveable { mutableStateOf<String?>(null) }
+    var choosingPhoto by rememberSaveable { mutableStateOf(false) }
+    NewGroupPhotoFlow(choosingPhoto, photo, onDismiss = { choosingPhoto = false }, onChange = { photo = it })
 
     FormSheet(stringResource(R.string.grp_new), onClose, tag = "newGroupSheet") {
         // 1. ¿Para quién es?
@@ -188,8 +193,12 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
 
         // 3. Nombre del grupo.
         FieldTitle(stringResource(R.string.grp_name))
-        OutlinedTextField(name, { name = it.take(120) }, placeholder = { Text(stringResource(R.string.grp_name_ph)) }, singleLine = true,
-            modifier = Modifier.fillMaxWidth().testTag("groupName"))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            NewGroupPhoto(photo, onClick = { choosingPhoto = true })
+            Spacer(Modifier.width(10.dp))
+            OutlinedTextField(name, { name = it.take(120) }, placeholder = { Text(stringResource(R.string.grp_name_ph)) }, singleLine = true,
+                modifier = Modifier.weight(1f).testTag("groupName"))
+        }
 
         // 4. Personas de mi empresa (o del espacio, en una relación existente).
         val peopleTitle = if (company && ws != null || fixedOwnWs != null) stringResource(R.string.grp_people_space) else stringResource(R.string.grp_people_of, myName)
@@ -237,6 +246,7 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
                 try {
                     // En «Solo mi empresa» quien viene de fuera entra como tercero.
                     val r = client.createGroup(groupName, target, picked, ok, if (company) role else "guest", shareLink, lang())
+                    uploadNewGroupPhoto(ctx, container, client, r.conversationId, photo)
                     kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { onCreated(r, groupName) }
                 } catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { error = errorText(ctx, e) } finally { busy = false }

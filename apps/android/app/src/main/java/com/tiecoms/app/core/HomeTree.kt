@@ -54,14 +54,14 @@ object HomeTree {
     /** Actividad para ordenar (activityOf de la web): último mensaje de una persona si hay; si no, el último. */
     fun activity(c: ConversationDTO): String = c.lastHumanPreview?.createdAt ?: c.lastMessageAt ?: ""
 
-    /** No leídos que cuentan (pendingOf): una silenciada con no leídos cuenta como leída. */
-    fun pending(c: ConversationDTO, nowMs: Long): Int = if (c.unread > 0 && !c.mutedAt(nowMs)) c.unread else 0
+    /** No leídos que cuentan (pendingOf): una silenciada cuenta como leída, salvo que me mencionen (CH125, como la web y el servidor). */
+    fun pending(c: ConversationDTO, nowMs: Long): Int = if (c.unread > 0 && (c.unreadMentions > 0 || !c.mutedAt(nowMs))) c.unread else 0
 
     /**
      * compareConversations (orden único 1.6.4, igual en web e iOS):
      *  1. fijadas primero (pinnedAt); entre ellas, el mismo criterio de abajo;
      *  2. con una mención sin leer (aunque esté silenciada);
-     *  3. con no leídos pendientes (pendingOf: no leídos y no silenciada);
+     *  3. con no leídos pendientes ([pending]: no leídos y no silenciada);
      *  4. el resto por actividad descendente (activityOf); desempate por id para que el orden no salte.
      */
     fun comparator(nowMs: Long, tree: Map<String, ReadTree.Pending>? = null): Comparator<ConversationDTO> = Comparator { a, b ->

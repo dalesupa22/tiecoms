@@ -72,14 +72,15 @@ class GroupAdminsUiTest {
         assertTrue(mutations.isEmpty())
         compose.onNodeWithText(compose.activity.getString(R.string.cancel)).performClick()
         assertTrue(mutations.isEmpty())
-        person("member").performClick()
+        // CH125: tocar la fila abre la ficha de la persona; el menú va en ⋮ (o con pulsación larga, arriba).
+        person("member"); compose.onNodeWithTag("personMore-member").performClick()
         compose.onNodeWithTag("adminAction-MAKE_ADMIN").performClick()
         compose.onNodeWithTag("confirmAdminAction").performClick()
         compose.waitUntil(10_000) { client.meta("admins-qa")!!.adminIds?.contains("member") == true }
         compose.waitForIdle()
         person("member"); compose.onNodeWithTag("adminTag-member", useUnmergedTree = true).assertIsDisplayed()
         assertEquals(listOf("{\"admin\":true}"), mutations.toList())
-        person("member").performClick()
+        person("member"); compose.onNodeWithTag("personMore-member").performClick()
         compose.onNodeWithTag("adminAction-REMOVE_ADMIN").performClick()
         compose.onNodeWithTag("confirmAdminAction").assertIsDisplayed()
         runBlocking { client.logout(); client.login("b@example.test", "synthetic") }

@@ -157,7 +157,17 @@ fun WaConversationScreen(key: String, onBack: () -> Unit, onOpenConversation: (S
     var draft by rememberSaveable(key) { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     fun copyDraft(t: String) { if (runCatching { client.requireWaSource(source) }.getOrNull() != openedToken) return; copyToClipboard(ctx, t); container.toast(ctx.getString(R.string.ggs_draft_copied)) }
-    fun useDraft(t: String) { if (account?.sendEnabled == true) draft = t else copyDraft(t) }
+    val ggSnackbar = LocalSnackbar.current
+    fun useDraft(t: String) {
+        if (account?.sendEnabled != true) { copyDraft(t); return }
+        // CH125: lo que ya estaba escrito no se pierde.
+        val before = draft
+        draft = t
+        if (before.isNotBlank() && before != t) scope.launch { offerUndoReplaced(ctx, ggSnackbar) { draft = before } }
+    }
+    // CH125: los borradores de gg son para el último mensaje; si llega otro, dejan de servir.
+    val ggTarget = messages?.lastOrNull()?.takeIf { !it.fromMe }?.let { com.tiecoms.app.core.GgSide.Target(it.id, it.sentAt) }
+    LaunchedEffect(gg, ggTarget) { gg?.target = ggTarget }
     val linked = c.linkedConversationId?.let { id -> data.conversations.firstOrNull { it.id == id } }
     val multi = (accounts?.size ?: 0) > 1
     val subtitle = listOfNotNull(if (multi) c.accountLabel.ifBlank { null } else null, if (c.isGroup && c.participants != null) stringResource(R.string.wa_members, c.participants) else null).joinToString(" · ")
@@ -234,7 +244,7 @@ fun WaConversationScreen(key: String, onBack: () -> Unit, onOpenConversation: (S
             if (gg != null && gg.available != false && !selecting) Column(Modifier.padding(horizontal = 8.dp)) {
                 // gg abajo (1.7.13): la píldora con su ✕ y, a la derecha, «Responder por mí» si lo último es del otro.
                 GgAskPill(gg) {
-                    if (messages?.lastOrNull()?.fromMe == false) TextButton(onClick = { gg.loadQuick() }, modifier = Modifier.testTag("waGgSpark")) { Text(stringResource(R.string.ggs_reply_for_me), maxLines = 1) }
+                    if (ggTarget != null) TextButton(onClick = { gg.target = ggTarget; gg.loadQuick() }, modifier = Modifier.testTag("waGgSpark")) { Text(stringResource(R.string.ggs_reply_for_me), maxLines = 1) }
                 }
                 GgQuickReplies(gg) { t -> useDraft(t) }
             }

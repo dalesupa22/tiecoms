@@ -94,7 +94,7 @@ private val DEVICE_TZ: String get() = ZoneId.systemDefault().id
 private val COMMON_TZ = listOf("America/Bogota", "America/Mexico_City", "America/Lima", "America/Santiago", "America/Argentina/Buenos_Aires", "America/Sao_Paulo", "America/New_York", "America/Los_Angeles", "Europe/Madrid", "UTC")
 private fun tzList() = (listOf(DEVICE_TZ) + COMMON_TZ).distinct()
 
-private fun fmtTime(iso: String, tz: ZoneId = ZoneId.systemDefault()) =
+internal fun fmtTime(iso: String, tz: ZoneId = ZoneId.systemDefault()) =
     parseInstant(iso)?.atZone(tz)?.format(DateTimeFormatter.ofLocalizedTime(FormatStyle.SHORT)) ?: ""
 
 /** «Martes 30 de septiembre · 10:00–11:00» (como fmtWhen de la web). */
@@ -104,7 +104,7 @@ fun fmtWhen(ev: CalendarEventDTO): String {
     return "$day · ${fmtTime(ev.startsAt)}–${fmtTime(ev.endsAt)}"
 }
 
-private fun isUrl(s: String?) = s != null && Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(s.trim())
+internal fun isUrl(s: String?) = s != null && Regex("^https?://", RegexOption.IGNORE_CASE).containsMatchIn(s.trim())
 
 internal fun eventColors(d: BootstrapDTO, ev: CalendarEventDTO): Pair<Color, Color> {
     val ws = d.workspaces.firstOrNull { it.id == ev.workspaceId }
@@ -414,12 +414,19 @@ fun AgendaScreen(onOpenEvent: (String) -> Unit, quick: QuickNav? = null) {
                 }
             }
             ErrorText(error)
-            Box(Modifier.weight(1f).fillMaxWidth()) {
+            // CH125: lo que sigue y lo que espera mi respuesta. En Semana y Mes se desplaza con el calendario; en Día queda
+            // arriba (ese abre en la hora actual), sin pasar de una parte de la pantalla.
+            androidx.compose.foundation.layout.BoxWithConstraints(Modifier.weight(1f).fillMaxWidth()) {
+                val limit = maxHeight * 0.42f
                 when (view) {
-                    com.tiecoms.app.core.CalendarGrid.View.DAY -> DayView(anchor, onDay(anchor), data, zone, onOpenEvent, onCreate = { h -> creating = com.tiecoms.app.core.CalendarGrid.proposedStart(anchor, h, zone) })
+                    com.tiecoms.app.core.CalendarGrid.View.DAY -> Column(Modifier.fillMaxSize()) {
+                        AgendaTop(data, onOpenEvent, Modifier.heightIn(max = limit).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp), compact = true)
+                        Box(Modifier.weight(1f).fillMaxWidth()) { DayView(anchor, onDay(anchor), data, zone, onOpenEvent, onCreate = { h -> creating = com.tiecoms.app.core.CalendarGrid.proposedStart(anchor, h, zone) }) }
+                    }
                     com.tiecoms.app.core.CalendarGrid.View.WEEK -> WeekView(anchor, events, data, zone, onOpenEvent,
                         onCreate = { d -> creating = com.tiecoms.app.core.CalendarGrid.proposedStart(d, null, zone) }, onDay = { d -> anchorStr = d.toString(); setView(com.tiecoms.app.core.CalendarGrid.View.DAY) })
-                    com.tiecoms.app.core.CalendarGrid.View.MONTH -> MonthView(anchor, events, data, zone, onDay = { d -> anchorStr = d.toString(); setView(com.tiecoms.app.core.CalendarGrid.View.DAY) })
+                    com.tiecoms.app.core.CalendarGrid.View.MONTH -> MonthView(anchor, events, data, zone, onDay = { d -> anchorStr = d.toString(); setView(com.tiecoms.app.core.CalendarGrid.View.DAY) },
+                        top = { AgendaTop(data, onOpenEvent, Modifier.padding(horizontal = 8.dp), compact = true) })
                 }
             }
         }
@@ -433,6 +440,7 @@ private fun WeekView(anchor: LocalDate, events: List<CalendarEventDTO>, data: Bo
     val week = com.tiecoms.app.core.CalendarGrid.weekStart(anchor)
     val today = LocalDate.now()
     LazyColumn(Modifier.fillMaxSize().padding(horizontal = 16.dp).testTag("calWeek"), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = AssistantListInset)) {
+        item(key = "top") { AgendaTop(data, onOpenEvent) }
         if (events.isEmpty()) item(key = "empty") { EmptyNote(stringResource(R.string.cal_empty)) }
         for (i in 0 until 7) {
             val day = week.plusDays(i.toLong())
@@ -534,7 +542,7 @@ private fun DayView(day: LocalDate, events: List<CalendarEventDTO>, data: Bootst
 
 /** Mes: cuadrícula 6×7 que empieza en lunes, con títulos (o puntos) y «+N más»; tocar un día abre la vista Día. */
 @Composable
-private fun MonthView(anchor: LocalDate, events: List<CalendarEventDTO>, data: BootstrapDTO, zone: ZoneId, onDay: (LocalDate) -> Unit) {
+private fun MonthView(anchor: LocalDate, events: List<CalendarEventDTO>, data: BootstrapDTO, zone: ZoneId, onDay: (LocalDate) -> Unit, top: @Composable () -> Unit) {
     val month = java.time.YearMonth.from(anchor)
     val grid = com.tiecoms.app.core.CalendarGrid.monthGrid(month)
     val today = LocalDate.now()
@@ -543,6 +551,7 @@ private fun MonthView(anchor: LocalDate, events: List<CalendarEventDTO>, data: B
     val maxLines = if (fontScale >= 1.3f) 1 else 2
     val spans = events.mapNotNull { e -> spanOf(e)?.let { e to it } }
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 8.dp).testTag("calMonth")) {
+        top()
         Row(Modifier.fillMaxWidth()) {
             (0 until 7).forEach { i ->
                 val dow = DayOfWeek.MONDAY.plus(i.toLong())

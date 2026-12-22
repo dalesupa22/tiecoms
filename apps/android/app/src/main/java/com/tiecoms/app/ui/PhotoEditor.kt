@@ -70,7 +70,9 @@ import java.io.File
  * [upload] recibe el JPEG 512×512 y hace la subida; si falla, el error queda en el editor.
  */
 @Composable
-fun PhotoFlow(open: Boolean, onDismiss: () -> Unit, upload: suspend (ByteArray) -> Unit, onSaved: () -> Unit, group: Boolean = false) {
+fun PhotoFlow(open: Boolean, onDismiss: () -> Unit, upload: suspend (ByteArray) -> Unit, onSaved: () -> Unit, group: Boolean = false,
+              /** CH125: «Agregar foto» o «Cambiar foto» arriba de las opciones, y [onRemove] agrega «Quitar foto» al final. */
+              title: String? = null, onRemove: (() -> Unit)? = null) {
     val ctx = LocalContext.current
     var picked by remember { mutableStateOf<Uri?>(null) }
     var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
@@ -78,7 +80,7 @@ fun PhotoFlow(open: Boolean, onDismiss: () -> Unit, upload: suspend (ByteArray) 
     val files = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> onDismiss(); picked = uri }
     val camera = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { ok -> onDismiss(); if (ok) picked = cameraUri?.let { Uri.parse(it) } }
     val cameraGate = rememberCameraGate()
-    if (open) ActionSheet(stringResource(R.string.photo_choose), listOf(
+    if (open) ActionSheet(title ?: stringResource(R.string.photo_choose), listOf(
         SheetItem(ctx.getString(R.string.photo_gallery), "🖼", tag = "photoGallery") { gallery.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
         SheetItem(ctx.getString(R.string.photo_camera), "📷", tag = "photoCamera") { cameraGate {
             val dir = File(ctx.cacheDir, "photos").apply { mkdirs() }
@@ -87,7 +89,7 @@ fun PhotoFlow(open: Boolean, onDismiss: () -> Unit, upload: suspend (ByteArray) 
             cameraUri = uri.toString(); camera.launch(uri)
         } },
         SheetItem(ctx.getString(R.string.photo_files), "📁", tag = "photoFiles") { files.launch(arrayOf("image/png", "image/jpeg", "image/webp", "image/*")) },
-    ), onDismiss)
+    ) + (if (onRemove != null) listOf(null, SheetItem(ctx.getString(R.string.group_remove_photo), "🗑", danger = true, tag = "groupPhotoRemove", onClick = onRemove)) else emptyList()), onDismiss)
     picked?.let { uri -> CropEditor(uri, onCancel = { picked = null }, upload = upload, onSaved = { picked = null; onSaved() }, group = group) }
 }
 

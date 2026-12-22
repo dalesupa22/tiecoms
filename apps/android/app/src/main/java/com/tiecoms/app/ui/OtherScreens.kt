@@ -69,17 +69,39 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.BuildConfig
 import com.tiecoms.app.R
+import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.Chat
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.outlined.Call
+import androidx.compose.material.icons.outlined.Edit
+import androidx.compose.material.icons.outlined.Event
+import androidx.compose.material.icons.outlined.PersonAdd
+import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Sell
+import androidx.compose.material.icons.outlined.TaskAlt
+import androidx.compose.material.icons.outlined.Videocam
+import androidx.compose.ui.draw.clip
+import com.tiecoms.app.core.AgendaRules
+import com.tiecoms.app.core.GroupInfo
 import com.tiecoms.app.core.GroupAdmins
 import com.tiecoms.app.core.InvitationPreviewDTO
 import com.tiecoms.app.core.Names
 import com.tiecoms.app.ui.theme.Brand
 import kotlinx.coroutines.launch
 
-// ---------- Detalles de conversación ----------
+// ---------- Info del chat ----------
+/**
+ * Se abre al tocar el nombre del chat. En un grupo (CH125, como la de la web): foto y nombre que se cambian ahí mismo,
+ * acciones rápidas, mi rol, quiénes están y qué hacen, reuniones, tareas, ajustes y salir. En un directo, la ficha de la
+ * otra persona.
+ */
 @Composable
 fun DetailsScreen(
     id: String, onBack: () -> Unit, onOpenIssue: (String) -> Unit, onOpenEvent: (String) -> Unit, onOpenConversation: (String) -> Unit,
     onAddMembers: (String) -> Unit = {}, onLeft: () -> Unit = onBack,
+    /** Buscar en el chat: vuelve a él con el buscador abierto. */
+    onSearch: (String) -> Unit = {},
 ) {
     val client = LocalClient.current
     val container = LocalContainer.current
@@ -88,158 +110,41 @@ fun DetailsScreen(
     val state by client.state.collectAsStateWithLifecycle()
     val data = state.data
     val meta = data?.conversations?.firstOrNull { it.id == id }
+    val other = meta?.takeIf { it.kind == "direct" && !it.isSide }?.let { Names.otherInDirect(it, data) }
     var newIssue by rememberSaveable { mutableStateOf(false) }
     var newEvent by rememberSaveable { mutableStateOf(false) }
     var confirmLeave by rememberSaveable { mutableStateOf(false) }
-    var reportUser by remember { mutableStateOf<String?>(null) }
-    var blockUser by remember { mutableStateOf<com.tiecoms.app.core.PersonDTO?>(null) }
-    val adminSession = client.sessionGeneration
-    var adminAction by remember(client, id, adminSession) { mutableStateOf<Pair<GroupAdmins.Action, com.tiecoms.app.core.PersonDTO>?>(null) }
-    val title = meta?.let { Names.conversationTitle(it, data, stringResource(R.string.internal_default), stringResource(R.string.conversation)) } ?: stringResource(R.string.details)
-    SimpleScaffold(title = title, onBack = onBack) {
+    SimpleScaffold(title = stringResource(if (meta == null) R.string.details else if (meta.kind == "direct" && !meta.isSide) R.string.info_person else R.string.info_group), onBack = onBack) {
         if (meta == null) {
             Text(stringResource(R.string.chat_not_found), Modifier.padding(24.dp))
             return@SimpleScaffold
         }
-        val ws = data.workspaces.firstOrNull { it.id == meta.workspaceId }
-        // Asuntos y reuniones también en directos y chats grupales (SPEC-v4 §E).
-        val canWork = meta.canPost
-        // Los terceros participan en los asuntos pero no los crean ni invitan (docs/GRUPOS.md).
-        val guest = ws?.myRole == "guest"
-        var inviting by rememberSaveable { mutableStateOf(false) }
-        if (inviting && ws != null) InviteSheet(InviteTarget.Group(ws, meta), onClose = { inviting = false })
-        val people = meta.memberIds.mapNotNull { Names.person(data, it) }
-            .sortedWith(compareBy({ it.guest }, { it.orgId != data.me.primaryOrgId }, { it.name }))
-        val (members, guests) = people.partition { !it.guest }
-        val issues = state.issues.values.filter { it.conversationId == id && !it.closed }
-        val upcoming = state.events.values.filter { it.conversationId == id && it.cancelledAt == null && (parseInstant(it.endsAt)?.isAfter(java.time.Instant.now()) == true) }.sortedBy { it.startsAt }.take(5)
-        LaunchedEffect(id) {
+        var ask by remember(id) { mutableStateOf(Ask.LOADING) }
+        var tries by remember(id) { mutableStateOf(0) }
+        LaunchedEffect(id, tries) {
+            ask = Ask.LOADING
             runCatching { client.loadBlocks() }
-            runCatching { client.loadEvents(java.time.Instant.now().minusSeconds(3600), java.time.Instant.now().plusSeconds(60L * 86400), id) }
-            runCatching { client.loadIssues(conversationId = id) }
+            // La ficha de un directo pide lo que tienen en común; un grupo, lo suyo.
+            if (other == null) ask = try {
+                client.loadEvents(java.time.Instant.now().minusSeconds(3600), java.time.Instant.now().plusSeconds(60L * 86400), id)
+                client.loadIssues(conversationId = id); Ask.READY
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { Ask.FAILED }
         }
-        // Foto del grupo (SPEC-v3 §1): canManage en grupos/internos, cualquier miembro en chats grupales; nunca en directos.
-        val canPhoto = meta.kind != "direct" && (meta.kind == "multi" || meta.canManage)
-        var photoFlow by rememberSaveable { mutableStateOf(false) }
-        var confirmRemove by rememberSaveable { mutableStateOf(false) }
-        var photoError by remember { mutableStateOf<String?>(null) }
-        // CH102: cambiar el nombre (misma regla que la foto) y la ficha de quien se toca en Participantes.
-        var renaming by rememberSaveable { mutableStateOf(false) }
-        var profileOf by rememberSaveable { mutableStateOf<String?>(null) }
-        if (renaming && canPhoto) RenameGroupDialog(id, meta.name ?: title, onClose = { renaming = false })
-        profileOf?.let { pid -> Names.person(data, pid)?.let { p -> PersonProfileSheet(p, id, onDismiss = { profileOf = null }, onOpenConversation = onOpenConversation) } }
-        PhotoFlow(photoFlow, onDismiss = { photoFlow = false }, upload = { client.setConversationAvatar(id, it) }, onSaved = { container.toast(ctx.getString(R.string.group_photo_saved)) }, group = true)
-        if (confirmRemove) RemovePhotoDialog(onConfirm = {
-            scope.launch { runCatching { client.removeConversationAvatar(id) }.onSuccess { container.toast(ctx.getString(R.string.group_photo_removed)) }.onFailure { photoError = errorText(ctx, it) } }
-        }, onDismiss = { confirmRemove = false }, group = true)
-        LazyColumn(Modifier.fillMaxWidth().testTag("participants")) {
-            item {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    ConversationIcon(meta, data, 72.dp)
-                    Spacer(Modifier.width(16.dp))
-                    if (canPhoto) Column {
-                        OutlinedButton(onClick = { photoFlow = true }, modifier = Modifier.testTag("groupPhoto")) { Text(stringResource(if (meta.avatarUrl == null) R.string.group_add_photo else R.string.group_change_photo)) }
-                        TextButton(onClick = { renaming = true }, modifier = Modifier.testTag("groupRename")) { Text("✎ " + stringResource(R.string.group_rename)) }
-                        if (meta.avatarUrl != null) TextButton(onClick = { confirmRemove = true }, modifier = Modifier.testTag("groupPhotoRemove")) {
-                            Text(stringResource(R.string.group_remove_photo), color = MaterialTheme.colorScheme.error)
-                        }
+        PersonActionsHost(id, onOpenConversation) { actions ->
+            if (other != null) LazyColumn(Modifier.fillMaxWidth().testTag("participants")) {
+                item(key = "person") {
+                    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 8.dp, bottom = 16.dp)) {
+                        PersonBody(other, id, actions, onOpenConversation, onOpenEvent, onOpenIssue, onSearch = { onSearch(id) })
                     }
                 }
-                ErrorText(photoError)
-            }
-            item {
-                Column(Modifier.padding(16.dp)) {
-                    if (ws != null) {
-                        SectionHeader(stringResource(R.string.space))
-                        Text(ws.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
-                    }
-                    if (ws != null && !meta.isSide && !meta.isChat) {
-                        // SPEC-invitar: «Agregar al grupo» reúne sumar a quien ya está e invitar por correo o enlace.
-                        if (meta.canPost) OutlinedButton(onClick = { onAddMembers(id) }, modifier = Modifier.padding(bottom = 8.dp).testTag("addPeople")) { Text("＋ " + stringResource(R.string.dlg_add_to_group)) }
-                        else if (!guest) OutlinedButton(onClick = { inviting = true }, modifier = Modifier.padding(bottom = 8.dp).testTag("inviteGroup")) { Text("✉ " + stringResource(R.string.menu_invite_group)) }
-                        Text(stringResource(R.string.ov_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 12.dp).testTag("oversightNote"))
-                    }
-                    if (meta.kind == "multi") {
-                        // Chat grupal: logos de las empresas y «Chat grupal · empresas».
-                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 12.dp).testTag("multiOrgs")) {
-                            Names.participantOrgs(meta, data).take(5).forEach { o -> OrgMark(o, size = 22.dp, modifier = Modifier.padding(end = 4.dp)) }
-                            Spacer(Modifier.width(4.dp))
-                            Text(Names.multiSubtitle(meta, data), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    SectionHeader(stringResource(R.string.scope))
-                    Text(
-                        when (meta.kind) {
-                            "internal" -> stringResource(R.string.scope_internal, Names.org(data, meta.internalOrgId)?.name ?: "")
-                            "direct" -> stringResource(R.string.scope_direct)
-                            "multi" -> stringResource(R.string.chat_scope_multi)
-                            else -> stringResource(R.string.scope_group)
-                        },
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
-                    )
-                    if (meta.kind == "multi") {
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            if (meta.canPost) OutlinedButton(onClick = { onAddMembers(id) }, modifier = Modifier.testTag("addPeople")) { Text("＋ " + stringResource(R.string.dlg_add_to_group)) }
-                            TextButton(onClick = { confirmLeave = true }, modifier = Modifier.testTag("leaveChat")) { Text(stringResource(R.string.menu_leave), color = MaterialTheme.colorScheme.error) }
-                        }
-                    }
-                }
-            }
-            // CH028: participantes arriba (antes iban al fondo, tras agenda y asuntos): tocar el título del chat los muestra a la vista.
-            item { SectionHeader("${stringResource(R.string.participants)} · ${members.size}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp).padding(top = 8.dp).semantics { heading() }) }
-            items(members, key = { it.id }) { PersonRow(it, data, onDirect = if (it.id != data.me.id && meta.kind != "direct" && it.id !in state.blockedUserIds) ({
-                scope.launch { runCatching { client.openDirect(it.id) }.onSuccess(onOpenConversation).onFailure { e -> container.toast(errorText(ctx, e)) } }
-            }) else null, blocked = it.id in state.blockedUserIds, onReport = { reportUser = it.id }, onBlock = { blockUser = it },
-                onOpen = { profileOf = it.id },
-                admin = GroupAdmins.isAdmin(meta, it.id), actions = GroupAdmins.actionsFor(meta, it, data.me.id), onAction = { a -> adminAction = a to it }) }
-            if (guests.isNotEmpty()) {
-                item { SectionHeader("${stringResource(R.string.guests)} · ${guests.size}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() }) }
-                items(guests, key = { it.id }) { PersonRow(it, data, onDirect = null, blocked = it.id in state.blockedUserIds, onReport = { reportUser = it.id }, onBlock = { blockUser = it },
-                    onOpen = { profileOf = it.id },
-                    admin = GroupAdmins.isAdmin(meta, it.id), actions = GroupAdmins.actionsFor(meta, it, data.me.id), onAction = { a -> adminAction = a to it }) }
-            }
-            // SPEC-silencio §2: interruptor «Silenciar» con el tiempo restante.
-            item(key = "mute") { HorizontalDivider(); MuteSwitchRow(meta); HorizontalDivider(); ChatSoundRow(meta); HorizontalDivider(); Spacer(Modifier.height(8.dp)) }
-            if (canWork) {
-                item {
-                    Row(Modifier.padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SectionHeader("${stringResource(R.string.cal_upcoming)} · ${upcoming.size}", Modifier.weight(1f).semantics { heading() })
-                        TextButton(onClick = { newEvent = true }) { Text(stringResource(R.string.cal_new)) }
-                    }
-                    if (upcoming.isEmpty()) Text(stringResource(R.string.cal_no_upcoming), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(upcoming, key = { "e" + it.id }) { Box(Modifier.padding(horizontal = 16.dp)) { EventRow(it, data, showConv = false, onOpen = onOpenEvent) } }
-                item {
-                    Row(Modifier.padding(horizontal = 16.dp).padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                        SectionHeader("${stringResource(R.string.nav_issues)} · ${issues.size}", Modifier.weight(1f).semantics { heading() })
-                        if (!guest) TextButton(onClick = { newIssue = true }, modifier = Modifier.testTag("detailsNewIssue")) { Text(stringResource(R.string.issue_new)) }
-                    }
-                    if (issues.isEmpty()) Text(stringResource(R.string.issue_no_issues), Modifier.padding(horizontal = 16.dp), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                items(issues, key = { "i" + it.id }) { Box(Modifier.padding(horizontal = 16.dp)) { IssueRow(it, data, showWhere = false, onOpen = onOpenIssue) } }
-            }
-        }
-        adminAction?.let { (action, person) ->
-            AdminActionDialog(action, person.name, onDismiss = { adminAction = null }, onConfirm = {
-                adminAction = null
-                scope.launch {
-                    if (client.sessionGeneration != adminSession || action !in GroupAdmins.actionsFor(client.meta(id) ?: return@launch, person, client.myId ?: return@launch)) return@launch
-                    runCatching {
-                        when (action) {
-                            GroupAdmins.Action.MAKE_ADMIN -> client.setMemberAdmin(id, person.id, true, adminSession)
-                            GroupAdmins.Action.REMOVE_ADMIN, GroupAdmins.Action.LEAVE_ADMIN -> client.setMemberAdmin(id, person.id, false, adminSession)
-                            GroupAdmins.Action.REMOVE_FROM_GROUP -> client.removeMember(id, person.id, adminSession)
-                        }
-                    }.onFailure { e ->
-                        if (client.sessionGeneration == adminSession && e !is kotlinx.coroutines.CancellationException) container.toast(apiErrorMessage(ctx, e))
-                    }
-                }
-            })
+                item(key = "mute") { HorizontalDivider(); MuteSwitchRow(meta); HorizontalDivider(); ChatSoundRow(meta); HorizontalDivider() }
+                item(key = "about") { ScopeText(meta, data, Modifier.padding(16.dp)) }
+            } else GroupInfoList(
+                meta, state, data, actions, ask, onRetry = { tries++ }, onOpenIssue = onOpenIssue, onOpenEvent = onOpenEvent, onOpenConversation = onOpenConversation,
+                onAddMembers = { onAddMembers(id) }, onSearch = { onSearch(id) }, onNewEvent = { newEvent = true }, onNewIssue = { newIssue = true }, onLeave = { confirmLeave = true },
+            )
         }
         if (newIssue) NewIssueDialog(id, null, "", onClose = { newIssue = false }, onCreated = onOpenIssue)
-        reportUser?.let { ReportDialog(it, onClose = { reportUser = null }) }
-        blockUser?.let { BlockUserDialog(it.id, it.name, it.id in state.blockedUserIds, onClose = { blockUser = null }) }
         if (newEvent) EventDialog(id, onClose = { newEvent = false })
         if (confirmLeave) AlertDialog(
             onDismissRequest = { confirmLeave = false }, text = { Text(stringResource(R.string.chat_leave_confirm)) },
@@ -248,6 +153,219 @@ fun DetailsScreen(
                 scope.launch { runCatching { client.removeMember(id, data.me.id) }.onSuccess { onLeft() }.onFailure { e -> container.toast(errorText(ctx, e)) } }
             }, modifier = Modifier.testTag("confirmLeave")) { Text(stringResource(R.string.menu_leave)) } },
             dismissButton = { TextButton(onClick = { confirmLeave = false }) { Text(stringResource(R.string.cancel)) } },
+        )
+    }
+}
+
+/** Cuántas personas, reuniones y tareas se ven antes de «Ver los N»: así todo lo del grupo queda a un par de gestos. */
+private const val PEOPLE_SHOWN = 8
+private const val ROWS_SHOWN = 3
+
+@Composable
+private fun GroupInfoList(
+    meta: com.tiecoms.app.core.ConversationDTO, state: com.tiecoms.app.core.ClientState, data: com.tiecoms.app.core.BootstrapDTO, actions: PersonActions, ask: Ask, onRetry: () -> Unit,
+    onOpenIssue: (String) -> Unit, onOpenEvent: (String) -> Unit, onOpenConversation: (String) -> Unit, onAddMembers: () -> Unit, onSearch: () -> Unit,
+    onNewEvent: () -> Unit, onNewIssue: () -> Unit, onLeave: () -> Unit,
+) {
+    val client = LocalClient.current
+    val container = LocalContainer.current
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val id = meta.id
+    val title = titleOf(ctx, meta, data)
+    val ws = data.workspaces.firstOrNull { it.id == meta.workspaceId }
+    // Reuniones y tareas también en directos y chats grupales (SPEC-v4 §E). Los terceros participan en las tareas pero no
+    // las crean ni invitan (docs/GRUPOS.md).
+    val canWork = meta.canPost
+    val guest = ws?.myRole == "guest"
+    val me = data.me.id
+    val launcher = rememberCallLauncher()
+    var reportUser by remember { mutableStateOf<String?>(null) }
+    var blockUser by remember { mutableStateOf<com.tiecoms.app.core.PersonDTO?>(null) }
+    val adminSession = client.sessionGeneration
+    var adminAction by remember(client, id, adminSession) { mutableStateOf<Pair<GroupAdmins.Action, com.tiecoms.app.core.PersonDTO>?>(null) }
+    var inviting by rememberSaveable { mutableStateOf(false) }
+    if (inviting && ws != null) InviteSheet(InviteTarget.Group(ws, meta), onClose = { inviting = false })
+    var profileOf by rememberSaveable { mutableStateOf<String?>(null) }
+    profileOf?.let { pid -> Names.person(data, pid)?.let { p ->
+        PersonProfileSheet(p, id, onDismiss = { profileOf = null }, onOpenConversation = onOpenConversation, onOpenEvent = onOpenEvent, onOpenIssue = onOpenIssue)
+    } }
+
+    // Nombre y foto: quien administra; en un chat grupal, cualquiera que pueda escribir ([GroupInfo.canEditFace]).
+    val canEdit = GroupInfo.canEditFace(meta)
+    var renaming by rememberSaveable { mutableStateOf(false) }
+    var photoFlow by rememberSaveable { mutableStateOf(false) }
+    var confirmRemove by rememberSaveable { mutableStateOf(false) }
+    var photoError by remember { mutableStateOf<String?>(null) }
+    val photoPx = with(androidx.compose.ui.platform.LocalDensity.current) { GROUP_PHOTO.roundToPx() }
+    if (renaming && canEdit) RenameGroupDialog(id, meta.name ?: title, onClose = { renaming = false })
+    PhotoFlow(photoFlow && canEdit, onDismiss = { photoFlow = false }, upload = { saveGroupPhoto(client, container, id, it, photoPx) },
+        onSaved = { photoError = null; container.toast(ctx.getString(R.string.group_photo_saved)) }, group = true,
+        title = stringResource(if (meta.avatarUrl == null) R.string.group_add_photo else R.string.group_change_photo),
+        onRemove = if (meta.avatarUrl != null) ({ confirmRemove = true }) else null)
+    if (confirmRemove) RemovePhotoDialog(onConfirm = {
+        scope.launch { runCatching { client.removeConversationAvatar(id) }.onSuccess { photoError = null; container.toast(ctx.getString(R.string.group_photo_removed)) }.onFailure { photoError = errorText(ctx, it) } }
+    }, onDismiss = { confirmRemove = false }, group = true)
+
+    val people = remember(data, meta.memberIds, meta.adminIds) { GroupInfo.people(data, meta) }
+    var query by rememberSaveable(id) { mutableStateOf("") }
+    var allPeople by rememberSaveable(id) { mutableStateOf(false) }
+    val searching = query.isNotBlank()
+    val found = remember(people, query, meta.memberTags) { GroupInfo.find(data, meta, people, query) }
+    val (members, guests) = found.partition { !it.guest }
+    val shown = if (searching || allPeople || people.size <= PEOPLE_SHOWN + 1) members else members.take(PEOPLE_SHOWN)
+    val now = rememberMinute()
+    val upcoming = remember(state.events, now) { state.events.values.filter { it.conversationId == id && it.cancelledAt == null && AgendaRules.end(it) > now }.sortedWith(AgendaRules.byStart) }
+    val issues = remember(state.issues) { state.issues.values.filter { it.conversationId == id && !it.closed && it.parentIssueId == null }.sortedWith(compareBy({ it.dueDate ?: "9" }, { it.title })) }
+    var allEvents by rememberSaveable(id) { mutableStateOf(false) }
+    var allIssues by rememberSaveable(id) { mutableStateOf(false) }
+
+    val row: @Composable (com.tiecoms.app.core.PersonDTO) -> Unit = { p ->
+        PersonRow(p, data, meta, blocked = p.id in state.blockedUserIds, actions = actions, canTask = canWork && !guest, onOpen = { profileOf = p.id },
+            onReport = { reportUser = p.id }, onBlock = { blockUser = p }, onAdmin = { a -> adminAction = a to p })
+    }
+    LazyColumn(Modifier.fillMaxWidth().testTag("participants"), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 32.dp)) {
+        item(key = "hero") {
+            Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                GroupPhoto(meta, data, onEdit = if (canEdit) ({ photoFlow = true }) else null)
+                Row(
+                    Modifier.clip(RoundedCornerShape(12.dp))
+                        .then(if (canEdit) Modifier.clickable(onClickLabel = stringResource(R.string.group_rename), role = Role.Button) { renaming = true }.heightIn(min = 48.dp).testTag("groupRename") else Modifier.padding(top = 8.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(title, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false).semantics { heading() })
+                    if (canEdit) androidx.compose.material3.Icon(Icons.Outlined.Edit, null, Modifier.padding(start = 8.dp).size(18.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                val count = stringResource(R.string.participants_n, people.size)
+                if (meta.kind == "multi") Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.testTag("multiOrgs")) {
+                    // Chat grupal: logos de las empresas y «Chat grupal · empresas».
+                    Names.participantOrgs(meta, data).take(5).forEach { o -> OrgMark(o, size = 20.dp, modifier = Modifier.padding(end = 4.dp)) }
+                    Text(listOf(Names.multiSubtitle(meta, data), count).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                } else Text(listOfNotNull(ws?.name?.takeIf { it != title }, count).joinToString(" · "), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+                ErrorText(photoError)
+                QuickActionsRow(buildList {
+                    if (data.callsEnabled && meta.canPost && !meta.isSide) {
+                        add(QuickAction(stringResource(R.string.person_call), Icons.Outlined.Call, "infoCall") { launcher.launch(false) { container.calls.start(id, "audio") } })
+                        add(QuickAction(stringResource(R.string.person_video), Icons.Outlined.Videocam, "infoVideo") { launcher.launch(true) { cam -> container.calls.start(id, if (cam) "video" else "audio") } })
+                    }
+                    if (canWork) {
+                        add(QuickAction(stringResource(R.string.info_meeting), Icons.Outlined.Event, "infoMeeting", onClick = onNewEvent))
+                        if (!guest) add(QuickAction(stringResource(R.string.info_task), Icons.Outlined.TaskAlt, "infoTask", onClick = onNewIssue))
+                    }
+                    add(QuickAction(stringResource(R.string.info_search), Icons.Outlined.Search, "infoSearch", onClick = onSearch))
+                }, Modifier.padding(top = 16.dp))
+                if (com.tiecoms.app.core.MemberTags.canEdit(meta, me, me)) Names.person(data, me)?.let { mine ->
+                    RoleLine(stringResource(R.string.mtag_mine), com.tiecoms.app.core.MemberTags.of(meta, me), stringResource(R.string.mtag_empty), "myRole", Modifier.padding(top = 10.dp), onEdit = { actions.role(mine) })
+                }
+            }
+        }
+        // CH028: participantes arriba (antes iban al fondo, tras agenda y asuntos): tocar el título del chat los muestra a la vista.
+        item(key = "peopleHead") {
+            Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                SectionHeader("${stringResource(R.string.participants)} · ${people.count { !it.guest }}", Modifier.weight(1f).semantics { heading() })
+                // SPEC-invitar: «Agregar» reúne sumar a quien ya está e invitar por correo o enlace. Quien no puede sumar, invita.
+                if (!meta.isSide && meta.kind != "direct" && meta.canPost) TextButton(onClick = onAddMembers, modifier = Modifier.testTag("addPeople")) { AddPeopleLabel(stringResource(R.string.info_add_people)) }
+                else if (ws != null && !meta.isSide && !meta.isChat && !guest) TextButton(onClick = { inviting = true }, modifier = Modifier.testTag("inviteGroup")) { Text("✉ " + stringResource(R.string.menu_invite_group)) }
+            }
+        }
+        if (people.size >= GroupInfo.SEARCH_FROM) item(key = "peopleSearch") {
+            androidx.compose.material3.OutlinedTextField(query, { query = it.take(80) }, singleLine = true, placeholder = { Text(stringResource(R.string.info_find_people)) },
+                leadingIcon = { androidx.compose.material3.Icon(Icons.Outlined.Search, null) }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp).testTag("peopleSearch"))
+        }
+        items(shown, key = { it.id }) { row(it) }
+        if (shown.size < members.size || (allPeople && !searching && people.size > PEOPLE_SHOWN + 1)) item(key = "peopleMore") {
+            MoreButton(if (allPeople) stringResource(R.string.info_less) else stringResource(R.string.info_see_all, members.size), "morePeople", Modifier.padding(horizontal = 8.dp)) { allPeople = !allPeople }
+        }
+        if (searching && found.isEmpty()) item(key = "peopleNone") { Text(stringResource(R.string.info_nobody, query.trim()), Modifier.padding(16.dp), color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        if (guests.isNotEmpty()) {
+            item(key = "guestsHead") { SectionHeader("${stringResource(R.string.guests)} · ${guests.size}", Modifier.padding(horizontal = 16.dp, vertical = 8.dp).semantics { heading() }) }
+            items(guests, key = { it.id }) { row(it) }
+        }
+        if (canWork) {
+            item(key = "eventsHead") {
+                InfoListHead("${stringResource(R.string.cal_upcoming)} · ${upcoming.size}", stringResource(R.string.cal_new), "detailsNewEvent", onNewEvent)
+                if (upcoming.isEmpty()) Nothing(ask, stringResource(R.string.cal_no_upcoming), onRetry, Modifier.padding(horizontal = 16.dp))
+            }
+            items(if (allEvents) upcoming else upcoming.take(ROWS_SHOWN), key = { "e" + it.id }) { Box(Modifier.padding(horizontal = 16.dp)) { EventRow(it, data, showConv = false, onOpen = onOpenEvent) } }
+            if (upcoming.size > ROWS_SHOWN) item(key = "eventsMore") {
+                MoreButton(if (allEvents) stringResource(R.string.info_less) else stringResource(R.string.info_all_meetings, upcoming.size), "moreEvents", Modifier.padding(horizontal = 8.dp)) { allEvents = !allEvents }
+            }
+            item(key = "issuesHead") {
+                InfoListHead("${stringResource(R.string.nav_issues)} · ${issues.size}", if (guest) null else stringResource(R.string.issue_new), "detailsNewIssue", onNewIssue)
+                if (issues.isEmpty()) Nothing(ask, stringResource(R.string.info_no_tasks), onRetry, Modifier.padding(horizontal = 16.dp))
+            }
+            items(if (allIssues) issues else issues.take(ROWS_SHOWN), key = { "i" + it.id }) { Box(Modifier.padding(horizontal = 16.dp)) { IssueRow(it, data, showWhere = false, onOpen = onOpenIssue) } }
+            if (issues.size > ROWS_SHOWN) item(key = "issuesMore") {
+                MoreButton(if (allIssues) stringResource(R.string.info_less) else stringResource(R.string.info_all_tasks, issues.size), "moreIssues", Modifier.padding(horizontal = 8.dp)) { allIssues = !allIssues }
+            }
+        }
+        // SPEC-silencio §2: interruptor «Silenciar» con el tiempo restante.
+        item(key = "mute") { Spacer(Modifier.height(12.dp)); HorizontalDivider(); MuteSwitchRow(meta); HorizontalDivider(); ChatSoundRow(meta); HorizontalDivider() }
+        item(key = "about") {
+            Column(Modifier.padding(16.dp)) {
+                if (ws != null) {
+                    SectionHeader(stringResource(R.string.space))
+                    Text(ws.name, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 4.dp, bottom = 12.dp))
+                }
+                ScopeText(meta, data)
+                if (ws != null && !meta.isSide && !meta.isChat) Text(stringResource(R.string.ov_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(top = 12.dp).testTag("oversightNote"))
+                // Como en el menú ⋯ del chat: de cualquier grupo se puede salir.
+                if (meta.kind != "direct") TextButton(onClick = onLeave, modifier = Modifier.padding(top = 8.dp).testTag("leaveChat")) { Text(stringResource(R.string.menu_leave), color = MaterialTheme.colorScheme.error) }
+            }
+        }
+    }
+    adminAction?.let { (action, person) ->
+        AdminActionDialog(action, person.name, onDismiss = { adminAction = null }, onConfirm = {
+            adminAction = null
+            scope.launch {
+                if (client.sessionGeneration != adminSession || action !in GroupAdmins.actionsFor(client.meta(id) ?: return@launch, person, client.myId ?: return@launch)) return@launch
+                runCatching {
+                    when (action) {
+                        GroupAdmins.Action.MAKE_ADMIN -> client.setMemberAdmin(id, person.id, true, adminSession)
+                        GroupAdmins.Action.REMOVE_ADMIN, GroupAdmins.Action.LEAVE_ADMIN -> client.setMemberAdmin(id, person.id, false, adminSession)
+                        GroupAdmins.Action.REMOVE_FROM_GROUP -> client.removeMember(id, person.id, adminSession)
+                    }
+                }.onFailure { e ->
+                    if (client.sessionGeneration == adminSession && e !is kotlinx.coroutines.CancellationException) container.toast(apiErrorMessage(ctx, e))
+                }
+            }
+        })
+    }
+    reportUser?.let { ReportDialog(it, onClose = { reportUser = null }) }
+    blockUser?.let { BlockUserDialog(it.id, it.name, it.id in state.blockedUserIds, onClose = { blockUser = null }) }
+}
+
+@Composable
+private fun AddPeopleLabel(text: String) {
+    androidx.compose.material3.Icon(Icons.Outlined.PersonAdd, null, Modifier.size(18.dp))
+    Spacer(Modifier.width(6.dp))
+    Text(text, fontWeight = FontWeight.SemiBold)
+}
+
+@Composable
+private fun InfoListHead(title: String, add: String?, tag: String, onAdd: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+        SectionHeader(title, Modifier.weight(1f).semantics { heading() })
+        if (add != null) TextButton(onClick = onAdd, modifier = Modifier.testTag(tag)) { Text(add) }
+    }
+}
+
+/** Quién puede leer este chat. */
+@Composable
+private fun ScopeText(meta: com.tiecoms.app.core.ConversationDTO, data: com.tiecoms.app.core.BootstrapDTO, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        SectionHeader(stringResource(R.string.scope))
+        Text(
+            when (meta.kind) {
+                "internal" -> stringResource(R.string.scope_internal, Names.org(data, meta.internalOrgId)?.name ?: "")
+                "direct" -> stringResource(R.string.scope_direct)
+                "multi" -> stringResource(R.string.chat_scope_multi)
+                else -> stringResource(R.string.scope_group)
+            },
+            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp),
         )
     }
 }
@@ -283,64 +401,82 @@ private fun AdminActionLabel(a: GroupAdmins.Action): String = stringResource(whe
     GroupAdmins.Action.LEAVE_ADMIN -> R.string.admin_leave
 })
 
+/**
+ * CH125 · Una persona del grupo: su rol aquí si lo tiene (si no, su cargo) y su empresa. Tocarla abre su ficha; ⋮ o
+ * mantener presionado, lo que puedo hacer con ella (escribirle, llamarla, reunirnos, darle una tarea, su rol, admin…).
+ */
 @Composable
 private fun PersonRow(
-    p: com.tiecoms.app.core.PersonDTO, data: com.tiecoms.app.core.BootstrapDTO, onDirect: (() -> Unit)?, blocked: Boolean, onReport: () -> Unit, onBlock: () -> Unit,
-    admin: Boolean = false, actions: List<GroupAdmins.Action> = emptyList(), onAction: (GroupAdmins.Action) -> Unit = {},
-    /** CH102: tocar la fila abre la ficha de la persona; las acciones de admin quedan en la pulsación larga. */
-    onOpen: (() -> Unit)? = null,
+    p: com.tiecoms.app.core.PersonDTO, data: com.tiecoms.app.core.BootstrapDTO, meta: com.tiecoms.app.core.ConversationDTO, blocked: Boolean, actions: PersonActions, canTask: Boolean,
+    onOpen: () -> Unit, onReport: () -> Unit, onBlock: () -> Unit, onAdmin: (GroupAdmins.Action) -> Unit,
 ) {
     val org = Names.org(data, p.orgId)
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
+    val isMe = p.id == data.me.id
+    val bot = GroupAdmins.isBot(p)
+    val role = com.tiecoms.app.core.MemberTags.of(meta, p.id)
+    val canRole = !bot && com.tiecoms.app.core.MemberTags.canEdit(meta, p.id, data.me.id)
+    val admin = GroupAdmins.actionsFor(meta, p, data.me.id)
+    val reach = !isMe && !bot && !blocked
+    val hasMenu = reach || canRole || admin.isNotEmpty() || !isMe
     var menu by remember { mutableStateOf(false) }
-    // Tocar abre la ficha (CH102); si hay acciones de admin, mantener presionado abre el menú contextual, como en WhatsApp.
-    // Sin ficha (onOpen null), tocar también abre el menú, como antes.
-    val press = if (actions.isEmpty() && onOpen == null) Modifier else Modifier.combinedClickable(
-        onClick = { if (onOpen != null) onOpen() else menu = true },
-        onClickLabel = stringResource(if (onOpen != null) R.string.person_view else R.string.menu_more),
-        onLongClick = if (actions.isEmpty()) null else ({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }),
-        onLongClickLabel = if (actions.isEmpty()) null else stringResource(R.string.menu_more),
-    )
     Box {
-    Row(Modifier.fillMaxWidth().then(press).heightIn(min = 64.dp).padding(horizontal = 16.dp, vertical = 8.dp).semantics(mergeDescendants = true) {}.testTag("person-${p.id}"), verticalAlignment = Alignment.CenterVertically) {
-        PersonAvatar(p, data, size = 40.dp, orgBadge = true)
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(p.name + if (p.id == data.me.id) " " + stringResource(R.string.you) else "", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium,
-                    modifier = Modifier.weight(1f, fill = false))
-                if (admin) RoleTag(stringResource(R.string.admin_tag), Modifier.testTag("adminTag-${p.id}"))
-                if (GroupAdmins.isBot(p)) RoleTag(stringResource(R.string.bot_tag), Modifier.testTag("botTag-${p.id}"))
-            }
-            // cargo · área · empresa
-            Text(
-                listOfNotNull(p.title?.takeIf { it.isNotBlank() }, p.area?.takeIf { it.isNotBlank() },
-                    org?.name ?: if (p.guest) stringResource(R.string.common_guest) else stringResource(R.string.no_company)).joinToString(" · "),
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            if (p.guest) {
+        Row(
+            Modifier.fillMaxWidth().combinedClickable(onClick = onOpen, onClickLabel = stringResource(R.string.person_view),
+                onLongClick = if (hasMenu) ({ haptic.performHapticFeedback(androidx.compose.ui.hapticfeedback.HapticFeedbackType.LongPress); menu = true }) else null,
+                onLongClickLabel = if (hasMenu) stringResource(R.string.menu_more) else null)
+                .heightIn(min = 64.dp).padding(start = 16.dp, end = 4.dp, top = 6.dp, bottom = 6.dp).semantics(mergeDescendants = true) {}.testTag("person-${p.id}"),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            PersonAvatar(p, data, size = 44.dp, orgBadge = true)
+            Spacer(Modifier.width(12.dp))
+            Column(Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(p.name + if (isMe) " " + stringResource(R.string.you) else "", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false))
+                    if (GroupAdmins.isAdmin(meta, p.id)) RoleTag(stringResource(R.string.admin_tag), Modifier.testTag("adminTag-${p.id}"))
+                    if (bot) RoleTag(stringResource(R.string.bot_tag), Modifier.testTag("botTag-${p.id}"))
+                }
+                if (role != null) RolePill(role, Modifier.padding(top = 2.dp).testTag("role-${p.id}"))
+                // Con rol, debajo queda su empresa; sin rol, cargo · área · empresa.
                 Text(
+                    listOfNotNull(p.title?.takeIf { it.isNotBlank() }, p.area?.takeIf { it.isNotBlank() && role == null },
+                        org?.name ?: if (p.guest) stringResource(R.string.common_guest) else stringResource(R.string.no_company)).joinToString(" · "),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp),
+                )
+                if (p.guest) Text(
                     if (p.guestUntil != null) stringResource(R.string.guest_until, dateText(p.guestUntil)) else stringResource(R.string.guest),
                     style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, modifier = Modifier.testTag("guest-${p.id}"),
                 )
             }
-            if (p.id != data.me.id) {
-                TextButton(onClick = onReport, modifier = Modifier.testTag("report-user-${p.id}")) { Text(stringResource(R.string.safety_report_user)) }
-                TextButton(onClick = onBlock, modifier = Modifier.testTag("block-user-${p.id}")) {
-                    Text(stringResource(if (blocked) R.string.safety_unblock_action else R.string.safety_block_action), color = MaterialTheme.colorScheme.error)
+            if (hasMenu) Box {
+                androidx.compose.material3.IconButton(onClick = { menu = true }, modifier = Modifier.testTag("personMore-${p.id}")) {
+                    androidx.compose.material3.Icon(Icons.Filled.MoreVert, stringResource(R.string.menu_more), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.testTag("personMenu-${p.id}")) {
+                    @Composable
+                    fun item(text: String, icon: androidx.compose.ui.graphics.vector.ImageVector?, tag: String, danger: Boolean = false, onClick: () -> Unit) {
+                        val tint = if (danger) MaterialTheme.colorScheme.error else Color.Unspecified
+                        DropdownMenuItem(text = { Text(text, color = tint) }, leadingIcon = icon?.let { i -> { androidx.compose.material3.Icon(i, null, tint = if (danger) tint else MaterialTheme.colorScheme.onSurfaceVariant) } },
+                            onClick = { menu = false; onClick() }, modifier = Modifier.testTag(tag))
+                    }
+                    if (reach) {
+                        item(stringResource(R.string.person_message), Icons.AutoMirrored.Outlined.Chat, "personMessage-${p.id}") { actions.message(p) }
+                        if (data.callsEnabled) item(stringResource(R.string.person_call), Icons.Outlined.Call, "personCall-${p.id}") { actions.call(p, false) }
+                        item(stringResource(R.string.info_meet_with, p.name.substringBefore(' ')), Icons.Outlined.Event, "personMeeting-${p.id}") { actions.meeting(p) }
+                        if (canTask) item(stringResource(R.string.info_give_task), Icons.Outlined.TaskAlt, "personTask-${p.id}") { actions.task(p) }
+                    }
+                    if (canRole) item(stringResource(if (role != null) R.string.mtag_change else if (isMe) R.string.mtag_add_mine else R.string.mtag_add), Icons.Outlined.Sell, "personRole-${p.id}") { actions.role(p) }
+                    if (admin.isNotEmpty() && (reach || canRole)) HorizontalDivider()
+                    admin.forEach { a -> item(AdminActionLabel(a), null, "adminAction-${a.name}", danger = a != GroupAdmins.Action.MAKE_ADMIN) { onAdmin(a) } }
+                    if (!isMe) {
+                        HorizontalDivider()
+                        item(stringResource(R.string.safety_report_user), null, "report-user-${p.id}", onClick = onReport)
+                        item(stringResource(if (blocked) R.string.safety_unblock_action else R.string.safety_block_action), null, "block-user-${p.id}", danger = !blocked, onClick = onBlock)
+                    }
                 }
             }
         }
-        if (onDirect != null) TextButton(onClick = onDirect) { Text("✉ " + stringResource(R.string.common_direct_message), style = MaterialTheme.typography.labelMedium) }
-    }
-    DropdownMenu(expanded = menu, onDismissRequest = { menu = false }, modifier = Modifier.testTag("personMenu-${p.id}")) {
-        actions.forEach { a ->
-            DropdownMenuItem(
-                text = { Text(AdminActionLabel(a), color = if (a == GroupAdmins.Action.MAKE_ADMIN) Color.Unspecified else MaterialTheme.colorScheme.error) },
-                onClick = { menu = false; onAction(a) }, modifier = Modifier.testTag("adminAction-${a.name}"),
-            )
-        }
-    }
     }
 }
 

@@ -9,14 +9,15 @@ import kotlinx.serialization.Serializable
  * pero dos conversaciones derivadas que nunca abrió sumaban 11. La fila las sumaba en «💬 11» sin decir dónde,
  * y los filtros solo miraban el unread propio.
  *
- *   pendientesDelÁrbol(g) = g.unread + Σ x.unread de las conversaciones con x.parentId == g.id y deriveKind != 'side'
- *   (en las que participo: las que trae el snapshot). Los sidechats cuentan en DMs. Menciones igual, con unreadMentions.
+ *   pendientesDelÁrbol(g) = g.unread + Σ x.unread de lo que cuelga de g (hilos, ramas e internas, a cualquier
+ *   profundidad) entre lo que trae el snapshot. Los sidechats cuentan en DMs. Menciones igual, con unreadMentions.
  *
- * Esa cifra manda en la sección y el filtro «No leídos», en el globo de Grupos y en el menú de la fila.
- * Como en todo Inicio, una conversación silenciada con no leídos cuenta como leída ([HomeTree.pending]).
+ * Esa cifra manda en la sección y el filtro «No leídos» y en el menú de la fila. Los globos cuentan filas con algo
+ * pendiente, no mensajes ([InboxCount]). Una conversación silenciada con no leídos cuenta como leída, salvo que me
+ * mencionen ([HomeTree.pending]).
  */
 object ReadTree {
-    /** Una derivada directa del grupo (hilo, rama, interna o directiva; nunca un sidechat). */
+    /** Una derivada del grupo (hilo, rama, interna o directiva, directa o de otra derivada; nunca un sidechat). */
     data class Child(val c: ConversationDTO, val pending: Int, val unread: Int, val mentions: Int) {
         /** Tiene algo sin leer (aunque esté silenciada: «Marcar como leído» también la limpia). */
         val hasUnread: Boolean get() = unread > 0 || mentions > 0
@@ -49,6 +50,31 @@ object ReadTree {
     /** Derivada que cuenta en el árbol de su padre: tiene padre y no es sidechat. */
     fun isTreeChild(c: ConversationDTO): Boolean = c.parentId != null && c.deriveKind != "side"
 
+    /** Tope de niveles, por si llegara un ciclo (el mismo de la web y del servidor). */
+    const val MAX_DEPTH = 12
+
+    /**
+     * De quién cuelga cada conversación (CH125, la regla de la web): de su origen, si lo veo, no lo archivé y es del
+     * mismo espacio. Un sidechat no cuelga de nadie: vive en DMs. Lo que no cuelga tiene fila propia en su lista: así
+     * nada sin leer queda escondido. Lo archivado no está aquí.
+     */
+    private class Links(d: BootstrapDTO) {
+        val shown = d.conversations.filter { !it.archived }
+        private val byId = shown.associateBy { it.id }
+        fun parentOf(c: ConversationDTO): ConversationDTO? =
+            if (!isTreeChild(c)) null else byId[c.parentId]?.takeIf { it.id != c.id && it.workspaceId == c.workspaceId }
+        /** De lo más cercano a la fila: su origen, el origen de su origen… */
+        fun above(c: ConversationDTO): List<ConversationDTO> {
+            var p = parentOf(c) ?: return emptyList()
+            val out = ArrayList<ConversationDTO>(2)
+            while (out.size < MAX_DEPTH) { out += p; p = parentOf(p) ?: break }
+            return out
+        }
+    }
+
+    /** Las filas de las listas: lo que no archivé y no cuelga de otro chat que veo. En el orden de /bootstrap. */
+    fun rows(d: BootstrapDTO): List<ConversationDTO> = Links(d).let { l -> l.shown.filter { l.parentOf(it) == null } }
+
     private fun pendingOf(root: ConversationDTO, kids: List<ConversationDTO>, nowMs: Long): Pending {
         val children = kids.map { Child(it, HomeTree.pending(it, nowMs), it.unread, it.unreadMentions) }
         return Pending(
@@ -58,25 +84,36 @@ object ReadTree {
         )
     }
 
-    /** Pendientes del árbol de [root] (sus derivadas directas). */
-    fun of(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): Pending =
-        pendingOf(root, d.conversations.filter { isTreeChild(it) && it.parentId == root.id }, nowMs)
+    /** Pendientes del árbol de [root]: lo suyo y lo que cuelga de él, a cualquier profundidad. */
+    fun of(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): Pending {
+        val l = Links(d)
+        return pendingOf(root, l.shown.filter { c -> isTreeChild(c) && l.above(c).any { it.id == root.id } }, nowMs)
+    }
 
-    /** Todos de una vez (id → pendientes), para ordenar y filtrar listas sin recorrer el snapshot por fila. */
+    /** Todos de una vez (id → pendientes), para ordenar, filtrar y contar listas sin recorrer el snapshot por fila. */
     fun all(d: BootstrapDTO, nowMs: Long = System.currentTimeMillis()): Map<String, Pending> {
-        val kids = d.conversations.filter { isTreeChild(it) }.groupBy { it.parentId!! }
+        val l = Links(d)
+        val kids = HashMap<String, MutableList<ConversationDTO>>()
+        for (c in l.shown) if (isTreeChild(c)) l.above(c).forEach { kids.getOrPut(it.id) { mutableListOf() } += c }
         return d.conversations.associate { it.id to pendingOf(it, kids[it.id].orEmpty(), nowMs) }
     }
 
     /**
-     * Items de POST /conversations/:id/read-tree: el grupo y cada derivada con algo sin leer, cada uno hasta el
+     * Items de POST /conversations/:id/read-tree: el grupo y cada derivada suya con algo sin leer, cada uno hasta el
      * lastMessageSeq que el cliente CONOCE. Lo que llegue después (seq mayor) sigue sin leer: no hay carrera.
      * El grupo va siempre (el servidor exige al menos uno y no baja un cursor que ya está más adelante).
      */
-    fun items(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): List<ReadTreeItem> {
-        val p = of(d, root, nowMs)
-        return listOf(ReadTreeItem(root.id, root.lastMessageSeq)) +
-            p.pendingChildren.map { ReadTreeItem(it.c.id, it.c.lastMessageSeq) }.take(MAX_ITEMS - 1)
+    fun items(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): List<ReadTreeItem> = batches(d, root, nowMs).first().second
+
+    /**
+     * Las llamadas a read-tree para dejar leída la fila completa. El servidor solo acepta el chat de la ruta y sus
+     * derivadas directas: lo que cuelga de un hilo (una interna sacada de él) va en otra llamada, por ese hilo.
+     */
+    fun batches(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): List<Pair<String, List<ReadTreeItem>>> {
+        val pending = of(d, root, nowMs).pendingChildren.map { it.c }.groupBy { it.parentId!! }
+        fun items(list: List<ConversationDTO>) = list.map { ReadTreeItem(it.id, it.lastMessageSeq) }
+        return listOf(root.id to (listOf(ReadTreeItem(root.id, root.lastMessageSeq)) + items(pending[root.id].orEmpty())).take(MAX_ITEMS)) +
+            pending.filterKeys { it != root.id }.map { (parent, list) -> parent to items(list).take(MAX_ITEMS) }
     }
 
     /** Tope del contrato (MarkTreeReadInput: 1..200). */

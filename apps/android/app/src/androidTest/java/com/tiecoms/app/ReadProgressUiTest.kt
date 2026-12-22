@@ -95,7 +95,8 @@ class ReadProgressUiTest {
             compose.waitUntil(15_000) { reads.isNotEmpty() }
             val first = reads.first()
             assertTrue(first in 1L..30L)
-            assertEquals(300, client.badge())
+            // CH125: el globo cuenta chats, no mensajes.
+            assertEquals(1, client.badge())
             compose.onNodeWithTag("messages").performScrollToIndex(300 - first.toInt() - 2)
             compose.waitForIdle()
             compose.onNodeWithTag("msg-${first + 2}").assertIsDisplayed()
@@ -114,9 +115,9 @@ class ReadProgressUiTest {
             val current = client.meta("read-qa")!!
             assertTrue(current.lastReadSeq >= first + 2)
             assertEquals(300 - current.lastReadSeq.toInt(), current.unread)
-            assertEquals(current.unread, client.badge())
+            assertEquals(1, client.badge())
             assertTrue("The first ACK must not be lost or repeated", reads.zipWithNext().all { (a, b) -> b > a })
-            assertTrue("Unread rows remain pending after leaving", client.badge() > 200)
+            assertTrue("Unread rows remain pending after leaving", current.unread > 200)
         } finally {
             releaseRead.countDown()
         }

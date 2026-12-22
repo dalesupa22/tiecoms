@@ -804,7 +804,7 @@ export const en: Record<Key, string> = {
   'info.group': 'Group info', 'info.person': 'Profile', 'info.open': 'See info for {name}',
   'info.message': 'Message', 'info.video': 'Video', 'info.meeting': 'Meeting', 'info.search': 'Search', 'info.customize': 'Customize chat',
   'info.addPeople': 'Add people', 'info.findPeople': 'Search by name, role or company', 'info.nobody': 'Nobody matches “{q}”.', 'info.noCompany': 'No company',
-  'info.seeAll': 'See all {n}', 'info.less': 'See less', 'info.failed': 'Could not load.',
+  'info.seeAll': 'See all {n}', 'info.seeAllF': 'See all {n}', 'info.less': 'See less', 'info.failed': 'Could not load.',
   'info.meetings': 'Meetings', 'info.noMeetings': 'No upcoming meetings.', 'info.calendar': 'See the group calendar',
   'info.noTasks': 'No open tasks.', 'info.allTasks': 'See all tasks', 'info.shared': 'Shared', 'info.settings': 'Chat settings',
   'info.meetWith': 'Meet with {name}', 'info.giveTask': 'Assign a task', 'info.inGroup': 'In {name}', 'info.contact': 'Contact', 'info.about': 'About',

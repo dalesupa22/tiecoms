@@ -344,7 +344,7 @@ function InCommon({ d, p, onClose }: { d: BootstrapDTO; p: PersonDTO; onClose: (
   const events = useClient((s) => s.events), issues = useClient((s) => s.issues);
   const askEvents = useAsk(() => client.loadEvents(new Date(Date.now() - 45 * 86400_000), new Date(Date.now() + 60 * 86400_000)), 'events');
   const askIssues = useAsk(() => client.loadIssues({ open: true }), 'issues');
-  const [past, setPast] = useState(false), [more, setMore] = useState(false);
+  const [past, setPast] = useState(false), [more, setMore] = useState(false), [allMeets, setAllMeets] = useState(false), [allTasks, setAllTasks] = useState(false);
   const meets = useMemo(() => meetingsWith(Object.values(events), d.me.id, p.id, Date.now()), [events, d.me.id, p.id]);
   const tasks = useMemo(() => tasksWith(Object.values(issues), d.me.id, p.id), [issues, d.me.id, p.id]);
   const groups = useMemo(() => groupsWith(d, p.id), [d, p.id]);
@@ -354,13 +354,15 @@ function InCommon({ d, p, onClose }: { d: BootstrapDTO; p: PersonDTO; onClose: (
   return (
     <>
       <Section title={t('info.commonMeetings')} n={meets.next.length} action={<Plus label={t('info.meetWith', { name })} onClick={() => withDirect(p.id, (id) => newEvent({ conversationId: id }))} />}>
-        {meets.next.length ? meets.next.slice(0, 4).map((e) => <EventRow key={e.id} ev={e} />) : <Nothing ask={askEvents}>{t('info.noCommonMeetings')}</Nothing>}
+        {meets.next.length ? (allMeets ? meets.next : meets.next.slice(0, 4)).map((e) => <EventRow key={e.id} ev={e} />) : <Nothing ask={askEvents}>{t('info.noCommonMeetings')}</Nothing>}
+        {!allMeets && meets.next.length > 4 && <button type="button" className="info-more" onClick={() => setAllMeets(true)}>{t('info.seeAllF', { n: meets.next.length })}</button>}
         {past && meets.past.slice(0, 6).map((e) => <EventRow key={e.id} ev={e} />)}
         {meets.past.length > 0 && <button type="button" className="info-more" onClick={() => setPast(!past)}>{past ? t('info.less') : t('info.pastMeetings')}</button>}
       </Section>
       <Section title={t('info.commonTasks')} n={tasks.theirs.length + tasks.mine.length} action={direct && <Plus label={t('info.giveTask')} onClick={() => newTask(direct.id, [p.id])} />}>
-        {tasks.mine.length > 0 && <><div className="info-sub-head">{t('info.yourTurn')}</div>{tasks.mine.slice(0, 4).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
-        {tasks.theirs.length > 0 && <><div className="info-sub-head">{t('info.theirTurn', { name })}</div>{tasks.theirs.slice(0, 5).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
+        {tasks.mine.length > 0 && <><div className="info-sub-head">{t('info.yourTurn')}</div>{(allTasks ? tasks.mine : tasks.mine.slice(0, 4)).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
+        {tasks.theirs.length > 0 && <><div className="info-sub-head">{t('info.theirTurn', { name })}</div>{(allTasks ? tasks.theirs : tasks.theirs.slice(0, 4)).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
+        {!allTasks && Math.max(tasks.mine.length, tasks.theirs.length) > 4 && <button type="button" className="info-more" onClick={() => setAllTasks(true)}>{t('info.seeAllF', { n: tasks.mine.length + tasks.theirs.length })}</button>}
         {!tasks.mine.length && !tasks.theirs.length && <Nothing ask={askIssues}>{t('info.noCommonTasks')}</Nothing>}
       </Section>
       {groups.length > 0 && <Section title={t('person.inGroups')} n={groups.length}>

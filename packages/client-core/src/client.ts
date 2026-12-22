@@ -1600,9 +1600,16 @@ export class TieComsClient {
     const c = this.state.data?.conversations.find((x) => x.id === conversationId);
     if (c) { if (r.readRevision===undefined) this.scheduleBootstrap(); else this.applyConfirmedRead(conversationId,r.lastReadSeq,r.readRevision); }
   }
-  /** Derivadas de un grupo que cuentan como sus pendientes (hilos, ramas, internas; no sidechats). */
+  /** Derivadas de un grupo que cuentan como sus pendientes (hilos, ramas, internas; no sidechats), a cualquier profundidad. */
   derivedOf(conversationId: string) {
-    return (this.state.data?.conversations ?? []).filter((x) => x.parentId === conversationId && x.deriveKind !== 'side');
+    const all = this.state.data?.conversations ?? [], seen = new Set([conversationId]), out: typeof all = [];
+    for (let level = new Set([conversationId]); level.size;) {
+      const next = all.filter((x) => x.parentId && level.has(x.parentId) && x.deriveKind !== 'side' && !seen.has(x.id));
+      level = new Set(next.map((x) => x.id));
+      for (const x of next) seen.add(x.id);
+      out.push(...next);
+    }
+    return out;
   }
   /**
    * «Marcar como leído» desde la lista: el grupo y sus derivadas, cada una hasta el lastMessageSeq que
@@ -1612,11 +1619,18 @@ export class TieComsClient {
     const generation=this.sessionGeneration;
     const all = [this.state.data?.conversations.find((x) => x.id === conversationId), ...this.derivedOf(conversationId)]
       .filter((c): c is NonNullable<typeof c> => !!c && (c.unread > 0 || (c.unreadMentions ?? 0) > 0 || c.lastReadSeq < c.lastMessageSeq));
-    if (!all.length) return;
-    const items = all.map((c) => ({ conversationId: c.id, seq: c.lastMessageSeq }));
-    const result = await this.request<{ marked: { conversationId: string; lastReadSeq: number; readRevision?:number }[] }>(`/conversations/${conversationId}/read-tree`, { method: 'POST', json: { items } });
-    this.assertSession(generation);
-    for (const m of result.marked) this.applyConfirmedRead(m.conversationId, m.lastReadSeq,m.readRevision);
+    // El servidor solo acepta el chat de la ruta y lo que cuelga directo de él: un hilo sacado de otro hilo va por ese hilo.
+    const byRoute = new Map<string, { conversationId: string; seq: number }[]>();
+    for (const c of all) {
+      const route = c.id === conversationId ? c.id : c.parentId!, item = { conversationId: c.id, seq: c.lastMessageSeq };
+      const list = byRoute.get(route);
+      if (list) list.push(item); else byRoute.set(route, [item]);
+    }
+    for (const [route, items] of byRoute) {
+      const result = await this.request<{ marked: { conversationId: string; lastReadSeq: number; readRevision?:number }[] }>(`/conversations/${route}/read-tree`, { method: 'POST', json: { items } });
+      this.assertSession(generation);
+      for (const m of result.marked) this.applyConfirmedRead(m.conversationId, m.lastReadSeq,m.readRevision);
+    }
   }
   async markConversationRead(conversationId: string) {
     const generation=this.sessionGeneration;

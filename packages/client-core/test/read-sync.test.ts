@@ -14,6 +14,25 @@ function fixture() {
   return { c, current, event, boot };
 }
 
+describe('marking a group and its threads as read', () => {
+  it('covers a thread that came out of another thread, each through the chat it hangs from', async () => {
+    const { c } = fixture();
+    const row = (id: string, parentId: string | null, patch = {}) => ({ ...chat, id, parentId, deriveKind: parentId ? 'same' : null, unreadMentions: 0, ...patch });
+    c.state.data.conversations = [
+      row('chat', null, { lastReadSeq: 12, unread: 0 }), row('hilo', 'chat'), row('nieto', 'hilo'),
+      row('leido', 'chat', { lastReadSeq: 12, unread: 0 }), row('side', 'chat', { deriveKind: 'side' }), row('otro', null),
+    ];
+    expect(c.derivedOf('chat').map((x: any) => x.id)).toEqual(['hilo', 'leido', 'nieto']);
+    c.request = vi.fn(async (_: string, { json }: any) => ({ marked: json.items.map((x: any) => ({ conversationId: x.conversationId, lastReadSeq: x.seq, readRevision: 9 })) }));
+    await c.markTreeRead('chat');
+    expect(c.request.mock.calls.map((v: any) => [v[0], v[1].json.items.map((x: any) => x.conversationId)])).toEqual([
+      ['/conversations/chat/read-tree', ['hilo']], ['/conversations/hilo/read-tree', ['nieto']],
+    ]);
+    const unread = Object.fromEntries(c.state.data.conversations.map((x: any) => [x.id, x.unread]));
+    expect(unread).toEqual({ chat: 0, hilo: 0, nieto: 0, leido: 0, side: 10, otro: 10 });
+  });
+});
+
 describe('read receipts while scrolling', () => {
   beforeEach(() => { vi.useFakeTimers(); });
   afterEach(() => { vi.useRealTimers(); });

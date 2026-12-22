@@ -838,7 +838,7 @@ const es = {
   'info.group': 'Info del grupo', 'info.person': 'Perfil', 'info.open': 'Ver la info de {name}',
   'info.message': 'Mensaje', 'info.video': 'Video', 'info.meeting': 'Reunión', 'info.search': 'Buscar', 'info.customize': 'Personalizar chat',
   'info.addPeople': 'Agregar personas', 'info.findPeople': 'Buscar por nombre, rol o empresa', 'info.nobody': 'Nadie coincide con «{q}».', 'info.noCompany': 'Sin empresa',
-  'info.seeAll': 'Ver los {n}', 'info.less': 'Ver menos', 'info.failed': 'No se pudo cargar.',
+  'info.seeAll': 'Ver los {n}', 'info.seeAllF': 'Ver las {n}', 'info.less': 'Ver menos', 'info.failed': 'No se pudo cargar.',
   'info.meetings': 'Reuniones', 'info.noMeetings': 'No hay reuniones próximas.', 'info.calendar': 'Ver el calendario del grupo',
   'info.noTasks': 'No hay tareas abiertas.', 'info.allTasks': 'Ver todas las tareas', 'info.shared': 'Compartido', 'info.settings': 'Ajustes del chat',
   'info.meetWith': 'Reunión con {name}', 'info.giveTask': 'Asignarle una tarea', 'info.inGroup': 'En {name}', 'info.contact': 'Contacto', 'info.about': 'Sobre mí',

@@ -4,7 +4,7 @@ import { t } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { openMenuAt } from '../menu.tsx';
 import { conversationTitle } from '../ui.tsx';
-import { isTreeChild, pendingOf } from '../home-order.ts';
+import { pendingOf } from '../home-order.ts';
 
 /**
  * Pendientes escondidos en las derivadas de este grupo (hilos, ramas, internas): el caso de «leí el grupo
@@ -12,7 +12,7 @@ import { isTreeChild, pendingOf } from '../home-order.ts';
  */
 export function DerivedPendingStrip({ conv }: { conv: ConversationDTO }) {
   const d = useClient((s) => s.data)!;
-  const kids = d.conversations.filter((x) => isTreeChild(x, conv.id) && (pendingOf(x) > 0 || (x.unreadMentions ?? 0) > 0));
+  const kids = client.derivedOf(conv.id).filter((x) => pendingOf(x) > 0 || (x.unreadMentions ?? 0) > 0);
   if (!kids.length) return null;
   const n = kids.reduce((s, x) => s + pendingOf(x), 0);
   const mentions = kids.reduce((s, x) => s + (x.unreadMentions ?? 0), 0);

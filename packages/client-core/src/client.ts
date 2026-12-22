@@ -19,6 +19,10 @@ import {
   snapshotConversation, usableBoot, usableConversation, type CachedBoot, type CachedConversation,
 } from './local-cache.ts';
 
+/** Lo que cambia del chat con members.changed. adminIds y memberTags faltan si el evento es de un servidor anterior. */
+const membersPatch = (e: Extract<ConversationEvent, { type: 'members.changed' }>): Partial<ConversationDTO> =>
+  ({ memberIds: e.memberIds, ...(e.adminIds ? { adminIds: e.adminIds } : {}), ...(e.memberTags ? { memberTags: e.memberTags } : {}) });
+
 /** Después de la primera pintura, cuando el navegador está libre (o a los 1,2 s). */
 const whenIdle = (fn: () => void) => {
   const ric = (globalThis as any).requestIdleCallback as ((cb: () => void, o?: { timeout: number }) => void) | undefined;
@@ -987,7 +991,8 @@ export class TieComsClient {
       if (!local?.loaded) return;
     }
     if (!local?.loaded) {
-      if (e.eventSeq > meta.lastEventSeq) this.patchConversationMeta(e.conversationId, { lastEventSeq: e.eventSeq });
+      // Sin abrir el chat también cambian quiénes están, quién lo administra y sus roles.
+      if (e.eventSeq > meta.lastEventSeq) this.patchConversationMeta(e.conversationId, { lastEventSeq: e.eventSeq, ...(e.type === 'members.changed' ? membersPatch(e) : {}) });
       return;
     }
     if (e.eventSeq <= local.lastEventSeq) return; // duplicado de transporte
@@ -1024,7 +1029,7 @@ export class TieComsClient {
     if (e.type === 'message.updated') this.noticeReaction(local.messages.find((m) => m.id === e.message.id), e.message);
     if (e.type === 'message.created' || e.type === 'message.updated') messages = upsertMessage(messages, e.message);
     if (e.type === 'members.changed') {
-      this.patchConversationMeta(e.conversationId, { memberIds: e.memberIds, ...(e.adminIds ? { adminIds: e.adminIds } : {}) });
+      this.patchConversationMeta(e.conversationId, membersPatch(e));
       // El snapshot solo hace falta si entró alguien que no está en mi directorio. Antes lo pedían todos los
       // miembros del grupo a la vez en cada cambio, y en grupos grandes eso saturaba /bootstrap.
       const known = new Set(this.state.data?.people.map((p) => p.id));
@@ -2293,6 +2298,12 @@ export class TieComsClient {
     const r = await this.request<{ adminIds: string[] }>(`/conversations/${conversationId}/members/${userId}/admin`, { method: 'PUT', json: { admin } });
     this.patchConversationMeta(conversationId, { adminIds: r.adminIds });
     await this.loadBootstrap();
+    return r;
+  }
+  /** Rol de una persona en el grupo (CH125). A los demás les llega con members.changed; aquí no hace falta recargar todo. */
+  async setMemberTag(conversationId: string, userId: string, tag: string | null) {
+    const r = await this.request<{ memberTags: Record<string, string> }>(`/conversations/${conversationId}/members/${userId}/tag`, { method: 'PUT', json: { tag } });
+    this.patchConversationMeta(conversationId, { memberTags: r.memberTags });
     return r;
   }
   listIntegrations(conversationId: string) {

@@ -23,7 +23,7 @@ beforeEach(() => {
         { user_id: 'c', sub_id: 'f', provider: 'fcm', token: 'FCM', environment: 'production', lang: 'en' },
       ] };
     }
-    if (sql.includes('COALESCE(sum(')) return { rows: [] };
+    if (sql.includes('AS messages')) return { rows: [] };
     if (sql.startsWith('UPDATE push_subscriptions')) return { rows: [], rowCount: 1 };
     throw new Error(`consulta inesperada: ${sql.slice(0, 60)}`);
   });

@@ -493,6 +493,13 @@ export interface ConversationDTO {
   adminIds?: string[];
   /** Quién creó el grupo: no se le puede sacar ni quitar el admin. Ausente = servidor anterior. */
   createdBy?: string;
+  /**
+   * CH125 Rol de cada persona en el grupo, con sus palabras («Líder de proyecto»): persona → rol, solo quienes tienen uno.
+   * Lo ven todos y no da permisos. Ausente en los directos y con un servidor anterior.
+   */
+  memberTags?: Record<string, string>;
+  /** La archivé en mis preferencias personales: no va en mis listas ni cuenta en los globos. Ausente = no. */
+  archived?: boolean;
   lastMessageSeq: number;
   lastEventSeq: number;
   lastMessageAt: string | null;
@@ -1309,6 +1316,15 @@ export interface OversightDTO { orgId: string; groups: OversightGroupDTO[] }
 
 export const SetAdminInput = z.object({ admin: z.boolean() });
 
+/** Largo máximo del rol en el grupo (en letras, no en bytes). */
+export const MEMBER_TAG_MAX = 40;
+/** Una sola línea, sin caracteres de control ni marcas invisibles de dirección. Vacío = sin rol. */
+export function cleanMemberTag(x: string | null | undefined): string | null {
+  const t = (x ?? '').normalize('NFC').replace(/[\p{Cc}\u2028\u2029]+/gu, ' ').replace(/[\u200B\u200E\u200F\u202A-\u202E\u2060\u2066-\u2069\uFEFF]/g, '');
+  return [...t.replace(/\s+/g, ' ').trim()].slice(0, MEMBER_TAG_MAX).join('').trim() || null;
+}
+export const SetMemberTagInput = z.object({ tag: z.string().max(400).nullable().transform(cleanMemberTag) });
+
 // ---------- Integraciones por grupo ----------
 // Las crea quien administra el espacio (lead/admin) o la empresa dueña (owner/admin). Publican como un bot del grupo.
 
@@ -1824,6 +1840,8 @@ export const PushTokenInput = z.object({
   environment: z.enum(['sandbox', 'production']).default('production'),
   /** Idioma de los textos que arma el servidor (recordatorios, reuniones). Por defecto, Accept-Language. */
   lang: z.enum(['es', 'en']).optional(),
+  /** CH125: esta app cuenta chats por leer en el globo del ícono. Sin esto se le mandan mensajes, como antes. */
+  badge: z.enum(['chats']).optional(),
 });
 
 /**
@@ -1967,7 +1985,7 @@ export interface WaMessageDTO { media?: WaMediaDTO; id: string; fromMe: boolean;
 export type ConversationEvent =
   | { type: 'message.created'; conversationId: string; eventSeq: number; message: MessageDTO }
   | { type: 'message.updated'; conversationId: string; eventSeq: number; message: MessageDTO }
-  | { type: 'members.changed'; conversationId: string; eventSeq: number; memberIds: string[]; adminIds?: string[] }
+  | { type: 'members.changed'; conversationId: string; eventSeq: number; memberIds: string[]; adminIds?: string[]; memberTags?: Record<string, string> }
   | { type: 'issue.updated'; conversationId: string; eventSeq: number; issue: IssueDTO }
   | { type: 'pins.changed'; conversationId: string; eventSeq: number; messageIds: string[] }
   /** Lista completa de temas (activos y archivados) tras crear, editar, archivar o quitar uno. */

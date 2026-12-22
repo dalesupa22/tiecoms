@@ -51,7 +51,7 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
         WHERE mine.user_id = $1 AND o.user_id <> $1`,
       [userId],
     );
-    const convs = await c.query('UPDATE conversation_memberships SET removed_at = now() WHERE user_id = $1 AND removed_at IS NULL RETURNING conversation_id', [userId]);
+    const convs = await c.query('UPDATE conversation_memberships SET removed_at = now(), tag = NULL WHERE user_id = $1 AND removed_at IS NULL RETURNING conversation_id', [userId]);
     for (const r of convs.rows) await enqueueOutbox(c, 'rooms.leave', { conversationId: r.conversation_id, userIds: [userId] });
     await c.query('UPDATE workspace_memberships SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
     await c.query('DELETE FROM organization_memberships WHERE user_id = $1', [userId]);

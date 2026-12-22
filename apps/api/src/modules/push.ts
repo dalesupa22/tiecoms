@@ -11,10 +11,11 @@ import { allowedPushEndpoint, sendApns, sendFcm, sendWebPush, webPushConfig, typ
 import { webPushQuiet } from './presence.ts';
 import { safePushReason } from '../push-reason.ts';
 import { summarize, summaryText } from './attachments.ts';
+import { visibleWaChatSql } from './wa-privacy.ts';
 
 type Lang = 'es' | 'en';
 
-export async function registerToken(sessionId: string, input: { provider: 'apns' | 'fcm' | 'apns_voip'; token: string; environment: 'sandbox' | 'production'; lang?: Lang }, acceptLanguage?: string) {
+export async function registerToken(sessionId: string, input: { provider: 'apns' | 'fcm' | 'apns_voip'; token: string; environment: 'sandbox' | 'production'; lang?: Lang; badge?: 'chats' }, acceptLanguage?: string) {
   const lang: Lang = input.lang ?? (/^\s*en\b/i.test(acceptLanguage ?? '') ? 'en' : 'es');
   const voip = input.provider === 'apns_voip';
   await tx(async (c) => {
@@ -26,10 +27,10 @@ export async function registerToken(sessionId: string, input: { provider: 'apns'
       [sessionId, input.provider, input.token, voip],
     );
     await c.query(
-      `INSERT INTO push_subscriptions (session_id, provider, token, environment, lang) VALUES ($1,$2,$3,$4,$5)
+      `INSERT INTO push_subscriptions (session_id, provider, token, environment, lang, badge_chats) VALUES ($1,$2,$3,$4,$5,$6)
        ON CONFLICT (provider, token) DO UPDATE SET session_id = EXCLUDED.session_id, environment = EXCLUDED.environment,
-         lang = EXCLUDED.lang, updated_at = now(), failures = 0, last_error = NULL`,
-      [sessionId, input.provider, input.token, input.environment, lang],
+         lang = EXCLUDED.lang, badge_chats = EXCLUDED.badge_chats, updated_at = now(), failures = 0, last_error = NULL`,
+      [sessionId, input.provider, input.token, input.environment, lang, input.badge === 'chats'],
     );
   });
   return { ok: true };
@@ -66,7 +67,7 @@ export async function removeToken(sessionId: string) {
   return { ok: true };
 }
 
-interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip' | 'webpush'; token: string; environment: 'sandbox' | 'production'; lang: Lang; mentioned?: boolean }
+interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip' | 'webpush'; token: string; environment: 'sandbox' | 'production'; lang: Lang; badge_chats: boolean; mentioned?: boolean }
 
 /**
  * Sesiones con token de quien no tiene «No molestar» activo ni está en su modo sueño (horario de descanso): con dnd_until > now() no sale ningún push
@@ -88,23 +89,54 @@ const MESSAGE_SESSION = sessionJoin("'apns', 'fcm', 'webpush'");
 const CALL_SESSION = `JOIN sessions s ON s.user_id = u.id AND s.revoked_at IS NULL AND s.expires_at > now()
   JOIN push_subscriptions ps ON ps.session_id = s.id AND ps.provider IN ('apns', 'fcm', 'apns_voip', 'webpush')`;
 
-/** No leídos de cada persona (conversaciones que puede leer y no tiene silenciadas): el globo del ícono. */
-async function badges(userIds: string[]): Promise<Map<string, number>> {
+/**
+ * El globo del ícono de cada persona, en las dos cuentas (lo que puede leer; lo silenciado aparte):
+ *  - `messages`: mensajes sin leer. Es lo que muestran las apps anteriores a CH125.
+ *  - `chats`: chats con algo por leer, la misma regla de la web (apps/web/src/inbox.ts): un hilo cuenta por su grupo, lo
+ *    silenciado solo si la mencionan, lo que archivó no cuenta, y suman los de WhatsApp que tiene en su bandeja.
+ * A cada app se le manda la que ella misma calcula al abrirse (push_subscriptions.badge_chats): el número no cambia solo.
+ */
+export async function badges(userIds: string[]): Promise<Map<string, { messages: number; chats: number }>> {
   if (!userIds.length) return new Map();
   const { rows } = await pool.query(
-    `SELECT m.user_id, COALESCE(sum(GREATEST(0, c.last_message_seq - GREATEST(COALESCE(rc.last_read_seq, 0), m.history_from_seq))), 0)::int AS n
-       FROM conversation_memberships m
-       JOIN conversations c ON c.id = m.conversation_id AND c.archived_at IS NULL
-       LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id
-       LEFT JOIN read_cursors rc ON rc.conversation_id = c.id AND rc.user_id = m.user_id
-       LEFT JOIN conversation_prefs cp ON cp.conversation_id = c.id AND cp.user_id = m.user_id
-      WHERE m.user_id = ANY($1) AND m.removed_at IS NULL
-        AND (c.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())))
-        AND (cp.muted_until IS NULL OR cp.muted_until <= now())
-      GROUP BY m.user_id`,
+    `WITH RECURSIVE archived AS (
+       SELECT pp.user_id, k.key AS id FROM user_personal_preferences pp, jsonb_each(COALESCE(pp.preferences->'conversations', '{}')) k
+        WHERE pp.user_id = ANY($1) AND k.value->>'archived' = 'true'
+     ), mine AS MATERIALIZED (
+       SELECT m.user_id, c.id, c.workspace_id, GREATEST(COALESCE(rc.last_read_seq, 0), m.history_from_seq) AS seen,
+              GREATEST(0, c.last_message_seq - GREATEST(COALESCE(rc.last_read_seq, 0), m.history_from_seq)) AS unread,
+              COALESCE(cp.muted_until > now(), false) AS muted, ar.id IS NOT NULL AS archived,
+              CASE WHEN c.derive_kind IS DISTINCT FROM 'side' THEN c.parent_conversation_id END AS parent_id
+         FROM conversation_memberships m
+         JOIN conversations c ON c.id = m.conversation_id AND c.archived_at IS NULL
+         LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id
+         LEFT JOIN read_cursors rc ON rc.conversation_id = c.id AND rc.user_id = m.user_id
+         LEFT JOIN conversation_prefs cp ON cp.conversation_id = c.id AND cp.user_id = m.user_id
+         LEFT JOIN archived ar ON ar.user_id = m.user_id AND ar.id = c.id::text
+        WHERE m.user_id = ANY($1) AND m.removed_at IS NULL
+          AND (c.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())))
+     ), up AS (
+       -- Cada conversación pendiente sube hasta el chat del que cuelga, si también lo ve y es del mismo espacio.
+       SELECT x.user_id, x.id AS leaf, x.id, x.workspace_id, x.parent_id, 0 AS depth FROM mine x
+        WHERE NOT x.archived AND x.unread > 0 AND (NOT x.muted OR EXISTS (
+          SELECT 1 FROM message_mentions mm JOIN messages mmm ON mmm.id = mm.message_id AND mmm.deleted_at IS NULL
+           WHERE mm.user_id = x.user_id AND mm.conversation_id = x.id AND mm.seq > x.seen))
+       UNION ALL
+       SELECT u.user_id, u.leaf, p.id, p.workspace_id, p.parent_id, u.depth + 1
+         FROM up u JOIN mine p ON p.user_id = u.user_id AND p.id = u.parent_id AND NOT p.archived AND p.workspace_id IS NOT DISTINCT FROM u.workspace_id
+        WHERE u.depth < 12
+     ), roots AS (
+       SELECT DISTINCT ON (user_id, leaf) user_id, id FROM up ORDER BY user_id, leaf, depth DESC
+     )
+     SELECT u.id AS user_id,
+            COALESCE((SELECT sum(x.unread) FROM mine x WHERE x.user_id = u.id AND NOT x.muted), 0)::int AS messages,
+            ((SELECT count(DISTINCT r.id) FROM roots r WHERE r.user_id = u.id)
+              + (SELECT count(*) FROM wa_chats c JOIN wa_accounts a ON a.id = c.account_id
+                  WHERE a.user_id = u.id AND a.removed_at IS NULL AND c.inbox_place IS NOT NULL AND NOT c.hidden AND c.unread > 0 AND ${visibleWaChatSql()}))::int AS chats
+       FROM unnest($1::uuid[]) AS u(id)`,
     [userIds],
   );
-  return new Map(rows.map((r) => [r.user_id as string, r.n as number]));
+  return new Map(rows.map((r) => [r.user_id as string, { messages: r.messages as number, chats: r.chats as number }]));
 }
 
 /** «📷 2 fotos · texto» o solo el texto (≤ 180). */
@@ -206,7 +238,7 @@ async function deliver(targets: Target[], note: (t: Target) => Note) {
   const counts = await badges([...new Set(targets.map((t) => t.user_id))]);
   await Promise.all(targets.map(async (t) => {
     const n = note(t);
-    const badge = counts.get(t.user_id) ?? 0;
+    const badge = counts.get(t.user_id)?.[t.badge_chats ? 'chats' : 'messages'] ?? 0;
     let r: PushResult;
     try {
       const isCall = n.data.type === 'call';
@@ -292,7 +324,7 @@ export async function pushMessage(messageId: string) {
   const m = rows[0];
   if (!m || m.deleted_at || m.kind !== 'text') return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, (mm.user_id IS NOT NULL) AS mentioned
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats, (mm.user_id IS NOT NULL) AS mentioned
        FROM conversation_memberships cm
        JOIN conversations c ON c.id = cm.conversation_id AND c.archived_at IS NULL
        JOIN users u ON u.id = cm.user_id AND u.disabled_at IS NULL
@@ -359,7 +391,7 @@ export async function pushReminder(reminderId: string) {
   const r = rows[0];
   if (!r) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,
     [r.user_id],
   );
@@ -385,7 +417,7 @@ export async function pushEvent(eventId: string) {
   const e = rows[0];
   if (!e || e.cancelled_at) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM calendar_event_invitees i
        JOIN users u ON u.id = i.user_id AND u.disabled_at IS NULL
        JOIN conversation_memberships cm ON cm.conversation_id = $2 AND cm.user_id = u.id AND cm.removed_at IS NULL
@@ -421,7 +453,7 @@ export async function pushEventSoon(eventId: string, userIds: string[], minutes:
   const e = rows[0];
   if (!e || e.cancelled_at || new Date(e.starts_at).getTime() < Date.now() - 60_000) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${MESSAGE_SESSION}
        JOIN conversation_memberships cm ON cm.conversation_id = $2 AND cm.user_id = u.id AND cm.removed_at IS NULL
       WHERE u.id = ANY($1) AND u.disabled_at IS NULL`,
@@ -454,7 +486,7 @@ export async function pushReaction(messageId: string) {
   const who = (await recentReactions(messageId)).filter((r) => r.user_id !== m.author_id);
   if (!who.length) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION}
        JOIN conversation_memberships cm ON cm.conversation_id = $2 AND cm.user_id = u.id AND cm.removed_at IS NULL
        LEFT JOIN conversation_prefs cp ON cp.conversation_id = $2 AND cp.user_id = u.id
@@ -494,7 +526,7 @@ export async function pushIssueAssigned(issueId: string, ownerId: string, actorI
   const assigned = r.owner_id === ownerId || (r.assignee_ids ?? []).includes(ownerId);
   if (r.status === 'done' || r.status === 'cancelled' ? reason !== 'reviewed' : reason !== 'reviewed' && reason !== 'ticket' && !assigned) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,
     [ownerId],
   );
@@ -527,7 +559,7 @@ export async function pushIssueOverdue(issueId: string, ownerId: string, dueDate
   const r = rows[0];
   if (!r || (r.owner_id !== ownerId && !(r.assignee_ids ?? []).includes(ownerId)) || r.status === 'done' || r.status === 'cancelled' || r.due !== dueDate) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,
     [ownerId],
   );
@@ -560,7 +592,7 @@ export async function pushCallMissed(p: { callId: string; userIds: string[] }) {
   const call = rows[0];
   if (!call) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = ANY($1) AND u.disabled_at IS NULL`,
     [p.userIds],
   );
@@ -585,7 +617,7 @@ export async function pushCall(p: { callId: string; userIds: string[]; callerNam
   const call = rows[0];
   if (!call || call.ended_at) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${CALL_SESSION} WHERE u.id = ANY($1) AND u.disabled_at IS NULL
         AND NOT (ps.provider = 'apns' AND EXISTS (SELECT 1 FROM push_subscriptions v WHERE v.session_id = s.id AND v.provider = 'apns_voip'))`,
     [p.userIds],
@@ -606,7 +638,7 @@ export async function pushWaDrafts(userId: string) {
   const n = rows[0]?.n ?? 0;
   if (!n) return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,
     [userId],
   );

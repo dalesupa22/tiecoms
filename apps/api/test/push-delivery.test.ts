@@ -7,7 +7,7 @@ import { pushMessage, pushStats } from '../src/modules/push.ts';
 import { safePushReason } from '../src/push-reason.ts';
 
 const secret = 'SYNTHETIC_PRIVATE_DEVICE_TOKEN';
-const target = { user_id: 'recipient', sub_id: 'subscription', provider: 'apns', token: secret, environment: 'production', lang: 'es', mentioned: false };
+const target = { user_id: 'recipient', sub_id: 'subscription', provider: 'apns', token: secret, environment: 'production', lang: 'es', badge_chats: false, mentioned: false };
 let targets: typeof target[];
 let deletion: () => Promise<{ rows: never[]; rowCount: number }>;
 let log: ReturnType<typeof vi.spyOn>, errorLog: ReturnType<typeof vi.spyOn>;
@@ -22,7 +22,7 @@ beforeEach(() => {
     if (sql.includes('FROM messages m JOIN conversations')) return { rows: [{ id: 'message', conversation_id: 'chat', author_id: 'author', seq: 4, body: 'PRIVATE_BODY', kind: 'text', conv_kind: 'direct', author_name: 'PRIVATE_TITLE' }] };
     if (sql.includes('FROM conversation_memberships cm')) return { rows: targets };
     if (sql.includes('FROM conversations c JOIN workspaces')) return { rows: [] };
-    if (sql.includes('COALESCE(sum(')) return { rows: [{ user_id: 'recipient', n: 2 }] };
+    if (sql.includes('AS messages')) return { rows: [{ user_id: 'recipient', messages: 9, chats: 2 }] };
     if (sql.startsWith('DELETE')) return deletion();
     if (sql.startsWith('UPDATE push_subscriptions')) return { rows: [], rowCount: 1 };
     throw new Error('Unexpected mock query');
@@ -37,6 +37,14 @@ describe('push outcome evidence with mocked DB and transport', () => {
     expect(events()).toEqual([{ evt: 'push.delivery', result: 'accepted', type: 'message', messageId: 'message', conversationId: 'chat', user: 'recipient', sub: 'subscription', provider, env: 'production' }]);
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/SYNTHETIC_PRIVATE|PRIVATE_BODY|PRIVATE_TITLE|displayed/);
     expect(pushStats.sent).toBe(1);
+  });
+  it('sends each app the badge it computes itself: messages to the older ones, chats to the ones that asked for it', async () => {
+    targets = [{ ...target }, { ...target, sub_id: 'new', badge_chats: true }];
+    await pushMessage('message');
+    expect(mocks.apns.mock.calls.map((c) => c[2].aps.badge)).toEqual([9, 2]);
+    targets = targets.map((t) => ({ ...t, provider: 'fcm' }));
+    await pushMessage('message');
+    expect(mocks.fcm.mock.calls.map((c) => c[1].badge)).toEqual(['9', '2']);
   });
   it('records no eligible recipients without invoking either provider', async () => {
     targets = []; await pushMessage('message');

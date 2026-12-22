@@ -39,10 +39,17 @@ async function activeAdminIds(c: Tx, conversationId: string): Promise<string[]> 
   return rows.map((r) => r.user_id);
 }
 
-/** Evento de miembros: la lista y quiénes la administran (adminIds es aditivo; los clientes viejos lo ignoran). */
+/** Rol de cada persona activa, con sus palabras (solo quienes tienen uno). */
+async function activeMemberTags(c: Tx, conversationId: string): Promise<Record<string, string>> {
+  const { rows } = await c.query('SELECT user_id, tag FROM conversation_memberships WHERE conversation_id = $1 AND removed_at IS NULL AND tag IS NOT NULL ORDER BY joined_at', [conversationId]);
+  return Object.fromEntries(rows.map((r) => [r.user_id, r.tag]));
+}
+
+/** Evento de miembros: la lista, quiénes la administran y sus roles (adminIds y memberTags son aditivos; los clientes viejos los ignoran). */
 export async function membersChanged(c: Tx, conversationId: string) {
   await appendEvent(c, conversationId, {
     type: 'members.changed', conversationId, memberIds: await activeMemberIds(c, conversationId), adminIds: await activeAdminIds(c, conversationId),
+    memberTags: await activeMemberTags(c, conversationId),
   });
 }
 
@@ -106,6 +113,26 @@ export async function setMemberAdmin(userId: string, conversationId: string, tar
   });
 }
 
+/**
+ * CH125 El rol de una persona en el grupo («Líder de proyecto»), como la etiqueta de miembro de WhatsApp. Cada quien pone
+ * el suyo; el de los demás, quien administra el grupo. No da permisos ni deja aviso en el chat: a los demás les llega
+ * con el evento de miembros.
+ */
+export async function setMemberTag(userId: string, conversationId: string, targetId: string, tag: string | null) {
+  return tx(async (c) => {
+    const a = await conversationAccess(c, userId, conversationId, targetId === userId ? 'read' : 'manage', true);
+    if (!ADMIN_KINDS.has(a.kind)) throw badRequest('Los directos no tienen roles');
+    const cur = (await c.query('SELECT tag FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [conversationId, targetId])).rows[0];
+    if (!cur) throw notFound('Participante');
+    if (cur.tag !== tag) {
+      await c.query('UPDATE conversation_memberships SET tag = $3 WHERE conversation_id = $1 AND user_id = $2', [conversationId, targetId, tag]);
+      await membersChanged(c, conversationId);
+      await audit(c, userId, tag ? 'conversation.member_tag_set' : 'conversation.member_tag_removed', { type: 'conversation', id: conversationId, workspaceId: a.workspaceId }, { targetId });
+    }
+    return { memberTags: await activeMemberTags(c, conversationId) };
+  });
+}
+
 /** Avisa a los sockets de estos usuarios que entren a la sala y que refresquen su alcance. */
 export async function scopeChanged(c: Tx, userIds: string[], reason: string, join?: { conversationId: string }, leave?: { conversationId: string }) {
   if (!userIds.length) return;
@@ -119,12 +146,12 @@ export async function addConversationMembers(c: Tx, conversationId: string, user
   const from = history === 'all' ? 0 : rows[0].last_message_seq;
   const added: string[] = [];
   for (const uid of userIds) {
-    // Reingresar no restaura silenciosamente el historial anterior: se fija de nuevo.
+    // Reingresar no restaura silenciosamente el historial anterior (se fija de nuevo) ni el rol que tenía.
     const r = await c.query(
       `INSERT INTO conversation_memberships (conversation_id, user_id, can_manage, history_from_seq, added_by)
        VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (conversation_id, user_id) DO UPDATE
-         SET removed_at = NULL, history_from_seq = EXCLUDED.history_from_seq, joined_at = now(), added_by = EXCLUDED.added_by
+         SET removed_at = NULL, history_from_seq = EXCLUDED.history_from_seq, joined_at = now(), added_by = EXCLUDED.added_by, tag = NULL
          WHERE conversation_memberships.removed_at IS NOT NULL
        RETURNING user_id`,
       [conversationId, uid, manage, from, addedBy],
@@ -262,7 +289,7 @@ export async function removeMember(userId: string, conversationId: string, targe
     if (!r.rowCount) throw notFound('Participante');
     const name = (await c.query('SELECT name FROM users WHERE id = $1', [targetId])).rows[0]?.name ?? 'Alguien';
     await appendMessage(c, { conversationId, authorId: userId, kind: 'system', body: sys(targetId === userId ? 'member.left' : 'member.removed', { name }) });
-    await c.query('UPDATE conversation_memberships SET can_manage = false WHERE conversation_id = $1 AND user_id = $2', [conversationId, targetId]);
+    await c.query('UPDATE conversation_memberships SET can_manage = false, tag = NULL WHERE conversation_id = $1 AND user_id = $2', [conversationId, targetId]);
     if (ADMIN_KINDS.has(a.kind)) {
       const promoted = await ensureAdmin(c, conversationId);
       if (promoted) {

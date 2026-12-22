@@ -29,7 +29,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
   me.aiConsent = !!digest.rows[0]?.ai_consent_at;
   if (await isPlatformAdmin(userId)) me.platformAdmin = true;
 
-  const [ws, convs, people] = await Promise.all([
+  const [ws, convs, people, prefs] = await Promise.all([
     pool.query(
       `SELECT w.id, w.name, w.department, w.glyph, w.owning_org_id, w.created_at, wm.role, w.is_org_home, w.counterpart_name,
               (SELECT wp.pinned_at FROM workspace_prefs wp WHERE wp.workspace_id = w.id AND wp.user_id = wm.user_id) AS pinned_at,
@@ -53,6 +53,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
               COALESCE(rc.last_read_seq, 0) AS last_read_seq, COALESCE(rc.revision,0) AS read_revision,
               ARRAY(SELECT user_id FROM conversation_memberships x WHERE x.conversation_id = c.id AND x.removed_at IS NULL ORDER BY x.joined_at) AS member_ids,
               ARRAY(SELECT user_id FROM conversation_memberships x WHERE x.conversation_id = c.id AND x.removed_at IS NULL AND x.can_manage ORDER BY x.joined_at) AS admin_ids, c.created_by,
+              (SELECT jsonb_object_agg(x.user_id, x.tag) FROM conversation_memberships x WHERE x.conversation_id = c.id AND x.removed_at IS NULL AND x.tag IS NOT NULL) AS member_tags,
               (SELECT CASE WHEN lm.deleted_at IS NOT NULL THEN '' WHEN lm.view_once THEN '①' ELSE left(COALESCE(lm.display_body,lm.body), 140) END FROM messages lm
                 WHERE lm.conversation_id = c.id AND lm.seq = c.last_message_seq AND lm.seq > m.history_from_seq) AS preview,
               (SELECT lm.attachments FROM messages lm
@@ -105,7 +106,11 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
         ORDER BY u.name`,
       [userId],
     ),
+    // Lo que archivé (preferencias personales): las apps no lo listan ni lo cuentan.
+    pool.query(`SELECT COALESCE(array_agg(k.key), '{}') AS ids FROM user_personal_preferences pp, jsonb_each(COALESCE(pp.preferences->'conversations', '{}')) k
+                 WHERE pp.user_id = $1 AND k.value->>'archived' = 'true'`, [userId]),
   ]);
+  const archived = new Set<string>(prefs.rows[0]?.ids ?? []);
 
   const workspaces: WorkspaceDTO[] = ws.rows.map((r) => ({
     id: r.id, name: r.name, department: r.department, glyph: r.glyph, owningOrgId: r.owning_org_id,
@@ -118,7 +123,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     const readFrom = Math.max(r.last_read_seq, r.history_from_seq);
     return {
       id: r.id, workspaceId: r.workspace_id, kind: r.kind, level: r.level, name: r.name, internalOrgId: r.internal_org_id,
-      memberIds: r.member_ids, ...(r.kind !== 'direct' ? { adminIds: r.admin_ids, createdBy: r.created_by } : {}), lastMessageSeq: r.last_message_seq, lastEventSeq: r.last_event_seq,
+      memberIds: r.member_ids, ...(r.kind !== 'direct' ? { adminIds: r.admin_ids, createdBy: r.created_by, memberTags: r.member_tags ?? {} } : {}), ...(archived.has(r.id) ? { archived: true } : {}), lastMessageSeq: r.last_message_seq, lastEventSeq: r.last_event_seq,
       lastMessageAt: r.last_message_at ? new Date(r.last_message_at).toISOString() : null,
       // Clientes viejos: un mensaje solo con adjuntos muestra un ícono en vez de quedar vacío.
       lastMessagePreview: r.preview === '' && r.preview_attachments?.length ? legacyAttachmentPreview(r.preview_attachments) : r.preview,

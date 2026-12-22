@@ -118,8 +118,8 @@ struct HomeView: View {
                         if !hasGroups && wa.isEmpty && !searching && tab == .all && store.workspaceFilter == nil { emptyState }
                         // Lista: una sola lista con el orden único y separadores discretos Fijados · Sin leer · Recientes.
                         // Los chats de WhatsApp movidos a Grupos se intercalan en el mismo orden.
-                        let split = InboxBucket.split(flat, conv: \.conv, extraUnread: { $0.tree.derivedUnread + $0.tree.derivedMentions })
-                        let buckets = WaInbox.mix(split, wa: wa, activity: { HomeOrder.activity($0.conv) }, urgent: { $0.conv.unreadMentions > 0 })
+                        let split = InboxBucket.split(flat, conv: \.chat.sum)
+                        let buckets = WaInbox.mix(split, wa: wa, activity: { HomeOrder.activity($0.chat.sum) }, urgent: { $0.chat.sum.unreadMentions > 0 })
                         // Correos fijados en la pantalla principal: en «Fijados», junto a los chats fijados.
                         let mailPins = tab == .all && !searching && store.workspaceFilter == nil && !MailPins.main(store.mailPins).isEmpty
                         if mailPins && !buckets.contains(where: { $0.bucket == .pinned }) {
@@ -130,7 +130,7 @@ struct HomeView: View {
                                 ForEach(b.items) { item in
                                     switch item {
                                     case .chaggu(let n):
-                                        groupRows(d, n, indent: 0, color: companyColor(d, n.conv), guest: Naming.isGuest(d, n.conv), open: open, searching: searching, flat: true)
+                                        groupRows(d, n, indent: 0, guest: Naming.isGuest(d, n.conv), open: open, searching: searching, flat: true)
                                     case .wa(let w): waRow(w)
                                     }
                                 }
@@ -149,7 +149,7 @@ struct HomeView: View {
                         let mailPinsTree = tab == .all && !searching && store.workspaceFilter == nil && !MailPins.main(store.mailPins).isEmpty
                         if !tree.pinned.isEmpty || mailPinsTree {
                             Section {
-                                ForEach(tree.pinned) { c in convLink(d, c, indent: 0, showWs: true) }
+                                ForEach(tree.pinned) { chat in convLink(d, chat) }
                                 if mailPinsTree { MailMainPinRows(open: $mailOpen) }
                             } header: { HomeHeader(title: "📌 " + L("side.pinned")) }
                         }
@@ -159,6 +159,8 @@ struct HomeView: View {
                     }
                 }
                 .listStyle(.insetGrouped)
+                // Los filtros van pegados al buscador: sin el margen que la lista deja arriba caben más chats.
+                .contentMargins(.top, 6, for: .scrollContent)
                 // Las sub-filas de asuntos miden lo que su texto (no 44 pt).
                 .environment(\.defaultMinListRowHeight, 1)
                 .scrollContentBackground(.hidden)
@@ -194,6 +196,7 @@ struct HomeView: View {
             // Vista (plegar/desplegar): a la izquierda, aparte de ✏️ y «＋», que son para escribir y crear.
             ToolbarItem(placement: .topBarLeading) {
                 Menu {
+                    MarkAllReadItems(place: .groups)
                     if let d = store.data(visible: onScreen) { foldMenu(treeMemo.tree ?? Naming.groupsTree(d, filterWorkspace: store.workspaceFilter, tab: tab), issuesOnly: viewMode == .list) }
                 } label: { Image(systemName: "line.3.horizontal") }
                 .accessibilityLabel(L("grp.foldMenu"))
@@ -283,13 +286,12 @@ struct HomeView: View {
                     }
                     ForEach(s.companies) { co in
                         let coOpen = searching || !collapsed.contains("org:\(co.id)")
-                        let all = co.groups.map(\.conv)
-                        CompanyRow(org: co.org, open: coOpen, unread: coOpen ? 0 : Naming.unreadCount(all), name: co.name, pending: co.pending) { toggle("org:\(co.id)") }
+                        CompanyRow(org: co.org, open: coOpen, unread: coOpen ? 0 : co.unreadChats, name: co.name, pending: co.pending) { toggle("org:\(co.id)") }
                             .contextMenu { companyMenu(co, kind: s.kind, tree: tree) }
                         if coOpen { groups(d, co, kind: s.kind, indent: 1, open: open, searching: searching) }
                     }
                 case .other:
-                    ForEach(s.orphans) { n in groupRows(d, n, indent: 0, color: nil, guest: false, open: open, searching: searching) }
+                    ForEach(s.orphans) { n in groupRows(d, n, indent: 0, guest: false, open: open, searching: searching) }
                 }
             }
         } header: {
@@ -298,7 +300,7 @@ struct HomeView: View {
             case .relations: { sheet = .newGroup(.company(nil)) }
             default: nil
             }
-            GroupSectionHeader(title: sectionTitle(s), open: isOpen, unread: isOpen ? 0 : Naming.unreadCount(s.allConvs),
+            GroupSectionHeader(title: sectionTitle(s), open: isOpen, unread: isOpen ? 0 : s.unreadChats,
                                onToggle: { toggle(key) }, onAdd: add, identifier: "home.section.\(s.kind.rawValue)")
                 .contextMenu {
                     if s.kind == .mine {
@@ -318,8 +320,7 @@ struct HomeView: View {
     /// Solo hay grupos y asuntos: los grupos de todos los espacios de la empresa, directo bajo ella.
     @ViewBuilder
     private func groups(_ d: BootstrapDTO, _ co: GroupsTree.CompanyNode, kind: GroupsTree.Kind, indent: Int, open: [String: [IssueDTO]], searching: Bool) -> some View {
-        let color = co.org.flatMap { Theme.badgeColor($0.colorBg) }
-        ForEach(co.groups) { n in groupRows(d, n, indent: indent, color: color, guest: kind == .guest, open: open, searching: searching) }
+        ForEach(co.groups) { n in groupRows(d, n, indent: indent, guest: kind == .guest, open: open, searching: searching) }
     }
 
     /// Un grupo con el chip «◆ N · M!» y, si están desplegados, sus asuntos activos (hasta 3 y «+N asuntos») como
@@ -328,7 +329,7 @@ struct HomeView: View {
     /// Por defecto van plegados; al buscar se despliegan solos los grupos con un asunto que coincide.
     /// Tocar el chip pliega o despliega sin abrir el chat; tocar el resto de la fila abre el chat.
     @ViewBuilder
-    private func groupRows(_ d: BootstrapDTO, _ n: GroupsTree.ConvNode, indent: Int, color: Color?, guest: Bool, open: [String: [IssueDTO]], searching: Bool, flat: Bool = false) -> some View {
+    private func groupRows(_ d: BootstrapDTO, _ n: GroupsTree.ConvNode, indent: Int, guest: Bool, open: [String: [IssueDTO]], searching: Bool, flat: Bool = false) -> some View {
         let all = open[n.conv.id] ?? []
         let hits = searching ? GroupIssues.matching(all, query: query) : []
         let expanded = !hits.isEmpty || HomeCollapse.issuesOpen(collapsed, n.conv.id)
@@ -336,7 +337,7 @@ struct HomeView: View {
         let chip = sum.count > 0 ? IssuesToggle(count: sum.count, overdue: sum.overdue, expanded: expanded) : nil
         let list = hits.isEmpty ? all : hits
         let showLines = expanded && !list.isEmpty
-        convButton(d, n.conv, badgeColor: color, group: true, guest: guest, label: n.label, company: n.company, threadUnread: n.threadUnread, threadMentions: n.tree.derivedMentions,
+        convButton(d, n.chat, group: true, guest: guest, label: n.label, company: n.company,
                    issues: chip, onToggleIssues: { toggle(HomeCollapse.issuesKey(n.conv.id)) }, flat: flat)
             .listRowInsets(EdgeInsets(top: 6, leading: 16 + CGFloat(indent) * 18, bottom: showLines ? 3 : 6, trailing: 12))
             .listRowSeparator(showLines ? .hidden : .automatic, edges: .bottom)
@@ -348,7 +349,7 @@ struct HomeView: View {
     private func issueLines(_ conversationId: String, indent: Int, list: [IssueDTO]) -> some View {
         let shown = Array(list.prefix(3))
         let more = list.count > 3
-        let inset = EdgeInsets(top: 0, leading: 16 + CGFloat(indent) * 18 + 28, bottom: 0, trailing: 12)
+        let inset = EdgeInsets(top: 0, leading: 16 + CGFloat(indent) * 18 + HierarchyConvRow.iconSize - 2, bottom: 0, trailing: 12)
         ForEach(shown) { i in
             let last = !more && i.id == shown.last?.id
             // El círculo completa sin entrar; el resto de la sub-fila abre el asunto.
@@ -390,15 +391,6 @@ struct HomeView: View {
             }
             .padding(.bottom, last ? 4 : 0)
             .contentShape(Rectangle())
-    }
-
-    /// Color de la empresa del árbol (la mía, la contraparte o la anfitriona) para el globo de no leídos en la Lista.
-    private func companyColor(_ d: BootstrapDTO, _ c: ConversationDTO) -> Color? {
-        guard let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) else { return nil }
-        switch Naming.placement(d, ws) {
-        case .mine(let id), .relation(let id), .guest(let id): return Naming.org(d, id).flatMap { Theme.badgeColor($0.colorBg) }
-        case .pending: return nil
-        }
     }
 
     // MARK: Menús (mantener presionado)
@@ -456,27 +448,28 @@ struct HomeView: View {
             .pinSwipe(pinned: w.inboxPinnedAt != nil, id: w.inboxKey) { store.toggleWaPin(w) }
     }
 
-    @ViewBuilder
-    private func convLink(_ d: BootstrapDTO, _ c: ConversationDTO, indent: Int, showWs: Bool = false) -> some View {
-        convButton(d, c, showWs: showWs)
-            .listRowInsets(EdgeInsets(top: 6, leading: 16 + CGFloat(indent) * 18, bottom: 6, trailing: 12))
+    private func convLink(_ d: BootstrapDTO, _ chat: InboxChat) -> some View {
+        convButton(d, chat, company: Naming.companyLine(d, chat.conv), flat: true)
+            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
     }
 
     /// Fila de conversación: un botón (no NavigationLink) para que el chip de asuntos reciba su toque aparte y la
-    /// fila no lleve chevron. Mantener presionado: el mismo menú de grupo en Lista y Árbol.
+    /// fila no lleve chevron. Abre lo que muestra: si lo nuevo está en un hilo, ese hilo. Mantener presionado: el mismo
+    /// menú de grupo en Lista y Árbol.
     @ViewBuilder
-    private func convButton(_ d: BootstrapDTO, _ c: ConversationDTO, badgeColor: Color? = nil, showWs: Bool = false, group: Bool = false, guest: Bool = false,
-                            label: String? = nil, company: String? = nil, threadUnread: Int = 0, threadMentions: Int = 0, issues: IssuesToggle? = nil, onToggleIssues: (() -> Void)? = nil, flat: Bool = false) -> some View {
-        Button { store.homePath.append(.conversation(c.id)) } label: {
-            HierarchyConvRow(d: d, c: c, badgeColor: badgeColor, showIssueChip: !group, titleOverride: label, threadUnread: threadUnread, threadMentions: threadMentions,
-                             issuesToggle: issues, onToggleIssues: onToggleIssues, showOnlyOrg: !flat,
-                             company: flat ? company : showWs ? Naming.companyLine(d, c, title: label) : nil) { sheet = .issues(c.id) }
+    private func convButton(_ d: BootstrapDTO, _ chat: InboxChat, group: Bool = false, guest: Bool = false, label: String? = nil, company: String? = nil,
+                            issues: IssuesToggle? = nil, onToggleIssues: (() -> Void)? = nil, flat: Bool = false) -> some View {
+        let c = chat.conv
+        Button { store.openRow(chat) } label: {
+            HierarchyConvRow(d: d, chat: chat, showIssueChip: !group, titleOverride: label, issuesToggle: issues, onToggleIssues: onToggleIssues,
+                             showOnlyOrg: !flat, company: flat ? company : nil) { sheet = .issues(c.id) }
                 .contentShape(Rectangle())
         }
         .buttonStyle(RowPressStyle())
         .accessibilityIdentifier("conv.row.\(c.id)")
-        .pinSwipe(pinned: c.pinnedAt != nil, id: c.id) { store.togglePin(c) }
+        .rowSwipe(chat, store: store)
         .contextMenu {
+            OpenItselfItem(chat: chat)
             ConversationMenuItems(conv: c)
             // Los terceros participan en los asuntos pero no los crean, ni invitan.
             if !(guest || Naming.isGuest(d, c)) {
@@ -514,7 +507,7 @@ struct GroupSectionHeader: View {
             }
             .buttonStyle(.plain)
             .accessibilityAddTraits(.isHeader)
-            .accessibilityLabel([title, unread > 0 ? L("a11y.unread", ["n": unread]) : nil].compactMap { $0 }.joined(separator: ", "))
+            .accessibilityLabel([title, unread > 0 ? InboxCount.spoken(unread) : nil].compactMap { $0 }.joined(separator: ", "))
             .accessibilityHint(open ? L("home.collapse") : L("home.expand"))
             .accessibilityIdentifier(identifier)
             Spacer()
@@ -689,7 +682,7 @@ struct CompanyRow: View {
             }
         }
         .buttonStyle(.plain)
-        .accessibilityLabel([title, pending ? L("grp.pending") : nil, unread > 0 ? L("a11y.unread", ["n": unread]) : nil].compactMap { $0 }.joined(separator: ", "))
+        .accessibilityLabel([title, pending ? L("grp.pending") : nil, unread > 0 ? InboxCount.spoken(unread) : nil].compactMap { $0 }.joined(separator: ", "))
         .accessibilityHint(open ? L("home.collapse") : L("home.expand"))
         .accessibilityIdentifier("home.org.\(org?.id ?? (pending ? "pending" : "none"))")
     }
@@ -716,153 +709,6 @@ struct UnreadPill: View {
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(muted ? Theme.badgeMuted : (color ?? Theme.badgeFallback)))
             .accessibilityHidden(true)
-    }
-}
-
-/// Fila compacta de la jerarquía: ícono (# / candado / foto / ⑂ / consulta lateral), nombre y badge;
-/// debajo, en letra pequeña, vista previa y hora; chip «◆ N asuntos» si hay asuntos abiertos.
-struct HierarchyConvRow: View {
-    @Environment(AppStore.self) private var store
-    /// Con tamaños de accesibilidad (o «Máximo» en Tú) el nombre y la vista previa usan dos líneas.
-    @Environment(\.dynamicTypeSize) private var typeSize
-    var d: BootstrapDTO
-    var c: ConversationDTO
-    var badgeColor: Color? = nil
-    var showWs = false
-    /// En Grupos los asuntos van en filas bajo el grupo: sin chip.
-    var showIssueChip = true
-    /// «{espacio} · {grupo}» cuando dos grupos de la misma empresa se llaman igual.
-    var titleOverride: String? = nil
-    /// Pendientes de sus derivadas (hilos, ramas, internas): chip «⑂ N» (antes «💬 N»), 2026-09-28.
-    var threadUnread = 0
-    /// Menciones sin leer en sus derivadas: la «@» de la fila también las cuenta.
-    var threadMentions = 0
-    /// Grupos: chip «◆ N asuntos · N vencidos ⌄» que despliega o pliega sus asuntos (sin abrir el chat).
-    var issuesToggle: IssuesToggle? = nil
-    var onToggleIssues: (() -> Void)? = nil
-    /// «Solo {empresa}» junto al nombre de un grupo interno (en la Lista basta el candado: el título ya lleva la empresa).
-    var showOnlyOrg = true
-    /// Empresa en gris pequeño bajo el nombre (1.7.1): Lista, fijados, DMs 1:1 y búsqueda. En el Árbol no va.
-    var company: String? = nil
-    var onIssues: () -> Void
-
-    var body: some View {
-        let title = titleOverride ?? Naming.sideRowTitle(d, c)
-        let blocked = c.memberIds.contains(where: { store.blockedUserIds.contains($0) })
-        let preview = blocked ? L("safety.previewHidden") : (L10n.listPreview(c) ?? L("conv.noMessages"))
-        let time = L10n.timeLabel(c.lastMessageAt)
-        HStack(alignment: .top, spacing: 10) {
-            ConvIcon(d: d, c: c, size: 30)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(title).font(.subheadline.weight(c.unread > 0 && !c.isMuted ? .bold : .medium)).foregroundStyle(Theme.textPrimary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    if showWs, let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) {
-                        Text("· \(ws.name)").font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    // Un grupo interno lleva candado y «Solo {empresa}».
-                    if showOnlyOrg, c.kind == .internal, let o = Naming.org(d, c.internalOrgId) {
-                        Text(L("grp.onlyOrg", ["org": o.name])).font(.caption2.weight(.semibold)).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                    }
-                    if c.isMuted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.textSecondary).accessibilityHidden(true) }
-                    Spacer(minLength: 4)
-                    if c.pinnedAt != nil {
-                        Text("📌").font(.caption2).accessibilityHidden(true).accessibilityIdentifier("row.pinned.\(c.id)")
-                    }
-                    if threadUnread > 0 {
-                        Text("⑂ \(threadUnread)").font(.caption2.weight(.bold)).foregroundStyle(Theme.accentText).monospacedDigit()
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Theme.orange.opacity(0.14)))
-                            .help(L("tree.chipHelp", ["n": threadUnread]))
-                            .accessibilityLabel(L("tree.chipHelp", ["n": threadUnread]))
-                            .accessibilityIdentifier("grp.threadUnread.\(c.id)")
-                    }
-                    // En la misma línea que el nombre (como la web): plegado, cada grupo ocupa su fila y nada más.
-                    if let t = issuesToggle { issuesChip(t) }
-                    if c.unreadMentions > 0 || threadMentions > 0 { MentionBadge() }
-                    if c.unread > 0 { UnreadPill(count: c.unread, color: badgeColor, muted: c.isMuted && c.unreadMentions == 0) }
-                }
-                if let company {
-                    Text(company).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                        .padding(.top, -1)
-                        .accessibilityIdentifier("row.company.\(c.id)")
-                }
-                if Naming.isSide(c) {
-                    // DMs: el sidechat se distingue con su burbuja y, si veo el origen, «desde #Grupo».
-                    HStack(spacing: 6) {
-                        Text(L("dm.side")).font(.caption2.weight(.bold)).foregroundStyle(Theme.sideText)
-                            .padding(.horizontal, 7).padding(.vertical, 2)
-                            .background(Capsule().fill(Theme.sideFill))
-                            .accessibilityIdentifier("dm.sideTag")
-                        if let origin = Naming.sideOrigin(d, c) {
-                            Text(L("dm.fromOrigin", ["name": Naming.title(d, origin)])).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1)
-                        }
-                    }
-                }
-                HStack(spacing: 6) {
-                    Text(preview).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
-                    Spacer(minLength: 4)
-                    Text(time).font(.caption2).foregroundStyle(Theme.textSecondary)
-                }
-                if showIssueChip && c.openIssues > 0 {
-                    Button(action: onIssues) {
-                        Text(c.openIssues == 1 ? L("issue.chipOne") : L("issue.chipMany", ["n": c.openIssues]))
-                            .font(.caption2.weight(.semibold)).foregroundStyle(Theme.accentText)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Capsule().fill(Theme.orange.opacity(0.12)))
-                    }
-                    .buttonStyle(.borderless)
-                    .accessibilityIdentifier("conv.issues.\(c.id)")
-                }
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel([title, company, Naming.isSide(c) ? L("dm.side") : nil,
-                             Naming.sideOrigin(d, c).map { L("dm.fromOrigin", ["name": Naming.title(d, $0)]) },
-                             c.pinnedAt != nil ? L("side.pinned") : nil,
-                             c.isMuted ? L("side.muted") : nil, c.unreadMentions > 0 || threadMentions > 0 ? L("mention.youMentioned") : nil,
-                             c.unread > 0 ? L("a11y.unread", ["n": c.unread]) : nil,
-                             threadUnread > 0 ? L("tree.chipHelp", ["n": threadUnread]) : nil, preview, time,
-                             issueCountLabel].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: ", "))
-        .accessibilityActions {
-            if let t = issuesToggle, let onToggleIssues {
-                Button(t.expanded ? L("grp.hideIssues") : L("grp.showIssues"), action: onToggleIssues)
-            }
-        }
-    }
-
-    /// Asuntos para VoiceOver: los del chip (con vencidos) o el conteo del servidor.
-    private var issueCountLabel: String? {
-        let n = issuesToggle?.count ?? c.openIssues
-        guard n > 0 else { return nil }
-        var s = (n == 1 ? L("issue.chipOne") : L("issue.chipMany", ["n": n])).replacingOccurrences(of: "◆ ", with: "")
-        if let o = issuesToggle?.overdue, o > 0 { s += ", " + (o == 1 ? L("grp.overdueOne") : L("grp.overdueMany", ["n": o])) }
-        return s
-    }
-
-    private func issuesChip(_ t: IssuesToggle) -> some View {
-        Button { onToggleIssues?() } label: {
-            // «◆ 18 · 2! ›»: el conteo, los vencidos en rojo y el chevron que gira al desplegar.
-            HStack(spacing: 3) {
-                Text("◆ \(t.count)").foregroundStyle(Theme.accentText).monospacedDigit()
-                if t.overdue > 0 { Text("· \(t.overdue)!").foregroundStyle(.red).monospacedDigit() }
-                Image(systemName: "chevron.right").scaledFont(8, weight: .heavy, relativeTo: .caption).foregroundStyle(Theme.accentText)
-                    .rotationEffect(.degrees(t.expanded ? 90 : 0))
-            }
-            .font(.caption2.weight(.bold))
-            .lineLimit(1)
-            .padding(.horizontal, 7).padding(.vertical, 2)
-            .background(Capsule().fill(Theme.orange.opacity(t.expanded ? 0.22 : 0.12)))
-            // Área táctil más grande que la cápsula (sin agrandar la fila).
-            .padding(.vertical, 6).padding(.horizontal, 2)
-            .contentShape(Rectangle())
-            .padding(.vertical, -6)
-        }
-        .fixedSize()
-        .layoutPriority(1)
-        .buttonStyle(.borderless)
-        .accessibilityLabel(issueCountLabel ?? "")
-        .accessibilityHint(t.expanded ? L("grp.hideIssues") : L("grp.showIssues"))
-        .accessibilityIdentifier("grp.issuesToggle.\(c.id)")
     }
 }
 

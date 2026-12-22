@@ -143,8 +143,11 @@ final class GroupsTests: XCTestCase {
 
     func testUnreadBadgesPerTab() throws {
         let d = try boot()
-        XCTAssertEqual(Naming.groupsUnread(d), 4, "grupos (y sus hilos) con espacio no silenciados")
-        XCTAssertEqual(Naming.dmsUnread(d), 4, "directos y chats, sidechats incluidos")
+        let n = InboxCount.totals(d)
+        XCTAssertEqual(n.groups, HomeFilter.unread.groupCount(d), "el globo de Grupos dice lo mismo que su filtro «No leídos»")
+        XCTAssertEqual(n.groups, 2, "chats, no mensajes: g1 y r1 (por su hilo); la silenciada no cuenta")
+        XCTAssertEqual(n.dms, Naming.dmChats(d).filter(\.tree.isUnread).count, "el globo de DMs dice cuántas filas hay por leer")
+        XCTAssertEqual(n.dms, 2, "el directo y el sidechat")
     }
 
     func testRelationsForNewGroupAndGuestRole() throws {

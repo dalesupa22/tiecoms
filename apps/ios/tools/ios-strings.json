@@ -1568,8 +1568,8 @@
     "Until tomorrow"
   ],
   "mute.hint": [
-    "Sin notificaciones ni sonido, salvo que te mencionen. Los mensajes siguen contando como sin leer.",
-    "No notifications or sound unless someone mentions you. Messages still count as unread."
+    "Sin notificaciones ni sonido, salvo que te mencionen. Sus mensajes no suman en los no leídos.",
+    "No notifications or sound unless you’re mentioned. Its messages don’t add to your unread count."
   ],
   "mute.state.date": [
     "Silenciado hasta el {date}",
@@ -6542,5 +6542,341 @@
   "person.signOutReasonPh": [
     "Ej.: incumplimiento de políticas, equipo perdido…",
     "E.g. policy violation, lost device…"
+  ],
+  "row.unread": [
+    "{n} mensajes sin leer",
+    "{n} unread messages"
+  ],
+  "row.unreadOne": [
+    "1 mensaje sin leer",
+    "1 unread message"
+  ],
+  "row.chats": [
+    "{n} chats sin leer",
+    "{n} unread chats"
+  ],
+  "row.chatsOne": [
+    "1 chat sin leer",
+    "1 unread chat"
+  ],
+  "row.inThread": [
+    "En el hilo «{name}»",
+    "In the thread “{name}”"
+  ],
+  "row.sideOf": [
+    "Sidechat de {name}",
+    "Sidechat from {name}"
+  ],
+  "read.all": [
+    "Marcar todo como leído",
+    "Mark all as read"
+  ],
+  "read.allButMentions": [
+    "Todo, menos donde me mencionan",
+    "All except where I’m mentioned"
+  ],
+  "read.done": [
+    "chats marcados como leídos",
+    "chats marked as read"
+  ],
+  "swipe.read": [
+    "Leído",
+    "Read"
+  ],
+  "swipe.unread": [
+    "No leído",
+    "Unread"
+  ],
+  "cal.now": [
+    "En curso",
+    "Now"
+  ],
+  "cal.endsIn": [
+    "termina en {n} min",
+    "ends in {n} min"
+  ],
+  "cal.inMin": [
+    "En {n} min",
+    "In {n} min"
+  ],
+  "cal.inHour": [
+    "En {n} h",
+    "In {n} h"
+  ],
+  "cal.inDays": [
+    "En {n} días",
+    "In {n} days"
+  ],
+  "info.group": [
+    "Info del grupo",
+    "Group info"
+  ],
+  "info.person": [
+    "Perfil",
+    "Profile"
+  ],
+  "info.message": [
+    "Mensaje",
+    "Message"
+  ],
+  "info.video": [
+    "Video",
+    "Video"
+  ],
+  "info.meeting": [
+    "Reunión",
+    "Meeting"
+  ],
+  "info.search": [
+    "Buscar",
+    "Search"
+  ],
+  "info.addPeople": [
+    "Agregar personas",
+    "Add people"
+  ],
+  "info.findPeople": [
+    "Buscar por nombre, rol o empresa",
+    "Search by name, role or company"
+  ],
+  "info.nobody": [
+    "Nadie coincide con «{q}».",
+    "Nobody matches “{q}”."
+  ],
+  "info.noCompany": [
+    "Sin empresa",
+    "No company"
+  ],
+  "info.seeAll": [
+    "Ver los {n}",
+    "See all {n}"
+  ],
+  "info.less": [
+    "Ver menos",
+    "See less"
+  ],
+  "info.failed": [
+    "No se pudo cargar.",
+    "Could not load."
+  ],
+  "info.meetings": [
+    "Reuniones",
+    "Meetings"
+  ],
+  "info.noMeetings": [
+    "No hay reuniones próximas.",
+    "No upcoming meetings."
+  ],
+  "info.calendar": [
+    "Ver el calendario del grupo",
+    "See the group calendar"
+  ],
+  "info.noTasks": [
+    "No hay tareas abiertas.",
+    "No open tasks."
+  ],
+  "info.allTasks": [
+    "Ver todas las tareas",
+    "See all tasks"
+  ],
+  "info.shared": [
+    "Compartido",
+    "Shared"
+  ],
+  "info.giveTask": [
+    "Asignarle una tarea",
+    "Assign a task"
+  ],
+  "info.inGroup": [
+    "En {name}",
+    "In {name}"
+  ],
+  "info.contact": [
+    "Contacto",
+    "Contact"
+  ],
+  "info.commonMeetings": [
+    "Reuniones en común",
+    "Meetings in common"
+  ],
+  "info.noCommonMeetings": [
+    "No tienen reuniones próximas.",
+    "You have no upcoming meetings together."
+  ],
+  "info.pastMeetings": [
+    "Ver las que ya pasaron",
+    "See past meetings"
+  ],
+  "info.commonTasks": [
+    "Tareas en común",
+    "Tasks in common"
+  ],
+  "info.noCommonTasks": [
+    "No hay tareas pendientes entre ustedes.",
+    "Nothing pending between you."
+  ],
+  "info.yourTurn": [
+    "Te toca a ti",
+    "On your side"
+  ],
+  "info.theirTurn": [
+    "Le toca a {name}",
+    "On {name}’s side"
+  ],
+  "mtag.mine": [
+    "Tu rol aquí",
+    "Your role here"
+  ],
+  "mtag.his": [
+    "Su rol aquí",
+    "Their role here"
+  ],
+  "mtag.of": [
+    "Rol de {name}",
+    "{name}’s role"
+  ],
+  "mtag.in": [
+    "en {name}",
+    "in {name}"
+  ],
+  "mtag.empty": [
+    "Cuéntale al grupo qué haces",
+    "Tell the group what you do"
+  ],
+  "mtag.emptyFor": [
+    "Todavía no tiene",
+    "Not set yet"
+  ],
+  "mtag.add": [
+    "Ponerle un rol",
+    "Set a role"
+  ],
+  "mtag.addMine": [
+    "Poner mi rol",
+    "Set my role"
+  ],
+  "mtag.change": [
+    "Cambiar el rol",
+    "Change role"
+  ],
+  "mtag.ph": [
+    "Ej.: Líder de proyecto, Diseño",
+    "E.g. Project lead, Design"
+  ],
+  "mtag.ideas": [
+    "Lidera el proyecto|Toma las decisiones|Soporte|Diseño|Finanzas",
+    "Leads the project|Makes the decisions|Support|Design|Finance"
+  ],
+  "mtag.help": [
+    "Di qué haces o cómo te conocen en este grupo. Lo ve todo el grupo, también quien entre después. No cambia tus permisos.",
+    "Say what you do or how you’re known in this group. Everyone in the group sees it, including people who join later. It doesn’t change your permissions."
+  ],
+  "mtag.helpFor": [
+    "Di qué hace {name} en este grupo. Lo ve todo el grupo, también quien entre después. No cambia sus permisos.",
+    "Say what {name} does in this group. Everyone in the group sees it, including people who join later. It doesn’t change their permissions."
+  ],
+  "mtag.preview": [
+    "Así se ve",
+    "Preview"
+  ],
+  "mtag.remove": [
+    "Quitar",
+    "Remove"
+  ],
+  "mtag.saved": [
+    "Rol guardado",
+    "Role saved"
+  ],
+  "mtag.removed": [
+    "Rol quitado",
+    "Role removed"
+  ],
+  "cal.nextUp": [
+    "Lo que sigue",
+    "Up next"
+  ],
+  "cal.toAnswer": [
+    "Por responder",
+    "Needs your answer"
+  ],
+  "err.assistant_failed": [
+    "gg no pudo responder. Inténtalo de nuevo.",
+    "gg couldn’t answer. Try again."
+  ],
+  "err.assistant_unavailable": [
+    "gg no está disponible ahora.",
+    "gg isn’t available right now."
+  ],
+  "msg.actions": [
+    "Acciones del mensaje",
+    "Message actions"
+  ],
+  "inbox.fAll": [
+    "Todos",
+    "All"
+  ],
+  "cal.ans.yes": [
+    "Voy",
+    "Going"
+  ],
+  "cal.ans.maybe": [
+    "Tal vez",
+    "Maybe"
+  ],
+  "cal.ans.no": [
+    "No voy",
+    "Not going"
+  ],
+  "cal.ans.pending": [
+    "Responder",
+    "Reply"
+  ],
+  "cal.said.yes": [
+    "Vas",
+    "You’re going"
+  ],
+  "cal.said.maybe": [
+    "Tal vez vas",
+    "You said maybe"
+  ],
+  "cal.said.no": [
+    "No vas",
+    "You’re not going"
+  ],
+  "cal.said.pending": [
+    "Sin responder",
+    "No answer"
+  ],
+  "group.photoShort": [
+    "Foto",
+    "Photo"
+  ],
+  "group.photoLater": [
+    "El grupo quedó creado, pero la foto no subió. Ponla desde la info del grupo.",
+    "The group was created, but the photo didn’t upload. Add it from the group info."
+  ],
+  "ggs.replyTo": [
+    "Para {name}",
+    "To {name}"
+  ],
+  "ggs.replyNewer": [
+    "Llegó otro mensaje: redactar para ese",
+    "A newer message arrived: draft for that one"
+  ],
+  "ggs.replyChosen": [
+    "Redactar para el mensaje de {name}",
+    "Draft for {name}’s message"
+  ],
+  "ggs.slow": [
+    "Está tardando más de lo normal. Sigo intentando…",
+    "This is taking longer than usual. Still trying…"
+  ],
+  "ggs.replaced": [
+    "Cambié lo que tenías escrito",
+    "Replaced what you had written"
+  ],
+  "info.seeAllF": [
+    "Ver las {n}",
+    "See all {n}"
   ]
 }

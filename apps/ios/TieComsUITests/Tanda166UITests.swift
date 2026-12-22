@@ -94,14 +94,19 @@ final class Tanda166UITests: XCTestCase {
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
         let toggle = app.buttons["grp.viewMode"]
         if toggle.exists && (toggle.value as? String) != "Lista" { toggle.tap() }
-        // General está leído, pero sus dos derivadas suman 11: la fila lo dice con «⑂ 11».
-        XCTAssertTrue(row.label.contains("11 sin leer en hilos y ramas"), row.label)
+        // General está leído, pero sus dos derivadas suman 11: la fila lo dice y muestra el hilo donde me mencionaron (CH125).
+        XCTAssertTrue(row.label.contains("11 mensajes sin leer"), row.label)
+        XCTAssertTrue(row.label.contains("En el hilo «Decisión · fecha de salida»"), row.label)
         XCTAssertTrue(app.buttons["home.tab.unread"].label.hasSuffix(", 2"), "«No leídos» ya no dice 0: \(app.buttons["home.tab.unread"].label)")
         XCTAssertTrue(app.buttons["home.tab.mentions"].label.hasSuffix(", 2"), "la mención antigua del hilo cuenta: \(app.buttons["home.tab.mentions"].label)")
         shot("1-01-arbol-chip-lista")
 
-        // En el chat: la franja y la lista de derivadas.
-        row.tap()
+        // En el chat: la franja y la lista de derivadas. Tocar la fila abriría el hilo pendiente (CH125, `lead`): a General se
+        // entra por el menú de la fila.
+        row.press(forDuration: 1.2)
+        let open = app.buttons["menu.open"]
+        XCTAssertTrue(open.waitForExistence(timeout: 4), "«Abrir» en el menú de la fila")
+        open.tap()
         let strip = app.buttons["chat.treeStrip"]
         XCTAssertTrue(strip.waitForExistence(timeout: 10), "franja «⑂ 11 sin leer en 2 conversaciones de este grupo · Ver»")
         XCTAssertTrue(strip.label.contains("11 sin leer en 2 conversaciones de este grupo"), strip.label)
@@ -125,8 +130,8 @@ final class Tanda166UITests: XCTestCase {
         XCTAssertTrue(markRead.waitForExistence(timeout: 4), "«Marcar como leído» en la fila de un grupo leído con derivadas pendientes")
         markRead.tap()
         let until = Date().addingTimeInterval(8)
-        while Date() < until && row.label.contains("hilos y ramas") { usleep(300_000) }
-        XCTAssertFalse(row.label.contains("hilos y ramas"), "sin chip tras marcar: \(row.label)")
+        while Date() < until && row.label.contains("sin leer") { usleep(300_000) }
+        XCTAssertFalse(row.label.contains("sin leer"), "nada pendiente tras marcar: \(row.label)")
         XCTAssertTrue(app.buttons["home.tab.unread"].label.hasSuffix(", 1"), "solo queda la Cohorte larga: \(app.buttons["home.tab.unread"].label)")
         shot("1-05-arbol-marcado-leido")
         row.press(forDuration: 1.2)
@@ -138,7 +143,7 @@ final class Tanda166UITests: XCTestCase {
         // Chat largo paginado: abrir en el primer no leído y salir sin recorrerlo no lo marca todo.
         let long = app.buttons["conv.row.\(f.longId)"]
         XCTAssertTrue(long.waitForExistence(timeout: 5))
-        XCTAssertTrue(long.label.contains("40 sin leer"), long.label)
+        XCTAssertTrue(long.label.contains("40 mensajes sin leer"), long.label)
         long.tap()
         sleep(4)
         shot("1-06-chat-largo-primer-no-leido")
@@ -146,7 +151,7 @@ final class Tanda166UITests: XCTestCase {
         XCTAssertTrue(long.waitForExistence(timeout: 5))
         sleep(1)
         XCTAssertTrue(long.label.contains("sin leer"), "lo que no se vio sigue sin leer: \(long.label)")
-        XCTAssertFalse(long.label.contains("40 sin leer"), "lo visto sí avanzó: \(long.label)")
+        XCTAssertFalse(long.label.contains("40 mensajes sin leer"), "lo visto sí avanzó: \(long.label)")
         shot("1-07-chat-largo-sigue-pendiente")
     }
 

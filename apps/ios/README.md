@@ -10,9 +10,33 @@ Especificación común: `SPEC.md`, `SPEC-v2.md` y `SPEC-v3.md` (feedback de Test
 | Bundle ID | `com.chaggu.app` (app) · `com.chaggu.app.share` (Compartir) · `com.chaggu.app.notifications` (Notification Service Extension) · pruebas `com.chaggu.app.tests` / `com.chaggu.app.uitests` |
 | Team | `B76US7H3L3` (CERTILABOR SAS), firma automática |
 | App Group | `group.com.chaggu.app`: Keychain compartido (servicio `com.chaggu.app.session`) y lista de conversaciones para la extensión |
-| Versión | 1.7.7 (build 47), en `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` de `project.yml` |
+| Versión | 1.7.32 (build 73), en `MARKETING_VERSION` / `CURRENT_PROJECT_VERSION` de `project.yml` |
 | Idiomas | es, en (inglés si el sistema no está en español) |
 | API | `https://app.chaggu.com` por defecto (web: `https://www.chaggu.com`); `-TCApiURL <url>` al lanzar (pruebas) |
+
+## 1.7.32 (73): no leídos en chats, ficha del grupo, rol, foto y eventos (CH125)
+
+Las mismas reglas que la web (`docs/CH125-CHATS-NO-LEIDOS-Y-ROLES.md` en `principal`) y que Android.
+
+- **No leídos** (`Core/InboxCount.swift`, `Core/ReadTree.swift`): se cuentan chats, no mensajes; un hilo cuenta por su grupo.
+  El ícono de la app, las pestañas y los filtros salen de ahí. El token del aviso se registra con `badge: chats`.
+- **Filas** (`UI/InboxRow.swift`): dos líneas, un solo contador. Si lo nuevo está en un hilo, la fila muestra ese mensaje y
+  tocarla abre el hilo (`InboxChat.lead`); al grupo se entra por el menú. Deslizar: derecha fijar, izquierda leído o no
+  leído, los dos con «Deshacer». «Marcar todo como leído» puede dejar las menciones.
+- **Info del grupo** (`UI/InfoViews.swift`, `UI/PersonInfo.swift`): se abre tocando el nombre. Foto, nombre, tu rol,
+  participantes, reuniones, tareas, compartido y ajustes. Tocar a alguien: mensaje, llamada, reunión, tarea y lo que hay en común.
+- **Rol en el grupo** (`Core/MemberTags.swift`): `PUT /conversations/:id/members/:userId/tag`. Sin `memberTags` en la
+  respuesta (servidor anterior) no se muestra nada.
+- **Foto del grupo**: ponerla, cambiarla, quitarla y elegirla al crear el grupo.
+- **Eventos** (`Core/AgendaRules.swift`, `UI/AgendaTop.swift`): arriba de la Agenda, lo que está en curso, lo que sigue y lo
+  que falta responder; en el chat, la reunión de ahora con «Unirse».
+- **«Responder por mí»** (`UI/GgReplyPanel.swift`, `Core/GgSide.swift`): cada borrador es de un mensaje; avisa si tarda, dice
+  si falló y deja reintentar; elegir uno sobre lo que ya escribías se puede deshacer.
+- **Posición del chat** (`Core/ChatNav.swift`): volver de otra pantalla no mueve la lista (la rueda de «mensajes anteriores»
+  volvía a pedir una página y saltaba al primer mensaje); quien está al final sigue al final cuando una tarjeta termina de
+  cargar; «↑ N nuevos» solo sale si lo pendiente está arriba. Pruebas: `ChatScrollUITests`, `CH125Tests`.
+- XcodeGen no siempre está instalado: si se edita `project.yml` a mano, la versión va también en `project.pbxproj`. No corras
+  `tools/gen-strings.mjs` sin revisar el resultado: borra textos que se agregaron directo en `Localizable.strings`.
 
 ## 1.7.5 (44): temas con no leídos primero y abrir en el tema del mensaje
 

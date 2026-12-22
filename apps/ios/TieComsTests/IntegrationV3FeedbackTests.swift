@@ -183,6 +183,6 @@ final class IntegrationV3FeedbackTests: XCTestCase {
         XCTAssertEqual(j["ok"] as? Bool, true)
         await s.unregisterPush()
         XCTAssertNil(s.registeredPushToken)
-        XCTAssertEqual(s.badgeCount, Naming.unreadCount(s.data?.conversations ?? []))
+        XCTAssertEqual(s.badgeCount, s.data.map { InboxCount.totals($0).all } ?? 0)
     }
 }

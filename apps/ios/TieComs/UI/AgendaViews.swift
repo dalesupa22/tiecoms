@@ -54,6 +54,8 @@ struct AgendaScreen: View {
                     .sorted { $0.startsAt < $1.startsAt }
                 VStack(spacing: 0) {
                     header
+                    // Lo que está pasando o sigue, y lo que espera mi respuesta (CH125).
+                    AgendaTop()
                     switch mode {
                     case .day: dayView(list)
                     case .week: weekView(list)
@@ -269,7 +271,7 @@ struct AgendaScreen: View {
     }
 
     private func eventLink(_ e: CalendarEventDTO) -> some View {
-        NavigationLink(value: Route.event(e.id)) { EventRow(event: e) }
+        NavigationLink(value: Route.event(e.id)) { EventRow(event: e, showDay: false) }
     }
 
     private func load(_ r: DateInterval) async {
@@ -282,10 +284,13 @@ struct EventRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     let event: CalendarEventDTO
     var showConv = true
+    /// En una lista por días el encabezado ya dice cuál es.
+    var showDay = true
     var body: some View {
         let d = store.data
         let conv = store.meta(event.conversationId)
         let mine = event.invitees.first { $0.userId == d?.me.id }
+        let moment = AgendaRules.moment(event), soon = moment == .live || moment == .soon
         let time = Text(AgendaTime.time(event.start))
             .font(.caption.weight(.bold)).monospacedDigit()
             .lineLimit(1)
@@ -296,7 +301,11 @@ struct EventRow: View {
         let info = VStack(alignment: .leading, spacing: 2) {
             Text((CalendarGrid.isVideoLink(event.location) ? "📹 " : "") + event.title).font(.body.weight(.semibold)).strikethrough(event.isCancelled)
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
-            Text([showConv ? conv.flatMap { c in d.map { Naming.title($0, c) } } : nil, AgendaTime.day(event.start), event.isCancelled ? L("cal.cancelled") : nil].compactMap { $0 }.joined(separator: " · "))
+            // «En curso» o «En 20 min»; si falta más, el día (salvo que la lista ya vaya por días).
+            let left = moment == .live ? L("cal.now") : soon ? L10n.countdown(event) : nil
+            let rest = [showConv ? conv.flatMap { c in d.map { Naming.title($0, c) } } : nil, left == nil && showDay ? AgendaTime.day(event.start) : nil,
+                        event.isCancelled ? L("cal.cancelled") : nil].compactMap { $0 }.joined(separator: " · ")
+            (Text(left ?? "").foregroundStyle(Theme.accentText).fontWeight(.semibold) + Text(left != nil && !rest.isEmpty ? " · " : "") + Text(rest))
                 .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
             if typeSize.isAccessibilitySize, let mine { Text(L("cal.rsvp.\(mine.rsvp.rawValue)")).font(.caption2).foregroundStyle(Theme.textSecondary) }
         }
@@ -308,8 +317,11 @@ struct EventRow: View {
                 HStack(spacing: 10) {
                     time
                     info
-                    Spacer()
-                    if let mine { Text(L("cal.rsvp.\(mine.rsvp.rawValue)")).font(.caption2).foregroundStyle(Theme.textSecondary) }
+                    Spacer(minLength: 0)
+                    if let mine {
+                        Text(L("cal.rsvp.\(mine.rsvp.rawValue)")).font(.caption2.weight(mine.rsvp == .pending && AgendaRules.isOpen(event) ? .semibold : .regular))
+                            .foregroundStyle(mine.rsvp == .pending && AgendaRules.isOpen(event) ? Theme.accentText : Theme.textSecondary)
+                    }
                 }
             }
         }
@@ -395,14 +407,14 @@ struct EventDetailView: View {
                 if canEdit && !ev.isCancelled {
                     Button(L("cal.edit")) { editing = true }
                     Button(L("cal.cancel"), role: .destructive) { confirmCancel = true }
+                        .confirmationDialog(L("cal.cancelConfirm"), isPresented: $confirmCancel, titleVisibility: .visible) {
+                            Button(L("cal.cancel"), role: .destructive) { Task { do { try await store.cancelEvent(ev.id) } catch { self.error = L10n.errorText(error) } } }
+                        }
                 }
                 if let error { Text(error).foregroundStyle(.red).font(.footnote) }
             }
         }
         .scrollContentBackground(.hidden)
-        .confirmationDialog(L("cal.cancelConfirm"), isPresented: $confirmCancel, titleVisibility: .visible) {
-            Button(L("cal.cancel"), role: .destructive) { Task { do { try await store.cancelEvent(ev.id) } catch { self.error = L10n.errorText(error) } } }
-        }
     }
 
     private func stamp(_ d: Date) -> String {

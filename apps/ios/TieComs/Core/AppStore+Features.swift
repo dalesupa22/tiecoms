@@ -5,7 +5,7 @@ import SwiftUI
 /// preferencias, asuntos, agenda, recordatorios, bifurcaciones, dominios,
 /// WhatsApp y eliminación de la cuenta.
 extension AppStore {
-    private func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s }
+    func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s }
 
     // MARK: Seguridad
 
@@ -513,6 +513,12 @@ extension AppStore {
         }
         let r = try await createChat(userIds: [personId], name: nil)
         navigate(to: .conversation(r.id))
+    }
+
+    /// Id del directo con una persona, sin abrirlo: el que ya existe o uno nuevo (agendar o asignarle algo desde su ficha).
+    func directId(with personId: String) async throws -> String {
+        if let d = data, let c = QuickSearch.direct(d, with: personId) { return c.id }
+        return try await createChat(userIds: [personId], name: nil).id
     }
 
     /// POST /me/notes → { id }: crea o recupera el directo conmigo mismo («Tú»).

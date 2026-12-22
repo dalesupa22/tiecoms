@@ -35,31 +35,34 @@ struct WaInboxRow: View {
     var multi = false
     @Environment(\.dynamicTypeSize) private var typeSize
     var body: some View {
-        let off = chat.isDisconnected
-        HStack(alignment: .top, spacing: 10) {
-            Avatar(name: chat.name.isEmpty ? "WhatsApp" : chat.name, org: nil, size: 30, fill: PersonColor.fill(chat.inboxKey))
+        let off = chat.isDisconnected, loud = chat.unread > 0 && !off
+        HStack(alignment: .center, spacing: 10) {
+            Avatar(name: chat.name.isEmpty ? "WhatsApp" : chat.name, org: nil, size: HierarchyConvRow.iconSize, fill: PersonColor.fill(chat.inboxKey))
                 .overlay(alignment: .bottomTrailing) {
-                    WaIcon(size: 14).overlay(Circle().stroke(Theme.background, lineWidth: 1.5)).offset(x: 3, y: 3)
+                    WaIcon(size: 16).overlay(Circle().stroke(Theme.background, lineWidth: 1.5)).offset(x: 3, y: 3)
                 }
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(chat.name).font(.subheadline.weight(chat.unread > 0 ? .bold : .medium)).foregroundStyle(Theme.textPrimary)
-                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(chat.name).font(.callout.weight(loud ? .bold : .medium)).foregroundStyle(Theme.textPrimary)
+                        .lineLimit(typeSize.isAccessibilitySize ? 2 : 1).layoutPriority(1)
                     if multi { WaAccountDot(accountId: chat.accountId, size: 7) }
                     Spacer(minLength: 4)
                     if chat.inboxPinnedAt != nil {
-                        Text("📌").font(.caption2).accessibilityHidden(true).accessibilityIdentifier("row.pinned.\(chat.inboxKey)")
+                        Image(systemName: "pin.fill").font(.caption2).foregroundStyle(Theme.textSecondary)
+                            .accessibilityHidden(true).accessibilityIdentifier("row.pinned.\(chat.inboxKey)")
                     }
-                    if chat.unread > 0 && !off { UnreadPill(count: chat.unread, color: WaColors.badge).accessibilityIdentifier("wa.row.unread") }
-                }
-                if off {
-                    Text(L("wa.disconnected")).font(.caption2).foregroundStyle(Color.red.opacity(0.8)).lineLimit(1).padding(.top, -1)
+                    Text(L10n.timeLabel(chat.lastMessageAt)).font(.caption.weight(loud ? .semibold : .regular))
+                        .foregroundStyle(loud ? Theme.textPrimary : Theme.textSecondary).lineLimit(1).fixedSize()
                 }
                 HStack(spacing: 6) {
-                    Text(chat.lastPreview ?? "").font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    if off { Text(L("wa.disconnected")).font(.footnote.weight(.semibold)).foregroundStyle(Color.red.opacity(0.8)).lineLimit(1) }
+                    else {
+                        Text(chat.lastPreview ?? "").font(.footnote).foregroundStyle(loud ? Theme.textPrimary.opacity(0.78) : Theme.textSecondary)
+                            .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                    }
                     Spacer(minLength: 4)
-                    Text(L10n.timeLabel(chat.lastMessageAt)).font(.caption2).foregroundStyle(Theme.textSecondary)
+                    if loud { ChatCount(n: chat.unread, level: .unread).accessibilityIdentifier("wa.row.unread") }
                 }
             }
         }
@@ -174,12 +177,6 @@ extension View {
 }
 
 extension AppStore {
-    /// Fijar o quitar una conversación de chaggu desde el deslizar (con aviso si falla).
-    func togglePin(_ c: ConversationDTO) {
-        let pinned = c.pinnedAt != nil
-        Haptics.tap()
-        Task { do { try await setConversationPrefs(c.id, pinned: !pinned) } catch { show(L10n.errorText(error)) } }
-    }
     func toggleWaPin(_ w: WaChatDTO) {
         Haptics.tap()
         Task { do { try await waSetInboxPinned(w, w.inboxPinnedAt == nil) } catch { show(L10n.errorText(error)) } }

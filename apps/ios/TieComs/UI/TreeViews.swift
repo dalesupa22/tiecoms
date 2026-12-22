@@ -17,7 +17,7 @@ struct TreeUnreadStrip: View {
                 let mention = list.contains { $0.unreadMentions > 0 }
                 Button(action: onOpen) {
                     HStack(spacing: 6) {
-                        Text(TreeText.strip(n: n, k: list.count, chat: c.kind.isChat))
+                        Text(TreeText.strip(n: n, k: list.count, chat: c.kind.isChat, name: list.first.map { Naming.title(d, $0) } ?? ""))
                             .font(.footnote.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                             .lineLimit(2).multilineTextAlignment(.leading)
                         if mention { MentionBadge() }
@@ -30,7 +30,7 @@ struct TreeUnreadStrip: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel(TreeText.strip(n: n, k: list.count, chat: c.kind.isChat) + (mention ? ", " + L("mention.youMentioned") : ""))
+                .accessibilityLabel(TreeText.strip(n: n, k: list.count, chat: c.kind.isChat, name: list.first.map { Naming.title(d, $0) } ?? "") + (mention ? ", " + L("mention.youMentioned") : ""))
                 .accessibilityHint(L("tree.view"))
                 .accessibilityIdentifier("chat.treeStrip")
             }
@@ -39,9 +39,10 @@ struct TreeUnreadStrip: View {
 }
 
 enum TreeText {
-    static func strip(n: Int, k: Int, chat: Bool) -> String {
+    /// `name`: la única conversación pendiente, cuando es una sola («3 sin leer en «Obra»»).
+    static func strip(n: Int, k: Int, chat: Bool, name: String) -> String {
         let key = chat ? (k == 1 ? "tree.stripChatOne" : "tree.stripChat") : (k == 1 ? "tree.stripOne" : "tree.strip")
-        return L(key, ["n": n, "k": k])
+        return L(key, ["n": n, "k": k, "name": name])
     }
 }
 

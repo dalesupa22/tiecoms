@@ -172,6 +172,9 @@ struct MainView: View {
     /// Pestañas ya abiertas en la barra propia (se crean al visitarlas y conservan su pila).
     @State private var visited: Set<AppTab> = []
     @State private var keyboardVisible = false
+    /// Chats por leer, memorizados por sus entradas.
+    struct TotalsKey: Equatable { var d: BootstrapDTO; var wa: [WaChatDTO]; var workOnly: Bool }
+    @State private var totals = Memo<TotalsKey, InboxCount>()
 
     var body: some View {
         @Bindable var store = store
@@ -282,10 +285,16 @@ extension MainView {
                            selected: false, moon: store.dndActive || store.sleepActive)
     }
 
+    /// Chats por leer de Grupos y DMs. Se arma una sola vez por cambio, no una por pestaña.
+    private func inboxTotals(_ d: BootstrapDTO?) -> InboxCount {
+        guard let d else { return InboxCount() }
+        return totals(.init(d: d, wa: store.waInbox, workOnly: store.waWorkOnly)) { InboxCount.totals(d, wa: store.waInbox, workOnly: store.waWorkOnly) }
+    }
+
     fileprivate func badge(_ t: AppTab, _ d: BootstrapDTO?) -> Int {
         switch t {
-        case .home: return d.map(Naming.groupsUnread) ?? 0
-        case .dms: return d.map(Naming.dmsUnread) ?? 0
+        case .home: return inboxTotals(d).groups
+        case .dms: return inboxTotals(d).dms
         case .issues: return store.myOpenIssues
         case .calls: return store.missedCalls
         default: return 0
@@ -408,8 +417,8 @@ struct ToastView: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, undo == nil ? 10 : 2)
-            .background(Capsule().fill(Theme.ink.opacity(0.92)))
-            .padding(.bottom, inSheet ? 16 : 64)
+            .background(Capsule().fill(Theme.ink.opacity(0.94)).overlay(Capsule().strokeBorder(.white.opacity(0.16))).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
+            .padding(.bottom, inSheet ? 16 : max(64, (store.chatBar?.height ?? 0) + 12))
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .accessibilityElement(children: .contain)
@@ -521,7 +530,8 @@ struct AppTabBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(it.label)
-                .accessibilityValue(it.badge > 0 ? L(it.missed ? "calls.missedN" : "a11y.unread", ["n": it.badge]) : "")
+                .accessibilityValue(it.badge == 0 ? "" : it.missed ? L("calls.missedN", ["n": it.badge])
+                    : it.tab == .home || it.tab == .dms ? InboxCount.spoken(it.badge) : L("a11y.unread", ["n": it.badge]))
                 .accessibilityAddTraits(on ? [.isSelected] : [])
                 .accessibilityIdentifier(it.identifier)
             }

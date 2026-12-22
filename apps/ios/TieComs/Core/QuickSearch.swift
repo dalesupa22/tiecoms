@@ -39,7 +39,8 @@ enum QuickSearch {
     static func groups(_ d: BootstrapDTO, query: String) -> [ConversationDTO] {
         let q = fold(query.trimmingCharacters(in: .whitespaces))
         guard !q.isEmpty else { return [] }
-        return d.conversations.filter { Naming.isGroupRow($0) && !Naming.isThread($0) }
+        let ix = ReadTree.Index(d)
+        return d.conversations.filter { Naming.isGroupRow($0) && !ix.isNested($0) }
             .filter { c in
                 var hay = [Naming.title(d, c)]
                 if let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) {

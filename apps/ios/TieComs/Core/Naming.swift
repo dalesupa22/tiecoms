@@ -218,6 +218,15 @@ extension Naming {
         return L("home.path", ["org": org.name, "space": ws.name])
     }
 
+    /// Lo último que se dijo, con quién lo dijo («Tú: …», «Beto: …»); en un directo solo aclara lo mío.
+    static func rowPreview(_ d: BootstrapDTO, _ c: ConversationDTO) -> String? {
+        guard let text = L10n.listPreview(c) else { return nil }
+        guard let author = c.lastHumanPreview?.authorId else { return text }
+        let who = author == d.me.id ? L("common.youShort")
+            : c.kind == .direct ? nil : person(d, author)?.name.split(separator: " ").first.map(String.init)
+        return who.map { "\($0): \(text)" } ?? text
+    }
+
     static func unreadCount(_ list: [ConversationDTO]) -> Int { list.reduce(0) { $0 + ($1.isMuted ? 0 : $1.unread) } }
 
     static func homeTree(_ d: BootstrapDTO, query: String = "", filterWorkspace: String? = nil, tab: HomeFilter = .all) -> HomeTree {
@@ -345,11 +354,14 @@ enum HomeFilter: String, CaseIterable, Identifiable {
 
     /// Chips de Grupos: chats y sidechats viven en la pestaña DMs.
     static let groupCases: [HomeFilter] = [.all, .unread, .mentions, .issues]
-    /// Cuenta solo filas de grupo (conversaciones de un espacio).
-    /// «No leídos» y «Menciones» con la regla del árbol: un grupo leído con derivadas pendientes cuenta.
+    /// Cuenta solo filas de grupo (conversaciones de un espacio): cuántos chats salen al tocar el filtro.
+    /// «No leídos» con la regla del árbol: un grupo leído con derivadas pendientes cuenta. «Menciones» lista cada
+    /// mención, así que cuenta veces que me mencionaron.
     func groupCount(_ d: BootstrapDTO) -> Int {
         let ix = ReadTree.Index(d)
-        return d.conversations.filter { Naming.isGroupRow($0) && !Naming.isThread($0) && includes($0, tree: ix.pending($0)) }.count
+        let rows = d.conversations.filter { Naming.isGroupRow($0) && !$0.archived && !ix.isNested($0) }
+        if self == .mentions { return rows.reduce(0) { $0 + ix.pending($1).mentions } }
+        return rows.filter { includes($0, tree: ix.pending($0)) }.count
     }
     static var savedGroups: HomeFilter { groupCases.contains(saved) ? saved : .all }
 

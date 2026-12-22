@@ -66,7 +66,8 @@ final class BandejaTests: XCTestCase {
         XCTAssertEqual(companies["r1"], "Ongoing", "Relaciones → la contraparte")
         XCTAssertEqual(companies["p1"], "Nestlé", "relación pendiente → counterpartName")
         XCTAssertEqual(companies["x1"], "Acme", "Invitado en → la anfitriona")
-        XCTAssertEqual(list.first { $0.id == "r1" }?.threadUnread, 5, "«💬 N» de sus hilos")
+        XCTAssertEqual(list.first { $0.id == "r1" }?.threadUnread, 5, "lo de sus hilos")
+        XCTAssertEqual(list.first { $0.id == "r1" }?.chat.count, 6, "una sola cifra: lo suyo y lo de sus hilos")
     }
 
     func testListLabelDoesNotRepeatCompany() {
@@ -92,7 +93,7 @@ final class BandejaTests: XCTestCase {
 
     func testBucketsPinnedUnreadRecentAndEmptyOnesHidden() throws {
         let list = Naming.groupsList(try boot())
-        let b = InboxBucket.split(list, conv: \.conv, extraUnread: \.threadUnread)
+        let b = InboxBucket.split(list, conv: \.chat.sum)
         XCTAssertEqual(b.map(\.bucket), [.pinned, .unread, .recent])
         XCTAssertEqual(b.map { $0.items.map(\.id) }, [["g2"], ["r1", "g1"], ["x1", "p1"]])
         let onlyRecent = InboxBucket.split([try conv("a", at: "2026-09-01T00:00:00Z")], conv: { $0 })

@@ -24,13 +24,12 @@ struct WorkspaceDetailsView: View {
     private func list(_ d: BootstrapDTO, _ ws: WorkspaceDTO) -> some View {
         let convs = d.conversations.filter { $0.workspaceId == ws.id && !Naming.isSide($0) }
             .sorted { ($0.lastMessageAt ?? "") > ($1.lastMessageAt ?? "") }
-        let color: Color? = Naming.counterpartOrg(d, ws).flatMap { Theme.badgeColor($0.colorBg) }
         return List {
             Section { header(d, ws) }
             Section {
                 ForEach(convs) { c in
                     NavigationLink(value: Route.conversation(c.id)) {
-                        HierarchyConvRow(d: d, c: c, badgeColor: color) { issuesFor = c.id }
+                        HierarchyConvRow(d: d, chat: InboxChat(conv: c)) { issuesFor = c.id }
                     }
                 }
             } header: { Text(L("ws.yourGroups")) } footer: { Text(L("ws.onlyYours")) }

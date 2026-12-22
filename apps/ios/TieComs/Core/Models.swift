@@ -284,6 +284,11 @@ struct ConversationDTO: Codable, Equatable, Identifiable, Sendable {
     var adminIds: [String]? = nil
     /// Quien creó el grupo: no se le quita el admin ni se le saca. nil = servidor anterior.
     var createdBy: String? = nil
+    /// Rol de cada quien en el grupo, con sus palabras (CH125, como la etiqueta de miembro de WhatsApp): persona → texto.
+    /// nil = servidor anterior o un directo (no se muestra nada de esto).
+    var memberTags: [String: String]? = nil
+    /// Archivado para mí: no sale en las listas ni cuenta; se encuentra al buscar y en «Archivados».
+    var archived = false
 
     var isMuted: Bool { (ISODate.parse(mutedUntil) ?? .distantPast) > Date() }
 
@@ -323,6 +328,8 @@ struct ConversationDTO: Codable, Equatable, Identifiable, Sendable {
         sound = c.o("sound")
         adminIds = c.o("adminIds")
         createdBy = c.o("createdBy")
+        memberTags = c.o("memberTags")
+        archived = c.v("archived", false)
     }
 }
 
@@ -864,7 +871,8 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
     case messageCreated(conversationId: String, eventSeq: Int, message: MessageDTO)
     case messageUpdated(conversationId: String, eventSeq: Int, message: MessageDTO)
     /// `adminIds` llega desde la migración 030; nil = servidor anterior (no cambia los admins conocidos).
-    case membersChanged(conversationId: String, eventSeq: Int, memberIds: [String], adminIds: [String]? = nil)
+    /// `memberTags`: los roles del grupo (CH125); nil = servidor anterior (no cambia los conocidos).
+    case membersChanged(conversationId: String, eventSeq: Int, memberIds: [String], adminIds: [String]? = nil, memberTags: [String: String]? = nil)
     case issueUpdated(conversationId: String, eventSeq: Int, issue: IssueDTO)
     case pinsChanged(conversationId: String, eventSeq: Int, messageIds: [String])
     /// Temas del chat: trae la lista completa (activos y archivados) y reemplaza la local.
@@ -878,13 +886,13 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
 
     var conversationId: String {
         switch self {
-        case .messageCreated(let c, _, _), .messageUpdated(let c, _, _), .membersChanged(let c, _, _, _), .issueUpdated(let c, _, _),
+        case .messageCreated(let c, _, _), .messageUpdated(let c, _, _), .membersChanged(let c, _, _, _, _), .issueUpdated(let c, _, _),
              .pinsChanged(let c, _, _), .topicsChanged(let c, _, _), .calendarUpdated(let c, _, _), .callUpdated(let c, _, _), .mailUpdated(let c, _, _), .other(_, let c, _): return c
         }
     }
     var eventSeq: Int {
         switch self {
-        case .messageCreated(_, let s, _), .messageUpdated(_, let s, _), .membersChanged(_, let s, _, _), .issueUpdated(_, let s, _),
+        case .messageCreated(_, let s, _), .messageUpdated(_, let s, _), .membersChanged(_, let s, _, _, _), .issueUpdated(_, let s, _),
              .pinsChanged(_, let s, _), .topicsChanged(_, let s, _), .calendarUpdated(_, let s, _), .callUpdated(_, let s, _), .mailUpdated(_, let s, _), .other(_, _, let s): return s
         }
     }
@@ -900,7 +908,7 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
         case "message.updated":
             if let m: MessageDTO = c.o("message") { self = .messageUpdated(conversationId: conv, eventSeq: seq, message: m); return }
         case "members.changed":
-            self = .membersChanged(conversationId: conv, eventSeq: seq, memberIds: c.v("memberIds", []), adminIds: c.o("adminIds")); return
+            self = .membersChanged(conversationId: conv, eventSeq: seq, memberIds: c.v("memberIds", []), adminIds: c.o("adminIds"), memberTags: c.o("memberTags")); return
         case "issue.updated":
             if let i: IssueDTO = c.o("issue") { self = .issueUpdated(conversationId: conv, eventSeq: seq, issue: i); return }
         case "pins.changed":

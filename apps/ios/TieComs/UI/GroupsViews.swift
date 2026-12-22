@@ -44,6 +44,8 @@ struct NewGroupSheet: View {
     /// «Nuevo grupo aquí»: el espacio queda fijo.
     @State private var fixedWs: String?
     @State private var name = ""
+    /// Foto ya recortada; se sube apenas el grupo existe.
+    @State private var photo: Data?
     @State private var picked: [String] = []
     @State private var query = ""
     @State private var emails = ""
@@ -207,10 +209,13 @@ struct NewGroupSheet: View {
             }
         }
         Section(L("grp.name")) {
-            TextField(L("grp.namePh"), text: $name)
-                .onChange(of: name) { _, v in if v.count > 120 { name = String(v.prefix(120)) } }
-                .accessibilityLabel(L("grp.name"))
-                .accessibilityIdentifier("grp.name")
+            HStack(spacing: 14) {
+                NewGroupPhoto(photo: $photo)
+                TextField(L("grp.namePh"), text: $name)
+                    .onChange(of: name) { _, v in if v.count > 120 { name = String(v.prefix(120)) } }
+                    .accessibilityLabel(L("grp.name"))
+                    .accessibilityIdentifier("grp.name")
+            }
         }
         let people = candidates(d)
         Section(targetWorkspace(d) != nil ? L("grp.peopleSpace") : L("grp.people", ["org": orgName])) {
@@ -272,6 +277,10 @@ struct NewGroupSheet: View {
                                                     inviteEmails: InviteEmails.parse(emails).valid,
                                                     inviteRole: forOther ? inviteRole : "guest", shareLink: shareLink)
                 if r.invited > 0 { store.show(L("inv.sent", ["n": r.invited])) }
+                // El grupo ya existe: si la foto falla no se pierde nada, se avisa y se pone después desde su info.
+                if let photo {
+                    do { try await store.uploadConversationAvatar(r.conversationId, jpeg: photo) } catch { store.show(L("group.photoLater")) }
+                }
                 if let url = r.inviteUrl {
                     created = InviteShareData(name: groupName, url: url, code: r.inviteCode, expiresAt: Date().addingTimeInterval(14 * 86400),
                                               conversationId: r.conversationId)
@@ -282,6 +291,43 @@ struct NewGroupSheet: View {
             } catch { self.error = L10n.errorText(error) }
             busy = false
         }
+    }
+}
+
+/// La foto del grupo nuevo: un cuadro con cámara que, al elegirla, la muestra. Tocarla otra vez la cambia o la quita.
+private struct NewGroupPhoto: View {
+    @Binding var photo: Data?
+    @State private var choosing = false
+
+    var body: some View {
+        Group {
+            if let photo, let image = UIImage(data: photo) {
+                Menu {
+                    Button { choosing = true } label: { Label(L("group.changePhoto"), systemImage: "camera") }
+                    Button(role: .destructive) { self.photo = nil } label: { Label(L("group.removePhoto"), systemImage: "trash") }
+                } label: {
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60).clipShape(Circle())
+                        .overlay(alignment: .bottomTrailing) { CameraBadge(size: 24) }
+                }
+                .accessibilityLabel(L("group.changePhoto"))
+            } else {
+                Button { choosing = true } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "camera.fill").font(.system(size: 17, weight: .semibold))
+                        Text(L("group.photoShort")).font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accentText)
+                    .frame(width: 60, height: 60)
+                    .background(Circle().fill(Theme.orange.opacity(0.10)))
+                    .overlay(Circle().strokeBorder(Theme.accentText.opacity(0.5), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])))
+                    .contentShape(Circle())
+                }
+                .accessibilityLabel(L("group.addPhoto"))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("grp.photo")
+        .photoChangeFlow(isPresented: $choosing, title: L("photo.cropGroupTitle"), onSave: { photo = $0 }, onSaved: {})
     }
 }
 
@@ -602,23 +648,24 @@ struct DMsView: View {
     @State private var issuesFor: String?
     /// Correo fijado en la pantalla principal que se abrió (su vista previa).
     @State private var mailOpen: MailPinDTO?
-    /// La lista y los no leídos de hilos, memorizados por sus entradas (CH035).
+    /// La lista, memorizada por sus entradas (CH035).
     @State private var derived = Derived()
     final class Derived {
         struct ListKey: Equatable { var d: BootstrapDTO; var query: String }
-        let list = Memo<ListKey, [ConversationDTO]>()
-        let threadUnread = Memo<BootstrapDTO, [String: Int]>()
+        let list = Memo<ListKey, [InboxChat]>()
     }
+
+    private var onScreen: Bool { store.tab == .dms && store.dmsPath.isEmpty }
+    private func totals(_ d: BootstrapDTO) -> InboxCount { InboxCount.totals(d, wa: store.waInbox, workOnly: store.waWorkOnly) }
 
     var body: some View {
         Group {
             // Oculta (otra pestaña o un chat encima) sigue la copia agrupada del store, no cada evento (CH035).
-            if let d = store.data(visible: store.tab == .dms && store.dmsPath.isEmpty) {
-                let list = derived.list(.init(d: d, query: query)) { Naming.dms(d, query: query) }
+            if let d = store.data(visible: onScreen) {
+                let list = derived.list(.init(d: d, query: query)) { Naming.dmChats(d, query: query) }
                 // WhatsApp movido a DMs: se mezcla con el mismo orden y separadores.
                 let wa = WaInbox.rows(store.waInbox, place: WaInbox.dms, query: query, workOnly: store.waWorkOnly)
                 let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-                let threadUnread = derived.threadUnread(d) { Naming.chatThreadUnread(d) }
                 List {
                     if store.dndActive {
                         DndBanner()
@@ -642,13 +689,13 @@ struct DMsView: View {
                     }
                     if searching {
                         Section {
-                            ForEach(list) { c in dmRow(d, c, threadUnread: threadUnread[c.id] ?? 0) }
+                            ForEach(list) { chat in dmRow(d, chat) }
                             ForEach(wa) { w in waRow(w) }
                         } header: { if !list.isEmpty || !wa.isEmpty { HomeHeader(title: L("search.chats")) } }
                     } else {
                         // Orden único con separadores discretos Fijados · Sin leer · Recientes (1.6.4).
-                        let split = InboxBucket.split(list, conv: { $0 }, extraUnread: { threadUnread[$0.id] ?? 0 })
-                        let buckets = WaInbox.mix(split, wa: wa, activity: HomeOrder.activity, urgent: { $0.unreadMentions > 0 })
+                        let split = InboxBucket.split(list, conv: \.sum)
+                        let buckets = WaInbox.mix(split, wa: wa, activity: { HomeOrder.activity($0.sum) }, urgent: { $0.sum.unreadMentions > 0 })
                         // Correos fijados en la pantalla principal: en «Fijados», junto a los chats fijados.
                         let mailPins = !MailPins.main(store.mailPins).isEmpty
                         if mailPins && !buckets.contains(where: { $0.bucket == .pinned }) {
@@ -658,7 +705,7 @@ struct DMsView: View {
                             Section {
                                 ForEach(b.items) { item in
                                     switch item {
-                                    case .chaggu(let c): dmRow(d, c, threadUnread: threadUnread[c.id] ?? 0)
+                                    case .chaggu(let chat): dmRow(d, chat)
                                     case .wa(let w): waRow(w)
                                     }
                                 }
@@ -669,10 +716,11 @@ struct DMsView: View {
                     // Al buscar: personas con las que aún no hay directo en la lista (tocar = escribirle) y grupos.
                     if searching {
                         QuickSearchSections(d: d, query: query, showChats: false,
-                                            hidePeople: QuickSearch.directPeople(d, list))
+                                            hidePeople: QuickSearch.directPeople(d, list.map(\.conv)))
                     }
                 }
                 .listStyle(.insetGrouped)
+                .contentMargins(.top, 6, for: .scrollContent)
                 .scrollContentBackground(.hidden)
                 .animation(.spring(response: 0.45, dampingFraction: 0.9), value: list.map(\.id) + wa.map(\.inboxKey))
                 .overlay {
@@ -701,19 +749,23 @@ struct DMsView: View {
         // Como Grupos (test5BackToHome): título pequeño y buscador siempre visible, sin el bucle de maquetación al volver de un chat.
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("dm.search"))
+        .toolbar { ToolbarItem(placement: .topBarLeading) { MarkAllReadButton(place: .dms, count: store.data(visible: onScreen).map { totals($0).dms } ?? 0) } }
         .quickActions()
         .sheet(isPresented: $newChat) { NewChatSheet() }
         .sheet(item: Binding(get: { issuesFor.map(IdBox.init) }, set: { issuesFor = $0?.id })) { ConversationIssuesSheet(conversationId: $0.id) }
     }
 
-    private func dmRow(_ d: BootstrapDTO, _ c: ConversationDTO, threadUnread: Int) -> some View {
-        NavigationLink(value: Route.conversation(c.id)) {
-            HierarchyConvRow(d: d, c: c, threadUnread: threadUnread, company: Naming.companyLine(d, c)) { issuesFor = c.id }
+    /// Un botón y no un NavigationLink: abre lo que la fila muestra (el chat o el hilo con lo nuevo) y no lleva chevron.
+    private func dmRow(_ d: BootstrapDTO, _ chat: InboxChat) -> some View {
+        let c = chat.conv
+        return Button { store.openRow(chat) } label: {
+            HierarchyConvRow(d: d, chat: chat, company: Naming.companyLine(d, c)) { issuesFor = c.id }.contentShape(Rectangle())
         }
+        .buttonStyle(RowPressStyle())
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
         .accessibilityIdentifier("conv.row.\(c.id)")
-        .pinSwipe(pinned: c.pinnedAt != nil, id: c.id) { store.togglePin(c) }
-        .contextMenu { ConversationMenuItems(conv: c) }
+        .rowSwipe(chat, store: store)
+        .contextMenu { OpenItselfItem(chat: chat); ConversationMenuItems(conv: c) }
     }
 
     /// Fila de un chat de WhatsApp en DMs: abre sus mensajes; pulsación larga y deslizar para fijar, mover o sacar.

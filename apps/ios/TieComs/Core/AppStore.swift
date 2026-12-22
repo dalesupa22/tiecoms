@@ -158,10 +158,10 @@ final class AppStore {
     /// Sube cuando WhatsApp trae novedades: la pantalla vuelve a pedir la lista.
     var waRevision = 0
     /// Chats de WhatsApp en la bandeja (bootstrap.waInbox + evento wa.inbox), mezclados en Grupos o DMs.
-    var waInbox: [WaChatDTO] = []
+    var waInbox: [WaChatDTO] = [] { didSet { scheduleBadge() } }
     var waPrivacy = WaPrivacy()
     /// «💼 Solo trabajo» de la pantalla WhatsApp (también filtra sus filas en Grupos/DMs). Se recuerda en el dispositivo.
-    var waWorkOnly = WaWorkOnly.load() { didSet { if waWorkOnly != oldValue { WaWorkOnly.save(waWorkOnly) } } }
+    var waWorkOnly = WaWorkOnly.load() { didSet { if waWorkOnly != oldValue { WaWorkOnly.save(waWorkOnly); scheduleBadge() } } }
     /// gg dentro del chat (contrato 1-oct-2026, parte B): historial por fuente, pendientes y si el API lo tiene.
     let ggSide = GgSideCenter()
     /// Accesos con logo de Grupos/DMs: WhatsApp y correo conectados y sus no leídos (caché de 60 s).
@@ -184,6 +184,10 @@ final class AppStore {
     var toast: String?
     /// «Deshacer» del aviso actual (completar o descartar un asunto); se borra al cambiar el aviso.
     var toastUndo: (() -> Void)?
+    /// Alto de la barra de abajo del chat abierto (texto, borrador de gg, solo lectura): el aviso sale encima, no sobre lo
+    /// que se está escribiendo (CH125).
+    struct ChatBar { var id: String; var height: CGFloat }
+    var chatBar: ChatBar?
     /// Hojas abiertas que muestran su propio aviso (el de la pestaña queda tapado).
     /// Un enlace lleva al tema, aunque el chat ya estuviese abierto en «Todo».
     struct MessageJump: Equatable {
@@ -218,6 +222,8 @@ final class AppStore {
     var settingsPath: [Route] = []
     var callsPath: [Route] = []
     var workspaceFilter: String?
+    /// «Buscar» desde la ficha de un chat: al volver, ese chat abre su búsqueda.
+    var searchInChat: String?
     /// Pila de la pestaña visible.
     var currentPath: [Route] {
         switch tab {
@@ -525,7 +531,9 @@ final class AppStore {
             switch operation {
             case .register(let token):
                 try await api.requestData("/push/token", method: "PUT",
-                                          json: ["provider": "apns", "token": token, "environment": PushEnvironment.current, "lang": L10n.lang])
+                                          json: ["provider": "apns", "token": token, "environment": PushEnvironment.current, "lang": L10n.lang,
+                                                 // CH125: el número del ícono son chats por leer, como en la app. Sin esto el servidor manda mensajes.
+                                                 "badge": "chats"])
             case .unregister:
                 try await api.requestData("/push/token", method: "DELETE")
             }
@@ -1282,8 +1290,8 @@ final class AppStore {
         switch e {
         case .messageCreated(_, _, let m), .messageUpdated(_, _, let m):
             local.messages = AppStore.upsert(local.messages, m)
-        case .membersChanged(let id, _, let ids, let admins):
-            patchMeta(id) { $0.memberIds = ids; if let admins { $0.adminIds = admins } }
+        case .membersChanged(let id, _, let ids, let admins, let tags):
+            patchMeta(id) { $0.memberIds = ids; if let admins { $0.adminIds = admins }; if let tags { $0.memberTags = tags } }
             scheduleBootstrap()
         case .issueUpdated, .pinsChanged, .topicsChanged, .calendarUpdated, .callUpdated, .mailUpdated:
             break // sus efectos van en sideEffects (también sin mensajes cargados)
@@ -1343,8 +1351,8 @@ final class AppStore {
         scheduleBadge()
     }
 
-    /// Badge del ícono = no leídos de las conversaciones NO silenciadas (igual que el servidor).
-    var badgeCount: Int { Naming.unreadCount(data?.conversations ?? []) }
+    /// Número del ícono: chats por leer (InboxCount), el mismo de la barra y del que manda el servidor en los avisos.
+    var badgeCount: Int { data.map { InboxCount.totals($0, wa: waInbox, workOnly: waWorkOnly).all } ?? 0 }
 
     func scheduleBadge() {
         guard badgeTask == nil else { return }

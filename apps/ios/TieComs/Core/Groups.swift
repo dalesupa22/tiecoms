@@ -13,12 +13,16 @@ struct GroupsTree {
     /// Fila de grupo. `label`: «{espacio} · {grupo}» si otro grupo de la misma empresa se llama igual.
     /// `threadUnread`: respuestas sin leer de sus hilos (los hilos no se listan: viven en la barra del chat).
     struct ConvNode: Identifiable {
-        var conv: ConversationDTO; var label: String? = nil; var threadUnread: Int = 0
-        /// Vista Lista (1.7.1): empresa bajo el nombre (nil en el Árbol, que ya agrupa por empresa).
+        /// La fila con lo de sus hilos sumado: con `chat.sum` se ordena y se separa.
+        var chat: InboxChat
+        var label: String? = nil
+        /// Vista Lista (1.7.1): empresa junto al nombre (nil en el Árbol, que ya agrupa por empresa).
         var company: String? = nil
+        var conv: ConversationDTO { chat.conv }
         /// Pendientes del árbol de la fila (grupo + derivadas).
-        var tree = TreePending()
-        var id: String { conv.id }
+        var tree: TreePending { chat.tree }
+        var threadUnread: Int { chat.tree.derivedUnread }
+        var id: String { chat.id }
     }
     /// Espacio de una empresa: no se muestra (solo hay grupos y asuntos); sirve para «Nuevo grupo» e «Invitar».
     struct WsNode: Identifiable { var ws: WorkspaceDTO; var id: String { ws.id } }
@@ -32,6 +36,8 @@ struct GroupsTree {
         var workspaces: [WsNode]
         /// Los grupos de todos sus espacios, directo bajo la empresa.
         var groups: [ConvNode] = []
+        /// Chats por leer de la empresa (lo que dice su fila plegada).
+        var unreadChats: Int { groups.filter(\.tree.isUnread).count }
     }
     struct Section: Identifiable {
         /// "mine:<orgId>", "relations", "guest" u "other".
@@ -44,8 +50,10 @@ struct GroupsTree {
         var orphans: [ConvNode] = []
 
         var allConvs: [ConversationDTO] { companies.flatMap { $0.groups.map(\.conv) } + orphans.map(\.conv) }
+        /// Chats por leer de la sección (lo que dice su cabecera plegada).
+        var unreadChats: Int { companies.reduce(0) { $0 + $1.unreadChats } + orphans.filter(\.tree.isUnread).count }
     }
-    var pinned: [ConversationDTO] = []
+    var pinned: [InboxChat] = []
     var sections: [Section] = []
 
     /// Sin ningún grupo que mostrar (las secciones vacías de «Tu organización» y «Relaciones» no cuentan).
@@ -167,18 +175,19 @@ extension Naming {
             hay += c.memberIds.compactMap { person(d, $0)?.name }
             return hay.contains { fold($0).contains(q) }
         }
-        let rows = d.conversations.filter { isGroupRow($0) && !isThread($0) }
-        // Pendientes del árbol (grupo + derivadas): mandan en «No leídos», «Menciones» y el chip «⑂ N» de la fila.
+        // Pendientes del árbol (grupo + derivadas): mandan en el orden, «No leídos», «Menciones» y la cifra de la fila.
         let ix = ReadTree.Index(d)
+        // Lo archivado no sale en la lista; al buscar sí se encuentra.
+        let rows = d.conversations.filter { isGroupRow($0) && !ix.isNested($0) && (!$0.archived || !q.isEmpty) }
         func node(_ c: ConversationDTO) -> GroupsTree.ConvNode? {
-            let t = ix.pending(c)
-            guard matches(c) && tab.includes(c, tree: t) else { return nil }
-            return .init(conv: c, threadUnread: t.derivedUnread, tree: t)
+            let chat = ix.chat(c)
+            guard matches(c) && tab.includes(c, tree: chat.tree) else { return nil }
+            return .init(chat: chat)
         }
         var tree = GroupsTree()
         let showEmpty = filterWorkspace == nil && tab == .all && q.isEmpty
         if filterWorkspace == nil && tab == .all {
-            tree.pinned = rows.filter { $0.pinnedAt != nil && matches($0) }.sorted { ($0.pinnedAt ?? "") < ($1.pinnedAt ?? "") }
+            tree.pinned = rows.filter { $0.pinnedAt != nil && matches($0) }.sorted { ($0.pinnedAt ?? "") < ($1.pinnedAt ?? "") }.map(ix.chat)
         }
         // Empresas por sección, en orden de aparición; luego se ordenan.
         var companies: [GroupsTree.Kind: [String: GroupsTree.CompanyNode]] = [:]
@@ -209,7 +218,7 @@ extension Naming {
         }
         func finish(_ list: [GroupsTree.CompanyNode]) -> [GroupsTree.CompanyNode] {
             list.map { var c = $0
-                c.groups.sort { HomeOrder.before($0.conv, $1.conv) }
+                c.groups.sort { HomeOrder.before($0.chat.sum, $1.chat.sum) }
                 // Dos grupos de la misma empresa con el mismo nombre: «{espacio} · {grupo}» (nunca en el espacio casa).
                 let counts = Dictionary(grouping: c.groups, by: { fold(title(d, $0.conv)) }).mapValues(\.count)
                 for i in c.groups.indices where (counts[fold(title(d, c.groups[i].conv))] ?? 0) > 1 {
@@ -220,7 +229,7 @@ extension Naming {
                 return c
             }
             .sorted { a, b in
-                let ra = HomeOrder.rank(a.groups.map(\.conv)), rb = HomeOrder.rank(b.groups.map(\.conv))
+                let ra = HomeOrder.rank(a.groups.map(\.chat.sum)), rb = HomeOrder.rank(b.groups.map(\.chat.sum))
                 return ra == rb ? a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending : HomeOrder.rankBefore(ra, rb)
             }
         }
@@ -239,7 +248,7 @@ extension Naming {
         if !guest.isEmpty { tree.sections.append(.init(id: "guest", kind: .guest, org: nil, companies: guest)) }
         if filterWorkspace == nil {
             let wsIds = Set(d.workspaces.map(\.id))
-            let orphans = rows.filter { !($0.workspaceId.map(wsIds.contains) ?? false) }.sorted(by: HomeOrder.before).compactMap(node)
+            let orphans = rows.filter { !($0.workspaceId.map(wsIds.contains) ?? false) }.compactMap(node).sorted { HomeOrder.before($0.chat.sum, $1.chat.sum) }
             if !orphans.isEmpty { tree.sections.append(.init(id: "other", kind: .other, org: nil, companies: [], orphans: orphans)) }
         }
         return tree
@@ -275,7 +284,7 @@ extension Naming {
             }
             out += s.orphans
         }
-        return out.sorted { HomeOrder.before($0.conv, $1.conv) }
+        return out.sorted { HomeOrder.before($0.chat.sum, $1.chat.sum) }
     }
 
     /// Empresa para la línea pequeña bajo el nombre: nil si no hay o si el nombre ya empieza por ella
@@ -319,11 +328,12 @@ extension Naming {
     // MARK: DMs
 
     /// DMs: directos y chats grupales, incluidos los sidechats, en el orden de Inicio (compareConversations).
-    /// Los hilos de un directo o chat grupal (deriveKind 'same', sin espacio) no se listan: viven en la barra del chat.
-    static func dms(_ d: BootstrapDTO, query: String = "") -> [ConversationDTO] {
+    /// Los hilos de un directo o chat grupal no se listan: lo suyo se suma en su fila. Lo archivado solo sale al buscar.
+    static func dmChats(_ d: BootstrapDTO, query: String = "") -> [InboxChat] {
         let fold: (String) -> String = { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         let q = fold(query.trimmingCharacters(in: .whitespaces))
-        return d.conversations.filter { $0.kind.isChat && !isThread($0) }
+        let ix = ReadTree.Index(d)
+        return d.conversations.filter { !isGroupRow($0) && !ix.isNested($0) && (!$0.archived || !q.isEmpty) }
             .filter { c in
                 guard !q.isEmpty else { return true }
                 // «Tú» (notas para ti) sale con mi nombre o «tú», «yo», «notas»… (searchChats de la web). Mi nombre
@@ -332,8 +342,10 @@ extension Naming {
                 return ([title(d, c), subtitle(d, c)] + c.memberIds.filter { $0 != d.me.id }.compactMap { person(d, $0)?.name })
                     .contains { fold($0).contains(q) }
             }
-            .sorted(by: HomeOrder.before)
+            .map(ix.chat)
+            .sorted { HomeOrder.before($0.sum, $1.sum) }
     }
+    static func dms(_ d: BootstrapDTO, query: String = "") -> [ConversationDTO] { dmChats(d, query: query).map(\.conv) }
 
     /// Título de un sidechat en DMs, donde ya lleva su burbuja: sin el prefijo «Sidechat · » / «Consulta · ».
     static func sideRowTitle(_ d: BootstrapDTO, _ c: ConversationDTO) -> String {
@@ -349,28 +361,7 @@ extension Naming {
         return d.conversations.first { $0.id == p }
     }
 
-    /// Globo de la pestaña Grupos: pendientes del árbol de cada fila de grupo (grupo + derivadas; silenciadas solo
-    /// con mención) y las derivadas cuyo grupo no está en mi alcance, para no perderlas.
-    static func groupsUnread(_ d: BootstrapDTO) -> Int {
-        let ix = ReadTree.Index(d)
-        let rows = d.conversations.filter { isGroupRow($0) && !isThread($0) }
-        let rowIds = Set(rows.map(\.id))
-        let orphans = d.conversations.filter { isGroupRow($0) && isThread($0) && !rowIds.contains($0.parentId ?? "") }
-        return rows.reduce(0) { $0 + ix.pending($1).pending } + orphans.reduce(0) { $0 + HomeOrder.pending($1) }
-    }
-    /// Pendientes de las derivadas de cada directo o chat grupal (chip «⑂ N» en su fila de DMs).
-    static func chatThreadUnread(_ d: BootstrapDTO) -> [String: Int] {
-        let ix = ReadTree.Index(d)
-        var out: [String: Int] = [:]
-        for c in d.conversations where c.kind.isChat && !isThread(c) {
-            let n = ix.pending(c).derivedUnread
-            if n > 0 { out[c.id] = n }
-        }
-        return out
-    }
-
-    /// Globo de la pestaña DMs: no leídos de directos y chats (sidechats e hilos de chats incluidos).
-    static func dmsUnread(_ d: BootstrapDTO) -> Int { unreadCount(d.conversations.filter { $0.kind.isChat }) }
+    /// Los globos de Grupos y DMs dicen cuántos chats hay por leer (InboxCount).
 }
 
 // MARK: - Bandeja: vista y separadores (1.6.4)
@@ -391,16 +382,15 @@ enum InboxBucket: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var labelKey: String { "inbox.\(rawValue)" }
 
-    static func of(_ c: ConversationDTO, extraUnread: Int = 0) -> InboxBucket {
+    static func of(_ c: ConversationDTO) -> InboxBucket {
         if c.pinnedAt != nil { return .pinned }
-        if c.unreadMentions > 0 || HomeOrder.pending(c) > 0 || extraUnread > 0 { return .unread }
-        return .recent
+        return c.unreadMentions > 0 || HomeOrder.pending(c) > 0 ? .unread : .recent
     }
 
-    /// Parte una lista ya ordenada en bloques; los bloques vacíos no salen. `extraUnread`: respuestas sin leer de sus hilos.
-    static func split<T>(_ list: [T], conv: (T) -> ConversationDTO, extraUnread: (T) -> Int = { _ in 0 }) -> [(bucket: InboxBucket, items: [T])] {
+    /// Parte una lista ya ordenada en bloques; los bloques vacíos no salen. `conv`: la fila con lo de sus hilos sumado.
+    static func split<T>(_ list: [T], conv: (T) -> ConversationDTO) -> [(bucket: InboxBucket, items: [T])] {
         var map: [InboxBucket: [T]] = [:]
-        for x in list { map[of(conv(x), extraUnread: extraUnread(x)), default: []].append(x) }
+        for x in list { map[of(conv(x)), default: []].append(x) }
         return allCases.compactMap { b in map[b].flatMap { $0.isEmpty ? nil : (b, $0) } }
     }
 }

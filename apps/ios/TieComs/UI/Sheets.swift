@@ -215,6 +215,8 @@ struct NewIssueSheet: View {
     var attachFrom: [AttachmentDTO] = []
     /// Archivos que ya vienen elegidos (extensión Compartir, 1.7.15).
     var initialFiles: [LocalAttachment] = []
+    /// Responsables ya puestos («Asignarle una tarea» desde una ficha).
+    var assignTo: [String] = []
     /// Archivos elegidos aquí antes de guardar (se suben cuando la tarea ya existe).
     @State private var files: [LocalAttachment] = []
     @State private var uploadProgress: Double?
@@ -269,7 +271,7 @@ struct NewIssueSheet: View {
         .onAppear {
             if conv.isEmpty { conv = conversationId ?? IssueTasks.personalKey }
             if files.isEmpty && !initialFiles.isEmpty { files = initialFiles }
-            if ownerId.isEmpty { ownerId = d?.me.id ?? ""; assigneeIds = ownerId.isEmpty ? [] : [ownerId] }
+            if ownerId.isEmpty { ownerId = assignTo.first ?? d?.me.id ?? ""; assigneeIds = !assignTo.isEmpty ? Set(assignTo) : ownerId.isEmpty ? [] : [ownerId] }
             if title.isEmpty, let p = prefill {
                 title = String(p.title.prefix(200))
                 if let due = p.dueDate { hasDue = true; self.due = due }

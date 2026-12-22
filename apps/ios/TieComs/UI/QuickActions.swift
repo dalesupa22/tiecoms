@@ -97,7 +97,7 @@ struct QuickSearchSections: View {
     }
 
     private func convRow(_ c: ConversationDTO) -> some View {
-        NavigationLink(value: Route.conversation(c.id)) { HierarchyConvRow(d: d, c: c, showIssueChip: false, company: Naming.companyLine(d, c)) {} }
+        NavigationLink(value: Route.conversation(c.id)) { HierarchyConvRow(d: d, chat: InboxChat(conv: c), showIssueChip: false, company: Naming.companyLine(d, c)) {} }
             .accessibilityIdentifier("search.conv.\(c.id)")
     }
 

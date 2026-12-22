@@ -26,9 +26,9 @@ enum ChatNavIds {
 }
 
 /// Borde inferior del contenido del chat y posición de la línea de no leídos, en coordenadas de la vista del chat.
-private struct ChatContentBottomKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+private struct ChatContentFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { let v = nextValue(); if v.maxY > value.maxY { value = v } }
 }
 /// Secuencias de filas cuyo centro está dentro de la pantalla; estar por encima no cuenta como visto.
 private struct ChatSeenSeqKey: PreferenceKey {
@@ -340,6 +340,8 @@ private final class ChatModel {
     var bottomSeq: Int = 0
     /// La línea de no leídos quedó por encima de la vista: píldora «↑ N nuevos».
     var dividerAbove: Bool = false
+    /// Lo que está a la vista ya se leyó: lo pendiente sigue hacia abajo y la píldora «↑ N nuevos» sobra.
+    var pendingBelow: Bool = false
     /// Menciones a mí sin leer al abrir, por visitar con el botón «@».
     var mentionQueue: [String] = []
     var viewportHeight: CGFloat = 0
@@ -444,6 +446,13 @@ struct ConversationView: View {
     @State private var track = ScrollTrack()
     final class ScrollTrack {
         var contentBottom: CGFloat = 0
+        var contentTop: CGFloat = 0
+        var contentHeight: CGFloat = 0
+        /// El dedo (o su impulso) está moviendo la lista; nil en iOS 17, donde no se sabe.
+        var scrolling: Bool?
+        var endFix: Task<Void, Never>?
+        /// Recién abierto en el primer no leído: hasta cuándo se cuida que la línea siga a la vista.
+        var holdDividerUntil: Date?
         var visibleSeqs: Set<Int> = []
         var seenSeqs: Set<Int> = []
         /// Alto visible (copia de `viewportHeight` para los cierres de medición, sin que leerlo suscriba la lista).
@@ -559,6 +568,10 @@ struct ConversationView: View {
                                      anchorColor: activeAnchor.flatMap { id in store.conversations[conversationId]?.messages.first { $0.id == id } }
                                         .map { PersonColor.text($0.authorId) } ?? Theme.orange,
                                      onRevealAnchor: { reveal = $0 }))
+        // «Buscar» desde la ficha del chat: al volver se abre la búsqueda.
+        .onChange(of: store.searchInChat, initial: true) { _, v in
+            if v == conversationId { store.searchInChat = nil; openSearch() }
+        }
         // Push de un sidechat: abre el origen con el sidechat desplegado.
         .onChange(of: store.sideToOpen[conversationId], initial: true) { _, v in
             if let v { sidePanel = v; store.sideToOpen[conversationId] = nil }
@@ -763,6 +776,8 @@ struct ConversationView: View {
                           onArchived: { sheet = .archivedTopics })
                 TreeUnreadStrip(conversationId: conversationId) { sheet = .treePending }
                 CallBanner(conversationId: conversationId)
+                // La reunión de este chat que está pasando o empieza pronto, con «Unirse» (CH125).
+                if !search.active { MeetingStrip(conversationId: conversationId) }
                 // CH102: «Configura tu empresa» en los grupos de una relación que otra empresa abrió conmigo.
                 CompanySetupBanner(conversation: c)
                 if search.active { searchBar }
@@ -803,6 +818,7 @@ struct ConversationView: View {
         }
         // Anchor input above the keyboard even when landscape/accessibility chrome needs more room.
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            Group {
             if gg.selecting {
                 GgSelectionBar(count: gg.selected.count, onCancel: { gg.selecting = false; gg.selected = [] }, onAsk: { gg.suggesting = true })
             } else if c.kind == .direct && c.memberIds.contains(where: { store.blockedUserIds.contains($0) }) {
@@ -814,6 +830,8 @@ struct ConversationView: View {
                     .background(Theme.surface)
                     .accessibilityIdentifier("chat.readOnly")
             }
+            }
+            .modifier(LiftsToast(id: conversationId))
         }
 
         .toolbar {
@@ -928,7 +946,8 @@ struct ConversationView: View {
                 lastDay = day
                 prev = nil
             }
-            if m.id == dividerId, let n = unreadSnap?.unread, n > 0 { items.append(.newDivider(n)) }
+            // Bajo «N mensajes nuevos» el primero vuelve a decir quién escribe, como en la web.
+            if m.id == dividerId, let n = unreadSnap?.unread, n > 0 { items.append(.newDivider(n)); prev = nil }
             if m.isSystem {
                 // Los hilos no ensucian el chat: el aviso «se abrió un hilo» lo reemplaza el chip bajo su mensaje.
                 if (m.systemPayload?["k"] as? String) == "derived.from" { continue }
@@ -968,9 +987,11 @@ struct ConversationView: View {
                         ProgressView()
                             .padding(8)
                             .accessibilityLabel(L("chat.loadingOlder"))
-                            .onAppear { loadOlder(proxy, state) }
-                            // En la pila normal (VStack) la rueda existe desde que abre el chat y onAppear no vuelve a
-                            // llegar: las páginas viejas se piden cuando la rueda entra en la pantalla al desplazar.
+                            // Solo en la perezosa: ahí aparecer es estar a la vista. En la pila normal (VStack) la rueda existe
+                            // desde que abre el chat y `onAppear` llega otra vez al volver de una pantalla de encima (la ficha del
+                            // grupo): pedía la página vieja y mandaba al primer mensaje a quien estaba leyendo abajo (CH125).
+                            .onAppear { if lazyRows { loadOlder(proxy, state) } }
+                            // En la normal, las páginas viejas se piden cuando la rueda entra en la pantalla al desplazar.
                             .background(GeometryReader { g in
                                 Color.clear.onChange(of: positioned && !loadingOlder && g.frame(in: .named("chat.scroll")).minY > -40) { _, visible in
                                     if visible { loadOlder(proxy, state) }
@@ -1010,7 +1031,7 @@ struct ConversationView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(GeometryReader { g in
-                    Color.clear.preference(key: ChatContentBottomKey.self, value: g.frame(in: .named("chat.scroll")).maxY)
+                    Color.clear.preference(key: ChatContentFrameKey.self, value: g.frame(in: .named("chat.scroll")))
                         .preference(key: ChatInitialLayoutKey.self, value: initialLayoutAnchor)
                 })
             }
@@ -1018,7 +1039,10 @@ struct ConversationView: View {
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear { viewportHeight = g.size.height }
-                    .onChange(of: g.size.height) { _, h in viewportHeight = h }
+                    .onChange(of: g.size.height) { old, h in
+                        viewportHeight = h
+                        viewportShrank(by: old - h, proxy)
+                    }
             })
             .onPreferenceChange(ChatInitialLayoutKey.self) { anchor in
                 guard let anchor, initialLayoutAnchor == anchor else { return }
@@ -1031,13 +1055,16 @@ struct ConversationView: View {
                 let jumping = jumped || store.jumpTo[conversationId] != nil || store.jumpToMessage[conversationId] != nil
                 waitingForUnreadViewport = anchor == ChatNavIds.divider && !jumping
                 if !waitingForUnreadViewport || dividerPositionY.map({ $0 >= -1 && $0 < viewportHeight }) == true { finishInitialPosition() }
+                else { insistOnDivider(proxy) }
             }
             .onPreferenceChange(ChatSeenSeqKey.self) { seqs in
                 track.visibleSeqs = seqs
+                updatePendingBelow()
                 if positioned { markReadIfVisible() }
             }
-            .onPreferenceChange(ChatContentBottomKey.self) { maxY in
-                track.contentBottom = maxY
+            .onPreferenceChange(ChatContentFrameKey.self) { f in
+                let maxY = f.maxY, grew = f.height - track.contentHeight, moved = abs(f.minY - track.contentTop)
+                track.contentBottom = maxY; track.contentTop = f.minY; track.contentHeight = f.height
                 // La LazyVStack re-estima el alto de filas que aún no ha dibujado (tarjetas de tarea): tras ubicar el chat
                 // podía quedar pasada del final, con la pantalla en blanco. Si el hueco sigue un momento después, al final.
                 if positioned, readPauseID == nil, viewportHeight > 0, maxY < viewportHeight - 80, gapFix == nil {
@@ -1047,9 +1074,14 @@ struct ConversationView: View {
                         gapFix = nil
                     }
                 }
+                let bottom = viewportHeight > 0 && maxY - viewportHeight < 40
+                // Una tarjeta que termina de cargar crece: quien estaba al final sigue al final (antes quedaba tapada, CH125).
+                if !bottom, readPauseID == nil, ChatNav.keepsEnd(wasAtBottom: positioned && atBottom, changed: grew, moved: moved, scrolling: track.scrolling) {
+                    keepEnd(proxy)
+                    return
+                }
                 let far = ChatNav.showsJumpToLatest(distanceFromBottom: maxY - viewportHeight, viewport: viewportHeight)
                 if far != farFromBottom { farFromBottom = far }
-                let bottom = viewportHeight > 0 && maxY - viewportHeight < 40
                 // Llegar al final marca leído aquí mismo (antes era un `onChange(of: atBottom)` que suscribía la lista).
                 if bottom != atBottom { atBottom = bottom; if bottom { markReadIfVisible() } }
                 // De vuelta al final: lo que llegó mientras estaba arriba ya se vio.
@@ -1078,6 +1110,7 @@ struct ConversationView: View {
                 await positionAtFirstUnread(proxy)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(ChatScrollPhase { track.scrolling = $0 })
             // Teléfono con el sidechat a medias: espacio abajo para que el ancla pueda subir sobre la hoja.
             .contentMargins(.bottom, sidePanel != nil && sizeClass == .compact ? 420 : 0, for: .scrollContent)
             // ?m=<seq>: cargar hacia atrás hasta el mensaje, centrarlo y resaltarlo.
@@ -1161,6 +1194,7 @@ struct ConversationView: View {
             }
             .onAppear { positionFromMemory(); markReadIfVisible() }
             .onChange(of: store.meta(conversationId)?.lastReadSeq) { old, new in
+                updatePendingBelow()
                 guard let old, let new else { return }
                 if new < old {
                     track.seenSeqs = []; unreadSnap = .init(lastReadSeq: new, unread: store.meta(conversationId)?.unread ?? 0)
@@ -1189,7 +1223,7 @@ struct ConversationView: View {
                             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                     }.accessibilityIdentifier("chat.retryRead")
                 } else if positioning { ProgressView().padding(10).background(Theme.surface) }
-                else if let n = store.meta(conversationId)?.unread, n > 0, dividerAbove || farFromBottom {
+                else if let n = store.meta(conversationId)?.unread, n > 0, dividerAbove || farFromBottom, !m.pendingBelow {
                     Button { jumpToCurrentUnread(proxy) } label: {
                         Text(activeTopic != nil ? L("chat.jumpNew") : L("chat.newAbove", ["n": n])).font(.footnote.weight(.semibold)).foregroundStyle(.white)
                             .padding(.horizontal, 12).padding(.vertical, 6)
@@ -1205,6 +1239,12 @@ struct ConversationView: View {
         }
         .animation(.easeInOut(duration: 0.2), value: farFromBottom)
         .animation(.easeInOut(duration: 0.2), value: dividerAbove)
+        .animation(.easeInOut(duration: 0.2), value: m.pendingBelow)
+    }
+
+    private func updatePendingBelow() {
+        let below = ChatNav.pendingIsBelow(visible: track.visibleSeqs, lastRead: store.meta(conversationId)?.lastReadSeq ?? 0)
+        if below != m.pendingBelow { m.pendingBelow = below }
     }
 
     /// «@consulta» justo antes del cursor, en cualquier posición (no si ese "@" ya es un token).
@@ -1412,7 +1452,50 @@ struct ConversationView: View {
         }
     }
 
+    /// Al final otra vez, ya con el alto nuevo. Uno a la vez: en una pila perezosa el alto se re-estima varias veces.
+    private func keepEnd(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        guard track.endFix == nil else { return }
+        track.endFix = Task { @MainActor in
+            await Task.yield()
+            if readPauseID == nil {
+                if animated { withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) } }
+                else { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) }
+            }
+            try? await Task.sleep(nanoseconds: animated ? 280_000_000 : 60_000_000)
+            track.endFix = nil
+            if readPauseID == nil, track.scrolling != true, atBottom, track.contentBottom - viewportHeight > 4 { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) }
+        }
+    }
+
+    /// La lista perdió alto (teclado, borrador de varias líneas, la franja de la reunión que aparece arriba).
+    private func viewportShrank(by lost: CGFloat, _ proxy: ScrollViewProxy) {
+        guard lost > 1, positioned else { return }
+        if atBottom {
+            if ChatNav.keepsEnd(wasAtBottom: true, changed: lost, moved: 0, scrolling: track.scrolling) { keepEnd(proxy, animated: true) }
+            return
+        }
+        // Recién abierto en «N mensajes nuevos»: la franja no tapa esa línea.
+        guard !composerFocused, readPauseID == nil, track.scrolling != true, let until = track.holdDividerUntil, Date() < until else { return }
+        DispatchQueue.main.async { proxy.scrollTo(ChatNavIds.divider, anchor: .top) }
+    }
+
+    /// El salto a «N mensajes nuevos» se pierde si en ese mismo instante cambia el alto de la lista (un borrador de dos líneas,
+    /// la franja de la reunión): el chat quedaba a la mitad, con la rueda puesta y sin marcarse leído (CH125). Se repite
+    /// hasta ver la línea y, si no se logra, el chat queda usable donde esté.
+    private func insistOnDivider(_ proxy: ScrollViewProxy) {
+        Task { @MainActor in
+            for _ in 0..<10 {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard waitingForUnreadViewport else { return }
+                proxy.scrollTo(ChatNavIds.divider, anchor: .top)
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if waitingForUnreadViewport { finishInitialPosition() }
+        }
+    }
+
     private func finishInitialPosition() {
+        if waitingForUnreadViewport { track.holdDividerUntil = Date().addingTimeInterval(1.5) }
         waitingForUnreadViewport = false
         positioned = true
         positioning = false
@@ -1744,6 +1827,7 @@ struct ConversationView: View {
                 time: L10n.clock(m.createdAt) + (m.editedAt != nil && m.deletedAt == nil ? " " + L("msg.edited") : ""),
                 mine: mine,
                 author: mine || !showAuthor ? nil : Naming.authorLine(d, m.authorId),
+                role: mine || !showAuthor ? nil : MemberTags.of(c, m.authorId),
                 authorId: mine ? nil : m.authorId,
                 status: nil, italic: m.deletedAt != nil,
                 quote: m.replyTo == nil ? nil : (k.quoted.map { q in (Naming.person(d, q.authorId)?.name ?? "", q.deletedAt != nil ? L("chat.deleted") : excerpt(MailText.quoteText(kind: q.kind, body: q.body))) } ?? ("", L("reply.quoteMissing"))),
@@ -2121,15 +2205,18 @@ struct ConversationView: View {
                 }.padding(.horizontal, 12)
             }
             if gg.draftActive { GgDraftBar { gg.draftActive = false } }
-            if let b = gg.bubbles, !b.isEmpty {
-                GgReplyBubbles(drafts: b, onPick: { putGgDraft($0.text); gg.bubbles = nil }, onClose: { gg.bubbles = nil })
-            } else if !embedded && !gg.draftActive && editing == nil && !commenting && store.ggSide.available != false && !ggPillHidden
+            if gg.reply.open && editing == nil && !commenting {
+                GgReplyPanel(state: gg.reply, now: ggReplyTarget(d), compact: composerFocused,
+                             onPick: { putGgDraft($0.text); gg.reply.open = false },
+                             onLoad: { loadGgReply(tone: $0) }, onConsent: allowGgReply,
+                             onClose: { withAnimation(.easeOut(duration: 0.18)) { gg.reply.open = false } })
+            } else if !embedded && !search.active && !gg.draftActive && editing == nil && !commenting && store.ggSide.available != false && !ggPillHidden
                         // En el propio chat con gg la píldora sobra: ya se le está hablando a gg.
                         && !(c.kind == .direct && c.memberIds.contains(GG.id)) {
                 // 1.7.13: la entrada a gg de este chat (salió de la cabecera). Ocupa su propia fila del compositor:
                 // empuja los mensajes hacia arriba en vez de taparlos, y el aviso de descanso va debajo, aparte.
-                GgAskPill(source: ggSource, loading: gg.loadingBubbles, onOpen: { gg.open = true },
-                          onHide: hideGgPill)
+                GgAskPill(source: ggSource, onOpen: { gg.open = true }, onHide: hideGgPill,
+                          onReply: store.ggSide.available == true && ggReplyTarget(d) != nil ? openGgReply : nil)
             }
             if showQuickReplies(d, c) {
                 SideQuickReplies(onSend: { store.send(conversationId, body: $0) }, onAskOther: { addingToSide = true })
@@ -2172,7 +2259,7 @@ struct ConversationView: View {
                                  },
                                  onGifs: { pickingGifs = true },
                                  // ✨ 3 respuestas de gg sobre la caja si el último mensaje es de la otra persona (solo al pedirlas).
-                                 onReplyIdeas: trimmed.isEmpty && !gg.loadingBubbles && store.ggSide.available == true && lastIsFromOther(d) ? { loadReplyBubbles() } : nil,
+                                 onReplyIdeas: !gg.reply.open && editing == nil && !commenting && store.ggSide.available == true && ggReplyTarget(d) != nil ? openGgReply : nil,
                                  formatting: composerFormatting) { store.show($0) }
                         .disabled(uploading)
                 }
@@ -2309,23 +2396,61 @@ struct ConversationView: View {
         return last.authorId != d.me.id
     }
 
-    /// Elegir no es enviar: el texto cae en el compositor como «Borrador de gg».
+    /// Elegir no es enviar: el texto cae en el compositor como «Borrador de gg». Si había algo escrito, se puede recuperar.
     private func putGgDraft(_ text: String) {
+        let before = (text: draft, mentions: draftMentions, fromGg: gg.draftActive), wasEditing = editing != nil
         editing = nil
         draft = text
         draftMentions = []
         draftCursor = (text as NSString).length
         gg.draftActive = true
         composerFocused = true
+        guard !wasEditing, before.text != text, !before.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.show(L("ggs.replaced"), undo: {
+            draft = before.text; draftMentions = before.mentions; draftCursor = (before.text as NSString).length
+            gg.draftActive = before.fromGg
+        })
     }
 
-    private func loadReplyBubbles() {
-        gg.loadingBubbles = true
+    /// A quién se le respondería: el mensaje al que ya estoy respondiendo o el último, si es de otra persona.
+    private func ggReplyTarget(_ d: BootstrapDTO) -> GgReplyState.Target? {
+        let chosen = replyTo.flatMap { $0.authorId != d.me.id && !$0.isSystem ? $0 : nil }
+        guard let m = chosen ?? store.conversations[conversationId]?.messages.last(where: { !$0.isSystem && $0.deletedAt == nil }), m.authorId != d.me.id else { return nil }
+        return GgReplyState.Target(id: m.id, author: Naming.person(d, m.authorId)?.name ?? "", text: L10n.messagePreview(m), chosen: chosen != nil)
+    }
+
+    private func openGgReply() {
+        guard let d = store.data else { return }
+        withAnimation(.easeOut(duration: 0.18)) { gg.reply.open = true }
+        if gg.reply.stale(for: ggReplyTarget(d)) { loadGgReply() }
+    }
+
+    private func loadGgReply(tone: String? = nil) {
+        guard let d = store.data else { return }
+        let to = ggReplyTarget(d) ?? gg.reply.to, session = store.sessionStamp
+        gg.reply.turn += 1
+        let turn = gg.reply.turn
+        gg.reply.to = to; gg.reply.tone = tone; gg.reply.busy = true; gg.reply.error = nil; gg.reply.needConsent = false
         Task {
-            defer { gg.loadingBubbles = false }
-            do { gg.bubbles = try await store.ggSideReplyForMe(ggSource, record: false) }
-            catch let e as ApiRequestError where e.needsAIConsent { gg.open = true }
-            catch { store.show(L("ggs.error")) }
+            var drafts: [GgDraft]?, failure: Error?
+            do {
+                let quotes = to.map { $0.chosen ? [GgQuote(id: $0.id, author: $0.author, text: $0.text)] : [] } ?? []
+                drafts = try await store.ggSideReplyForMe(ggSource, tone: tone, quotes: quotes, record: false)
+            } catch { failure = error }
+            // Una respuesta vieja (otro mensaje, otro tono, otra cuenta) no pisa lo que se ve.
+            guard turn == gg.reply.turn, session == store.sessionStamp else { return }
+            gg.reply.busy = false
+            if let drafts { gg.reply.drafts = drafts; Haptics.tap() } else if let e = failure as? ApiRequestError, e.needsAIConsent { gg.reply.needConsent = true; composerFocused = false }
+            else if let failure { gg.reply.error = L10n.errorText(failure) }
+        }
+    }
+
+    /// «Permitir» en el mismo panel: guarda el permiso y sigue con lo que se había pedido.
+    private func allowGgReply() {
+        gg.reply.needConsent = false; gg.reply.busy = true
+        Task {
+            do { try await store.ggSideGrantConsent(); loadGgReply(tone: gg.reply.tone) }
+            catch { gg.reply.busy = false; gg.reply.error = L10n.errorText(error) }
         }
     }
 
@@ -2371,6 +2496,7 @@ struct ConversationView: View {
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draft.utf16.count <= LongMessageRules.maxUTF16 else { store.show(L("long.toFileHint")); return }
         guard !body.isEmpty || !staged.isEmpty || !stagedGifs.isEmpty, !uploading else { return }
+        gg.reply.open = false
         guard staged.count + stagedGifs.count <= AttachmentRules.maxPerMessage else { store.show(L("att.max", ["n": AttachmentRules.maxPerMessage])); return }
         if let ce = commentingEvent {
             guard !body.isEmpty else { return }
@@ -2567,6 +2693,8 @@ struct MessageBubble: View {
     var time: String
     var mine: Bool
     var author: (name: String, org: String?)?
+    /// Su rol en el grupo (CH125): va junto al nombre, en vez de la empresa.
+    var role: String? = nil
     /// Id del autor: tocar su nombre o su foto abre su ficha («Enviar mensaje»), como tocar una mención.
     var authorId: String? = nil
     var status: Status?
@@ -2621,7 +2749,8 @@ struct MessageBubble: View {
                 if let author {
                     HStack(spacing: 4) {
                         Text(author.name).font(.caption.weight(.semibold)).foregroundStyle(authorColor ?? Theme.textPrimary)
-                        if let org = author.org { Text("· \(org)").font(.caption).foregroundStyle(Theme.textSecondary) }
+                            .layoutPriority(1)
+                        if let role { RoleChip(text: role) } else if let org = author.org { Text("· \(org)").font(.caption).foregroundStyle(Theme.textSecondary) }
                     }
                     .lineLimit(1)
                     .padding(.horizontal, 4)
@@ -2764,7 +2893,7 @@ struct MessageBubble: View {
 
     private var a11yLabel: String {
         var parts: [String] = []
-        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, author.org].compactMap { $0 }.joined(separator: ", ")) }
+        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, role ?? author.org].compactMap { $0 }.joined(separator: ", ")) }
         if let forwardedLabel { parts.append(forwardedLabel) }
         if let quote { parts.append(L("reply.to", ["name": quote.author]) + ": " + quote.text) }
         if let merged { parts.append(merged) }
@@ -2851,6 +2980,31 @@ enum ChatStackRule {
     static let lazyAbove: Int = UserDefaults.standard.object(forKey: "TCLazyAbove") != nil ? UserDefaults.standard.integer(forKey: "TCLazyAbove") : 200
     /// Un chat abierto con pila normal solo pasa a la perezosa al superar `lazyAbove * hardFactor` filas (CH035).
     static let hardFactor = 4
+}
+
+/// Dice cuánto mide la barra de abajo del chat, para que el aviso con «Deshacer» salga encima (AppStore.chatBar).
+private struct LiftsToast: ViewModifier {
+    @Environment(AppStore.self) private var store
+    let id: String
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { store.chatBar = .init(id: id, height: g.size.height) }
+                    .onChange(of: g.size.height) { _, h in store.chatBar = .init(id: id, height: h) }
+            })
+            .onDisappear { if store.chatBar?.id == id { store.chatBar = nil } }
+    }
+}
+
+/// Avisa si el dedo (o su impulso) está moviendo la lista. En iOS 17 no hay cómo saberlo.
+private struct ChatScrollPhase: ViewModifier {
+    let onChange: (Bool) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollPhaseChange { _, phase in onChange(phase == .tracking || phase == .interacting || phase == .decelerating) }
+        } else { content }
+    }
 }
 
 struct ChatStack<Content: View>: View {
@@ -2958,7 +3112,6 @@ struct GgChatState {
     var reminder: GgPrefill?
     /// El texto del compositor lo puso gg (se edita y se envía a mano).
     var draftActive = false
-    /// Las 3 burbujitas de respuesta (solo tras tocar ✨).
-    var bubbles: [GgDraft]?
-    var loadingBubbles = false
+    /// «Responder por mí» encima de la caja (solo tras tocarlo).
+    var reply = GgReplyState()
 }

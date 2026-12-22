@@ -222,6 +222,9 @@ enum L10n {
             return d.formatted(Date.FormatStyle(date: .omitted, time: .shortened).locale(locale))
         }
         if let y = cal.date(byAdding: .day, value: -1, to: now), cal.isDate(d, inSameDayAs: y) { return L("day.yesterday") }
+        // De esta semana, el día («lunes»); más atrás, la fecha.
+        let days = cal.dateComponents([.day], from: cal.startOfDay(for: d), to: cal.startOfDay(for: now)).day ?? 0
+        if days > 1 && days < 7 { return d.formatted(Date.FormatStyle().weekday(.wide).locale(locale)) }
         return d.formatted(Date.FormatStyle().day().month(.abbreviated).locale(locale))
     }
 

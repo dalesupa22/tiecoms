@@ -100,6 +100,8 @@ struct EventChatCard: View {
                     Text(ev.start.formatted(Date.FormatStyle().day())).font(.title3.weight(.bold)).monospacedDigit()
                 }
                 .foregroundStyle(fg)
+                // El cuadrito es fijo: con letra muy grande el día no cabía. La fecha completa va al lado y sí crece.
+                .dynamicTypeSize(...DynamicTypeSize.xLarge)
                 .frame(width: 46, height: 46)
                 .background(RoundedRectangle(cornerRadius: 10).fill(bg))
                 .accessibilityHidden(true)

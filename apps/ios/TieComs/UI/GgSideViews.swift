@@ -53,6 +53,8 @@ struct GgAskPill: View {
     var loading = false
     var onOpen: () -> Void
     var onHide: () -> Void
+    /// «✨ Responder por mí» al lado, cuando lo último es de otra persona.
+    var onReply: (() -> Void)? = nil
 
     var body: some View {
         let count = store.ggSide.pending[source] ?? 0
@@ -89,41 +91,23 @@ struct GgAskPill: View {
             }
             .background(Capsule().fill(Theme.bubbleOther))
             .overlay(Capsule().stroke(Theme.textSecondary.opacity(0.15), lineWidth: 0.5))
+            if let onReply {
+                Button(action: onReply) {
+                    HStack(spacing: 5) {
+                        Image(systemName: "sparkles").font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText)
+                        Text(L("ggs.replyForMe")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .padding(.horizontal, 11).frame(minHeight: 31)
+                    .background(Capsule().fill(Theme.bubbleOther))
+                    .overlay(Capsule().stroke(Theme.textSecondary.opacity(0.15), lineWidth: 0.5))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain).padding(.leading, 6)
+                .accessibilityIdentifier("gg.reply.open")
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12).padding(.top, 4).padding(.bottom, 2)
-    }
-}
-
-/// Las 3 burbujitas de respuesta sobre la caja (se cargan al tocar ✨, nunca solas).
-struct GgReplyBubbles: View {
-    let drafts: [GgDraft]
-    var onPick: (GgDraft) -> Void
-    var onClose: () -> Void
-    var body: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(drafts) { d in
-                    Button { onPick(d) } label: {
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(L(d.labelKey)).font(.caption2.weight(.bold)).foregroundStyle(Theme.accentText)
-                            Text(d.text).font(.caption).foregroundStyle(Theme.textPrimary).lineLimit(2).multilineTextAlignment(.leading)
-                        }
-                        .frame(maxWidth: 220, alignment: .leading)
-                        .padding(.horizontal, 10).padding(.vertical, 6)
-                        .background(RoundedRectangle(cornerRadius: 14).fill(Theme.bubbleOther))
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("gg.replyBubble.\(d.style)")
-                }
-                Button(action: onClose) { Image(systemName: "xmark").font(.caption.weight(.bold)).foregroundStyle(Theme.textSecondary).frame(width: 30, height: 30) }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel(L("common.close"))
-            }
-            .padding(.horizontal, 12)
-        }
-        .padding(.top, 6)
-        .accessibilityIdentifier("gg.replyBubbles")
     }
 }
 

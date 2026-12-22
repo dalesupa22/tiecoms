@@ -59,6 +59,16 @@ enum ChatNav {
 
     static func isVisible(midY: CGFloat, viewport: CGFloat) -> Bool { viewport > 0 && midY >= 0 && midY < viewport }
 
+    /// Todo lo que se ve ya está leído: si queda algo pendiente, está más abajo.
+    static func pendingIsBelow(visible: Set<Int>, lastRead: Int) -> Bool { visible.max().map { lastRead >= $0 } ?? false }
+
+    /// Cambió el alto sin que nadie moviera la lista (una tarjeta que terminó de cargar, una franja que le quitó espacio):
+    /// quien estaba al final sigue ahí. `scrolling` es nil en iOS 17; ahí se sabe porque el comienzo no se movió.
+    static func keepsEnd(wasAtBottom: Bool, changed: CGFloat, moved: CGFloat, scrolling: Bool?) -> Bool {
+        guard wasAtBottom, changed > 1 else { return false }
+        return scrolling.map { !$0 } ?? (moved < 1)
+    }
+
 
     /// The unread boundary must be loaded without gaps; a count never proves that an older message was seen.
     static func firstUnreadIndex(_ messages: [MessageDTO], snapshot s: Snapshot, me: String, hasMore: Bool = false) -> Int? {

@@ -234,6 +234,7 @@ final class KeyboardPolicyTests: XCTestCase {
         XCTAssertFalse(KeyboardPolicy.shouldDismissOnTap(editing: false, editorIsComposer: false, touchInTextInput: false))
         XCTAssertFalse(KeyboardPolicy.shouldDismissOnTap(editing: true, editorIsComposer: false, touchInTextInput: true), "tocar otro campo no cierra")
         XCTAssertFalse(KeyboardPolicy.shouldDismissOnTap(editing: true, editorIsComposer: true, touchInTextInput: false), "el chat lo maneja su lista")
+        XCTAssertFalse(KeyboardPolicy.shouldDismissOnTap(editing: true, editorIsComposer: false, touchInTextInput: false, editorInAlert: true), "en un aviso con campo, «Guardar» se toca una sola vez")
     }
 
     func testDoneBar() {

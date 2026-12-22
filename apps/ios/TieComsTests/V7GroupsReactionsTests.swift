@@ -345,6 +345,6 @@ final class V7GroupsReactionsTests: XCTestCase {
          "people":[{"id":"me","name":"Ana","kind":"human"},{"id":"bob","name":"Beto","kind":"human"}]}
         """#)
         XCTAssertEqual(Set(Naming.dms(d).map(\.id)), ["d1", "s1"], "el hilo del directo vive en la barra del chat, el sidechat sí va en DMs")
-        XCTAssertEqual(Naming.chatThreadUnread(d)["d1"].map { $0 > 0 }, true)
+        XCTAssertEqual(Naming.dmChats(d).first { $0.id == "d1" }?.count, 2)
     }
 }

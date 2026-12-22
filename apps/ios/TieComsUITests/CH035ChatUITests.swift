@@ -144,7 +144,7 @@ final class CH035ChatUITests: XCTestCase {
         }
         let initial = try unread()
         XCTAssertGreaterThanOrEqual(initial, 26)
-        XCTAssertTrue(row.label.contains("\(initial) sin leer"), row.label)
+        XCTAssertTrue(row.label.contains("\(initial) mensajes sin leer"), row.label)
         row.tap()
         XCTAssertTrue(app.textViews["composer.field"].waitForExistence(timeout: 10))
         XCTAssertTrue(any(app, "chat.newDivider").waitForExistence(timeout: 8))

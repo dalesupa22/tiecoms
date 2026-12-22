@@ -347,6 +347,7 @@ private fun CallScreen(v: CallManager.View, onOpenConversation: (String) -> Unit
         if (granted) container.calls.toggleCamera() else container.toast(ctx.getString(R.string.call_perm_camera_denied))
     }
     androidx.activity.compose.BackHandler { if (full != null) screenFull = null else container.calls.setExpanded(false) }
+    WhiteSystemIcons()
     Surface(color = CallBg, contentColor = CallInk, modifier = Modifier.fillMaxSize().testTag("callScreen")) {
         Column(Modifier.fillMaxSize().then(if (full != null) Modifier else Modifier.safeDrawingPadding())) {
             if (full == null) {

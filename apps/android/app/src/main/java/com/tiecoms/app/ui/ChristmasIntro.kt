@@ -152,6 +152,7 @@ fun ChristmasIntro(params: ChristmasParams, lang: String, onShown: () -> Unit, o
     }
     val close = { if (leaveAt == null) leaveAt = t }
     BackHandler { close() }
+    WhiteSystemIcons()
     val title = params.title.pick(lang)
     val subtitle = params.subtitle.pick(lang)
     val a11y = listOf(title, subtitle).filter { it.isNotBlank() }.joinToString(" · ")

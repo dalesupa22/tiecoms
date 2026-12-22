@@ -66,6 +66,7 @@ fun SplashOverlay(mode: Mode, ready: Boolean, cached: Boolean = false, onFinishe
         runCatching { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) }.getOrDefault(1f) == 0f
     }
     val effMode = if (reduce && mode == Mode.FULL) Mode.REDUCED else mode
+    WhiteSystemIcons()
     val readyNow by rememberUpdatedState(ready)
     val cachedNow by rememberUpdatedState(cached)
     // Solo depuración: fotograma congelado (`am start … --ef splashFreeze 0.45`).

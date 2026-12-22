@@ -50,7 +50,7 @@ class MainActivity : ComponentActivity() {
             }
         }
         system.setOnExitAnimationListener { v ->
-            v.view.animate().alpha(0f).setDuration(150).withEndAction { v.remove() }.start()
+            v.view.animate().alpha(0f).setDuration(150).withEndAction { v.remove(); com.tiecoms.app.ui.SystemIcons.apply(this) }.start()
         }
         enableEdgeToEdge()
         // Arranque en frío: primera actividad del proceso. Con un enlace se muestra la versión corta.

@@ -151,6 +151,7 @@ private fun AnnouncementFrame(url: String, onShown: () -> Unit, onDone: () -> Un
         }
     }
     val label = stringResource(R.string.ann_a11y)
+    WhiteSystemIcons()
     Box(Modifier.fillMaxSize().background(Color(0xFF08142B)).semantics { paneTitle = label }.testTag("annFrame")) {
         AndroidView(factory = { c ->
             runCatching { cookies.setAcceptCookie(false) }

@@ -1,0 +1,35 @@
+# CH132 Editor de documentos (Collabora Online). Estos bloques se copian DENTRO del compose.yml de producción (no como
+# archivo aparte): así un despliegue posterior del API no le quita las variables ni la red.
+# nginx (red del host) lo publica como https://office.chaggu.com; el API y el editor se hablan por la red «office-edit».
+services:
+  api:
+    environment:
+      OFFICE_EDITOR_URL: https://office.chaggu.com
+      OFFICE_EDITOR_INTERNAL_URL: http://office-edit:9980
+      OFFICE_WOPI_URL: http://api:3020
+    networks: [default, office-edit]
+  office-edit:
+    # Un solo argumento: extra_params parte por espacios (aunque vayan escapados) y la lista de orígenes llega rota.
+    command: ['--o:net.content_security_policy=frame-ancestors https://app.chaggu.com tauri://localhost http://tauri.localhost;']
+    image: collabora/code@sha256:${COLLABORA_DIGEST:?fija_la_version}
+    restart: unless-stopped
+    ports: ["127.0.0.1:9980:9980"]
+    networks: [office-edit]
+    cap_add: [MKNOD]
+    environment:
+      # Solo este API puede entregarle documentos.
+      aliasgroup1: http://api:3020
+      dictionaries: es_ES en_US pt_BR
+      username: admin
+      password: ${COLLABORA_ADMIN_PASSWORD:?genera_una_clave}
+      extra_params: >-
+        --o:ssl.enable=false --o:ssl.termination=true --o:admin_console.enable=false
+        --o:server_name=office.chaggu.com
+        --o:logging.level=warning --o:allow_update_popup=false
+    mem_limit: 4g
+    cpus: 2.0
+    logging:
+      driver: local
+      options: { max-size: "20m", max-file: "3" }
+networks:
+  office-edit: {}

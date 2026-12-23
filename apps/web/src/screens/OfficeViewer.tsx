@@ -28,7 +28,7 @@ async function validateOffice(bytes: ArrayBuffer, documentPath: string) {
   }
 }
 
-export default function OfficeViewer({ a, onClose, onConvert }: { a: AttachmentDTO; onClose: () => void; onConvert: () => void }) {
+export default function OfficeViewer({ a, onClose, onConvert, onEdit }: { a: AttachmentDTO; onClose: () => void; onConvert: () => void; onEdit?: () => void }) {
   const en = getLang() === 'en';
   const identity = useClient(() => client.getSessionIdentity());
   const [owner] = useState(identity);
@@ -60,7 +60,7 @@ export default function OfficeViewer({ a, onClose, onConvert }: { a: AttachmentD
   useEffect(() => { const key = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose(); }; window.addEventListener('keydown', key); return () => window.removeEventListener('keydown', key); }, [onClose]);
   if (owner !== identity) return null;
   return createPortal(<div className="office-reader" role="dialog" aria-modal="true" aria-label={a.name}>
-    <header className="office-reader-bar"><button type="button" className="icon-btn" onClick={onClose} aria-label={en ? 'Close' : 'Cerrar'}>×</button><strong className="office-reader-name">{a.name}</strong><button type="button" className="btn small" onClick={() => void downloadAttachment(a)}>{en ? 'Download original' : 'Descargar original'}</button><button type="button" className="btn small primary" onClick={onConvert}>{en ? 'Convert to PDF' : 'Convertir a PDF'}</button></header>
+    <header className="office-reader-bar"><button type="button" className="icon-btn" onClick={onClose} aria-label={en ? 'Close' : 'Cerrar'}>×</button><strong className="office-reader-name">{a.name}</strong><button type="button" className="btn small" onClick={() => void downloadAttachment(a)}>{en ? 'Download original' : 'Descargar original'}</button><button type="button" className={onEdit ? 'btn small' : 'btn small primary'} onClick={onConvert}>{en ? 'Convert to PDF' : 'Convertir a PDF'}</button>{onEdit && <button type="button" className="btn small primary" onClick={onEdit}>{en ? 'Edit' : 'Editar'}</button>}</header>
     {xlsx && !failed ? <><p className="office-reader-note">{en ? 'Approximate preview. Formulas are not recalculated, some dates and number formats may differ, and hidden sheets, rows and columns are omitted.' : 'Vista aproximada. No se recalculan fórmulas, algunas fechas y formatos numéricos pueden variar y se omiten hojas, filas y columnas ocultas.'}</p>{sheets ? <OfficeSpreadsheet sheets={sheets} en={en} /> : <div className="pdf-msg">{en ? 'Opening spreadsheet…' : 'Abriendo hoja de cálculo…'}</div>}</> : docx && !failed ? <><p className="office-reader-note">{en ? 'Approximate preview. Some formatting may differ from Word.' : 'Vista aproximada. Algunos elementos pueden verse distintos a Word.'}</p>{html ? <iframe title={a.name} sandbox="" srcDoc={html} className="office-reader-frame" /> : <div className="pdf-msg">{en ? 'Opening document…' : 'Abriendo documento…'}</div>}</> : <div className="pdf-msg">{failed ? (en ? 'Could not open this document. Download the original or convert it to PDF.' : 'No se pudo abrir este documento. Descarga el original o conviértelo a PDF.') : (en ? 'Open the original with an app on your device, or choose to convert it to PDF.' : 'Abre el original con una aplicación de tu dispositivo o elige convertirlo a PDF.')}</div>}
   </div>, document.body);
 }

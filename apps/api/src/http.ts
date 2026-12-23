@@ -72,6 +72,8 @@ import * as mcpUploadLink from './modules/mcp-upload-link.ts';
 import * as reading from './modules/reading.ts';
 import { getOrCreateDirect } from './modules/workspaces.ts';
 import { officePreview } from './modules/office.ts';
+import * as officeEdit from './modules/office-edit.ts';
+import { registerOfficeEdit } from './office-routes.ts';
 import * as signatures from './modules/signatures.ts';
 import * as mentions from './modules/mentions.ts';
 import { readPreviewImage } from './modules/link-preview.ts';
@@ -364,6 +366,9 @@ export async function buildHttp() {
       reply.header('access-control-allow-origin', '*').header('access-control-allow-methods', 'POST').header('access-control-allow-headers', 'content-type').status(204).send());
   });
 
+  // Editar documentos (docs/EDITAR-OFFICE.md): página del editor y protocolo WOPI, con su propio token.
+  registerOfficeEdit(app);
+
   // ---------- Rutas autenticadas ----------
   app.register(async (priv) => {
     priv.addHook('onRequest', async (req) => {
@@ -578,6 +583,12 @@ export async function buildHttp() {
         .header('content-security-policy', "default-src 'none'; sandbox");
       const bytes = await officePreview(req.userId, z.uuid().parse(req.params.id));
       return reply.type('application/pdf').send(bytes);
+    });
+    priv.get('/api/v1/office/status', async () => ({ edit: officeEdit.editEnabled() }));
+    priv.post<{ Params: { id: string } }>('/api/v1/attachments/:id/office-session', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      const { lang } = z.object({ lang: z.enum(['es', 'en']).default('es') }).parse(req.body ?? {});
+      return officeEdit.openSession(req.userId, req.sessionId, z.uuid().parse(req.params.id), lang);
     });
     priv.get<{ Params: { id: string } }>('/api/v1/attachments/:id/sign-info', async (req) => signatures.signInfo(req.userId, z.uuid().parse(req.params.id)));
     priv.post<{ Params: { id: string } }>('/api/v1/attachments/:id/sign', { bodyLimit: 256 * 1024, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req, reply) => {

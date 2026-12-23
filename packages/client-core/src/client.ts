@@ -2207,6 +2207,12 @@ export class TieComsClient {
   signPdf(attachmentId: string, input: SignPdfInput) {
     return this.request<SignPdfResult>(`/attachments/${attachmentId}/sign`, { method: 'POST', json: input });
   }
+  /** ¿Se pueden editar documentos en este servidor? */
+  officeStatus() { return this.request<{ edit: boolean }>('/office/status'); }
+  /** Abre la copia de trabajo de un Word, Excel o PowerPoint del chat; `path` es la página del editor. */
+  officeSession(attachmentId: string, lang: 'es' | 'en') {
+    return this.request<{ docId: string; name: string; canWrite: boolean; path: string }>(`/attachments/${attachmentId}/office-session`, { method: 'POST', json: { lang } });
+  }
   /** Descarga autenticada (Bearer) de una ruta del API, p. ej. AttachmentDTO.url. */
   async fetchBlob(apiPath: string): Promise<Blob> {
     const generation = this.sessionGeneration;

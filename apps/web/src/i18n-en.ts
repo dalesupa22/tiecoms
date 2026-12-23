@@ -767,7 +767,7 @@ export const en: Record<Key, string> = {
   'sign.acceptBreak': 'I understand the PDF’s existing digital signature will no longer be valid.',
   'sign.legal': 'This is an electronic signature. Chaggu keeps the fingerprint of the original and the signed file.',
   'sign.signing': 'Signing…', 'sign.signSend': 'Sign and send', 'sign.done': 'Document signed and sent ✓',
-  'att.signBtn': 'Sign', 'att.signedBy': '✓ Signed by {name}', 'att.preview': 'View PDF',
+  'att.signBtn': 'Sign', 'att.editBtn': 'Edit', 'att.signedBy': '✓ Signed by {name}', 'att.preview': 'View PDF',
   'err.has_digital_signature': 'This PDF already has a digital signature', 'err.encrypted_pdf': 'This PDF is password-protected and cannot be signed',
   'err.not_pdf': 'This file is not a PDF', 'err.invalid_pdf': 'Could not read this PDF', 'err.too_many_signatures': 'You already have too many saved signatures',
   // ---------- Calls 1.7.1 ----------

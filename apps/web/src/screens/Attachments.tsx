@@ -14,6 +14,7 @@ import { ImageViewer } from './ImageViewer.tsx';
 import { setFileDrag } from '../file-links.ts';
 import { MAX_TEXT_BYTES, fileExt, isTextFile } from '../text-files.ts';
 import { openCodeViewer } from '../code-viewer.tsx';
+import { isEditableDocument, openOfficeEditor, useOfficeEdit } from '../office-editor.tsx';
 import { InOverlayHost } from '../overlay-host.tsx';
 
 /** Un adjunto de chaggu se puede arrastrar a un chat de WhatsApp (se manda un enlace para verlo). Los de WhatsApp no. */
@@ -200,6 +201,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
   const [viewing, setViewing] = useState<number | null>(null);
   const [office, setOffice] = useState<AttachmentDTO | null>(null);
   const [zip, setZip] = useState<AttachmentDTO | null>(null);
+  const canEdit = useOfficeEdit();
   const [pdf, setPdf] = useState<{ a: AttachmentDTO; sign: boolean; office?: { original: AttachmentDTO } } | null>(null);
   function openOffice(original: AttachmentDTO) {
     const a = { ...original, name: original.name.replace(/\.(docx?|xlsx?)$/i, '.pdf'),
@@ -240,6 +242,15 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
           <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={t('att.preview')} onClick={() => setOffice(a)}>
             <FileChip a={a} />
           </button>
+          {canEdit && isEditableDocument(a) && <button type="button" className="att-edit" onClick={() => openOfficeEditor(a)}>{t('att.editBtn')}</button>}
+          <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
+        </div>
+      ) : canEdit && isEditableDocument(a) ? (
+        <div key={a.id} className="att-file-btn is-pdf" {...fileDragProps(a)}>
+          <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={t('att.editBtn')} onClick={() => openOfficeEditor(a)}>
+            <FileChip a={a} />
+          </button>
+          <button type="button" className="att-edit" onClick={() => openOfficeEditor(a)}>{t('att.editBtn')}</button>
           <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
         </div>
       ) : (/\.zip$/i.test(a.name) || ['application/zip', 'application/x-zip-compressed'].includes(a.contentType.split(';')[0]!.trim().toLowerCase())) && a.url.startsWith('/api/v1/') ? (
@@ -265,7 +276,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
         </button>
       ))}
       {zip && <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg">{t('common.loading')}</div></div>}><ZipViewer key={zip.id + zip.url} a={zip} onClose={() => setZip(null)} /></Suspense>}
-      {office && <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg">{t('common.loading')}</div></div>}><OfficeViewer key={office.id + office.url} a={office} onClose={() => setOffice(null)} onConvert={() => { setOffice(null); openOffice(office); }} /></Suspense>}
+      {office && <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg">{t('common.loading')}</div></div>}><OfficeViewer key={office.id + office.url} a={office} onClose={() => setOffice(null)} onEdit={canEdit && isEditableDocument(office) ? () => { setOffice(null); openOfficeEditor(office); } : undefined} onConvert={() => { setOffice(null); openOffice(office); }} /></Suspense>}
       {viewing !== null && <Viewer list={visual} start={viewing} onClose={() => setViewing(null)} />}
       {pdf && (
         <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg"><span className="pdf-spin" /> {t('common.loading')}</div></div>}>

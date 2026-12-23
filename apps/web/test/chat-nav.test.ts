@@ -80,8 +80,13 @@ describe('unreadStep (flechas de sin leer)', () => {
   it('retrocede al inicio del que se está viendo por la mitad', () => {
     expect(unreadStep(at(-900, 900), 100, -1)).toBe(1);
   });
-  it('no inventa destino en los extremos', () => {
+  it('parado en el primero, ↑ salta al más nuevo en vez de no hacer nada', () => {
+    expect(unreadStep(at(100, 1900, 3700), 100, -1)).toBe(3);
+  });
+  it('al final de la lista, ↓ vuelve al primero', () => {
+    expect(unreadStep(at(-3500, -1700, 100), 100, 1, true)).toBe(1);
+  });
+  it('sin otro por debajo, ↓ no inventa destino (la pantalla va al final)', () => {
     expect(unreadStep(at(100), 100, 1)).toBeNull();
-    expect(unreadStep(at(100), 100, -1)).toBeNull();
   });
 });

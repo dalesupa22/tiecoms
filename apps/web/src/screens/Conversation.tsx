@@ -721,15 +721,14 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       if (newest && !there) seq = newest[0];
       else dir = -1;
     }
-    if (seq == null && dir !== 0) seq = unreadStep([...nodes].map(([n, node]) => ({ seq: n, top: node.getBoundingClientRect().top })), line, dir);
-    // Ya no se puede bajar más: lo que queda está a la vista.
     const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
     if (!nodes.size) { toast(t('chat.unreadNoneHere')); return; }
-    if (dir === -1 && seq == null) { toast(t('chat.unreadFirst')); return; }
+    if (seq == null && dir !== 0) seq = unreadStep([...nodes].map(([n, node]) => ({ seq: n, top: node.getBoundingClientRect().top })), line, dir, atEnd);
     placing.current = false;
     atBottom.current = false;
     userScrollAt.current = Date.now();
-    if (seq == null || (dir === 1 && atEnd)) { scrollToBottom(); return; }
+    // ↓ sin otro pendiente por debajo: al final.
+    if (seq == null) { scrollToBottom(); return; }
     scrollWithin(el, nodes.get(seq)!, 'vertical', 'start');
     setHighlight(seq);
     const request = ++lastJump.current;

@@ -91,8 +91,9 @@ const STEP_SLACK = 8, STEP_MIN = 40;
  * con la posición de arriba de cada uno; `line` es donde queda un mensaje alineado arriba. Se decide por la
  * posición y no por un índice guardado: así cada toque mueve algo, también con mensajes más altos que el panel.
  */
-export function unreadStep(items: readonly { seq: number; top: number }[], line: number, dir: 1 | -1): number | null {
-  if (dir === 1) return items.find((x) => x.top > line + STEP_MIN)?.seq ?? null;
+export function unreadStep(items: readonly { seq: number; top: number }[], line: number, dir: 1 | -1, atEnd = false): number | null {
+  // Ninguna flecha se queda muerta: desde el primero, ↑ salta al más nuevo; desde el final, ↓ vuelve al primero.
+  if (dir === 1) return atEnd ? items[0]?.seq ?? null : items.find((x) => x.top > line + STEP_MIN)?.seq ?? null;
   for (let i = items.length - 1; i >= 0; i--) if (items[i]!.top < line - STEP_SLACK) return items[i]!.seq;
-  return null;
+  return items.at(-1)?.seq ?? null;
 }

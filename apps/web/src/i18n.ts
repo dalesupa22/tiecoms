@@ -723,7 +723,7 @@ const es = {
   'inbox.tab.all': 'Todo', 'inbox.tab.groups': 'Grupos', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Bandeja', 'inbox.filters': 'Filtros',
   'inbox.fUnread': 'Sin leer', 'inbox.fMentions': 'Menciones', 'inbox.nothing': 'Nada por aquí.', 'inbox.internal': 'Solo tu empresa',
   'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 
-  'chat.unreadBar': 'Mensajes sin leer', 'chat.unreadCount': '{n} sin leer', 'chat.unreadOne': '1 sin leer', 'chat.unreadFirstHint': 'Ir al más nuevo sin leer', 'chat.unreadPrev': 'Sin leer anterior', 'chat.unreadNext': 'Siguiente sin leer', 'chat.readAll': 'Leer todo', 'chat.readAllHint': 'Marcar este chat como leído', 'chat.unreadFirst': 'Este es el primer mensaje sin leer.', 'chat.unreadNoneHere': 'No hay pendientes en este filtro. Elige Todo para ver otros temas.',
+  'chat.unreadBar': 'Mensajes sin leer', 'chat.unreadCount': '{n} sin leer', 'chat.unreadOne': '1 sin leer', 'chat.unreadFirstHint': 'Ir al más nuevo sin leer', 'chat.unreadPrev': 'Sin leer anterior', 'chat.unreadNext': 'Siguiente sin leer', 'chat.readAll': 'Leer todo', 'chat.readAllHint': 'Marcar este chat como leído', 'chat.unreadNoneHere': 'No hay pendientes en este filtro. Elige Todo para ver otros temas.',
   'chat.jumpLatest': 'Ir al final', 'chat.jumpMention': 'Ir a la mención',
   // Invitar desde «Agregar al grupo» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Nombre o correo', 'add.searchEmail': 'Escribe el correo de la persona', 'add.addN': 'Agregar ({n})',

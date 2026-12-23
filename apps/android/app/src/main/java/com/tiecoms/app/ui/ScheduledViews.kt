@@ -118,6 +118,8 @@ fun scheduleWithUndo(ctx: Context, container: com.tiecoms.app.AppContainer, snac
                      body: String, mentions: List<com.tiecoms.app.core.MentionDTO>, replyTo: String?, at: Instant, onUndo: (String) -> Unit = {}) {
     val client = container.client.value
     container.scope.launch {
+        // Programado sale con mi nombre: donde se puede escribir en anónimo se avisa primero y el texto vuelve a la caja.
+        if (client.needsName(conversationId)) { client.confirmName(conversationId); onUndo(body); snackbar.showSnackbar(ctx.getString(R.string.co_held_schedule)); return@launch }
         try {
             val s = client.scheduleMessage(conversationId, body, at, mentions, replyTo)
             val r = snackbar.showSnackbar("🕒 " + ctx.getString(R.string.sched_done, schedWhen(ctx, at)), actionLabel = ctx.getString(R.string.undo), duration = SnackbarDuration.Short)

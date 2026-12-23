@@ -155,4 +155,18 @@
     <string name="sw_gap_contacts">Who to write to</string>
     <string name="sw_gap_papers">Papers</string>
     <string name="info_see_all_f">See all %1$d</string>
+    <string name="co_held_why">Not sent: it would go with your name. Anonymous writing is only on the web.</string>
+    <string name="co_held_send">Send with my name</string>
+    <string name="co_named_placeholder">With your name</string>
+    <string name="co_held_notice">Not sent (open the chat): %1$s</string>
+    <string name="co_held_toast">Waiting in the chat: it would go with your name</string>
+    <string name="co_held_schedule">It will go with your name, not anonymously. Schedule it again to confirm.</string>
+    <string name="co_invited_by">%1$s%2$s invites you</string>
+    <string name="co_join_as">You will join as %1$s. People in the community will see your name, photo and company.</string>
+    <string name="co_org_proven">%1$s proved that it uses @%2$s addresses.</string>
+    <string name="co_org_unproven">%1$s has not been verified: that name is what they typed.</string>
+    <plurals name="co_invite_people">
+        <item quantity="one">%d person</item>
+        <item quantity="other">%d people</item>
+    </plurals>
 </resources>

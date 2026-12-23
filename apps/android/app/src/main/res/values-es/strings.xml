@@ -254,4 +254,6 @@
     <string name="person_signout_reason_ph">Ej.: incumplimiento de políticas, equipo perdido…</string>
     <string name="person_signout_now">Cerrar sesión ahora</string>
     <string name="person_signout_done">Listo: sesión cerrada en %1$d dispositivo(s)</string>
+    <string name="att_edit">Editar</string>
+    <string name="office_failed">No se pudo abrir el documento.</string>
 </resources>

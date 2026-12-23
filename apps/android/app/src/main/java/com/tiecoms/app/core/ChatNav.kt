@@ -42,6 +42,21 @@ object ChatNav {
     fun needsOlder(messages: List<MessageDTO>, lastReadSeq: Long, unread: Int, me: String, hasMore: Boolean): Boolean =
         unread > 0 && hasMore && !loadedFrom(messages, lastReadSeq)
 
+    /**
+     * Flechas de «sin leer»: a cuál saltar. [current] es el último al que llevó una flecha y se olvida si la persona
+     * mueve la lista; entonces manda lo que está a la vista. Así cada toque mueve algo, también con mensajes largos.
+     * [unread] en orden cronológico.
+     */
+    fun unreadStep(unread: List<Long>, current: Long?, visible: Set<Long>, forward: Boolean, atEnd: Boolean = false): Long? {
+        val top = visible.minOrNull()
+        val here = current?.takeIf { top == null || it in visible || top in (it - 1)..(it + 3) }
+        // Ninguna flecha se queda muerta: desde el primero, ↑ salta al más nuevo; desde el final, ↓ vuelve al primero.
+        if (forward) { val ref = here ?: top ?: return unread.firstOrNull(); return unread.firstOrNull { it > ref } ?: if (atEnd) unread.firstOrNull() else null }
+        // Hacia atrás se sale de lo que está a la vista: al final del chat varios caben juntos y bajar uno no movía nada.
+        if (here != null && (top == null || here <= top)) return unread.lastOrNull { it < here } ?: unread.lastOrNull()
+        return (if (top == null) null else unread.lastOrNull { it <= top }) ?: unread.lastOrNull()
+    }
+
     /** Menciones a mí (o a todos) sin leer, después de [afterSeq], en orden cronológico. */
     fun unreadMentionSeqs(messages: List<MessageDTO>, afterSeq: Long, me: String, own: Set<String> = emptySet()): List<Long> =
         messages.filter { it.seq > afterSeq && countable(it, me, own) && it.mentions.any { m -> m.userId == me || m.userId == "all" } }.map { it.seq }

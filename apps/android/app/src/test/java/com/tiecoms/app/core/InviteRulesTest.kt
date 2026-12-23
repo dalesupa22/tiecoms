@@ -176,3 +176,15 @@ class InviteRulesTest {
         assertNotNull(string("values-es", "ainv_see_new"))
     }
 }
+
+class InvitationProofTest {
+    private fun read(extra: String) = TcJson.decodeFromString(InvitationPreviewDTO.serializer(), """{"workspaceName":"Red","valid":true$extra}""")
+
+    @Test fun `sin comprobar, comprobada y servidor anterior se distinguen`() {
+        org.junit.Assert.assertEquals("", read("").invitedByDomain)
+        org.junit.Assert.assertNull(read(""","invitedByDomain":null""").invitedByDomain)
+        org.junit.Assert.assertEquals("x.co", read(""","invitedByDomain":"x.co"""").invitedByDomain)
+        org.junit.Assert.assertEquals(8, read(""","community":{"id":"red","description":"Para todos","memberCount":8}""").community?.memberCount)
+        org.junit.Assert.assertNull(read("").community)
+    }
+}

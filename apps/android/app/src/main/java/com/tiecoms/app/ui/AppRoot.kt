@@ -119,41 +119,44 @@ fun AppRoot() {
     CompositionLocalProvider(LocalClient provides client, LocalContainer provides container, LocalSnackbar provides snackbar) {
         // Las etiquetas de prueba se exponen como resource-id (UiAutomator del splash y Macrobenchmark/Baseline Profile).
         val rootMod = Modifier.semantics { testTagsAsResourceId = true }
-        Surface(Modifier.fillMaxSize().then(rootMod).dismissKeyboardOnOutsideInteraction(), color = MaterialTheme.colorScheme.background) {
-            // Actualización disponible (GET /app-version): franja fija arriba que empuja la app, o pantalla que bloquea.
-            val latest by container.appVersion.collectAsStateWithLifecycle()
-            val update = com.tiecoms.app.core.AppUpdate.evaluate(com.tiecoms.app.BuildConfig.VERSION_CODE, latest)
-            Box(Modifier.fillMaxSize()) {
-                Column(Modifier.fillMaxSize()) {
-                    if (update is com.tiecoms.app.core.AppUpdate.Status.Available) UpdateBanner(update)
-                    // 1.7.1: «📞 En llamada en tu …» (estoy en la llamada desde otro dispositivo), fija arriba.
-                    val elsewhere = if (status == SessionStatus.READY) rememberElsewhereCall() else null
-                    if (elsewhere != null) ElsewhereBanner(elsewhere, if (update is com.tiecoms.app.core.AppUpdate.Status.Available) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
-                    // Con la franja, la barra de estado ya está ocupada: las pantallas no vuelven a sumarla.
-                    Box(Modifier.weight(1f).fillMaxWidth().then(if (update is com.tiecoms.app.core.AppUpdate.Status.Available || elsewhere != null)
-                        Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
-                        when (status) {
-                            SessionStatus.LOADING -> Splash()
-                            SessionStatus.UNREACHABLE -> Unreachable()
-                            SessionStatus.ANONYMOUS -> AuthNav()
-                            SessionStatus.READY -> {
-                                // Velocidad (1.7.0): lo no crítico del arranque espera a este primer fotograma.
-                                androidx.compose.runtime.LaunchedEffect(client) { androidx.compose.runtime.withFrameNanos { }; client.firstFrameDrawn() }
-                                TaskDialogsHost { MainNav() }
+        // CH132: «Editar» documentos; el editor queda por encima de la navegación.
+        OfficeEditorHost {
+            Surface(Modifier.fillMaxSize().then(rootMod).dismissKeyboardOnOutsideInteraction(), color = MaterialTheme.colorScheme.background) {
+                // Actualización disponible (GET /app-version): franja fija arriba que empuja la app, o pantalla que bloquea.
+                val latest by container.appVersion.collectAsStateWithLifecycle()
+                val update = com.tiecoms.app.core.AppUpdate.evaluate(com.tiecoms.app.BuildConfig.VERSION_CODE, latest)
+                Box(Modifier.fillMaxSize()) {
+                    Column(Modifier.fillMaxSize()) {
+                        if (update is com.tiecoms.app.core.AppUpdate.Status.Available) UpdateBanner(update)
+                        // 1.7.1: «📞 En llamada en tu …» (estoy en la llamada desde otro dispositivo), fija arriba.
+                        val elsewhere = if (status == SessionStatus.READY) rememberElsewhereCall() else null
+                        if (elsewhere != null) ElsewhereBanner(elsewhere, if (update is com.tiecoms.app.core.AppUpdate.Status.Available) Modifier else Modifier.windowInsetsPadding(WindowInsets.statusBars))
+                        // Con la franja, la barra de estado ya está ocupada: las pantallas no vuelven a sumarla.
+                        Box(Modifier.weight(1f).fillMaxWidth().then(if (update is com.tiecoms.app.core.AppUpdate.Status.Available || elsewhere != null)
+                            Modifier.consumeWindowInsets(WindowInsets.statusBars) else Modifier)) {
+                            when (status) {
+                                SessionStatus.LOADING -> Splash()
+                                SessionStatus.UNREACHABLE -> Unreachable()
+                                SessionStatus.ANONYMOUS -> AuthNav()
+                                SessionStatus.READY -> {
+                                    // Velocidad (1.7.0): lo no crítico del arranque espera a este primer fotograma.
+                                    androidx.compose.runtime.LaunchedEffect(client) { androidx.compose.runtime.withFrameNanos { }; client.firstFrameDrawn() }
+                                    TaskDialogsHost { MainNav() }
+                                }
                             }
                         }
                     }
+                    // 1.7.4: llamada por enlace de invitado (con o sin sesión), encima de la app y debajo de los avisos y del splash.
+                    GuestCallHost()
+                    SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 72.dp))
+                    // Splash animado sobre la app: la app carga debajo y aparece cuando el splash se aleja.
+                    splash?.let { mode ->
+                        SplashOverlay(mode, ready = status != SessionStatus.LOADING, cached = status == SessionStatus.READY && client.paintedFromCache) { container.splashMode.value = null }
+                    }
+                    // CH102 Comunicados (docs/COMUNICADOS.md): la escena o aviso vigente del panel, al abrir y ya sin splash.
+                    AnnouncementHost(ready = splash == null && status != SessionStatus.LOADING, signedIn = status == SessionStatus.READY)
+                    if (update is com.tiecoms.app.core.AppUpdate.Status.Required) UpdateRequiredScreen(update)
                 }
-                // 1.7.4: llamada por enlace de invitado (con o sin sesión), encima de la app y debajo de los avisos y del splash.
-                GuestCallHost()
-                SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(bottom = 72.dp))
-                // Splash animado sobre la app: la app carga debajo y aparece cuando el splash se aleja.
-                splash?.let { mode ->
-                    SplashOverlay(mode, ready = status != SessionStatus.LOADING, cached = status == SessionStatus.READY && client.paintedFromCache) { container.splashMode.value = null }
-                }
-                // CH102 Comunicados (docs/COMUNICADOS.md): la escena o aviso vigente del panel, al abrir y ya sin splash.
-                AnnouncementHost(ready = splash == null && status != SessionStatus.LOADING, signedIn = status == SessionStatus.READY)
-                if (update is com.tiecoms.app.core.AppUpdate.Status.Required) UpdateRequiredScreen(update)
             }
         }
     }
@@ -450,7 +453,8 @@ internal fun MainNav() {
                     if (data.callsEnabled) callLauncher.launch(p.video) { cam -> container.calls.start(id, if (cam) "video" else "audio") }
                 }
             }
-            is DeepLink.Signup -> Unit
+            // Invitación al equipo de una empresa abierta con la sesión ya puesta: es una invitación, como en la web.
+            is DeepLink.Signup -> p.orgToken?.let { nav.navigate("invite/$it") { launchSingleTop = true } }
         }
     }
 

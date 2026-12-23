@@ -635,7 +635,7 @@ class TieComsClient(
         setState { copy(status = SessionStatus.READY, pending = saved.map { if (it.status == "sending") it.copy(status = "pending") else it }) }
         live = true
         socket.start()
-        scheduleFlush(0)
+        wakeQueue()
         prefetchJob?.cancel()
         prefetchJob = scope.launch { afterFirstFrame(); prefetch() }
         // No crítico: después del primer fotograma.
@@ -777,7 +777,7 @@ class TieComsClient(
                 if (local?.loaded == true && c.lastEventSeq > local.lastEventSeq) scope.launch { catchUp(c.id) }
             }
         } catch (_: Exception) {}
-        scheduleFlush(0)
+        wakeQueue()
     }
 
     /** Volver a primer plano o recuperar la red. */
@@ -795,7 +795,7 @@ class TieComsClient(
                         if (!ResyncRule.skip(hasWa, if (lastResyncGeneration == sessionGeneration) lastResyncAt else 0L, now())) resyncInternal()
                     }
                     else socket.reconnectNow(force = forceReconnect)
-                    scheduleFlush(0)
+                    wakeQueue()
                 }
                 SessionStatus.UNREACHABLE -> start()
                 else -> Unit
@@ -1102,13 +1102,15 @@ class TieComsClient(
             replyTo = replyTo, forwarded = forwarded, createdAt = Instant.ofEpochMilli(now()).toString(),
             attachments = attachments.take(Attachments.MAX_PER_MESSAGE), forwardAttachments = fwd, mentions = ments, topicId = topicId,
             refs = refs, viewOnce = viewOnce && forwarded == null && fwd.isEmpty() && ViewOnce.allowed(attachments),
+            status = if (needsName(conversationId)) SendQueue.NAMED else "pending",
         )
         // Primero se guarda localmente: si la app se cierra, el mensaje sigue en la cola.
         val generation = noticeGeneration
         val author = myId
         val persisted = withNoticeSession(generation) {
             if (author == null || author != myId) false else {
-                savePending(s.pending + p)
+                // Lo que esperaba su reintento en este chat sale ya, y antes que este.
+                savePending(SendQueue.hurry(s.pending, conversationId) + p)
                 scheduleFlush(0)
                 true
             }
@@ -1117,8 +1119,21 @@ class TieComsClient(
         return p.clientMessageId
     }
 
+    // ---------- Anónimo (CH125) ----------
+    /** Los chats donde ya dije que sí a escribir con mi nombre, en esta sesión. Solo en memoria. */
+    private val namedOk = java.util.Collections.synchronizedSet(HashSet<String>())
+    private fun namedKey(conversationId: String) = "$sessionGeneration|$conversationId"
+    /**
+     * Escribir en anónimo se prende en la web y el teléfono no puede saber si está prendido: donde se puede, nada sale con mi nombre
+     * sin que lo confirme una vez. Vale para todo lo que pasa por [send]; quien programa lo pregunta antes.
+     */
+    fun needsName(conversationId: String): Boolean = meta(conversationId)?.anonAllowed == true && namedKey(conversationId) !in namedOk
+    fun confirmName(conversationId: String) { namedOk += namedKey(conversationId) }
+
     fun retry(clientMessageId: String) {
         scope.launch {
+            val again = s.pending.firstOrNull { it.clientMessageId == clientMessageId } ?: return@launch
+            if (again.status == SendQueue.NAMED) confirmName(again.conversationId)
             savePending(s.pending.map { if (it.clientMessageId == clientMessageId) it.copy(status = "pending", nextAttemptAt = 0, error = null) else it })
             scheduleFlush(0)
         }
@@ -1139,7 +1154,16 @@ class TieComsClient(
         if (s.pending.any { it.clientMessageId == m.clientMessageId }) savePending(s.pending.filter { it.clientMessageId != m.clientMessageId })
     }
 
+    /** Volvió la red o se abrió la app: lo que esperaba sale ya, en orden. */
+    private fun wakeQueue() {
+        val next = SendQueue.hurry(s.pending)
+        if (next != s.pending) savePending(next)
+        scheduleFlush(0)
+    }
+
     private fun scheduleFlush(ms: Long) {
+        // La vuelta que está corriendo mira la cola en cada paso y al final programa la siguiente: cancelarla la dejaba a medias.
+        if (flushing) return
         flushJob?.cancel()
         flushJob = scope.launch { delay(ms); flush() }
     }
@@ -1150,12 +1174,11 @@ class TieComsClient(
         val author = myId
         if (withNoticeSession(generation) { author != null && author == myId } != true) return
         flushing = true
+        var offlineUntil: Long? = null
         try {
-            // En orden: dentro de una conversación, los mensajes salen uno tras otro.
-            for (p in s.pending.toList()) {
+            while (offlineUntil == null && s.status == SessionStatus.READY) {
                 if (withNoticeSession(generation) { author == myId } != true) return
-                if (p.status == "failed" || p.nextAttemptAt > now()) continue
-                if (s.pending.none { it.clientMessageId == p.clientMessageId }) continue
+                val p = SendQueue.next(s.pending, now()) ?: break
                 updatePending(p.clientMessageId) { copy(status = "sending") }
                 try {
                     val message = deliver(p)
@@ -1171,15 +1194,19 @@ class TieComsClient(
                     val attempts = p.attempts + 1
                     val backoff = (minOf(30_000.0, 500.0 * (1 shl minOf(attempts, 6))) * (0.5 + Random.nextDouble())).toLong()
                     updatePending(p.clientMessageId) {
-                        if (permanent) copy(status = "failed", attempts = attempts, error = e.message)
+                        if (permanent) copy(status = SendQueue.FAILED, attempts = attempts, error = e.message)
                         else copy(status = "pending", attempts = attempts, nextAttemptAt = now() + backoff)
                     }
-                    if (!permanent) { flushing = false; savePending(s.pending); scheduleFlush(backoff); return }
+                    // Sin red no vale la pena probar los demás; si el servidor falla con uno solo, los otros chats siguen.
+                    if (!permanent && e !is ApiException) offlineUntil = now() + backoff
                 }
             }
         } finally {
             flushing = false
-            if (s.status == SessionStatus.READY && withNoticeSession(generation) { author == myId } == true) savePending(s.pending)
+            if (s.status == SessionStatus.READY && withNoticeSession(generation) { author == myId } == true) {
+                savePending(s.pending)
+                (offlineUntil ?: SendQueue.wake(s.pending))?.let { scheduleFlush(maxOf(0, it - now())) }
+            }
         }
     }
 
@@ -2998,6 +3025,25 @@ class TieComsClient(
         val r = http.exec("GET", "/announcements/active?platform=android&signedIn=${if (signedIn) 1 else 0}")
         if (!r.ok) throw HttpApi.parseError(r)
         r.body
+    }
+
+    /** GET /office/status (CH132): ¿el servidor permite editar documentos? Se recuerda por sesión; 404 = servidor anterior. */
+    suspend fun officeEditAvailable(): Boolean = withContext(dispatcher) {
+        officeEdit?.takeIf { it.first == sessionGeneration }?.let { return@withContext it.second }
+        try {
+            val edit = request("GET", "/office/status", null, OfficeStatusDTO.serializer()).edit
+            officeEdit = sessionGeneration to edit
+            edit
+        } catch (e: ApiException) {
+            if (e.status == 404) officeEdit = sessionGeneration to false
+            false
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    }
+    private var officeEdit: Pair<Long, Boolean>? = null
+
+    /** POST /attachments/:id/office-session: dónde abrir el editor de este adjunto. */
+    suspend fun officeSession(attachmentId: String, lang: String): OfficeSessionDTO = withContext(dispatcher) {
+        request("POST", "/attachments/${enc(attachmentId)}/office-session", buildJsonObject { put("lang", JsonPrimitive(lang)) }.toString(), OfficeSessionDTO.serializer())
     }
 
     suspend fun renameConversation(id: String, name: String) = withContext(dispatcher) {

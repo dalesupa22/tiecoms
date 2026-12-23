@@ -99,9 +99,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                     Notifier.ACTION_REPLY -> {
                         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence(Notifier.KEY_REPLY)?.toString()?.trim()
                         if (!text.isNullOrEmpty()) {
+                            // Donde se puede escribir en anónimo no sale solo desde el aviso: queda en el chat esperando que lo confirme.
+                            val held = client.needsName(conv)
                             client.send(conv, text)
                             val meta = client.meta(conv)
-                            c.notifier.appendMine(conv, c.conversationName(conv), meta != null && meta.kind != "direct", text)
+                            c.notifier.appendMine(conv, c.conversationName(conv), meta != null && meta.kind != "direct", if (held) context.getString(com.tiecoms.app.R.string.co_held_notice, text) else text)
                         }
                     }
                     Notifier.ACTION_MARK_READ -> {

@@ -1,5 +1,10 @@
 package com.tiecoms.app.ui
 
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -174,7 +179,7 @@ internal sealed interface ChatItem {
 
 /** Cronológico → invertido (índice 0 = lo más nuevo, para reverseLayout). */
 internal fun buildItems(messages: List<MessageDTO>, pending: List<PendingMessage>, me: String?, hasMore: Boolean, loading: Boolean, lateJoin: Boolean,
-                        dividerSeq: Long? = null, dividerCount: Int = 0): List<ChatItem> {
+                        dividerSeq: Long? = null, dividerCount: Int = 0, own: Set<String> = emptySet()): List<ChatItem> {
     val confirmed = messages.mapNotNull { it.clientMessageId }.toSet()
     val out = mutableListOf<ChatItem>()
     if (hasMore && loading) out += ChatItem.Older
@@ -189,7 +194,7 @@ internal fun buildItems(messages: List<MessageDTO>, pending: List<PendingMessage
             prev?.authorId, prev?.kind, prev?.let { parseInstant(it.createdAt)?.toEpochMilli() }, m.authorId, m.kind,
             parseInstant(m.createdAt)?.toEpochMilli() ?: 0L, m.replyTo != null, m.forwarded != null, prev?.anon?.key, m.anon?.key,
         )
-        out += ChatItem.Msg(m, m.authorId == me, starts)
+        out += ChatItem.Msg(m, com.tiecoms.app.core.Alias.isMine(m, me, own), starts)
         prev = m
     }
     val today = LocalDate.now()
@@ -377,13 +382,13 @@ fun ConversationScreen(
     val revealed = remember(id) { androidx.compose.runtime.mutableStateListOf<Long>() }
     val activeTopicIds = remember(topics) { com.tiecoms.app.core.Topics.activeIds(topics) }
     val items = remember(conv?.messages, pending, conv?.hasMore, conv?.loading, state.blockedUserIds, dividerSeq, shownFilter, if (activeTopicIds.isNotEmpty()) state.issues else null,
-        activeTopicIds, revealed.toList()) {
+        activeTopicIds, revealed.toList(), state.anonMine[id]) {
         val tid = activeTopic?.id
         // Un tema: sus mensajes y las tarjetas de sus tareas. «General»: lo sin tema. «Todo»: todo, con su etiqueta.
         buildItems(com.tiecoms.app.core.Topics.view((conv?.messages ?: emptyList()).filter { it.authorId !in state.blockedUserIds }, topics, shownFilter, revealed.toSet()) { iid -> state.issues[iid]?.topicId },
             when { shownFilter == com.tiecoms.app.core.Topics.ALL -> pending; tid != null -> pending.filter { it.topicId == tid }
                 else -> pending.filter { it.topicId == null || it.topicId !in activeTopicIds } }, me, conv?.hasMore ?: false, conv?.loading ?: false, meta.historyFromSeq > 0,
-            dividerSeq, entry.second)
+            dividerSeq, entry.second, state.anonMine[id].orEmpty())
     }
     val topicCounts = remember(conv?.messages) { com.tiecoms.app.core.Topics.counts(conv?.messages.orEmpty()) }
     // Sin leer por banderita (clave "" = sin tema, el número de «General»), con lo leído en vivo.
@@ -474,6 +479,54 @@ fun ConversationScreen(
                 jumpTo(target.seq)
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; readLoadFailed = true }
             finally { jumping = false }
+        }
+    }
+
+    /** Último sin leer al que llevó una flecha; se olvida si la persona arrastra la lista. */
+    var unreadStepSeq by remember(id) { mutableStateOf<Long?>(null) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) { if (dragging) unreadStepSeq = null }
+
+    /** Barra de sin leer, dentro del filtro que se está viendo. ↑/↓: uno por uno. [toNewest] (tocar el número): al pendiente más nuevo; si ya estoy ahí, al anterior. */
+    fun stepUnread(forward: Boolean, toNewest: Boolean = false) {
+        if (jumping) return
+        val loaded = client.state.value.conversations[id] ?: return
+        // Historial pendiente sin cargar (se entró por un enlace): primero se trae y se salta al primero.
+        if (!toNewest && dividerSeq == null && loaded.hasMore && (loaded.messages.firstOrNull()?.seq ?: 0) > entry.first + 1) { jumpUnread(); return }
+        val unread = itemsNow.mapNotNull { (it as? ChatItem.Msg)?.m }
+            .filter { it.seq > entry.first && !com.tiecoms.app.core.Alias.isMine(it, me, client.state.value.anonMine[id].orEmpty()) && it.deletedAt == null && it.kind == "text" }.map { it.seq }.sorted()
+        if (unread.isEmpty()) { container.toast(ctx.getString(R.string.chat_unread_none_here)); return }
+        val seen = listState.layoutInfo.visibleSeqs(itemsNow)
+        val current = unreadStepSeq ?: dividerSeq
+        val newest = if (toNewest) unread.last() else null
+        val target = if (newest != null && !(newest == current && newest in seen)) newest
+            else com.tiecoms.app.core.ChatNav.unreadStep(unread, current, seen, forward && !toNewest, !listState.canScrollBackward)
+        jumpJob?.cancel(); retryJump = null; retryUnread = false
+        // ↓ sin otro pendiente por debajo: al final.
+        if (target == null) { follow = true; scope.launch { runCatching { listState.animateScrollToItem(0) } }; return }
+        unreadStepSeq = target
+        follow = false
+        jumpJob = scope.launch {
+            val idx = itemsNow.indexOfFirst { (it as? ChatItem.Msg)?.m?.seq == target }
+            if (idx < 0) return@launch
+            // Arriba del todo: con mensajes largos se ve el comienzo y el cambio se nota.
+            scrollDividerToTop(listState, idx)
+            highlight = target
+            delay(1600); highlight = null
+        }
+    }
+
+    /** Todo el chat queda leído sin recorrerlo; se puede deshacer. */
+    fun readEverything() {
+        val c = client.meta(id) ?: return
+        val from = c.lastReadSeq
+        follow = true
+        scope.launch {
+            runCatching { listState.scrollToItem(0) }
+            try { client.markRead(id, c.lastMessageSeq) }
+            catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; readSaveFailed = true; return@launch }
+            val r = snackbar.showSnackbar(ctx.getString(R.string.toast_marked_read), actionLabel = ctx.getString(R.string.undo), duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) runCatching { client.markUnread(id, from + 1) }
         }
     }
 
@@ -780,7 +833,7 @@ fun ConversationScreen(
             // gg (contrato 1-oct-2026): se AGREGA «✨ Preguntar a gg» y «Seleccionar»; no se quita nada del menú.
             if (gg != null && gg.available != false && m.kind == "text" && m.deletedAt == null) {
                 add(SheetItem(ctx.getString(R.string.ggs_ask_about).removePrefix("✨").trim(), "✨", tag = "menuAskGg") {
-                    gg.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, author?.name ?: "", excerpt(quoteText(ctx, m), 200))); gg.show()
+                    gg.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, com.tiecoms.app.core.Alias.author(data, m) ?: "", excerpt(quoteText(ctx, m), 200))); gg.show()
                 })
                 add(SheetItem(ctx.getString(R.string.ggs_select), "☑", tag = "menuSelect") { selecting = true; if (m.id !in selectedIds) selectedIds.add(m.id) })
             }
@@ -820,7 +873,7 @@ fun ConversationScreen(
             }
             if (m.kind == "text") add(SheetItem(ctx.getString(R.string.menu_forward_chat), "↪", tag = "menuForwardChat") { forwarding = m })
             add(forwardMenu(ctx, data, meta, m))
-            if (!mine) {
+            if (!mine && !client.isOwnAlias(m)) {
                 add(null)
                 add(SheetItem(ctx.getString(R.string.safety_report_message), "⚑", danger = true, tag = "menuReport") { reportMessage = m })
             }
@@ -1063,14 +1116,9 @@ fun ConversationScreen(
                 if (conv?.loaded == true && items.isNotEmpty()) {
                     // Píldora «↑ N nuevos»: la línea de no leídos quedó arriba; tocar salta a ella.
                     val pertinentUnread = if (shownFilter == com.tiecoms.app.core.Topics.ALL || activeTopicIds.isEmpty()) meta.unread else topicUnread[shownFilter ?: ""] ?: 0
-                    if (dividerAbove && pertinentUnread > 0) {
-                        val pillCd = stringResource(R.string.jump_new)
-                        Surface(
-                            onClick = { jumpUnread() },
-                            shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 3.dp,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).semantics { contentDescription = pillCd }.testTag("jumpNew"),
-                        ) { Text(stringResource(R.string.chat_new_pill, pertinentUnread), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) }
+                    if ((dividerSeq != null || dividerAbove) && pertinentUnread > 0) {
+                        UnreadBar(pertinentUnread, onPrev = { stepUnread(false) }, onNext = { stepUnread(true) }, onNewest = { stepUnread(false, toNewest = true) }, onReadAll = { readEverything() },
+                            Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp))
                     }
                     Column(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // «@»: siguiente mención a mí sin leer; desaparece cuando no quedan.
@@ -1141,7 +1189,8 @@ fun ConversationScreen(
                 },
                 onAskSide = { pid -> conv?.messages?.lastOrNull { it.kind == "text" && it.deletedAt == null }?.let { last -> sidePreselect = listOf(pid); sideStart = last } },
                 onBring = { bringing = true },
-                placeholderOverride = if (meta.isSide) sidePlaceholder else activeTopic?.let { stringResource(R.string.topic_placeholder, it.name) },
+                // Donde se puede escribir en anónimo (en la web), la caja dice con qué nombre sale lo de aquí.
+                placeholderOverride = if (meta.isSide) sidePlaceholder else if (meta.anonAllowed) stringResource(R.string.co_named_placeholder) else activeTopic?.let { stringResource(R.string.topic_placeholder, it.name) },
                 onNewEvent = { meeting = true to null }, onNewIssue = if (myWsRole != "guest") ({ newIssue = true to null }) else null,
                 onMeeting = if (canWork) ({ now -> meetingLink = now }) else null,
                 onMail = if (data.mailEnabled && canWork) ({ mailNav.openList(id) }) else null,
@@ -1206,7 +1255,7 @@ fun ConversationScreen(
         suggestFor?.let { ids ->
             GgSuggestSheet(g, ids, onRun = { l -> ggQueue = ggRunOrder(l); selecting = false; selectedIds.clear() },
                 onFreeAsk = { t ->
-                    ids.forEach { mid -> byId[mid]?.let { m -> g.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, Names.person(data, m.authorId)?.name ?: "", excerpt(quoteText(ctx, m), 200))) } }
+                    ids.forEach { mid -> byId[mid]?.let { m -> g.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, com.tiecoms.app.core.Alias.author(data, m) ?: "", excerpt(quoteText(ctx, m), 200))) } }
                     g.ask(t, ids); g.show(); selecting = false; selectedIds.clear()
                 },
                 onClose = { suggestFor = null })
@@ -1240,7 +1289,7 @@ fun ConversationScreen(
 
     topicNewFor?.let { m -> TopicSheet(id, topics, edit = null, onClose = { topicNewFor = null }, onSaved = { t -> tagWithNewTopic(ctx, container, snackbar, m, t) }) }
     forwardCard?.let { e -> ForwardCardSheet(e, onClose = { forwardCard = null }, onDone = { cid -> forwardCard = null; onOpenConversation(cid, null) }) }
-    reportMessage?.let { ReportDialog(it.authorId, it.id, onClose = { reportMessage = null }) }
+    reportMessage?.let { ReportDialog(it.authorId.takeIf { a -> a != com.tiecoms.app.core.Alias.USER_ID }, it.id, onClose = { reportMessage = null }) }
     pickerFor?.let { pm ->
         val live = byId[pm.id] ?: pm
         val mineSet = live.reactions.filter { data.me.id in it.userIds }.map { it.emoji }.toSet()
@@ -1256,7 +1305,7 @@ fun ConversationScreen(
     fun messageOf(a: com.tiecoms.app.core.AttachmentDTO) = conv?.messages?.firstOrNull { m -> m.attachments.any { it.id == a.id } }
     val fileOrigin = FileOrigin(
         askGg = gg?.takeIf { it.available != false }?.let { g -> { a ->
-            messageOf(a)?.let { m -> g.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, Names.person(data, m.authorId)?.name ?: "", excerpt(m.body.ifBlank { "📎 " + a.name }, 200))) }
+            messageOf(a)?.let { m -> g.quote(com.tiecoms.app.core.GgQuotedDTO(m.id, com.tiecoms.app.core.Alias.author(data, m) ?: "", excerpt(m.body.ifBlank { "📎 " + a.name }, 200))) }
             g.reopenFromMenu(ctx)
         } },
         createTask = if (canWork && myWsRole != "guest" && meta.canPost) ({ a -> fileTask = a }) else null,
@@ -1707,7 +1756,7 @@ private fun Composer(
                     onScheduled()
                 }) else null)
             }
-            if (replyTo != null) Banner(stringResource(R.string.reply_to, Names.person(data, replyTo.authorId)?.name ?: "") + " · " + excerpt(quoteText(LocalContext.current, replyTo), 100), stringResource(R.string.reply_cancel), onCancelReply, "replyBar")
+            if (replyTo != null) Banner(stringResource(R.string.reply_to, com.tiecoms.app.core.Alias.author(data, replyTo) ?: "") + " · " + excerpt(quoteText(LocalContext.current, replyTo), 100), stringResource(R.string.reply_cancel), onCancelReply, "replyBar")
             if (editing != null) Banner(stringResource(R.string.edit_title), stringResource(R.string.cancel), onCancelEdit, "editBar")
             // Buscador de menciones sobre el compositor.
             run {
@@ -2043,9 +2092,10 @@ internal fun MessageBubble(
         val avatarGap = if (showAvatars && !item.mine) 34.dp else 0.dp
         // En un grupo, tocar el nombre o la foto de quien escribió abre su ficha (CH125: la misma de los participantes).
         val tapAuthor = if (showAvatars && !item.mine && author != null) Modifier.clickable(onClickLabel = stringResource(R.string.person_view)) { onPerson(m.authorId) } else Modifier
-        if (!item.mine && item.showAuthor) {
-            AuthorHeader(authorName, orgName, tag, if (showAvatars) authorInk(m) else MaterialTheme.colorScheme.onSurfaceVariant,
-                Modifier.padding(start = 12.dp + avatarGap, bottom = 2.dp), nameModifier = tapAuthor.testTag("author-${m.seq}"),
+        // Lo mío con alias también lleva el nombre: hay que ver que salió así y no con el mío.
+        if ((!item.mine || m.anon != null) && item.showAuthor) {
+            AuthorHeader(if (item.mine) "$authorName · " + stringResource(R.string.common_you_short) else authorName, orgName, tag, if (showAvatars) authorInk(m) else MaterialTheme.colorScheme.onSurfaceVariant,
+                Modifier.padding(start = 12.dp + avatarGap, end = if (item.mine) 12.dp else 0.dp, bottom = 2.dp), nameModifier = tapAuthor.testTag("author-${m.seq}"),
                 orgModifier = Modifier.testTag("org-${m.seq}"), roleModifier = Modifier.testTag("role-${m.seq}"), pinned = pinnedHere,
                 onOrg = author?.orgId?.let { o -> onOrg?.let { open -> { open(o) } } })
         }
@@ -2105,7 +2155,7 @@ internal fun MessageBubble(
             if (m.replyTo != null) {
                 Surface(color = fg.copy(alpha = 0.12f), shape = RoundedCornerShape(8.dp), modifier = Modifier.padding(bottom = 4.dp).clickable(enabled = quoted != null || onQuoteMissing != null) { if (quoted != null) onQuote(quoted) else onQuoteMissing?.invoke(m.replyTo) }) {
                     Text(
-                        if (quoted != null) "${Names.person(data, quoted.authorId)?.name ?: ""}: " + (if (quoted.deletedAt != null) stringResource(R.string.deleted) else excerpt(quoteText(ctx, quoted), 120))
+                        if (quoted != null) "${com.tiecoms.app.core.Alias.author(data, quoted) ?: ""}: " + (if (quoted.deletedAt != null) stringResource(R.string.deleted) else excerpt(quoteText(ctx, quoted), 120))
                         else stringResource(R.string.reply_quote_missing),
                         Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.bodySmall, color = fg, maxLines = 2, overflow = TextOverflow.Ellipsis,
                     )
@@ -2203,6 +2253,8 @@ internal fun MessageBubble(
 private fun PendingBubble(p: PendingMessage, onRetry: () -> Unit, onDiscard: () -> Unit) {
     val chat = LocalChatColors.current
     val failed = p.status == "failed"
+    // Sin salir hasta que yo diga: tocar la burbuja no la manda, solo su botón.
+    val held = p.status == com.tiecoms.app.core.SendQueue.NAMED
     val retryLabel = stringResource(R.string.retry)
     val maxW = (LocalConfiguration.current.screenWidthDp * 0.8f).coerceAtMost(480f).dp
     Column(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalAlignment = Alignment.End) {
@@ -2215,7 +2267,14 @@ private fun PendingBubble(p: PendingMessage, onRetry: () -> Unit, onDiscard: () 
             if (all.isNotEmpty()) Text(com.tiecoms.app.core.Attachments.preview(all, "", attLabels(LocalContext.current)), color = chat.onMine, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
             if (p.body.isNotBlank()) Text(p.body, color = chat.onMine, style = MaterialTheme.typography.bodyLarge)
         }
-        if (failed) {
+        if (held) {
+            Text(stringResource(R.string.co_held_why), style = MaterialTheme.typography.labelSmall, color = chat.failed, textAlign = TextAlign.End,
+                modifier = Modifier.widthIn(max = maxW).padding(top = 2.dp, end = 6.dp).testTag("heldWhy"))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = onRetry, modifier = Modifier.testTag("sendNamed")) { Text(stringResource(R.string.co_held_send), style = MaterialTheme.typography.labelMedium) }
+                TextButton(onClick = onDiscard) { Text(stringResource(R.string.discard), style = MaterialTheme.typography.labelMedium) }
+            }
+        } else if (failed) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 TextButton(onClick = onRetry) { Text(stringResource(R.string.not_sent), color = chat.failed, style = MaterialTheme.typography.labelMedium) }
                 TextButton(onClick = onDiscard) { Text(stringResource(R.string.discard), style = MaterialTheme.typography.labelMedium) }
@@ -2255,6 +2314,29 @@ internal suspend fun scrollDividerToTop(listState: androidx.compose.foundation.l
     val top = info.viewportSize.height - divider.offset - divider.size - info.afterContentPadding
     val by = -(top - info.beforeContentPadding).coerceAtLeast(0).toFloat()
     if (animated) listState.animateScrollBy(by) else listState.scrollBy(by)
+}
+
+/** ↑ · cuántos · ↓ · «Leer todo»: recorrer lo pendiente uno por uno o darlo por leído. */
+@Composable
+private fun UnreadBar(count: Int, onPrev: () -> Unit, onNext: () -> Unit, onNewest: () -> Unit, onReadAll: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier.testTag("unreadBar"), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 3.dp) {
+        Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp).testTag("unreadPrev")) {
+                Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.chat_unread_prev))
+            }
+            val pill = pluralStringResource(R.plurals.chat_unread_count, count, count)
+            Text(pill, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                modifier = Modifier.clickable(onClick = onNewest).padding(horizontal = 2.dp, vertical = 10.dp).testTag("jumpNew"))
+            IconButton(onClick = onNext, modifier = Modifier.size(40.dp).testTag("unreadNext")) {
+                Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.chat_unread_next))
+            }
+            TextButton(onClick = onReadAll, modifier = Modifier.testTag("readAll"),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)) {
+                Text(stringResource(R.string.chat_read_all), fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
 }
 
 /** Línea divisoria «N mensajes nuevos» antes del primer no leído. */

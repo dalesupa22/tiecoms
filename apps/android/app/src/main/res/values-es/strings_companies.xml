@@ -155,4 +155,18 @@
     <string name="sw_gap_contacts">A quién escribirle</string>
     <string name="sw_gap_papers">Papeles</string>
     <string name="info_see_all_f">Ver las %1$d</string>
+    <string name="co_held_why">Sin enviar: saldría con tu nombre. En anónimo solo se escribe en la web.</string>
+    <string name="co_held_send">Enviar con mi nombre</string>
+    <string name="co_named_placeholder">Con tu nombre</string>
+    <string name="co_held_notice">Sin enviar (abre el chat): %1$s</string>
+    <string name="co_held_toast">Quedó esperando en el chat: saldría con tu nombre</string>
+    <string name="co_held_schedule">Saldrá con tu nombre, no en anónimo. Vuelve a programarlo para confirmar.</string>
+    <string name="co_invited_by">%1$s%2$s te invita</string>
+    <string name="co_join_as">Entrarás como %1$s. Quienes están en la comunidad verán tu nombre, tu foto y tu empresa.</string>
+    <string name="co_org_proven">%1$s comprobó que usa correos @%2$s.</string>
+    <string name="co_org_unproven">%1$s está sin comprobar: ese nombre es lo que escribieron.</string>
+    <plurals name="co_invite_people">
+        <item quantity="one">%d persona</item>
+        <item quantity="other">%d personas</item>
+    </plurals>
 </resources>

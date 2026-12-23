@@ -44,14 +44,16 @@ class BubbleActivity : ComponentActivity() {
                 val client by container.client.collectAsStateWithLifecycle()
                 val state by client.state.collectAsStateWithLifecycle()
                 CompositionLocalProvider(LocalClient provides client, LocalContainer provides container) {
-                    Surface(Modifier.fillMaxSize().dismissKeyboardOnOutsideInteraction(), color = MaterialTheme.colorScheme.background) {
-                        if (state.status == SessionStatus.READY) ConversationScreen(
-                            id = id, onBack = { finish() }, onDetails = {}, onOpenConversation = { _, _ -> },
-                            onOpenIssue = {}, onOpenEvent = {}, onTrazo = {}, embedded = true,
-                            // 1.7.5: abre en el mensaje del aviso y en su tema (antes quedaba en «General», sin la fila de temas).
-                            jumpSeq = link.seq, jumpMessageId = link.messageId, jumpTopicId = link.topicId, bubble = true,
-                            bubbleJump = jump.value, bubbleJumpKey = jumpKey.intValue,
-                        )
+                    com.tiecoms.app.ui.OfficeEditorHost {
+                        Surface(Modifier.fillMaxSize().dismissKeyboardOnOutsideInteraction(), color = MaterialTheme.colorScheme.background) {
+                            if (state.status == SessionStatus.READY) ConversationScreen(
+                                id = id, onBack = { finish() }, onDetails = {}, onOpenConversation = { _, _ -> },
+                                onOpenIssue = {}, onOpenEvent = {}, onTrazo = {}, embedded = true,
+                                // 1.7.5: abre en el mensaje del aviso y en su tema (antes quedaba en «General», sin la fila de temas).
+                                jumpSeq = link.seq, jumpMessageId = link.messageId, jumpTopicId = link.topicId, bubble = true,
+                                bubbleJump = jump.value, bubbleJumpKey = jumpKey.intValue,
+                            )
+                        }
                     }
                 }
             }

@@ -382,7 +382,7 @@ internal fun MentionsInbox(onOpen: (String, Long) -> Unit, searchable: Boolean =
                         Row(Modifier.fillMaxWidth().clickable { onOpen(it.conversationId, m.seq) }, verticalAlignment = Alignment.Top) {
                             AuthorAvatar(Names.person(data, m.authorId), m.authorId, 30.dp); Spacer(Modifier.width(8.dp))
                             Column(Modifier.weight(1f)) {
-                                Text((Names.person(data, m.authorId)?.name ?: "") + if (it.all) " · @" + stringResource(R.string.mention_all_short) else "",
+                                Text((com.tiecoms.app.core.Alias.author(data, m) ?: "") + if (it.all) " · @" + stringResource(R.string.mention_all_short) else "",
                                     fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                 MessageText(m.body, m.mentions, MaterialTheme.colorScheme.onSurface, data, onPerson = {}, interactive = false)
                             }

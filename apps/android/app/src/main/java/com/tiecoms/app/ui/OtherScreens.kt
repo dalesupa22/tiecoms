@@ -84,6 +84,7 @@ import androidx.compose.material.icons.outlined.TaskAlt
 import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.ui.draw.clip
 import com.tiecoms.app.core.AgendaRules
+import com.tiecoms.app.core.ApiException
 import com.tiecoms.app.core.GroupInfo
 import com.tiecoms.app.core.GroupAdmins
 import com.tiecoms.app.core.InvitationPreviewDTO
@@ -719,7 +720,15 @@ fun InviteScreen(token: String, signedIn: Boolean, onBack: () -> Unit, onLogin: 
 
     LaunchedEffect(token, reload) {
         error = null
-        try { preview = client.previewInvitation(token) } catch (e: Exception) { error = errorText(ctx, e) }
+        try {
+            val got = client.previewInvitation(token)
+            // Ya usada y con sesión: quien confirmó su cuenta quedó adentro y vuelve por el mismo enlace. Si el servidor la acepta, cae en su grupo.
+            if (!got.valid && signedIn) {
+                val r = try { client.acceptInvitation(token) } catch (e: ApiException) { null }
+                if (r != null) { onJoined(r.workspaceId, r.conversationIds.firstOrNull()); return@LaunchedEffect }
+            }
+            preview = got
+        } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; error = errorText(ctx, e) }
     }
 
     SimpleScaffold(title = stringResource(R.string.invite_title), onBack = onBack) {
@@ -740,7 +749,16 @@ fun InviteScreen(token: String, signedIn: Boolean, onBack: () -> Unit, onLogin: 
                 else -> {
                     Text(p.groupNames.firstOrNull()?.takeIf { p.groupNames.size == 1 } ?: p.workspaceName, style = MaterialTheme.typography.headlineSmall, textAlign = TextAlign.Center,
                         modifier = Modifier.semantics { heading() }.testTag("inviteHeading"))
+                    val community = p.community
                     Spacer(Modifier.height(8.dp))
+                    if (community != null) {
+                        // Una comunidad no es un grupo entre dos empresas: se dice qué es y quién va a ver mis datos (mismos textos de la web).
+                        if (community.description.isNotBlank()) Text(community.description, textAlign = TextAlign.Center, modifier = Modifier.padding(bottom = 6.dp).testTag("inviteCommunity"))
+                        if (community.memberCount > 0) Text(androidx.compose.ui.res.pluralStringResource(R.plurals.co_invite_people, community.memberCount, community.memberCount),
+                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 6.dp))
+                        Text(stringResource(R.string.co_invited_by, p.invitedByName, if (p.invitedByOrg.isNotBlank()) " · ${p.invitedByOrg}" else ""),
+                            textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else
                     // «{invitedByName} de {invitedByOrg} te invita a {groupNames} en {workspaceName}» (docs/GRUPOS.md).
                     if (p.groupNames.isNotEmpty()) Text(
                         (if (p.invitedByOrg.isNotBlank()) stringResource(R.string.invite_groups_org, p.invitedByName, p.invitedByOrg, p.groupNames.joinToString(", "), p.workspaceName)
@@ -751,9 +769,17 @@ fun InviteScreen(token: String, signedIn: Boolean, onBack: () -> Unit, onLogin: 
                         stringResource(R.string.invite_by, p.invitedByName, if (p.invitedByOrg.isNotBlank()) " (${p.invitedByOrg})" else "", roleText(ctx, p.role)),
                         textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
+                    // Lo mismo por enlace y por código: si nadie comprobó el nombre de la empresa que invita, se dice.
+                    if (p.invitedByOrg.isNotBlank() && p.invitedByDomain != "") Text(
+                        p.invitedByDomain?.let { stringResource(R.string.co_org_proven, p.invitedByOrg, it) } ?: stringResource(R.string.co_org_unproven, p.invitedByOrg),
+                        textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp).testTag("inviteProof"),
+                    )
                     p.email?.let { Text(stringResource(R.string.invite_for, it), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 8.dp)) }
                     Spacer(Modifier.height(24.dp))
                     if (signedIn) {
+                        val me = client.state.value.data?.me?.name
+                        if (community != null && me != null) Text(stringResource(R.string.co_join_as, me), textAlign = TextAlign.Center, style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(bottom = 12.dp).testTag("inviteJoinAs"))
                         ErrorText(error)
                         Button(
                             enabled = !busy,

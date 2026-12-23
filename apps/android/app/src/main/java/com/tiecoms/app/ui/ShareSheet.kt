@@ -211,7 +211,7 @@ fun ShareSheet(incoming: ShareIntake.Incoming?, onClose: () -> Unit, onOpenApp: 
                             val ok = withTimeoutOrNull(60_000) {
                                 while (true) {
                                     val pend = client.state.value.pending.firstOrNull { it.clientMessageId == cm } ?: return@withTimeoutOrNull true
-                                    if (pend.status == "failed") return@withTimeoutOrNull false
+                                    if (pend.status == "failed" || pend.status == com.tiecoms.app.core.SendQueue.NAMED) return@withTimeoutOrNull false
                                     delay(150)
                                 }
                                 @Suppress("UNREACHABLE_CODE") false

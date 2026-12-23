@@ -160,9 +160,17 @@ class ReadProgressUiTest {
         ins.uiAutomation.takeScreenshot()?.let { bitmap -> java.io.File(ins.targetContext.getExternalFilesDir(null), "reader-keyboard.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
         val firstPending = client.meta("read-qa")!!.lastReadSeq + 1
         compose.onNodeWithTag("jumpNew").assertIsDisplayed().performTouchInput { click() }
-        compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("msg-$firstPending").assertIsDisplayed() }.isSuccess }
+        // CH130: tocar el número lleva al pendiente más nuevo, sin dar por leído lo de en medio.
+        compose.waitUntil(10_000) { runCatching { compose.onNodeWithTag("msg-300").assertIsDisplayed() }.isSuccess }
         assertTrue("Unread jump with keyboard cannot acknowledge the hidden middle", reads.max() < 300L)
         compose.onNodeWithTag("composer").assertTextContains("Unsent jump QA draft")
+        // CH130: ↑ recorre hacia atrás y «Leer todo» deja el chat al día sin recorrerlo.
+        repeat(3) { compose.onNodeWithTag("unreadPrev").performTouchInput { click() }; compose.waitForIdle(); Thread.sleep(500) }
+        compose.onNodeWithTag("msg-300").assertDoesNotExist()
+        assertTrue("Walking back keeps the unseen middle pending", reads.max() < 300L && firstPending < 300L)
+        compose.onNodeWithTag("readAll").performTouchInput { click() }
+        compose.waitUntil(10_000) { client.meta("read-qa")!!.lastReadSeq == 300L }
+        compose.onNodeWithTag("unreadBar").assertDoesNotExist()
         ins.uiAutomation.takeScreenshot()?.let { bitmap -> java.io.File(ins.targetContext.getExternalFilesDir(null), "night-unread-keyboard-jump.png").outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) } }
     }
 }

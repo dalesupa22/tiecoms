@@ -511,7 +511,14 @@ data class InvitationPreviewDTO(
     val kind: String = "workspace",
     /** Con kind 'org': la empresa a la que entra. */
     val orgName: String? = null,
+    /** El dominio que comprobó la empresa de quien invita (CH125). null = sin comprobar; "" = el servidor no lo dice (uno anterior, o invita alguien a su nombre). */
+    val invitedByDomain: String? = "",
+    /** Es una comunidad: de qué se trata y cuántas personas hay. */
+    val community: InvitedCommunityDTO? = null,
 )
+
+@Serializable
+data class InvitedCommunityDTO(val description: String = "", val memberCount: Int = 0)
 
 @Serializable
 data class OrgInvitationPreviewDTO(

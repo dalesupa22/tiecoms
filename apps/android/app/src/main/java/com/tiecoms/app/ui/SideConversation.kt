@@ -120,7 +120,7 @@ fun sidesOf(d: BootstrapDTO, conversationId: String, messageId: String): List<Co
 data class SideAnchor(val authorId: String?, val authorName: String, val text: String, val createdAt: String?, val seq: Long?)
 
 fun sideAnchor(d: BootstrapDTO, side: ConversationDTO, anchor: MessageDTO?, sideMessages: List<MessageDTO>): SideAnchor? {
-    if (anchor != null) return SideAnchor(anchor.authorId, Names.person(d, anchor.authorId)?.name ?: "", anchor.body, anchor.createdAt, anchor.seq)
+    if (anchor != null) return SideAnchor(anchor.authorId, com.tiecoms.app.core.Alias.author(d, anchor) ?: "", anchor.body, anchor.createdAt, anchor.seq)
     val sys = sideMessages.firstOrNull { it.kind == "system" && it.body.contains("side.started") } ?: return null
     val o = runCatching { TcJson.parseToJsonElement(sys.body) as? JsonObject }.getOrNull() ?: return null
     fun str(k: String) = runCatching { o[k]?.jsonPrimitive?.content }.getOrNull()
@@ -179,7 +179,7 @@ fun SideStartSheet(origin: ConversationDTO, anchor: MessageDTO, onClose: () -> U
     }
     FormSheet(stringResource(R.string.menu_ask_side), onClose, tag = "sideSheet") {
         // El mensaje ancla con el estilo de la burbuja original.
-        AnchorBubble(Names.person(data, anchor.authorId), anchor.authorId, Names.person(data, anchor.authorId)?.name ?: "", anchor.body, anchor.createdAt, data)
+        AnchorBubble(Names.person(data, anchor.authorId), anchor.authorId, com.tiecoms.app.core.Alias.author(data, anchor) ?: "", anchor.body, anchor.createdAt, data)
         Text(stringResource(R.string.side_hint), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         // Personas elegidas y sugeridas como chips con avatar.
         if (picked.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.testTag("sidePicked")) {

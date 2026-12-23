@@ -123,7 +123,7 @@ fun ReminderDialog(conv: ConversationDTO, message: MessageDTO?, onClose: () -> U
 /** Submenú «Reenviar»: a otra conversación de Chaggu o hacia otras apps (texto como la web). */
 fun forwardMenu(ctx: Context, d: BootstrapDTO, conv: ConversationDTO, m: MessageDTO): SheetItem {
     val container = (ctx.applicationContext as com.tiecoms.app.TieComsApp).container
-    val author = Names.person(d, m.authorId)?.name ?: ""
+    val author = com.tiecoms.app.core.Alias.author(d, m) ?: ""
     val title = titleOf(ctx, conv, d)
     val link = messageLink(m.conversationId, m.seq)
     val plain = "$author: ${m.body}\n\n— $title · chaggu\n$link"
@@ -155,7 +155,7 @@ fun ForwardDialog(source: MessageDTO, onClose: () -> Unit, onSent: (String) -> U
     var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
     var comment by rememberSaveable { mutableStateOf("") }
     var q by rememberSaveable { mutableStateOf("") }
-    val author = Names.person(data, source.authorId)?.name
+    val author = com.tiecoms.app.core.Alias.author(data, source)
     val list = remember(data, q, source.conversationId) {
         data.conversations.filter { it.canPost && it.id != source.conversationId && (q.isBlank() || titleOf(ctx, it, data).contains(q.trim(), ignoreCase = true)) }
             .sortedByDescending { it.lastMessageAt ?: "" }
@@ -176,8 +176,9 @@ fun ForwardDialog(source: MessageDTO, onClose: () -> Unit, onSent: (String) -> U
         }
         OutlinedTextField(comment, { comment = it }, placeholder = { Text(stringResource(R.string.fwd_comment)) }, modifier = Modifier.fillMaxWidth().testTag("fwdComment"))
         DialogButtons(onClose, if (picked.size > 1) stringResource(R.string.fwd_send_many, picked.size) else stringResource(R.string.fwd_send), enabled = picked.isNotEmpty(), confirmTag = "forwardSend") {
+            val held = picked.any { client.needsName(it) }
             val n = client.forward(source, picked, comment)
-            container.toast(if (n == 1) ctx.getString(R.string.toast_sent) else ctx.getString(R.string.fwd_sent_many, n))
+            container.toast(if (held) ctx.getString(R.string.co_held_toast) else if (n == 1) ctx.getString(R.string.toast_sent) else ctx.getString(R.string.fwd_sent_many, n))
             val one = picked.singleOrNull()
             onClose(); one?.let(onSent)
         }

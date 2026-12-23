@@ -13,4 +13,12 @@
     <string name="chat_new_pill">↑ %d nuevos</string>
     <string name="jump_new">Ir a los mensajes nuevos</string>
     <string name="jump_mention">Ir a la mención</string>
+    <string name="chat_unread_prev">Sin leer anterior</string>
+    <string name="chat_unread_next">Siguiente sin leer</string>
+    <string name="chat_unread_none_here">No hay pendientes en este filtro.</string>
+    <string name="chat_read_all">Leer todo</string>
+    <plurals name="chat_unread_count">
+        <item quantity="one">%d sin leer</item>
+        <item quantity="other">%d sin leer</item>
+    </plurals>
 </resources>

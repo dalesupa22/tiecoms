@@ -126,12 +126,12 @@ class ShareWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
                 val ok = withTimeoutOrNull(60_000) {
                     while (true) {
                         val p = c.state.value.pending.firstOrNull { it.clientMessageId == cid } ?: return@withTimeoutOrNull true
-                        if (p.status == "failed") return@withTimeoutOrNull false
+                        if (p.status == "failed" || p.status == com.tiecoms.app.core.SendQueue.NAMED) return@withTimeoutOrNull false
                         delay(100)
                     }
                     @Suppress("UNREACHABLE_CODE") false
                 } ?: true // sigue en la cola: saldrá cuando haya conexión
-                if (ok == false) throw ApiException(400, "bad_request", c.state.value.pending.firstOrNull { it.clientMessageId == cid }?.error ?: applicationContext.getString(R.string.share_failed))
+                if (ok == false) throw ApiException(400, "bad_request", c.state.value.pending.firstOrNull { it.clientMessageId == cid }?.error ?: applicationContext.getString(if (c.state.value.pending.any { it.clientMessageId == cid && it.status == com.tiecoms.app.core.SendQueue.NAMED }) R.string.co_held_toast else R.string.share_failed))
                 job = job.copy(doneTargets = job.doneTargets + target)
                 jobFile.writeText(TcJson.encodeToString(Job.serializer(), job))
                 setProgress(workDataOf(KEY_DONE to done, KEY_TOTAL to total, KEY_FILE to files.size, KEY_FRACTION to 1f, KEY_SENT to job.doneTargets.size))

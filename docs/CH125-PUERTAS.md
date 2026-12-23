@@ -143,6 +143,17 @@ SELECT 'sigue en un hilo del grupo', h.name, p.name, u.name FROM sacada s JOIN c
   JOIN users u ON u.id = s.persona ORDER BY 1, 3, 4;
 ```
 
+## El segundo arreglo, en el mismo despliegue
+
+Va en otro commit porque es otra cosa: que un corte o un sitio ajeno lento no dejen a todos sin mensajes ni avisos. Cambian `server.js` y `worker.js`, los mismos archivos; no hay migración ni variables nuevas.
+
+- **Mensajes en vivo después de un corte de la base.** El adaptador de Socket.IO se reconecta, pero no devolvía la conexión caída. Tiene dos cupos: tras uno o dos cortes se llenaban, el API seguía «sano» y nadie recibía mensajes nuevos sin recargar, hasta reiniciarlo. Ahora la devuelve (`realtime.ts`).
+- **Un enlace a un sitio lento.** Las vistas previas compartían carril con las notificaciones y solo se cortaban tras 6 s de silencio: un sitio que manda un byte por segundo dejaba a todos sin avisos. Ahora van en su propio carril (`worker.ts`) y todo el intento, con sus redirecciones, dura 12 s como mucho.
+- **Un webhook que contesta a gotas** se corta a los 15 s. Antes dejaba esperando a gg, las transcripciones y los resúmenes.
+- **Una página hecha para trabar.** Con miles de etiquetas sin cerrar, leerla dejaba el proceso sin responder. `page-html.ts` la recorre una sola vez.
+
+El worker abre una conexión más a la vez; caben en las 5 que tiene (`DB_POOL_MAX`). `PREVIEW_ALLOW_LOCAL` es solo para pruebas y en producción no hace nada. Lo cuidan `live-after-cut`, `worker-lanes` y `page-html`.
+
 ## Al juntarlo con lo que sigue de CH125
 
 - `142_puertas.sql` tiene que quedar idéntica en las dos carpetas. `137_social.sql` agrega las mismas columnas: allá van con `ADD COLUMN IF NOT EXISTS`, porque producción ya las tendrá.

@@ -86,13 +86,14 @@ export function validateOutgoingUrl(value: string, allowLocal = ALLOW_LOCAL): UR
   return url;
 }
 
-export function post(url: URL, body: string, headers: Record<string, string>): Promise<{ status: number; text: string }> {
+export function post(url: URL, body: string, headers: Record<string, string>, total = 15_000): Promise<{ status: number; text: string }> {
   return new Promise((resolve, reject) => {
     try { validateOutgoingUrl(url.toString()); } catch (e) { reject(e); return; }
     const local = ALLOW_LOCAL && url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname);
     const mod = url.protocol === 'https:' ? https : http;
     const req = mod.request(url, {
-      method: 'POST', timeout: 10_000, ...(local ? {} : { lookup: safeLookup }),
+      // `timeout` solo cuenta el silencio: un destino que contesta a gotas dejaba esperando a todo el carril del worker.
+      method: 'POST', timeout: 10_000, signal: AbortSignal.timeout(total), ...(local ? {} : { lookup: safeLookup }),
       headers: { 'content-type': 'application/json', 'content-length': String(Buffer.byteLength(body)), 'user-agent': 'Chaggu-Webhooks/1', ...headers },
     }, (res) => {
       let text = '';

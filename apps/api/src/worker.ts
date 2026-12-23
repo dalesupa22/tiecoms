@@ -157,23 +157,25 @@ async function schedule() {
 }
 
 /**
- * Dos carriles: los jobs rápidos (push, vistas previas, limpieza puntual) no esperan detrás de los lentos (IA,
- * transcripciones, resúmenes, webhooks externos). Antes una respuesta de gg de 30 s retrasaba todas las
- * notificaciones. Cada carril sigue procesando de a uno; un kind nuevo cae en el lento hasta clasificarlo.
+ * Tres carriles: los jobs rápidos (push, limpieza puntual) no esperan detrás de los lentos (IA, transcripciones, resúmenes,
+ * webhooks externos). Antes una respuesta de gg de 30 s retrasaba todas las notificaciones. Las vistas previas van en el suyo:
+ * dependen de un sitio ajeno, y uno que contesta a gotas dejaba a todos sin avisos. Cada carril sigue procesando de a uno; un
+ * kind nuevo cae en el lento hasta clasificarlo.
  */
-const FAST_KINDS = ['link.preview', 'safety.notify', 'wa.delete_original', 'account.delete_file', 'signature.delete',
-  'housekeeping.expire_guests', 'housekeeping.availability'];
-type Lane = 'fast' | 'slow';
+const FAST_KINDS = ['safety.notify', 'wa.delete_original', 'account.delete_file', 'signature.delete', 'housekeeping.expire_guests',
+  'housekeeping.availability'];
+type Lane = 'fast' | 'slow' | 'links';
+const LANE = `CASE WHEN kind = 'link.preview' THEN 'links' WHEN kind LIKE 'push.%' OR kind = ANY($3) THEN 'fast' ELSE 'slow' END`;
 
 async function claim(lane: Lane) {
   const { rows } = await pool.query(
     `UPDATE jobs SET locked_until = now() + make_interval(secs => $2), locked_by = $1, attempts = attempts + 1
       WHERE id = (SELECT id FROM jobs WHERE done_at IS NULL AND failed_at IS NULL AND run_at <= now()
                     AND (locked_until IS NULL OR locked_until < now())
-                    AND ((kind LIKE 'push.%' OR kind = ANY($3)) = $4)
+                    AND ${LANE} = $4
                   ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING id, kind, payload, attempts, max_attempts`,
-    [WORKER_ID, LEASE_SECONDS, FAST_KINDS, lane === 'fast'],
+    [WORKER_ID, LEASE_SECONDS, FAST_KINDS, lane],
   );
   return rows[0];
 }
@@ -233,13 +235,13 @@ async function loop() {
   }
 }
 
-/** Carril lento: solo toma jobs, sin las tareas periódicas del ciclo principal. */
-async function slowLoop() {
+/** Los otros carriles: solo toman jobs, sin las tareas periódicas del ciclo principal. */
+async function laneLoop(lane: 'slow' | 'links') {
   while (!stop) {
     try {
-      if (!(await runOne('slow'))) await new Promise((r) => setTimeout(r, 1000));
+      if (!(await runOne(lane))) await new Promise((r) => setTimeout(r, 1000));
     } catch (e: any) {
-      console.error('[worker] error en carril lento', e.message);
+      console.error(`[worker] error en el carril ${lane}`, e.message);
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
@@ -254,6 +256,6 @@ void (async () => {
   if (process.env.MIGRATE_ON_START !== 'false') await migrate().catch((e) => console.error('[worker] migraciones', e?.message));
   // Después de migrar: una migración larga no es un ciclo congelado.
   if (!stop) watchdog = startWatchdog('worker');
-  await Promise.all([loop(), slowLoop()]);
+  await Promise.all([loop(), laneLoop('slow'), laneLoop('links')]);
   await pool.end();
 })();

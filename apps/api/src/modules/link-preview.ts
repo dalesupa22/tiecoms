@@ -11,7 +11,9 @@ import http from 'node:http';
 import https from 'node:https';
 import net from 'node:net';
 import type { LinkKind, LinkPreviewDTO, LinkProvider } from '@tiecoms/contracts';
+import { config } from '../config.ts';
 import { pool, tx } from '../db.ts';
+import { attrOf, cut, decodeHtml, insideOf, tagsOf } from '../page-html.ts';
 import { objectKey, putObject, storageEnabled } from '../storage.ts';
 import { appendEvent, toMessageDTO } from './messages.ts';
 import { classifyUrl, extractUrls } from './links.ts';
@@ -20,12 +22,15 @@ const URL_RE = /\bhttps?:\/\/[^\s<>"'`]+/i;
 // YouTube pone og:type y la duración pasados los 700 KB del HTML.
 const HTML_MAX = 1024 * 1024;
 const IMAGE_MAX = 2 * 1024 * 1024;
-const TIMEOUT_MS = 6000;
+/** Silencio máximo, y lo que puede tardar todo con sus redirecciones: un sitio que manda un byte por segundo nunca se calla. */
+const TIMEOUT_MS = 6000, TOTAL_MS = 12_000;
 const CACHE_HOURS = 24;
 const UA = 'Mozilla/5.0 (compatible; ChagguBot/1.0; +https://www.chaggu.com)';
 /** Redes que solo sirven etiquetas og: a los rastreadores de vistas previas conocidos. */
 const CRAWLER_UA = 'facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)';
 const MAX_PREVIEWS = 3;
+/** Solo para probar sin salir a internet: deja leer páginas de este mismo equipo. Producción lo ignora. */
+const ALLOW_LOCAL = config.env !== 'production' && process.env.PREVIEW_ALLOW_LOCAL === 'true';
 
 /** Primer enlace del texto, sin la puntuación que suele ir pegada al final. */
 export function firstUrl(text: string): string | null {
@@ -75,19 +80,21 @@ export const safeLookup: net.LookupFunction = (hostname, options, cb) => {
 
 interface Got { url: string; status: number; type: string; body: Buffer }
 
-export function getOnce(target: URL, accept: string, max: number, ua = UA): Promise<Got & { location?: string }> {
+export function getOnce(target: URL, accept: string, max: number, ua = UA, ms = TOTAL_MS): Promise<Got & { location?: string }> {
   return new Promise((resolve, reject) => {
     if (target.protocol !== 'http:' && target.protocol !== 'https:') return reject(new Error('Protocolo no permitido'));
-    if (target.port && !['80', '443'].includes(target.port)) return reject(new Error('Puerto no permitido'));
+    const local = ALLOW_LOCAL && target.hostname === '127.0.0.1';
+    if (!local && target.port && !['80', '443'].includes(target.port)) return reject(new Error('Puerto no permitido'));
     if (target.username || target.password) return reject(new Error('URL con credenciales'));
-    if (net.isIP(target.hostname.replace(/^\[|\]$/g, '')) && !isPublicIp(target.hostname.replace(/^\[|\]$/g, ''))) return reject(new Error('Dirección no permitida'));
+    if (!local && net.isIP(target.hostname.replace(/^\[|\]$/g, '')) && !isPublicIp(target.hostname.replace(/^\[|\]$/g, ''))) return reject(new Error('Dirección no permitida'));
     const mod = target.protocol === 'https:' ? https : http;
     const req = mod.get(target, {
       lookup: safeLookup, timeout: TIMEOUT_MS,
       headers: { 'user-agent': ua, accept, 'accept-language': 'es,en;q=0.8', 'accept-encoding': 'identity' },
     }, (res) => {
       const status = res.statusCode ?? 0;
-      if (status >= 300 && status < 400 && res.headers.location) { res.resume(); return resolve({ url: target.toString(), status, type: '', body: Buffer.alloc(0), location: res.headers.location }); }
+      // Se corta aquí: una redirección con contenido sin fin se seguía descargando por detrás para siempre.
+      if (status >= 300 && status < 400 && res.headers.location) { res.destroy(); return resolve({ url: target.toString(), status, type: '', body: Buffer.alloc(0), location: res.headers.location }); }
       const chunks: Buffer[] = [];
       let size = 0;
       res.on('data', (c: Buffer) => {
@@ -100,15 +107,18 @@ export function getOnce(target: URL, accept: string, max: number, ua = UA): Prom
       res.on('close', done);
       res.on('error', reject);
     });
+    const clock = setTimeout(() => req.destroy(new Error('Tiempo agotado')), ms);
     req.on('timeout', () => req.destroy(new Error('Tiempo agotado')));
     req.on('error', reject);
+    req.on('close', () => clearTimeout(clock));
   });
 }
 
 export async function safeGet(url: string, accept: string, max: number, ua = UA): Promise<Got> {
+  const until = Date.now() + TOTAL_MS;
   let target = new URL(url);
   for (let hop = 0; hop < 4; hop++) {
-    const r = await getOnce(target, accept, max, ua);
+    const r = await getOnce(target, accept, max, ua, Math.max(1, until - Date.now()));
     if (!r.location) return r;
     target = new URL(r.location, target);
   }
@@ -116,26 +126,17 @@ export async function safeGet(url: string, accept: string, max: number, ua = UA)
 }
 
 // ---------- HTML ----------
-const ENT: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', '#39': "'" };
-const decode = (s: string) => s
-  .replace(/&#x([0-9a-f]+);/gi, (_, h) => String.fromCodePoint(parseInt(h, 16)))
-  .replace(/&#(\d+);/g, (_, d) => String.fromCodePoint(Number(d)))
-  .replace(/&([a-z]+|#39);/gi, (m, n) => ENT[n.toLowerCase()] ?? m)
-  .replace(/\s+/g, ' ').trim();
-
 export function parseMeta(html: string) {
   const head = html.slice(0, 1_000_000);
   const meta = new Map<string, string>();
-  for (const tag of head.match(/<meta\b[^>]*>/gi) ?? []) {
-    const attr = (n: string) => tag.match(new RegExp(`\\b${n}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, 'i'));
-    const key = (attr('property') ?? attr('name') ?? attr('itemprop'))?.slice(2).find(Boolean)?.toLowerCase();
-    const val = attr('content')?.slice(2).find((x) => x !== undefined);
-    if (key && val && !meta.has(key)) meta.set(key, decode(val));
+  for (const tag of tagsOf(head, 'meta')) {
+    const key = (attrOf(tag, 'property') ?? attrOf(tag, 'name') ?? attrOf(tag, 'itemprop'))?.toLowerCase(), val = attrOf(tag, 'content');
+    if (key && val && !meta.has(key)) meta.set(key, val);
   }
-  const title = head.match(/<title[^>]*>([\s\S]*?)<\/title>/i)?.[1];
+  const title = insideOf(head, 'title');
   const pick = (...keys: string[]) => keys.map((k) => meta.get(k)).find((v) => v && v.length) ?? null;
   return {
-    title: pick('og:title', 'twitter:title') ?? (title ? decode(title) : null),
+    title: pick('og:title', 'twitter:title') ?? (title ? decodeHtml(title) : null),
     description: pick('og:description', 'twitter:description', 'description'),
     siteName: pick('og:site_name', 'application-name', 'twitter:site'),
     image: pick('og:image:secure_url', 'og:image', 'og:image:url', 'twitter:image', 'twitter:image:src', 'image'),
@@ -189,19 +190,21 @@ async function oembed(provider: LinkProvider | null, url: string): Promise<OEmbe
     const r = await safeGet(endpoint, 'application/json', 256 * 1024);
     if (r.status >= 400) return null;
     const j: any = JSON.parse(r.body.toString('utf8'));
-    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? decode(v) : null);
+    const str = (v: unknown) => (typeof v === 'string' && v.trim() ? decodeHtml(v) : null);
     // X solo trae el HTML del tuit: el texto va como descripción.
-    const tweet = provider === 'x' && typeof j.html === 'string' ? decode(String(j.html.match(/<p[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? '').replace(/<[^>]+>/g, ' ')) : null;
+    const tweet = provider === 'x' && typeof j.html === 'string' ? decodeHtml(String(j.html.match(/<p[^>]*>([\s\S]*?)<\/p>/i)?.[1] ?? '').replace(/<[^>]+>/g, ' ')) : null;
     return { title: str(j.title), author: str(j.author_name), thumbnail: str(j.thumbnail_url), description: tweet || null };
   } catch (e: any) { console.log(`[preview] oembed ${provider}: ${e?.message}`); return null; }
 }
 
-/** HTML de una página (para el resumen con IA). null si no es HTML. */
-export async function fetchPage(url: string): Promise<string | null> {
+/** HTML de una página y la dirección a la que llevó. null si no es HTML. */
+export async function openPage(url: string): Promise<{ html: string; url: string } | null> {
   const page = await safeGet(url, 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5', HTML_MAX);
   if (page.status >= 400 || !(/html|xml/.test(page.type) || !page.type)) return null;
-  return charsetOf(page.type, page.body).decode(page.body);
+  return { html: charsetOf(page.type, page.body).decode(page.body), url: page.url };
 }
+/** Solo el HTML (para el resumen con IA). */
+export const fetchPage = async (url: string): Promise<string | null> => (await openPage(url))?.html ?? null;
 
 function charsetOf(type: string, body: Buffer) {
   const fromHeader = type.match(/charset=([\w-]+)/i)?.[1];
@@ -218,7 +221,7 @@ export function sniffImage(b: Buffer): { type: string; ext: string } | null {
   return null;
 }
 
-const clip = (s: string | null, n: number) => (s ? (s.length > n ? `${s.slice(0, n - 1).trimEnd()}…` : s) : null);
+const clip = (s: string | null, n: number) => (s ? (s.length > n ? `${cut(s, n - 1).trimEnd()}…` : s) : null);
 
 async function storeImage(imageUrl: string, base: string, reuse?: Got): Promise<string | null> {
   if (!storageEnabled()) return null;

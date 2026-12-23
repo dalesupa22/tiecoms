@@ -497,13 +497,10 @@ fun ConversationScreen(
         val current = unreadStepSeq ?: dividerSeq
         val newest = if (toNewest) unread.last() else null
         val target = if (newest != null && !(newest == current && newest in seen)) newest
-            else com.tiecoms.app.core.ChatNav.unreadStep(unread, current, seen, forward && !toNewest)
+            else com.tiecoms.app.core.ChatNav.unreadStep(unread, current, seen, forward && !toNewest, !listState.canScrollBackward)
         jumpJob?.cancel(); retryJump = null; retryUnread = false
-        if (target == null) {
-            if (forward) { follow = true; scope.launch { runCatching { listState.animateScrollToItem(0) } } }
-            else container.toast(ctx.getString(R.string.chat_unread_first))
-            return
-        }
+        // ↓ sin otro pendiente por debajo: al final.
+        if (target == null) { follow = true; scope.launch { runCatching { listState.animateScrollToItem(0) } }; return }
         unreadStepSeq = target
         follow = false
         jumpJob = scope.launch {

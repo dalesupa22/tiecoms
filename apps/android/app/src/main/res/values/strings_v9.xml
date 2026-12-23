@@ -15,7 +15,6 @@
     <string name="jump_mention">Jump to mention</string>
     <string name="chat_unread_prev">Previous unread</string>
     <string name="chat_unread_next">Next unread</string>
-    <string name="chat_unread_first">This is the first unread message.</string>
     <string name="chat_unread_none_here">No unread messages in this filter.</string>
     <string name="chat_read_all">Read all</string>
     <plurals name="chat_unread_count">

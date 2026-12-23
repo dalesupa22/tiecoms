@@ -8,14 +8,16 @@
 import { createHash } from 'node:crypto';
 import { createRemoteJWKSet, jwtVerify, type JWTPayload, type JWTVerifyGetKey } from 'jose';
 import { z } from 'zod';
-import { Platform, type AuthResult, type SsoExchangeInput, type SsoProvider } from '@tiecoms/contracts';
-import { config } from '../config.ts';
+import { isGmail, Platform, type AuthResult, type SsoExchangeInput, type SsoProvider } from '@tiecoms/contracts';
+import { config, signupMode } from '../config.ts';
 import { audit, pool, tx } from '../db.ts';
-import { groupLinkToken } from './workspaces.ts';
+import { acceptMailed } from './workspaces.ts';
 import { ApiError, badRequest, unauthorized } from '../errors.ts';
+import { mailEnabled } from '../mail.ts';
 import { randomToken, sha256 } from '../security.ts';
-import { createSession, insertUser, placeNewUser, result, type DomainProof } from './auth.ts';
-import { emailDomain, isPublicDomain } from './domains.ts';
+import { createSession, insertUser, isPhone, placeNewUser, result, type DomainProof } from './auth.ts';
+import { domainName, emailDomain, isPublicDomain, proveDomain, type MailProof } from './domains.ts';
+import { takeBack } from './password.ts';
 
 const FLOW_TTL_MIN = 10;
 const CODE_TTL_SEC = 60;
@@ -135,6 +137,12 @@ function clientTarget(platform: string, params: Record<string, string>, scheme?:
   return `${base}?${new URLSearchParams(params)}`;
 }
 
+/** Una oficina o un salón entran a la vez y salen por la misma IP. A quien se pasa del tope se le devuelve a la pantalla de entrada, no un texto técnico en una página en blanco. */
+export function tooMany(query: unknown): string {
+  const q = z.object({ platform: Platform.exclude(['agent']).catch('web'), redirect_scheme: z.enum(['chaggu', 'tiecoms']).optional().catch(undefined) }).parse(query ?? {});
+  return clientTarget(q.platform, { error: 'rate_limited', message: 'Hay muchos intentos desde esta conexión. Espera un minuto y vuelve a tocar el botón.' }, q.redirect_scheme);
+}
+
 export function parseProvider(p: string): SsoProvider {
   if (p !== 'google' && p !== 'microsoft') throw badRequest('Proveedor desconocido');
   return p;
@@ -166,7 +174,8 @@ export async function callback(provider: SsoProvider, query: Record<string, stri
   const { rows } = await pool.query('DELETE FROM sso_flows WHERE state_hash = $1 AND provider = $2 RETURNING *', [sha256(state), provider]);
   const flow = rows[0];
   if (!flow) return clientTarget('web', { error: 'sso_expired', message: 'El inicio de sesión venció. Inténtalo de nuevo.' });
-  const fail = (code: string, message: string) => clientTarget(flow.platform, { error: code, message }, flow.native_scheme);
+  // `message` es para las apps y las webs de antes; la de hoy arma el texto con el código y el motivo, que no los puede escribir cualquiera.
+  const fail = (code: string, message: string, reason?: unknown) => clientTarget(flow.platform, { error: code, message, ...(typeof reason === 'string' ? { reason } : {}) }, flow.native_scheme);
   if (new Date(flow.expires_at) < new Date()) return fail('sso_expired', 'El inicio de sesión venció. Inténtalo de nuevo.');
   // El vuelo debe terminar en el mismo navegador que lo empezó.
   if (!stateCookie || stateCookie !== state) return fail('sso_state', 'No pudimos confirmar el inicio de sesión en este navegador. Inténtalo de nuevo.');
@@ -179,23 +188,29 @@ export async function callback(provider: SsoProvider, query: Record<string, stri
     const { payload } = await jwtVerify(idToken, def.jwks, { audience: def.clientId(), clockTolerance: 60 });
     if (payload.nonce !== flow.nonce) throw unauthorized('Nonce inválido');
     const identity = def.identity(payload);
-    const userId = await resolveUser(identity, { orgInviteToken: flow.org_invite_token ?? undefined, orgName: flow.org_name ?? undefined, groupLink: !flow.org_invite_token && !!(await groupLinkToken(pool, flow.next_path)) });
+    const out: Outcome = {};
+    const userId = await resolveUser(identity, { orgInviteToken: flow.org_invite_token ?? undefined, orgName: flow.org_name ?? undefined, next: flow.next_path, platform: flow.platform, out });
     const code = randomToken(32);
     await pool.query(
-      `INSERT INTO sso_codes (code_hash, user_id, provider, client_challenge, platform, expires_at)
-       VALUES ($1,$2,$3,$4,$5, now() + make_interval(secs => $6))`,
-      [sha256(code), userId, provider, flow.client_challenge, flow.platform, CODE_TTL_SEC],
+      `INSERT INTO sso_codes (code_hash, user_id, provider, client_challenge, platform, notice, expires_at)
+       VALUES ($1,$2,$3,$4,$5,$6, now() + make_interval(secs => $7))`,
+      [sha256(code), userId, provider, flow.client_challenge, flow.platform, out.notice ?? null, CODE_TTL_SEC],
     );
-    return clientTarget(flow.platform, { code, ...(flow.next_path ? { next: flow.next_path } : {}) }, flow.native_scheme);
+    // Si no iba a ningún lado, al grupo al que lo habían invitado por correo.
+    const next = flow.next_path && flow.next_path !== '/' ? flow.next_path : out.next ?? flow.next_path;
+    return clientTarget(flow.platform, { code, ...(next ? { next } : {}) }, flow.native_scheme);
   } catch (e: any) {
-    if (e instanceof ApiError) return fail(e.code, e.message);
+    // Lo que no cuadra en la respuesta del proveedor es un 401, pero nadie escribió una contraseña.
+    if (e instanceof ApiError) return fail(e.status === 401 ? 'sso_failed' : e.code, e.message, (e.details as { reason?: unknown } | undefined)?.reason);
     console.error('[sso] callback', provider, e?.code ?? e?.message);
     return fail('sso_failed', 'No pudimos completar el inicio de sesión.');
   }
 }
 
-/** Encuentra, vincula o crea a la persona detrás de la identidad externa. */
-export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?: string; orgName?: string; groupLink?: boolean }): Promise<string> {
+/** Lo que hay que contarle al volver: a qué grupo llevarlo, y si su cuenta tenía una contraseña o sesiones de antes de comprobar el correo. */
+interface Outcome { next?: string; notice?: AuthResult['notice'] }
+/** Encuentra, vincula o crea a la persona detrás de la identidad externa. `platform`: desde qué app viene; sin ella, la web. */
+export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?: string; orgName?: string; next?: string | null; platform?: string; out?: Outcome }): Promise<string> {
   // Modo de recuperación: solo usuarios preaprobados del Workspace controlado.
   // La verificación del email de Google por sí sola no garantiza que Google
   // sea autoridad del dominio de un correo corporativo de terceros.
@@ -211,7 +226,10 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
       throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
     }
   }
-  return tx(async (c) => {
+  const proof: MailProof | null = id.domainProof ? { status: 'idp', ...id.domainProof } : null;
+  let mailed = false, cleared = false;
+  const who = await tx(async (c) => {
+    mailed = cleared = false;
     const known = await c.query(
       'SELECT i.user_id, u.disabled_at, u.email FROM user_identities i JOIN users u ON u.id = i.user_id WHERE i.provider = $1 AND i.subject = $2',
       [id.provider, id.subject],
@@ -230,27 +248,48 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
       if (restricted) await requireRestrictedAccount(known.rows[0].user_id);
       await c.query('UPDATE user_identities SET last_login_at = now(), email = $3 WHERE provider = $1 AND subject = $2', [id.provider, id.subject, id.email]);
       await audit(c, known.rows[0].user_id, 'auth.sso_login', { type: 'user', id: known.rows[0].user_id }, { provider: id.provider });
+      if (String(known.rows[0].email).toLowerCase() === id.email) await proveDomain(c, known.rows[0].user_id, id.email, proof);
       return known.rows[0].user_id as string;
     }
     if (!id.emailVerified) {
-      throw new ApiError(403, 'sso_email_unverified', id.provider === 'microsoft'
-        ? 'Tu organización no ha verificado el dominio de tu correo en Microsoft. Entra con tu correo y contraseña, o pide a tu administrador que verifique el dominio.'
-        : 'Google no ha verificado el correo de esta cuenta.');
+      const microsoft = id.provider === 'microsoft', why = microsoft ? 'Tu organización no ha verificado el dominio de tu correo en Microsoft.' : 'Google no ha verificado el correo de esta cuenta.';
+      // En pausa no se crea nada con contraseña. Y se contesta igual tenga o no cuenta: ese correo nadie lo probó, y así se averiguaría quién la tiene.
+      if (signupMode() === 'invite') {
+        throw new ApiError(503, 'signup_paused', `${why} Si ya tienes cuenta, entra con tu correo y tu contraseña. Si te invitaron, abre el enlace que te mandaron${isPhone(opts.platform) ? ' en el navegador del celular' : ''}. Si no, pide a alguien que ya esté en chaggu que te invite.`, { reason: 'sso_paused' });
+      }
+      const { rows: [has] } = await c.query("SELECT 1 FROM users WHERE email = $1 AND kind = 'human' AND password_hash IS NOT NULL", [id.email]);
+      // Sin cuenta, la contraseña solo sirve si podemos mandarle el enlace que confirma el correo.
+      if (!has && signupMode() !== 'open' && !mailEnabled()) {
+        throw new ApiError(403, 'sso_unverified_ask', `${why} ${microsoft ? 'Pide a tu administrador que lo verifique, o a alguien' : 'Pide a alguien'} que ya esté en chaggu que te invite.`);
+      }
+      throw new ApiError(403, 'sso_email_unverified', `${why} ${has ? 'Entra' : 'Crea tu cuenta'} con tu correo y ${has ? 'contraseña' : 'una contraseña'}${microsoft ? ', o pide a tu administrador que verifique el dominio' : ''}.`);
     }
-    const existing = await c.query("SELECT id, disabled_at FROM users WHERE email = $1 AND kind = 'human'", [id.email]);
+    const existing = await c.query("SELECT id, disabled_at, email_verified_at FROM users WHERE email = $1 AND kind = 'human'", [id.email]);
+    const domain = emailDomain(id.email);
     let userId: string;
     if (existing.rows[0]) {
       if (existing.rows[0].disabled_at) throw new ApiError(403, 'account_disabled', 'Esta cuenta está desactivada');
       if (restricted) await requireRestrictedAccount(existing.rows[0].id);
-      // El proveedor garantiza el correo: se vincula a la cuenta que ya existía.
+      // Vincular es entrar a una cuenta que ya existe: solo si el proveedor manda sobre ese correo (el Workspace o el Entra de la empresa, o Gmail).
+      // Google deja abrir una cuenta con un correo que no es suyo y lo verificó una sola vez: quien salió de la empresa entraría a la cuenta de otro.
+      if (!id.domainProof && !isGmail(id.email)) {
+        // Las apps instaladas no tienen el botón para cambiarla: se hace en el navegador.
+        const forgot = !mailEnabled() ? '' : !opts.platform || opts.platform === 'web' ? ' Si no la recuerdas, toca «¿Olvidaste tu contraseña?».' : ` Si no la recuerdas, cámbiala en el navegador: ${config.publicOrigin}/clave`;
+        const why = 'Ya hay una cuenta con ese correo y Google no puede confirmar que hoy sea tuyo.';
+        // A Microsoft solo se entra con la cuenta del trabajo: a un correo personal no se le ofrece, ni donde no está.
+        throw isPublicDomain(domain) || !config.microsoft.clientId ? new ApiError(403, 'sso_link_password', `${why} Entra con tu contraseña.${forgot}`) : new ApiError(403, 'sso_link_unproven', `${why} Entra con tu contraseña o con Microsoft.${forgot}`);
+      }
       userId = existing.rows[0].id;
+      // Nadie había probado ese correo: quien abrió la cuenta pudo escribir uno ajeno. Lo que dejó para volver a entrar deja de servir.
+      if (!existing.rows[0].email_verified_at) cleared = await takeBack(c, userId);
       await c.query('UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1', [userId]);
       await audit(c, userId, 'auth.sso_linked', { type: 'user', id: userId }, { provider: id.provider });
+      await proveDomain(c, userId, id.email, proof);
     } else {
       if (restricted) throw new ApiError(403, 'sso_restricted', 'Este inicio de sesión no está habilitado para esta cuenta.');
-      const domain = emailDomain(id.email);
-      const fallback = isPublicDomain(domain) ? id.name : domain.split('.')[0]!.replace(/^./, (ch) => ch.toUpperCase());
-      const place = await placeNewUser(c, id.email, { orgInviteToken: opts.orgInviteToken, orgName: opts.orgName, fallbackOrgName: fallback, proof: id.domainProof, groupLink: opts.groupLink });
+      const fallback = isPublicDomain(domain) ? id.name : domainName(domain);
+      const place = await placeNewUser(c, id.email, { orgInviteToken: opts.orgInviteToken, orgName: opts.orgName, personName: id.name, fallbackOrgName: fallback, proof: id.domainProof, addressVerified: true, next: opts.next, phone: isPhone(opts.platform) });
+      mailed = place.mailed;
       userId = await insertUser(c, { email: id.email, name: id.name, passwordHash: null, emailVerified: true }, place);
       await audit(c, userId, 'auth.sso_signup', { type: 'organization', id: place.orgId }, { provider: id.provider, via: place.via });
     }
@@ -260,6 +299,10 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
     );
     return userId;
   });
+  const conv = mailed ? await acceptMailed(who) : null;
+  if (opts.out && conv) opts.out.next = `/c/${conv}`;
+  if (opts.out && cleared) opts.out.notice = 'password_cleared';
+  return who;
 }
 
 /** Paso 3: el cliente canjea el código con su code_verifier y recibe la sesión. */
@@ -276,11 +319,16 @@ export async function exchange(input: SsoExchangeInput): Promise<AuthResult> {
   return tx(async (c) => {
     const s = await createSession(c, row.user_id, input.device);
     await audit(c, row.user_id, 'auth.login', { type: 'session', id: s.sessionId }, { platform: input.device.platform, provider: row.provider });
-    return result(c, row.user_id, s.sessionId, s.refreshToken);
+    return { ...await result(c, row.user_id, s.sessionId, s.refreshToken), ...(row.notice === 'password_cleared' ? { notice: 'password_cleared' as const } : {}) };
   });
 }
 
+/** Lo vencido del ingreso y del registro (cada hora, desde el worker). */
 export async function cleanupExpired() {
   await pool.query('DELETE FROM sso_flows WHERE expires_at < now()');
   await pool.query("DELETE FROM sso_codes WHERE expires_at < now() - interval '1 hour'");
+  await pool.query("DELETE FROM password_resets WHERE created_at < now() - interval '7 days'");
+  // Traen el nombre y la huella de una contraseña de alguien que nunca abrió la cuenta.
+  await pool.query("DELETE FROM signup_confirmations WHERE expires_at < now() - interval '30 days'");
+  await pool.query("DELETE FROM invite_mail_days WHERE day < now() - interval '30 days'");
 }

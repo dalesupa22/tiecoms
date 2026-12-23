@@ -7,6 +7,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { SignatureDTO, SigningHistoryItemDTO } from '@tiecoms/contracts';
 import { MAX_SAVED_SIGNATURES } from '@tiecoms/contracts';
 import { client } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, getLang, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
@@ -175,7 +176,7 @@ function MySignatures() {
   const [creating, setCreating] = useState<null | 'signature' | 'initials'>(null);
   const [preview, setPreview] = useState<SignatureDTO | null>(null);
   async function del(s: SignatureDTO) {
-    if (!window.confirm(t('sign.deleteConfirm'))) return;
+    if (!(await askYes(t('sign.deleteConfirm'), t('sign.delete')))) return;
     try { await client.deleteSignature(s.id); sigs.remove(s.id); } catch (e) { toast(errorText(e)); }
   }
   const full = (sigs.list?.length ?? 0) >= MAX_SAVED_SIGNATURES;

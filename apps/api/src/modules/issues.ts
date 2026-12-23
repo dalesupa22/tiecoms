@@ -20,19 +20,23 @@ const CLOSED = new Set(['done', 'cancelled']);
 // Integrations compose the whole import/comment and its replay receipt in one transaction.
 const inTransaction = <T>(existing: Tx | undefined, run: (c: Tx) => Promise<T>) => existing ? run(existing) : tx(run);
 
+/** Otra persona la sacó del chat de la tarea (`i`) después de dársela. `v` es su fila en issue_viewers. */
+const EXPELLED = (v: string) => `EXISTS (SELECT 1 FROM conversation_memberships x WHERE x.conversation_id = i.conversation_id AND x.user_id = ${v}.user_id AND x.removed_by <> x.user_id AND x.removed_at > ${v}.added_at)`;
+
 const SELECT = `
   SELECT i.*, m.seq AS origin_seq,
          COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'contentType', a.content_type, 'sizeBytes', a.size_bytes, 'width', a.width, 'height', a.height, 'url', '/api/v1/attachments/' || a.id, 'thumbUrl', CASE WHEN a.thumb_key IS NOT NULL THEN '/api/v1/attachments/' || a.id || '/thumb' ELSE NULL END) ORDER BY a.position, a.created_at) FROM attachments a WHERE a.issue_id = i.id AND a.deleted_at IS NULL), '[]'::jsonb) AS task_attachments,
          (SELECT count(*) FROM issue_events e WHERE e.issue_id = i.id AND e.kind = 'comment')::int AS comment_count,
-         CASE WHEN i.visibility = 'all' THEN NULL ELSE (SELECT array_agg(v.user_id ORDER BY v.added_at) FROM issue_viewers v WHERE v.issue_id = i.id) END AS viewer_ids
+         CASE WHEN i.visibility = 'all' THEN NULL ELSE (SELECT array_agg(v.user_id ORDER BY v.added_at) FROM issue_viewers v WHERE v.issue_id = i.id AND NOT ${EXPELLED('v')}) END AS viewer_ids
     FROM issues i LEFT JOIN messages m ON m.id = i.origin_message_id`;
 
 /**
  * Quién ve un asunto (persona = $1). Asuntos de todo el chat: quien puede leer la conversación.
  * 'org': las personas de esa empresa que están en la conversación. En ambos restringidos, también
- * issue_viewers (quien la creó, el responsable y los agregados), aunque no estén en el chat.
+ * issue_viewers (quien la creó, el responsable y los agregados), aunque no estén en el chat; pero no a quien
+ * otra persona sacó de ese chat después de dársela, ni a quien se le venció el acceso al espacio.
  */
-const VISIBLE = `
+export const VISIBLE = `
   LEFT JOIN conversation_memberships vcm ON vcm.conversation_id = i.conversation_id AND vcm.user_id = $1 AND vcm.removed_at IS NULL
   LEFT JOIN workspace_memberships vwm ON vwm.workspace_id = i.workspace_id AND vwm.user_id = $1
   LEFT JOIN conversations vcv ON vcv.id = i.conversation_id
@@ -44,7 +48,8 @@ const VISIBLE = `
         AND (i.workspace_id IS NULL OR (vwm.user_id IS NOT NULL AND vwm.revoked_at IS NULL AND (vwm.expires_at IS NULL OR vwm.expires_at > now())))
         AND (i.visibility = 'all'
           OR (i.visibility = 'org' AND EXISTS (SELECT 1 FROM organization_memberships vom WHERE vom.user_id = $1 AND vom.org_id = i.visible_org_id))))
-      OR (i.visibility <> 'all' AND EXISTS (SELECT 1 FROM issue_viewers vv WHERE vv.issue_id = i.id AND vv.user_id = $1))
+      OR (i.visibility <> 'all' AND vwm.revoked_at IS NULL AND (vwm.expires_at IS NULL OR vwm.expires_at > now())
+        AND EXISTS (SELECT 1 FROM issue_viewers vv WHERE vv.issue_id = i.id AND vv.user_id = $1 AND NOT ${EXPELLED('vv')}))
     ))
   )`;
 
@@ -103,7 +108,8 @@ async function audience(c: Db, issueId: string): Promise<string[]> {
     `SELECT cm.user_id FROM issues i JOIN conversation_memberships cm ON cm.conversation_id = i.conversation_id AND cm.removed_at IS NULL
       WHERE i.id = $1 AND (i.visibility = 'all'
         OR (i.visibility = 'org' AND EXISTS (SELECT 1 FROM organization_memberships om WHERE om.user_id = cm.user_id AND om.org_id = i.visible_org_id)))
-     UNION SELECT v.user_id FROM issue_viewers v JOIN issues i ON i.id = v.issue_id WHERE v.issue_id = $1 AND i.visibility <> 'all'`,
+     UNION SELECT v.user_id FROM issue_viewers v JOIN issues i ON i.id = v.issue_id LEFT JOIN workspace_memberships g ON g.workspace_id = i.workspace_id AND g.user_id = v.user_id
+      WHERE v.issue_id = $1 AND i.visibility <> 'all' AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at > now()) AND NOT ${EXPELLED('v')}`,
     [issueId],
   );
   return rows.map((r) => r.user_id);
@@ -141,10 +147,20 @@ async function assertWaitingOrg(c: Tx, issue: { workspace_id: string | null; con
   if (!rowCount) throw badRequest('Solo puedes esperar a una empresa que participa en la conversación');
 }
 
-async function addViewers(c: Tx, issueId: string, actorId: string, ids: string[]) {
-  for (const uid of new Set(ids)) {
-    await c.query('INSERT INTO issue_viewers (issue_id, user_id, added_by) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING', [issueId, uid, actorId]);
+/**
+ * Quiénes pueden ver una tarea restringida. A quien se nombra ahora (`named`) se le da, aunque antes la hubieran sacado del chat; quien viene de
+ * arrastre (`along`: quien la creó, un responsable de antes) no entra si otra persona la sacó.
+ */
+async function addViewers(c: Tx, issueId: string, actorId: string, named: string[], along: string[] = []) {
+  for (const uid of new Set(named)) {
+    await c.query(
+      `INSERT INTO issue_viewers (issue_id, user_id, added_by) VALUES ($1,$2,$3) ON CONFLICT (issue_id, user_id) DO UPDATE SET added_at = now(), added_by = EXCLUDED.added_by
+         WHERE EXISTS (SELECT 1 FROM issues i WHERE i.id = $1 AND ${EXPELLED('issue_viewers')})`, [issueId, uid, actorId]);
   }
+  if (along.length) await c.query(
+    `INSERT INTO issue_viewers (issue_id, user_id, added_by) SELECT i.id, u, $3 FROM issues i, unnest($2::uuid[]) AS u WHERE i.id = $1
+        AND NOT EXISTS (SELECT 1 FROM conversation_memberships x WHERE x.conversation_id = i.conversation_id AND x.user_id = u AND x.removed_at IS NOT NULL AND x.removed_by <> u)
+     ON CONFLICT DO NOTHING`, [issueId, [...new Set(along)], actorId]);
 }
 
 /**
@@ -394,6 +410,8 @@ export async function updateIssue(userId: string, issueId: string, input: z.infe
       destination = input.conversationId!; destinationWorkspace = a.workspaceId;
     }
     const nextVis: IssueVisibility = input.visibility ?? cur.visibility;
+    // A quién nombra este cambio: a ella se le da la tarea, aunque la hubieran sacado del chat.
+    const named = [...(input.assigneeIds ?? []), ...(input.ownerId ? [input.ownerId] : []), ...(input.viewerIds ?? [])];
     if (input.visibility !== undefined && input.visibility !== cur.visibility && cur.created_by !== userId) throw forbidden('Solo quien creó la tarea cambia quién lo ve');
     const before = cur.visibility !== 'all' || nextVis !== 'all' ? { visibility: cur.visibility as IssueVisibility, audience: await audience(c, issueId) } : null;
     const sets: string[] = ['updated_at = now()'];
@@ -408,7 +426,7 @@ export async function updateIssue(userId: string, issueId: string, input: z.infe
       if (input.visibility === 'org' && !org) throw badRequest('No tienes empresa: usa «Privada»');
       add('visible_org_id', org);
       events.push(['visibility', { from: cur.visibility, to: input.visibility }]);
-      if (input.visibility !== 'all') await addViewers(c, issueId, userId, [cur.created_by, ...(cur.owner_id ? [cur.owner_id] : [])]);
+      if (input.visibility !== 'all') await addViewers(c, issueId, userId, [], [cur.created_by, ...(cur.owner_id ? [cur.owner_id] : [])]);
     }
     const previousAssignees: string[] = cur.assignee_ids?.length ? cur.assignee_ids : cur.owner_id ? [cur.owner_id] : [];
     // «Devolver» (llamada con Lorena 7-oct): pedir corrección le regresa la tarjeta a quien la dejó por revisar
@@ -437,7 +455,9 @@ export async function updateIssue(userId: string, issueId: string, input: z.infe
     }
     if (nextVis !== 'all') {
       for (const v of input.viewerIds ?? []) await assertContact(c, userId, v);
-      await addViewers(c, issueId, userId, [...assignees, ...(input.viewerIds ?? [])]);
+      // En el chat nuevo no queda anotado a quién sacaron del anterior: a ella se le quita aquí.
+      if (moving) await c.query(`DELETE FROM issue_viewers v USING issues i WHERE i.id = $1 AND v.issue_id = i.id AND ${EXPELLED('v')}`, [issueId]);
+      await addViewers(c, issueId, userId, named, assignees);
     }
     if (moving) {
       add('conversation_id', destination); add('workspace_id', destinationWorkspace);

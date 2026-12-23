@@ -1,0 +1,21 @@
+/** Textos de la pantalla de Grupos, sus tarjetas y el perfil de una empresa (CH125). */
+export const groupsHome = {
+  'gh.mine': 'Tu empresa', 'gh.myGroups': 'Mis grupos', 'gh.withCompany': 'Grupo con otra empresa',
+  'gh.view': 'Cómo ver los grupos', 'gh.recent': 'Recientes', 'gh.byCompany': 'Por empresa',
+  'gh.community': 'comunidad', 'gh.communities': 'comunidades', 'gh.chat': 'chat', 'gh.chats': 'chats',
+  'gh.fold': 'Plegar {name}', 'gh.unfold': 'Desplegar {name}',
+  'gh.guest': 'Invitado', 'gh.pending': 'Pendiente', 'gh.draft': 'Borrador',
+  'gh.group': 'Grupo', 'gh.invite': 'Invitar', 'gh.manage': 'Administrar empresa', 'gh.firstOwn': 'Crear el primer grupo de tu equipo',
+  'gh.sharedOne': 'más con otras empresas', 'gh.sharedMany': 'más con otras empresas', 'gh.extraOne': 'grupo más', 'gh.extraMany': 'grupos más',
+  'gh.alsoWith': 'También con otras empresas', 'gh.alsoIn': 'También está en', 'gh.unseen': '{name} no los ve',
+  'gh.waiting': 'aún no entra', 'gh.none': 'Todavía no tienes grupos solo con {name}.', 'gh.noneOwn': 'Aún no hay grupos de tu equipo.',
+  'gh.meet': 'Trabaja con otra empresa en el mismo chat', 'gh.meetHow': 'Crea un grupo y comparte el enlace. Cada quien entra con su empresa, y desde aquí ves con quién es cada conversación.',
+  'gh.peopleOf': '{people} de {companies}',
+  'gh.requestOne': 'persona pide entrar', 'gh.requestMany': 'personas piden entrar', 'gh.explore': 'Explorar {n} grupos más', 'gh.exploreOne': 'Explorar 1 grupo más',
+  'gh.newOne': 'nueva', 'gh.newMany': 'nuevas', 'gh.store': 'Tienda', 'gh.dueOne': 'pago pendiente', 'gh.dueMany': 'pagos pendientes', 'gh.confirmOne': 'pago por confirmar', 'gh.confirmMany': 'pagos por confirmar', 'gh.anonHint': 'Nadie ve quién escribe',
+  'co.profile': 'Empresa', 'co.view': 'Ver el perfil de {name}', 'co.viewCommunity': 'Ver la comunidad {name}', 'co.openChat': 'Abrir el chat «{name}»', 'co.gone': 'Ya no compartes nada con esta empresa.',
+  'co.verified': 'Empresa verificada', 'co.waitingHow': 'Todavía nadie de {name} ha entrado. Invita a alguien y desde ese momento ven el mismo chat.',
+  'co.manage': 'Administrar', 'co.where': '¿En cuál grupo?', 'co.write': 'Escribirle a {name}', 'co.noTasks': 'No hay tareas abiertas.', 'co.others': 'Las demás', 'co.open': 'Abiertas',
+  'co.communities': 'Comunidades en común', 'co.hosts': 'Comunidades que organiza', 'co.runs': 'La organiza', 'co.fromIt': '{people} de allá',
+  'co.aboutIt': 'Sobre {name}', 'co.since': 'Desde {year}',
+};

@@ -4,7 +4,8 @@ import { client, useClient } from '../app-client.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
 import { openMenuAt, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
-import { Avatar, Modal, childrenByParent, conversationTitle, orgById, personById } from '../ui.tsx';
+import { Avatar, Modal, authorOf, authorShort, childrenByParent, conversationTitle, isNobody, orgById, personById } from '../ui.tsx';
+import { NamedHere } from './AnonMode.tsx';
 
 /** Laterales visibles para mí que cuelgan de un mensaje (el chip «💬 Consulta lateral · N»). */
 export function sidesOf(d: BootstrapDTO, conversationId: string, messageId?: string) {
@@ -27,7 +28,7 @@ export function sideCandidates(d: BootstrapDTO, conv: ConversationDTO, blocked: 
   const inChat = new Set(conv.memberIds);
   const out: Candidate[] = [];
   for (const p of d.people) {
-    if (p.id === d.me.id) continue;
+    if (p.id === d.me.id || isNobody(p.id)) continue;
     const group = inChat.has(p.id) ? 'chat' : p.orgId && myOrgs.has(p.orgId) ? 'colleague' : 'outsider';
     const why = blocked.has(p.id) ? t('side.why.blocked') : group === 'outsider' ? t('side.why.outsider') : undefined;
     out.push({ p, group, why });
@@ -57,7 +58,7 @@ export function SideDialog({ conv, message, initialUserIds = [], onClose, onOpen
   const recentDm = new Set(d.conversations.filter((c) => c.kind === 'direct').sort((a, b) => (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? '')).slice(0, 6).flatMap((c) => c.memberIds));
   const suggested = needle ? [] : all.filter((c) => !c.why && (c.p.id === message.authorId || body.includes(c.p.name.split(' ')[0]!.toLowerCase()) || recentDm.has(c.p.id))).slice(0, 6);
   const suggestedIds = new Set(suggested.map((c) => c.p.id));
-  const author = personById(d, message.authorId);
+  const author = authorOf(d, message);
   const toggle = (id: string) => setPicked((p) => (p.includes(id) ? p.filter((x) => x !== id) : [...p, id]));
 
   async function submit(e: FormEvent) {
@@ -97,6 +98,7 @@ export function SideDialog({ conv, message, initialUserIds = [], onClose, onOpen
 
   return (
     <Modal title={t('side.title')} onClose={onClose}>
+      <NamedHere id={conv.id} />
       <p className="muted small" style={{ margin: 0 }}>{t('side.body')}</p>
       <div className="side-anchor-bubble">
         <Avatar person={author} org={orgById(d, author?.orgId)} size={28} />
@@ -149,7 +151,7 @@ export function SideChip({ d, sides, onOpen }: { d: BootstrapDTO; sides: Convers
   const people = [...new Set(sides.flatMap((c) => c.memberIds))].filter((m) => m !== d.me.id).slice(0, 3);
   const count = one ? Math.max(0, one.lastMessageSeq - 1) : 0;
   const last = one?.lastHumanPreview;
-  const lastWho = last ? (last.authorId === d.me.id ? t('common.youShort') : personById(d, last.authorId)?.name.split(' ')[0]) : null;
+  const lastWho = last ? (last.authorId === d.me.id ? t('common.youShort') : authorShort(d, last)) : null;
   const lastText = last ? [last.attachments ? attachmentSummaryText(last.attachments) : '', stripChatFormat(last.body)].filter(Boolean).join(' · ') : '';
   return (
     <button className={`side-thread ${unread ? 'unread' : ''} ${one?.returnedAt ? 'is-returned' : ''}`} onClick={(e) => {

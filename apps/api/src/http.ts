@@ -23,17 +23,22 @@ import { pool } from './db.ts';
 import { ApiError, notFound, unauthorized } from './errors.ts';
 import * as auth from './modules/auth.ts';
 import * as company from './modules/company.ts';
+import { addDocument, companyProfile, openDocument, removeDocument } from './modules/company-profile.ts';
+import { suggestShow } from './modules/site-reader.ts';
 import * as waCompanies from './modules/wa-companies.ts';
-import { AgentWaitlistInput, OrgMemberRoleInput, OrgProfileInput, WaGroupPersonInput } from '@tiecoms/contracts';
+import { AgentWaitlistInput, ORG_DOCUMENT_BYTES, OrgDocumentInput, OrgMemberRoleInput, OrgProfileInput, ShowSuggestInput, WaGroupPersonInput } from '@tiecoms/contracts';
 import * as announcements from './modules/announcements.ts';
 import { AnnouncementInput, AnnouncementPlatform } from '@tiecoms/contracts';
 import * as sso from './modules/sso.ts';
 import * as appleAuth from './modules/apple-auth.ts';
 import { AppleChallengeInput, AppleCompleteInput } from '@tiecoms/contracts';
+import * as password from './modules/password.ts';
+import * as match from './modules/company-match.ts';
+import { CompanyMatchInput, OrgJoinAnswerInput, PasswordForgotInput, PasswordResetInput } from '@tiecoms/contracts';
 import * as domains from './modules/domains.ts';
 import { deleteAccount } from './modules/account.ts';
 import { bootstrap } from './modules/bootstrap.ts';
-import { listEvents, listMessages, messagesAround, markRead, markTreeRead, sendMessage } from './modules/messages.ts';
+import { listEvents, listMessages, messagesAround, markRead, markTreeRead, sendFromPerson } from './modules/messages.ts';
 import * as ws from './modules/workspaces.ts';
 import * as groups from './modules/groups.ts';
 import * as invitations from './modules/invitations.ts';
@@ -87,6 +92,7 @@ import { z } from 'zod';
 import { verifyAccess } from './security.ts';
 import { ByteLru } from './lru.ts';
 import { countHit } from './memory-watch.ts';
+import { registerSocialRoutes } from './social-routes.ts';
 
 const REFRESH_COOKIE = 'tc_rt';
 /** Fotos de perfil y miniaturas de enlaces en memoria (inmutables por id). */
@@ -95,6 +101,8 @@ const COOKIE_PATH = '/api/v1/auth';
 import { safeRequestPath } from './log-safety.ts';
 
 const SSO_COOKIE = 'tc_sso';
+/** Un id mal escrito no es de nada: 404, no un error de la base. */
+const idOf = (raw: string, what: string): string => { const id = z.uuid().safeParse(raw); if (!id.success) throw notFound(what); return id.data; };
 
 declare module 'fastify' {
   interface FastifyRequest { userId: string; sessionId: string }
@@ -120,6 +128,9 @@ export async function buildHttp() {
     allowedHeaders: ['authorization', 'content-type', 'x-tiecoms-client', 'x-tiecoms-contract', 'x-file-type', 'x-file-name', 'x-voice-note', 'x-duration-ms', 'x-waveform', 'x-ai-consent', 'x-width', 'x-height', 'x-seg-id', 'x-offset-ms', 'x-guest-secret', 'x-signature-kind', 'x-signature-source'],
     methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
     maxAge: 600,
+    // El escritorio pregunta antes de cada petición, y ese aviso lleva la ruta: anotado con la hora y la IP, delataría a quien
+    // entra a lo anónimo.
+    logLevel: 'silent',
   });
   // 1200/min por IP (CH031): una oficina entera sale por la misma IP y al reconectar cada app pide su ronda completa.
   await app.register(rateLimit, { max: 1200, timeWindow: '1 minute', keyGenerator: (r) => r.ip });
@@ -136,6 +147,8 @@ export async function buildHttp() {
       return reply.status(400).send({ error: { code: 'bad_request', message: 'Datos inválidos', details: err.issues.map((i) => ({ path: i.path.join('.'), message: i.message })) } });
     }
     if (err instanceof ApiError) return reply.status(err.status).send({ error: { code: err.code, message: err.message, details: err.details } });
+    // Al botón de Google o Microsoft lo abre el navegador: la respuesta es una página, no un JSON.
+    if (err.statusCode === 429 && /\/auth\/:provider\/(?:start|callback)$/.test(req.routeOptions.url ?? '')) return reply.header('cache-control', 'no-store').redirect(sso.tooMany(req.query), 302);
     if (err.statusCode === 429) return reply.status(429).send({ error: { code: 'rate_limited', message: 'Demasiadas solicitudes, intenta en un momento' } });
     if (err.statusCode && err.statusCode < 500) return reply.status(err.statusCode).send({ error: { code: 'bad_request', message: err.message } });
     req.log.error(err);
@@ -189,6 +202,8 @@ export async function buildHttp() {
 
   // ---------- Auth ----------
   const authLimit = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
+  /** Google y Microsoft: aquí no hay contraseña que adivinar, y una oficina entera entra a la vez por la misma IP. */
+  const ssoLimit = { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } };
 
   function sendAuth(req: FastifyRequest, reply: FastifyReply, r: AuthResult) {
     const web = req.body && (req.body as any).device?.platform === 'web' || req.headers['x-tiecoms-client'] === 'web';
@@ -202,13 +217,19 @@ export async function buildHttp() {
     return r;
   }
 
-  app.post('/api/v1/auth/signup', authLimit, async (req, reply) => sendAuth(req, reply, await auth.signup(SignupInput.parse(req.body), String(req.headers['accept-language'] ?? ''))));
+  app.post('/api/v1/auth/signup', authLimit, async (req, reply) => sendAuth(req, reply, await auth.signup(SignupInput.parse(req.body), String(req.headers['accept-language'] ?? ''), req.ip)));
+  /** Quién puede abrir una cuenta hoy: la pantalla lo dice antes de que alguien llene todo. La piden también la entrada y la contraseña, y una oficina entera sale por la misma IP. */
+  app.get('/api/v1/auth/signup/options', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async () => auth.signupOptions());
   // Registro con correo corporativo: la cuenta nace al confirmar el correo (docs/REGISTRO.md).
   app.get<{ Params: { token: string } }>('/api/v1/auth/signup/confirm/:token', authLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return auth.previewSignupConfirmation(req.params.token); });
-  app.post('/api/v1/auth/signup/confirm', authLimit, async (req, reply) => {
-    const b = SignupConfirmInput.parse(req.body);
-    return sendAuth(req, reply, await auth.confirmSignup(b.token, b.device));
+  app.post('/api/v1/auth/signup/confirm', authLimit, async (req, reply) => sendAuth(req, reply, await auth.confirmSignup(SignupConfirmInput.parse(req.body))));
+  // «Olvidé mi contraseña»: pedirla contesta lo mismo haya o no cuenta (docs/REGISTRO.md).
+  app.post('/api/v1/auth/password/forgot', authLimit, async (req) => {
+    const b = PasswordForgotInput.parse(req.body);
+    return password.forgotPassword({ email: b.email, lang: b.lang ?? String(req.headers['accept-language'] ?? '') }, req.ip);
   });
+  app.get<{ Params: { token: string } }>('/api/v1/auth/password/reset/:token', authLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return password.previewReset(req.params.token); });
+  app.post('/api/v1/auth/password/reset', authLimit, async (req, reply) => sendAuth(req, reply, await password.resetPassword(PasswordResetInput.parse(req.body))));
   app.post('/api/v1/auth/login', authLimit, async (req, reply) => sendAuth(req, reply, await auth.login(LoginInput.parse(req.body))));
   app.post('/api/v1/auth/refresh', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
     const body = RefreshInput.parse(req.body ?? {});
@@ -221,13 +242,13 @@ export async function buildHttp() {
 
   // ---------- Google / Microsoft ----------
   // El navegador del sistema abre /start; la cookie ata el vuelo a ese navegador (Lax: vuelve en la navegación del proveedor).
-  app.get<{ Params: { provider: string } }>('/api/v1/auth/:provider/start', authLimit, async (req, reply) => {
+  app.get<{ Params: { provider: string } }>('/api/v1/auth/:provider/start', ssoLimit, async (req, reply) => {
     const { url, state } = await sso.start(sso.parseProvider(req.params.provider), req.query);
     reply.setCookie(SSO_COOKIE, state, { httpOnly: true, secure: config.cookieSecure, sameSite: 'lax', path: COOKIE_PATH, maxAge: 600 });
     reply.header('cache-control', 'no-store');
     return reply.redirect(url, 302);
   });
-  app.get<{ Params: { provider: string }; Querystring: Record<string, string | undefined> }>('/api/v1/auth/:provider/callback', authLimit, async (req, reply) => {
+  app.get<{ Params: { provider: string }; Querystring: Record<string, string | undefined> }>('/api/v1/auth/:provider/callback', ssoLimit, async (req, reply) => {
     // Conectar Meet/Teams vuelve por esta misma redirect URI registrada: el state lo distingue del login.
     // Conectar el correo usa la misma redirect URI: state `mail_`.
     if (mailbox.isMailState(req.query.state)) {
@@ -248,7 +269,7 @@ export async function buildHttp() {
     reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
     return reply.redirect(await meetings.finishConnect(req.query, 'zoom'), 302);
   });
-  app.post('/api/v1/auth/sso/exchange', authLimit, async (req, reply) => sendAuth(req, reply, await sso.exchange(SsoExchangeInput.parse(req.body))));
+  app.post('/api/v1/auth/sso/exchange', ssoLimit, async (req, reply) => sendAuth(req, reply, await sso.exchange(SsoExchangeInput.parse(req.body))));
   app.post('/api/v1/auth/apple/challenge', authLimit, async (req, reply) => {
     reply.header('cache-control', 'no-store');
     return appleAuth.challenge(AppleChallengeInput.parse(req.body));
@@ -405,6 +426,7 @@ export async function buildHttp() {
     });
 
     priv.get('/api/v1/bootstrap', async (req) => bootstrap(req.userId));
+    registerSocialRoutes(priv);
     // Tokens personales del conector MCP (se muestran una vez al crearlos).
     priv.get('/api/v1/me/mcp-tokens', async (req) => mcp.listTokens(req.userId));
     const TokenOpts = z.object({
@@ -438,6 +460,9 @@ export async function buildHttp() {
       safety.report(req.userId, z.object({ userId: z.uuid().optional(), messageId: z.uuid().optional(), reason: z.string().trim().min(5).max(2000) }).parse(req.body)));
     // Perfil propio
     priv.patch('/api/v1/me', async (req) => profile.updateProfile(req.userId, UpdateProfileInput.parse(req.body)));
+    // Estoy a mi nombre y una empresa dice tener el dominio de mi correo: ¿es la mía?
+    priv.get('/api/v1/me/company-match', async (req) => match.companyMatch(req.userId));
+    priv.post('/api/v1/me/company-match', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) => match.answerMatch(req.userId, CompanyMatchInput.parse(req.body)));
     // «No molestar» general: { until: ISO | null } → { dndUntil }.
     priv.put('/api/v1/me/sounds', async (req) => prefs.setSounds(req.userId, SoundsInput.parse(req.body ?? {})));
     priv.put('/api/v1/me/availability', async (req) => prefs.setAvailability(req.userId, AvailabilityInput.parse(req.body ?? {})));
@@ -602,7 +627,7 @@ export async function buildHttp() {
     priv.post<{ Params: { id: string; domain: string } }>('/api/v1/organizations/:id/domains/:domain/verify', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } },
       async (req) => domains.verifyDomain(req.userId, req.params.id, req.params.domain));
     priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/invitations', async (req) =>
-      auth.createOrgInvitation(req.userId, req.params.id, CreateOrgInvitationInput.parse(req.body ?? {})));
+      auth.createOrgInvitation(req.userId, idOf(req.params.id, 'Empresa'), CreateOrgInvitationInput.parse(req.body ?? {})));
 
     priv.post('/api/v1/workspaces', async (req) => ws.createWorkspace(req.userId, CreateWorkspaceInput.parse(req.body)));
     priv.post('/api/v1/groups', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => groups.createGroup(req.userId, CreateGroupInput.parse(req.body)));
@@ -618,6 +643,23 @@ export async function buildHttp() {
     priv.delete<{ Params: { id: string } }>('/api/v1/admin/announcements/:id', async (req) => announcements.remove(req.userId, z.uuid().parse(req.params.id)));
     // CH102 Administrar la empresa: personas, roles, invitaciones y perfil público.
     priv.get<{ Params: { id: string } }>('/api/v1/organizations/:id/admin', async (req) => company.getAdmin(req.userId, z.uuid().parse(req.params.id)));
+    // CH125: su perfil público, para quien ya la ve en la app (al tocar su nombre).
+    priv.get<{ Params: { id: string } }>('/api/v1/organizations/:id/profile', async (req) => companyProfile(req.userId, z.uuid().parse(req.params.id)));
+    priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/profile/suggest', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req) => {
+      const id = z.uuid().parse(req.params.id);
+      await company.requireAdmin(pool, req.userId, id, 'editar el perfil de la empresa');
+      await domains.ensureCompany(pool, id);
+      return suggestShow(req.userId, id, ShowSuggestInput.parse(req.body));
+    });
+    priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/photos', { bodyLimit: profile.MAX_AVATAR_BYTES, config: { rateLimit: { max: 40, timeWindow: '1 minute' } } }, async (req) =>
+      company.addShowPhoto(req.userId, z.uuid().parse(req.params.id), req.body as Buffer));
+    // Los papeles para contratar: los ve quien trabaja directo con la empresa (el portafolio, cualquiera que vea el perfil).
+    priv.post<{ Params: { id: string }; Querystring: Record<string, string> }>('/api/v1/organizations/:id/documents', { bodyLimit: ORG_DOCUMENT_BYTES + 1024, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) => {
+      if (!Buffer.isBuffer(req.body)) throw new ApiError(415, 'bad_request', 'Sube el archivo como application/octet-stream');
+      return addDocument(req.userId, z.uuid().parse(req.params.id), OrgDocumentInput.parse(req.query), req.body);
+    });
+    priv.get<{ Params: { id: string; documentId: string } }>('/api/v1/organizations/:id/documents/:documentId', async (req) => openDocument(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.documentId)));
+    priv.delete<{ Params: { id: string; documentId: string } }>('/api/v1/organizations/:id/documents/:documentId', async (req) => removeDocument(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.documentId)));
     priv.put<{ Params: { id: string } }>('/api/v1/organizations/:id/profile', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) =>
       company.updateProfile(req.userId, z.uuid().parse(req.params.id), OrgProfileInput.parse(req.body)));
     priv.post<{ Params: { id: string } }>('/api/v1/organizations/:id/logo', { bodyLimit: profile.MAX_AVATAR_BYTES, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
@@ -629,6 +671,9 @@ export async function buildHttp() {
       company.suspendMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), z.object({ reason: z.string().trim().max(300).nullish() }).parse(req.body ?? {}).reason ?? null));
     priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/members/:userId/reactivate', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
       company.reactivateMember(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId)));
+    /** Quien pide entrar porque su correo es del dominio de esta empresa: agregarla o decirle que no. */
+    priv.post<{ Params: { id: string; userId: string } }>('/api/v1/organizations/:id/requests/:userId', { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } }, async (req) =>
+      match.answerRequest(req.userId, z.uuid().parse(req.params.id), z.uuid().parse(req.params.userId), OrgJoinAnswerInput.parse(req.body).accept));
     // CH102 Empresas en un grupo de WhatsApp (para quien mira) y lista de espera de los agentes de grupo.
     priv.get<{ Params: { accountId: string; jid: string } }>('/api/v1/whatsapp/chats/:accountId/:jid/companies', async (req) =>
       waCompanies.groupCompanies(req.userId, z.uuid().parse(req.params.accountId), req.params.jid));
@@ -649,16 +694,16 @@ export async function buildHttp() {
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/conversations', async (req) =>
       ws.createConversation(req.userId, req.params.id, CreateConversationInput.parse(req.body)));
     priv.post<{ Params: { id: string } }>('/api/v1/workspaces/:id/invitations', async (req) =>
-      ws.createInvitation(req.userId, req.params.id, CreateInvitationInput.parse(req.body)));
+      ws.createInvitation(req.userId, idOf(req.params.id, 'Espacio'), CreateInvitationInput.parse(req.body)));
 
     // Pendientes con correo: listar, reenviar (enlace nuevo) y revocar. kind = organizations | workspaces.
-    for (const [path, kind] of [['organizations', 'org'], ['workspaces', 'workspace']] as const) {
+    for (const [path, kind, what] of [['organizations', 'org', 'Empresa'], ['workspaces', 'workspace', 'Espacio']] as const) {
       priv.get<{ Params: { id: string } }>(`/api/v1/${path}/:id/invitations`, async (req) =>
-        ({ invitations: await invitations.listPendingInvitations(kind, req.userId, req.params.id) }));
+        ({ invitations: await invitations.listPendingInvitations(kind, req.userId, idOf(req.params.id, what)) }));
       priv.post<{ Params: { id: string; invId: string } }>(`/api/v1/${path}/:id/invitations/:invId/resend`, { config: { rateLimit: { max: 20, timeWindow: '1 minute' } } },
-        async (req) => invitations.resendInvitation(kind, req.userId, req.params.id, req.params.invId));
+        async (req) => invitations.resendInvitation(kind, req.userId, idOf(req.params.id, what), idOf(req.params.invId, 'Invitación')));
       priv.delete<{ Params: { id: string; invId: string } }>(`/api/v1/${path}/:id/invitations/:invId`, async (req) =>
-        invitations.revokeInvitation(kind, req.userId, req.params.id, req.params.invId));
+        invitations.revokeInvitation(kind, req.userId, idOf(req.params.id, what), idOf(req.params.invId, 'Invitación')));
     }
 
     priv.post<{ Params: { token: string } }>('/api/v1/invitations/:token/accept', async (req) =>
@@ -706,11 +751,12 @@ export async function buildHttp() {
       return listEvents(req.userId, req.params.id, q.after, q.limit);
     });
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/messages', { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } }, async (req, reply) => {
-      const out = await sendMessage(req.userId, req.params.id, SendMessageInput.parse(req.body));
+      const out = await sendFromPerson(req.userId, req.params.id, SendMessageInput.parse(req.body));
       return reply.status(out.duplicate ? 200 : 201).send(out);
     });
-    priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/read', async (req) => markRead(req.userId, req.params.id, MarkReadInput.parse(req.body).seq));
-    priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/read-tree', async (req) => markTreeRead(req.userId, req.params.id, MarkTreeReadInput.parse(req.body).items));
+    // Sin registro: la app lo manda poco después de escribir y, con la hora y la IP, diría de quién es un mensaje anónimo.
+    priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/read', { logLevel: 'silent' }, async (req) => markRead(req.userId, req.params.id, MarkReadInput.parse(req.body).seq));
+    priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/read-tree', { logLevel: 'silent' }, async (req) => markTreeRead(req.userId, req.params.id, MarkTreeReadInput.parse(req.body).items));
     priv.post<{ Params: { id: string } }>('/api/v1/conversations/:id/members', async (req) => ws.addMembers(req.userId, req.params.id, AddMembersInput.parse(req.body)));
     priv.get<{ Params: { id: string } }>('/api/v1/conversations/:id/messages/around', async (req) => {
       const q=z.object({ messageId:z.uuid().optional(), seq:z.coerce.number().int().positive().optional(), limit:z.coerce.number().int().min(10).max(100).default(50) }).refine((v)=>!!v.messageId || !!v.seq).parse(req.query);

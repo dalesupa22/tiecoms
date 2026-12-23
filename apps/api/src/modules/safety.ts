@@ -1,3 +1,4 @@
+import { ANON_USER_ID } from '@tiecoms/contracts';
 import { conversationAccess } from '../access.ts';
 import { audit, enqueueOutbox, pool, tx, type Db } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
@@ -34,6 +35,8 @@ export async function listBlocks(userId: string) {
 
 export async function setBlock(userId: string, otherId: string, blocked: boolean) {
   if (userId === otherId) throw badRequest('No puedes bloquearte');
+  // Es una sola cuenta para todos los alias: bloquearla escondería lo de todos.
+  if (otherId === ANON_USER_ID) throw badRequest('Detrás de «Anónimo» puede haber varias personas. Reporta el mensaje, y quien administra el grupo puede pausar ese alias.');
   return tx(async (c) => {
     if (blocked) {
       await visiblePerson(c, userId, otherId);

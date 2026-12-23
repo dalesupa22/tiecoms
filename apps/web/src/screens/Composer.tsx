@@ -1,28 +1,33 @@
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import type { AttachmentDTO, ConversationDTO, MessageDTO, PersonDTO } from '@tiecoms/contracts';
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type RefObject } from 'react';
+import type { AskInput, AttachmentDTO, ConversationDTO, MessageDTO, PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { openDialog } from '../actions.tsx';
+import { leakIn } from '../anon.ts';
+import { anonDraft, catchUpAnon, keepAnonDraft, sendOnce, setWritesAnon, told, unsent, useOutgoing, writesAnon } from '../anon-mode.ts';
+import { answerFor, askKinds, owedIn } from '../asks.ts';
 import { backspaceRef, refsFor, viewOnceAllowed, type RefToken } from '../chat17.ts';
 import { clipboardFiles } from '../file-drop.ts';
 import { parseGifCommand } from '../gifs.ts';
 import { errorText, locale, t } from '../i18n.ts';
-import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
+import { dropToast, menuProps, openMenuAbove, toast, type MenuItem } from '../menu.tsx';
 import { emoticonAfterTyping, emoticonAtEnd, formattedPaste, insertAtCaret } from '../paste-format.ts';
 import { LONG_TEXT_LIMIT, textFile } from '../rich-text.ts';
 import { navigate } from '../router.ts';
-import { personById } from '../ui.tsx';
+import { authorOf, authorShort, oneLinePoll, personById } from '../ui.tsx';
+import { AnonBar, NamedHere, WhoButton, aliasStopped, askNamed, comesFrom, useAnonMode, type AnonNote } from './AnonMode.tsx';
+import { AskBar, OwedBar } from './Ask.tsx';
 import { GgConsentBanner } from './Assistant.tsx';
 import { DraftTray, pickFiles, type useDrafts } from './Attachments.tsx';
-import { BringDialog, MailPickDialog, MeetingDialog, SideIssueStrip, TasksDialog, newEvent, openGifPicker } from '../later.tsx';
+import { BringDialog, MailPickDialog, MeetingDialog, SideIssueStrip, TasksDialog, newEvent, openGifPicker, openNewPoll } from '../later.tsx';
 import { useRefPicker } from './Chat17.tsx';
 import { ReplyForMe, type GgHost } from './GgSide.tsx';
 import { cardQuote } from '../mail-bits.tsx';
 import { MentionMirror, backspaceToken, mentionsFor, useMentionPicker, type MentionToken } from './Mentions.tsx';
 import { openEmojiPicker, useEmojiAutocomplete } from './Reactions.tsx';
-import { ScheduledStrip, scheduleMenu, whenLabel } from './Scheduled.tsx';
+import { ScheduledStrip, backToBox, scheduleMenu, whenLabel } from './Scheduled.tsx';
 import { SleepNotice } from './Sleep.tsx';
 import { VoiceRecorder } from './Voice.tsx';
-import { draftKey, saveDraft, takePrefill } from '../drafts.ts';
+import { draftAccount, draftOf, joined, onGiveBack, saveDraft, takePrefill } from '../drafts.ts';
 import { Icon } from '../icons.tsx';
 import { liftBubble } from '../bubble-lift.ts';
 
@@ -44,6 +49,7 @@ export interface ComposerProps {
   gg: { source: string; host: GgHost; used: boolean; shown: boolean; open: () => void };
   /** Justo antes de enviar: el chat baja al final. */
   onSending: () => void;
+  onJump: (seq: number) => void;
   onEmpty: (empty: boolean) => void;
   onEditLast: () => void;
   onNewIssue: () => void;
@@ -56,11 +62,11 @@ export interface ComposerProps {
  * encabezado, los mensajes ni los detalles. A la vista quedan ＋, el texto, emoji y micrófono (o enviar); lo demás
  * está en ＋, con las mismas opciones de antes.
  */
-export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, canOpenIssues, topic, messages, lastText, drafts, longSending, setLongSending, replyTo, setReplyTo, privateReply, setPrivateReply, gg, onSending, onEmpty, onEditLast, onNewIssue, onOpenIssue, onAskSide }: ComposerProps) {
+export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, canOpenIssues, topic, messages, lastText, drafts, longSending, setLongSending, replyTo, setReplyTo, privateReply, setPrivateReply, gg, onSending, onJump, onEmpty, onEditLast, onNewIssue, onOpenIssue, onAskSide }: ComposerProps) {
   const d = useClient((s) => s.data)!;
   const id = conv.id;
   const en = locale().startsWith('en');
-  const [text, setText] = useState(() => { try { return localStorage.getItem(draftKey(id)) ?? ''; } catch { return ''; } });
+  const [text, setText] = useState(() => (writesAnon(id) ? anonDraft(id) : draftOf(id)));
   const [caret, setCaret] = useState(0);
   // Menciones: tokens «@Nombre» del compositor y lista que aparece al escribir «@».
   const [tokens, setTokens] = useState<MentionToken[]>([]);
@@ -68,18 +74,51 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
   const [refTokens, setRefTokens] = useState<RefToken[]>([]);
   const [viewOnce, setViewOnce] = useState(false);
   const [ggDraft, setGgDraft] = useState(false);
+  /** Una nota de voz grabándose, esperando o saliendo. */
+  const [voice, setVoice] = useState(false);
   const empty = !text.trim();
+
+  // ---------- Lo que me piden aquí y lo que pido yo (asks.ts) ----------
+  const owed = owedIn(conv), mode = useAnonMode(conv, owed.length > 0), anon = mode.on;
+  const { to, blocked } = answerFor(owed, replyTo?.id ?? null);
+  const nameOf = (who: string | null) => personById(d, who)?.name.split(' ')[0] ?? t('chat.formerParticipant');
+  const [nudge, setNudge] = useState(0);
+  /**
+   * Avisos con un botón que actúa sobre lo escrito. El botón hace lo suyo con lo que haya en la caja al tocarlo, no con lo
+   * que había al salir el aviso; y si cambio de nombre o de chat, el aviso se va: nada sale con el nombre que no era.
+   */
+  const boxKey = `box:${id}`;
+  useEffect(() => () => dropToast(boxKey), [boxKey]);
+  // Me pidieron respuesta mientras escribía otra cosa: antes de que salga como si fuera la respuesta, se avisa una vez.
+  const answering = to?.kind === 'answer' ? to.messageId : null;
+  const surprise = useRef<{ now: string | null; asked: string | null }>({ now: answering, asked: null });
+  if (surprise.current.now !== answering) surprise.current = { now: answering, asked: answering && (!empty || drafts.drafts.length > 0) ? answering : null };
+  /** ¿Hay que hacer algo antes de poder enviar? Lo escrito se queda en la caja. */
+  const held = (): boolean => {
+    if (!owed.length) return false;
+    // Lo privado y lo de una sola vista no sirven de respuesta: no se convierten en otra cosa sin avisar.
+    if (blocked || privateReply || viewOnce) toast(owed.some((a) => a.kind === 'answer') ? t('ask.firstAnswer', { name: nameOf((to ?? owed[0]!).authorId) }) : t('ask.firstConfirm'));
+    else if (surprise.current.asked) { surprise.current.asked = null; toast(t('ask.isIt', { name: nameOf(to!.authorId) }), { label: t('ask.sendIt'), run: () => { if (!anonNow.current) void sendNow.current(); } }, 6000, boxKey); }
+    else return false;
+    setNudge((n) => n + 1);
+    return true;
+  };
+  // Sin elegir (undefined) vale lo de siempre en este chat; `null` es «esta vez no».
+  const [ask, setAsk] = useState<AskInput | null | undefined>(undefined);
+  const kinds = askKinds(conv, d.me.id, (who) => personById(d, who)?.kind === 'human');
+  const asking: AskInput | null = privateReply || viewOnce || anon || !kinds.length ? null : ask !== undefined ? ask : conv.alwaysAsk && !to ? { kind: conv.alwaysAsk, auto: true } : null;
+  const askFor = (next: AskInput | null) => { setAsk(next); if (next) setViewOnce(false); input.current?.focus(); };
   useEffect(() => { onEmpty(empty); }, [empty]);
   // El rótulo «Borrador de gg» se va cuando la caja queda vacía (se envió o se borró).
   useEffect(() => { if (empty) setGgDraft(false); }, [empty]);
   useImperativeHandle(handle, () => ({
     // Elegir no es enviar: el texto cae en la caja como «Borrador de gg».
-    useDraft: (x) => {
+    useDraft: (x) => asNamed(() => {
       // Lo que ya estaba escrito no se pierde: se puede recuperar.
-      const before = input.current?.value ?? '';
-      if (before.trim() && before !== x) toast(t('ggs.replaced'), { label: t('common.undo'), run: () => { setText(before); setGgDraft(false); } }, 6500);
+      const before = typed.current;
+      if (before.trim() && before !== x) toast(t('ggs.replaced'), { label: t('common.undo'), run: () => { setText(before); setGgDraft(false); } }, 6500, boxKey);
       setText(x); setGgDraft(true); requestAnimationFrame(() => input.current?.focus());
-    },
+    }),
   }), []);
 
   // En el teléfono caben hasta seis líneas y el resto se desplaza dentro del campo.
@@ -90,17 +129,15 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
   useLayoutEffect(() => {
     const el = input.current, copy = sizer.current;
     if (!el || !copy) return;
-    // Con varios chats abiertos la burbuja sigue a la caja donde se escribe.
-    const lift = (px: number) => { if (document.activeElement === el || document.querySelectorAll('.composer').length < 2) liftBubble(Math.max(0, px)); };
     if (!el.style.height) oneLine.current = el.clientHeight;
-    if (!text) { if (el.style.height) el.style.height = ''; el.scrollTop = 0; lift(0); return; }
+    if (!text) { if (el.style.height) el.style.height = ''; el.scrollTop = 0; return; }
     const resize = () => {
       const view = window.visualViewport?.height ?? window.innerHeight;
       const mobile = matchMedia('(max-width: 860px) and (pointer: coarse)').matches;
       const cap = Math.max(72, mobile ? Math.min(152, Math.round(view * 0.42)) : Math.min(180, Math.round(view * 0.3)));
       copy.value = text;
       const full = copy.scrollHeight, height = `${Math.min(cap, full)}px`;
-      if (el.style.height !== height) { el.style.height = height; lift(Math.min(cap, full) - oneLine.current); }
+      if (el.style.height !== height) el.style.height = height;
       // Escribiendo al final, el renglón nuevo queda a la vista; editando en medio, no se mueve.
       if (full > cap && el.selectionStart === el.value.length && document.activeElement === el) el.scrollTop = full;
     };
@@ -111,18 +148,38 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
     window.visualViewport?.addEventListener('resize', resize);
     return () => { ro?.disconnect(); window.visualViewport?.removeEventListener('resize', resize); };
   }, [text, conv.canPost]);
-  useEffect(() => () => liftBubble(0), []);
+  // La burbuja de gg sube con cada renglón y con cada aviso sobre la caja: nunca tapa un botón.
+  const field = useRef<HTMLFieldSetElement>(null);
+  useLayoutEffect(() => {
+    const el = field.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const place = () => {
+      // Con varios chats abiertos sigue a la caja donde se escribe.
+      if (!el.contains(document.activeElement) && document.querySelectorAll('.composer').length > 1) return;
+      const base = el.querySelector('.composer-box, .composer-off'), row = el.querySelector<HTMLElement>('.gg-compose-row');
+      if (!base) return;
+      const lines = input.current && oneLine.current ? Math.max(0, input.current.clientHeight - oneLine.current) : 0;
+      const bars = Math.round(base.getBoundingClientRect().top - el.getBoundingClientRect().top - parseFloat(getComputedStyle(el).paddingTop) - (row?.offsetHeight ?? 0));
+      // En el celular la burbuja va en el renglón de «Responder por mí»; con un aviso encima sube también ese renglón.
+      liftBubble(bars > 1 ? bars + lines + (row && innerWidth <= 860 ? row.offsetHeight : 0) : lines);
+    };
+    const ro = new ResizeObserver(place);
+    ro.observe(el);
+    return () => { ro.disconnect(); liftBubble(0); };
+  }, []);
 
   // Borrador local por conversación: sobrevive recargas y cambios de conversación, y se ve en la lista (drafts.ts).
   // Se guarda con un respiro (localStorage es síncrono y antes se escribía en cada tecla); al cambiar de chat,
   // desmontar u ocultar la página se guarda enseguida para no perder lo último.
   const draftPending = useRef<string | null>(null);
-  const flushDraft = () => { const x = draftPending.current; draftPending.current = null; if (x !== null) saveDraft(id, x); };
+  const anonNow = useRef(anon); anonNow.current = anon;
+  const writer = useRef(draftAccount()).current;
+  const flushDraft = () => { const x = draftPending.current; draftPending.current = null; if (x !== null && draftAccount() === writer) (anonNow.current ? keepAnonDraft : saveDraft)(id, x); };
   useEffect(() => {
     draftPending.current = text;
     const timer = setTimeout(flushDraft, 400);
     return () => clearTimeout(timer);
-  }, [text]);
+  }, [text, anon]);
   useEffect(() => {
     window.addEventListener('pagehide', flushDraft);
     return () => { window.removeEventListener('pagehide', flushDraft); flushDraft(); };
@@ -135,28 +192,131 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
   };
   // Un mensaje que otra parte dejó listo (recordar una reunión): va debajo de lo que ya había escrito.
   const typed = useRef(text); typed.current = text;
+  /** Viene escrito para salir con mi nombre (y gg guarda su borrador así). En anónimo se pregunta antes, y lo que tenía empezado con el alias queda aparte. */
+  const asNamed = (fill: () => void) => {
+    if (!anonNow.current) fill();
+    else askNamed('do', () => { keepAnonDraft(id, typed.current); typed.current = ''; goAs(false); fill(); });
+  };
   useEffect(() => {
     const take = () => {
       const x = takePrefill(id);
       if (!x) return;
-      const next = typed.current.trim() ? `${typed.current.trimEnd()}\n${x.text}` : x.text;
-      setTokens((ts) => [...ts, ...x.mentions]);
-      put(next, next.length);
+      const fill = () => {
+        const next = typed.current.trim() ? `${typed.current.trimEnd()}\n${x.text}` : x.text;
+        setTokens((ts) => [...ts, ...x.mentions]);
+        // Recordar lo que falta contestar: se cita, y no se le vuelve a exigir a quien ya respondió.
+        if (x.about) { setReplyTo(x.about); setAsk(null); }
+        put(next, next.length);
+      };
+      asNamed(fill);
     };
     take();
     window.addEventListener('chaggu:prefill', take);
     return () => window.removeEventListener('chaggu:prefill', take);
   }, [id]);
+  // Lo que iba a salir programado y no salió: arriba de lo que haya escrito después. En anónimo no cae aquí: era con mi nombre.
+  useEffect(() => onGiveBack((where, x) => {
+    if (where !== id || anonNow.current) return false;
+    const next = joined(x.text, typed.current);
+    setTokens((ts) => [...x.mentions, ...ts]);
+    if (x.quote && !quoted.current) setReplyTo(x.quote);
+    setAsk((now) => (now === undefined ? x.ask : now));
+    put(next, next.length);
+    return true;
+  }), [id]);
+  // ---------- Con mi nombre o en anónimo (AnonMode.tsx) ----------
+  /** Lo que va saliendo con el alias (anon-mode.ts). Cuando el servidor lo recibe, la caja se vacía: también si la abrí de nuevo mientras salía. */
+  const quoted = useRef(replyTo), topicNow = useRef(topic);
+  quoted.current = replyTo; topicNow.current = topic;
+  const going = useOutgoing(id, (x) => { setText((now) => unsent(now, x.text)); if (x.quote && quoted.current?.id === x.quote.id) setReplyTo(null); }, anon);
+  const sendingAnon = anon && !!going?.busy;
+  // Volví al chat y eso sigue saliendo, o no salió: también vuelve la cita con la que iba.
+  useEffect(() => { if (anon && going?.quote && going.text === text && !replyTo) setReplyTo(going.quote); }, []);
+  /** Con qué nombre está lista la caja. */
+  const boxAs = useRef(anon);
+  const goAs = (yes: boolean) => { boxAs.current = yes; setWritesAnon(id, yes); };
+  /** Lo que solo sirve con mi nombre. */
+  const onlyNamed = () => { setTokens([]); setRefTokens([]); setViewOnce(false); setAsk(undefined); setGgDraft(false); };
+  useLayoutEffect(catchUpAnon, []);
+  // Cambió por fuera de esta caja (lo prendí en otra pestaña, volví a lo que no salió): lo que hay escrito es del otro nombre y se queda con él.
+  useLayoutEffect(() => {
+    if (boxAs.current === anon) return;
+    boxAs.current = anon;
+    if (draftAccount() === writer) (anon ? saveDraft : keepAnonDraft)(id, text);
+    const kept = anon ? anonDraft(id) : draftOf(id);
+    setText(kept);
+    if (!anon) return;
+    onlyNamed();
+    if (going?.quote && going.text === kept) setReplyTo(going.quote);
+  }, [anon]);
+  /**
+   * Cambia con qué nombre sale lo que escriba. Lo que ya estaba en la caja se queda, y deja de ser un borrador del otro; arriba
+   * vuelve lo que había dejado empezado con ese nombre. Lo que ya va saliendo con el alias se queda con el alias.
+   */
+  const speak = (yes: boolean) => {
+    if (yes !== anon) {
+      if (yes && (drafts.drafts.length || voice)) { toast(t('am.onlyText')); return; }
+      if (yes && ggDraft) { toast(t('am.ggText'), undefined, 7000); return; }
+      dropToast(boxKey);
+      if (sendingAnon) keepAnonDraft(id, text);
+      const before = yes ? anonDraft(id) : draftOf(id);
+      setText(sendingAnon ? before : joined(before, text));
+      if (yes) { saveDraft(id, ''); onlyNamed(); } else if (!sendingAnon) keepAnonDraft(id, '');
+      goAs(yes);
+    }
+    requestAnimationFrame(() => input.current?.focus());
+  };
+  /** Por qué no salió lo que escribí. Se quita al seguir escribiendo. */
+  const [note, setNote] = useState<AnonNote | null>(null);
+  useEffect(() => setNote(null), [text, anon]);
+  // Si me pausaron o faltan personas ya sale ahí mismo, al consultarlo.
+  const failed = going?.error && going.text === text && !['anon_muted', 'anon_few_people'].includes((going.error as { code?: string }).code ?? '') ? { text: errorText(going.error) } : null;
+  // Con qué alias salgo hoy. Cambia cada día: al volver a la pestaña se pregunta otra vez, para no mostrar el de ayer.
+  useEffect(() => {
+    if (!anon) return;
+    const ask = () => { if (!document.hidden) void client.loadAnonMe(id).catch(() => {}); };
+    ask();
+    document.addEventListener('visibilitychange', ask);
+    return () => document.removeEventListener('visibilitychange', ask);
+  }, [id, anon]);
+  /** Va directo, sin la cola de envíos: lo que espera ahí queda guardado en el dispositivo a mi nombre. Hasta que sale, el texto no se borra. */
+  const sendAnon = async (sure = false) => {
+    if (empty || sendingAnon) return;
+    // Lo que lo impide ya está dicho encima de la caja. Si mientras tanto se quitó, sale de una.
+    if (mode.why) {
+      await client.loadAnonMe(id).catch(() => {});
+      if (!conv.anonAllowed || aliasStopped(client.getState().anonMe[id]) || !anonNow.current) return;
+    }
+    // Sale lo que hay ahora en la caja: mientras preguntaba pude cambiar el texto, quitar la cita o pasar a otro tema.
+    const raw = typed.current, body = emoticonAtEnd(raw).trim(), quote = quoted.current, topicId = topicNow.current?.id ?? null;
+    if (!body) return;
+    if (drafts.drafts.length || parseGifCommand(body) !== null) return setNote({ text: t('am.onlyText') });
+    if (body.length > LONG_TEXT_LIMIT) return setNote({ text: t('am.long', { n: LONG_TEXT_LIMIT.toLocaleString(locale()) }) });
+    const leak = leakIn(body, d.me.name);
+    if (leak === 'contact') return setNote({ text: t('anon.leakContact') });
+    if (leak && !sure) return setNote({ text: t(leak === 'link' ? 'anon.leakLink' : 'anon.leakName'), sure: true });
+    setNote(null);
+    onSending();
+    // Es el mismo mensaje aunque cambie de tema o de cita: pudo salir y perderse la respuesta, y no puede salir dos veces.
+    try { await sendOnce(id, { what: body, text: raw, quote }, (key) => client.sendAnon(id, body, quote?.id ?? null, key, topicId)); }
+    catch (e) {
+      await client.loadAnonMe(id).catch(() => {});
+      // El motivo va encima de la caja. Si ya no se ve, porque me fui o pasé a mi nombre, lo dice un aviso, sin repetir lo escrito.
+      if (!told(id) && draftAccount() === writer) toast(t('am.lost', { why: errorText(e) }), { label: t('am.lostGo'), run: () => { if (draftAccount() !== writer) return; setWritesAnon(id, true); navigate(`/c/${id}`); } }, 12_000, `am-lost:${id}`);
+    }
+    finally { requestAnimationFrame(() => input.current?.focus()); }
+  };
   const refPicker = useRefPicker({
-    text, caret, exclude: id,
+    text: anon ? '' : text, caret, exclude: id,
     onPick: (range, token) => {
       const insert = `#${token.label} `;
       put(text.slice(0, range.start) + insert + text.slice(range.end), range.start + insert.length);
       setRefTokens((ts) => [...ts.filter((x) => !(x.conversationId === token.conversationId && x.label === token.label)), token]);
     },
   });
+  // En anónimo no hay menciones: el aviso «Zorro Azul te mencionó» no dice nada y nombrar a alguien sin dar la cara, sí.
   const picker = useMentionPicker({
-    conv, text, caret, messages,
+    conv, text: anon ? '' : text, caret, messages,
     onPick: (range, token) => {
       const insert = `@${token.label} `;
       put(text.slice(0, range.start) + insert + text.slice(range.end), range.start + insert.length);
@@ -176,14 +336,19 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
   /** GIF o meme elegido en el selector (Gifs.tsx): sale como un mensaje con la imagen adjunta y la atribución. */
   const sendMedia = (attachment: AttachmentDTO, body: string) => {
     if (!conv.canPost || privateReply) return;
+    // Pasé a anónimo con el selector abierto: una imagen sale siempre con mi nombre.
+    if (anonNow.current) return setNote({ text: t('am.onlyText') });
     if (viewOnce && !viewOnceAllowed([attachment])) { toast(t('once.onlyMedia')); return; }
+    if (held()) return;
     onSending();
-    void client.send(id, body, replyTo?.id ?? null, null, { attachments: [attachment], topicId: topic?.id ?? null, viewOnce });
+    void client.send(id, body, to?.messageId ?? replyTo?.id ?? null, null, { attachments: [attachment], topicId: topic?.id ?? null, viewOnce, ask });
     setReplyTo(null);
     setViewOnce(false);
+    setAsk(undefined);
     input.current?.focus();
   };
-  const send = async () => {
+  const send = async (asked: AskInput | null | undefined = ask) => {
+    if (anon) return sendAnon();
     // «:)» al final, enviado con Enter (sin espacio después), también sale como 🙂.
     const msg = emoticonAtEnd(text);
     if (longSending) return;
@@ -192,6 +357,7 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
     if (gifQuery !== null) { setText(''); openGifPicker({ conversationId: id, query: gifQuery, onSend: sendMedia }); return; }
     const body = msg.trim();
     if (drafts.busy) { toast(t('att.uploading')); return; }
+    if ((body || drafts.ready.length) && conv.canPost && held()) return;
     let attachments = drafts.ready;
     let outgoingText = msg;
     if (msg.length > LONG_TEXT_LIMIT) {
@@ -208,34 +374,36 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
     onSending();
     if (privateReply) {
       // «Responder en privado»: el directo lleva la referencia al mensaje original (el servidor pone la cita).
-      const author = personById(d, privateReply.authorId)?.name ?? null;
-      void client.send(id, outgoingText.trim(), null, { source: 'tiecoms', author, sentAt: privateReply.createdAt, fromConversationId: privateReply.conversationId, messageId: privateReply.id }, { attachments });
-    } else void client.send(id, outgoingText, replyTo?.id ?? null, null, { attachments, mentions: once || outgoingText !== msg ? [] : mentionsFor(msg, tokens), topicId: topic?.id ?? null, refs: once || outgoingText !== msg ? [] : refsFor(msg, refTokens), viewOnce: once });
+      const author = authorOf(d, privateReply)?.name ?? null;
+      void client.send(id, outgoingText.trim(), null, { source: 'tiecoms', author, sentAt: privateReply.createdAt, fromConversationId: privateReply.conversationId, messageId: privateReply.id }, { attachments, ask: null });
+    } else void client.send(id, outgoingText, to?.messageId ?? replyTo?.id ?? null, null, { attachments, ask: asked, mentions: once || outgoingText !== msg ? [] : mentionsFor(msg, tokens), topicId: topic?.id ?? null, refs: once || outgoingText !== msg ? [] : refsFor(msg, refTokens), viewOnce: once });
     drafts.clear();
     setTokens([]);
     setRefTokens([]);
     setViewOnce(false);
+    setAsk(undefined);
     setText('');
     setReplyTo(null);
     setPrivateReply(null);
     input.current?.focus();
   };
-  /** Programar: sale solo a la hora elegida. Solo texto (con menciones y respuesta); los adjuntos se envían al momento. */
-  const canSchedule = !empty && !drafts.drafts.length && !privateReply && !viewOnce;
+  const sendNow = useRef(send); sendNow.current = send;
+  /** Programar: sale solo a la hora elegida. Solo texto (con menciones, respuesta y lo que pide); los adjuntos se envían al momento. */
+  const canSchedule = !empty && !anon && !drafts.drafts.length && !privateReply && !viewOnce && !owed.length;
   const schedule = (when: Date) => {
     const lead = text.length - text.trimStart().length;
     const body = text.trim();
     const mentions = mentionsFor(text, tokens)?.map((m) => ({ ...m, start: m.start - lead })).filter((m) => m.start >= 0 && m.start + m.length <= body.length);
-    const saved = { text, tokens, replyTo };
-    client.scheduleMessage(id, { body, sendAt: when.toISOString(), mentions, replyTo: replyTo?.id ?? null })
-      .then((x) => toast(`🕒 ${t('sched.done', { when: whenLabel(x.sendAt) })}`, {
-        label: t('issue.undo'),
-        run: () => { void client.cancelScheduled(x.id).catch(() => {}); setText(saved.text); setTokens(saved.tokens); setReplyTo(saved.replyTo); },
-      }, 5000))
-      .catch((e) => { toast(errorText(e)); setText(saved.text); setTokens(saved.tokens); });
+    const back = (why?: string) => { if (draftAccount() === writer) backToBox(id, title, { text, mentions: tokens, quote: replyTo, ask }, why); };
+    // Pide lo que dice la barra de encima, también si es lo de siempre: el servidor no lo agrega por su cuenta.
+    client.scheduleMessage(id, { body, sendAt: when.toISOString(), mentions, replyTo: replyTo?.id ?? null, ask: asking })
+      // Vuelve cuando de verdad se canceló: si no, saldría solo a su hora y además estaría en la caja.
+      .then((x) => toast(`🕒 ${t('sched.done', { when: whenLabel(x.sendAt) })}`, { label: t('issue.undo'), run: () => void client.cancelScheduled(x.id).then(() => back(), (e) => toast(errorText(e))) }, 5000))
+      .catch((e) => back(errorText(e)));
     setTokens([]);
     setText('');
     setReplyTo(null);
+    setAsk(undefined);
     input.current?.focus();
   };
   const insertFormat = (kind: 'bold' | 'list' | 'code') => {
@@ -247,13 +415,25 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
     setText(text.slice(0, start) + prefix + content + suffix + text.slice(end));
     requestAnimationFrame(() => { if (!input.current) return; input.current.focus(); input.current.setSelectionRange(start + prefix.length, start + prefix.length + content.length); });
   };
-  const toggleOnce = () => { const next = !viewOnce; setViewOnce(next); toast(next ? t('once.on') : t('once.off')); input.current?.focus(); };
+  const toggleOnce = () => { const next = !viewOnce; setViewOnce(next); if (next) setAsk(undefined); toast(next ? t('once.on') : t('once.off')); input.current?.focus(); };
+
+  const askLabel = (kind: 'receipt' | 'answer') => t(kind === 'answer' ? 'ask.answer' : conv.kind === 'direct' ? 'ask.receiptOne' : 'ask.receipt');
+  /** Clic derecho (o mantener) sobre enviar: pedir algo con este mensaje, o programarlo. */
+  const sendMenu = (): MenuItem[] => [
+    ...(!privateReply && !viewOnce && !owed.length ? kinds.map((kind): MenuItem => ({ label: t(kind === 'answer' ? 'ask.sendAnswer' : 'ask.sendReceipt'), icon: kind === 'receipt' ? '✔✔' : '↩', onSelect: () => void send({ kind }) })) : []),
+    ...(canSchedule ? [...(kinds.length ? [{ divider: true } as MenuItem] : []), ...scheduleMenu(schedule, t('sched.menuTitle'))] : []),
+  ];
 
   /** Todo lo que se puede agregar a un mensaje, en un solo sitio y agrupado por lo que uno quiere hacer. */
   const plusMenu = (): MenuItem[] => [
     { label: t('att.fromPhotos'), icon: '🖼', onSelect: () => pickFiles('media', drafts.add) },
     { label: t('att.fromFiles'), icon: '📎', onSelect: () => pickFiles('any', drafts.add) },
     ...(!privateReply ? [{ label: t('gif.button'), icon: '🎞', onSelect: () => openGifPicker({ conversationId: id, onSend: sendMedia }) }] : []),
+    ...(!privateReply && !owed.length && kinds.length ? [
+      { label: t('poll.new'), icon: '📊', onSelect: () => openNewPoll({ canAsk: true, people: conv.memberIds.filter((x) => personById(d, x)?.kind === 'human').length, onSend: (poll, must) => { onSending(); void client.send(id, '', null, null, { poll, ask: must ?? null, topicId: topic?.id ?? null }); } }) },
+      { divider: true },
+      ...kinds.map((kind) => ({ label: askLabel(kind), icon: kind === 'receipt' ? '✔✔' : '↩', hint: asking?.kind === kind ? '✓' : undefined, onSelect: () => askFor(asking?.kind === kind ? null : { kind }) })),
+    ] as MenuItem[] : []),
     { divider: true },
     {
       label: t('composer.format'), icon: 'Aa', items: [
@@ -262,7 +442,7 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
         { label: t('composer.code'), icon: '</>', onSelect: () => insertFormat('code') },
       ],
     },
-    ...(!privateReply ? [{ label: viewOnce ? t('once.turnOff') : t('once.toggle'), icon: '①', onSelect: toggleOnce }] : []),
+    ...(!privateReply && !owed.length ? [{ label: viewOnce ? t('once.turnOff') : t('once.toggle'), icon: '①', onSelect: toggleOnce }] : []),
     { label: t('sched.menuTitle'), icon: '🕒', disabled: !canSchedule, hint: canSchedule ? undefined : t('composer.writeFirst'), ...(canSchedule ? { items: scheduleMenu(schedule) } : {}) },
     { divider: true },
     { label: t('meet.nowTitle'), icon: '📹', onSelect: () => openDialog((close) => <MeetingDialog conversationId={id} onClose={close} />) },
@@ -311,23 +491,25 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
   };
 
   const others = conv.memberIds.filter((m) => m !== d.me.id);
-  const placeholder = isSide ? (others.length === 1 ? t('side.placeholder', { name: personById(d, others[0])?.name.split(' ')[0] ?? '' }) : t('side.placeholderMany'))
-    : topic ? t('topic.placeholder', { name: topic.name }) : t('chat.placeholder', { name: title });
+  const placeholder = anon ? (mode.alias ? t('am.placeholder', { name: mode.name }) : t('am.wait')) : isSide ? (others.length === 1 ? t('side.placeholder', { name: personById(d, others[0])?.name.split(' ')[0] ?? '' }) : t('side.placeholderMany'))
+    : answering ? t('ask.placeholder', { name: nameOf(to!.authorId) }) : topic ? t('topic.placeholder', { name: topic.name }) : t('chat.placeholder', { name: title });
   // gg contesta el mensaje que estás respondiendo; si no elegiste ninguno, el último que te escribieron.
-  const chosen = replyTo && replyTo.authorId !== d.me.id ? replyTo : null;
+  const chosen = replyTo && replyTo.authorId !== d.me.id ? replyTo : answering ? messages.find((m) => m.id === answering) ?? null : null;
   const answerTo = chosen ?? (lastText && lastText.authorId !== d.me.id ? lastText : null);
   const fromOther = !!answerTo;
+  const canTalk = empty && !anon && !drafts.drafts.length && !privateReply;
   return (
-    <fieldset className="composer" disabled={longSending}>
+    <fieldset className="composer" ref={field} disabled={longSending}>
       {privateReply && (
         <div className="reply-bar is-private">
-          <span className="grow ellipsis"><b>✉ {t('preply.bar', { name: personById(d, privateReply.authorId)?.name ?? '' })}</b> · {excerpt(cardQuote(privateReply) ?? privateReply.displayBody ?? privateReply.body, 100)}</span>
+          <span className="grow ellipsis"><b>✉ {t('preply.bar', { name: authorOf(d, privateReply)?.name ?? '' })}</b> · {excerpt(cardQuote(privateReply) ?? privateReply.displayBody ?? privateReply.body, 100)}</span>
           <button className="icon-btn" aria-label={t('preply.cancel')} onClick={() => setPrivateReply(null)}>×</button>
         </div>
       )}
-      {replyTo && (
+      <OwedBar d={d} conv={conv} to={to} nudge={nudge} onJump={onJump} />
+      {replyTo && (anon || !answering) && (
         <div className="reply-bar">
-          <span className="grow ellipsis"><b>{t('reply.to', { name: personById(d, replyTo.authorId)?.name ?? '' })}</b> · {excerpt(cardQuote(replyTo) ?? replyTo.displayBody ?? replyTo.body, 100)}</span>
+          <span className="grow ellipsis"><b>{t('reply.to', { name: authorOf(d, replyTo)?.name ?? '' })}</b> · {excerpt(cardQuote(replyTo) ?? oneLinePoll(replyTo.displayBody ?? replyTo.body), 100)}</span>
           <button className="icon-btn" aria-label={t('reply.cancel')} onClick={() => setReplyTo(null)}>×</button>
         </div>
       )}
@@ -337,38 +519,44 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
       {conv.canPost && <ScheduledStrip conversationId={id} />}
       {conv.canPost ? (
         <>
-        {!embedded && !ggDm && (ggDraft || fromOther || (gg.used && !gg.shown)) && (
+        {!embedded && !ggDm && !anon && (ggDraft || fromOther || (gg.used && !gg.shown)) && (
           <div className="row gg-compose-row">
             {ggDraft && !empty && <span className="tag gg-draft-tag">✨ {t('ggs.draftLabel')}</span>}
             <span className="grow" />
             {gg.used && !gg.shown && <button className="link-btn small" onClick={gg.open}>{t('ggs.continue')}</button>}
-            {answerTo && <ReplyForMe source={gg.source} host={gg.host} to={{ id: answerTo.id, author: personById(d, answerTo.authorId)?.name.split(' ')[0] ?? '', text: excerpt(cardQuote(answerTo) ?? answerTo.displayBody ?? answerTo.body, 90), chosen: !!chosen }} />}
+            {answerTo && <ReplyForMe source={gg.source} host={gg.host} to={{ id: answerTo.id, author: authorShort(d, answerTo), text: excerpt(cardQuote(answerTo) ?? answerTo.displayBody ?? answerTo.body, 90), chosen: !!chosen }} />}
           </div>
         )}
-        {text.length > LONG_TEXT_LIMIT && <div className="small muted" role="status">{en ? 'Long text will be sent as a UTF-8 file, preserving the complete content.' : 'El texto largo se enviará como archivo UTF-8 conservando todo el contenido.'}</div>}
+        {!anon && text.length > LONG_TEXT_LIMIT && <div className="small muted" role="status">{en ? 'Long text will be sent as a UTF-8 file, preserving the complete content.' : 'El texto largo se enviará como archivo UTF-8 conservando todo el contenido.'}</div>}
         <DraftTray drafts={drafts.drafts} onRemove={drafts.remove} onRetry={drafts.retry} />
-        <div className="composer-box">
-          <button type="button" className="bring-btn composer-plus" title={t('bar.plus')} aria-label={t('bar.plus')} aria-haspopup="menu" onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openMenuAt(r.left, r.top - 8, plusMenu()); }}><Icon name="plus" size={20} /></button>
+        {asking && <AskBar d={d} conv={conv} ask={asking} always={!!asking.auto} kinds={kinds} onChange={askFor} />}
+        {anon && <AnonBar mode={mode} note={note ?? failed} onName={() => speak(false)} onSend={() => void sendAnon(true)} />}
+        {/* Un hilo lo lee la misma gente del grupo, y aquí no se puede escoger alias. */}
+        {!anon && conv.parentId && <NamedHere id={comesFrom(conv)} />}
+        <div className={`composer-box ${anon ? 'is-anon' : answering ? 'is-answer' : ''}`} style={anon && mode.alias ? { '--al': mode.alias.color } as CSSProperties : undefined}>
+          {mode.offer && <WhoButton d={d} conv={conv} mode={mode} onPick={speak} />}
+          {!anon && <button type="button" className="bring-btn composer-plus" title={t('bar.plus')} aria-label={t('bar.plus')} aria-haspopup="menu" onClick={(e) => openMenuAbove(e.currentTarget, plusMenu())}><Icon name="plus" size={20} /></button>}
           {/* Encendida se ve y se apaga aquí; para encenderla, ＋. */}
-          {viewOnce && !privateReply && <button type="button" className="bring-btn once-btn is-on" aria-pressed title={t('once.on')} aria-label={t('once.toggle')} onClick={toggleOnce}><span className="once-ico" aria-hidden>1</span></button>}
+          {viewOnce && !anon && !privateReply && <button type="button" className="bring-btn once-btn is-on" aria-pressed title={t('once.on')} aria-label={t('once.toggle')} onClick={toggleOnce}><span className="once-ico" aria-hidden>1</span></button>}
           <div className="mention-wrap">
           {picker.view}
           {refPicker.view}
           {emoji.view}
           <MentionMirror text={text} tokens={tokens} taRef={input} refRanges={refsFor(text, refTokens)} />
-          <textarea
-            ref={input} rows={1} value={text} placeholder={placeholder} aria-label={t('common.message')}
+          <textarea data-kept={anon ? undefined : ''}
+            ref={input} rows={1} value={text} placeholder={placeholder} aria-label={anon ? placeholder : t('common.message')} readOnly={sendingAnon}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onChange={(e) => {
               const el = e.target, r = emoticonAfterTyping(text, el.value, el.selectionStart);
               if (r) { setText(r.text); setCaret(r.caret); requestAnimationFrame(() => el.setSelectionRange(r.caret, r.caret)); }
               else { setText(el.value); setCaret(el.selectionStart); }
-              client.typing(id);
+              // «… está escribiendo» diría quién es.
+              if (!anon) client.typing(id);
             }}
             onKeyDown={onKey} enterKeyHint="send"
             onPaste={(e) => {
               const files = clipboardFiles(e.clipboardData);
-              if (files.length) { e.preventDefault(); drafts.add(files); return; }
+              if (files.length) { e.preventDefault(); if (anon) setNote({ text: t('am.onlyText') }); else drafts.add(files); return; }
               // Lo copiado de Word, Docs, Outlook o una página conserva negrillas, cursivas, listas y código.
               const rich = formattedPaste(e.clipboardData);
               if (rich) { e.preventDefault(); insertAtCaret(e.currentTarget, rich, (next, pos) => { setText(next); setCaret(pos); }); }
@@ -377,14 +565,18 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
           <textarea ref={sizer} className="composer-sizer" rows={1} aria-hidden tabIndex={-1} readOnly />
           </div>
           <button type="button" className="bring-btn composer-emoji" title={t('react.insert')} aria-label={t('react.insert')} onClick={(e) => { const r = e.currentTarget.getBoundingClientRect(); openEmojiPicker(r.left, r.top - 8, insertEmoji); }}><Icon name="smile" size={20} /></button>
-          {/* Con el compositor vacío, el micrófono: mantener pulsado graba una nota de voz. */}
-          {empty && !drafts.drafts.length && !privateReply
-            ? <VoiceRecorder conversationId={id} viewOnce={viewOnce} onSent={() => { onSending(); setReplyTo(null); setViewOnce(false); }} />
-            : <button className="send" onClick={() => void send()} disabled={(empty && !drafts.ready.length) || drafts.busy || longSending} aria-label={t('chat.send')} title={canSchedule ? t('composer.sendHint') : undefined}
-                {...(canSchedule ? menuProps(() => scheduleMenu(schedule, t('sched.menuTitle'))) : {})}><Icon name="send" size={20} /></button>}
+          {/* Con el compositor vacío, el micrófono: mantener pulsado graba una nota de voz. Con una nota a medias se queda aunque la caja cambie. */}
+          {(canTalk || voice)
+            // Con un «Recibido» pendiente no se graba para nada: primero el toque. Si llega mientras grabo, la nota espera. En anónimo no sale: lleva mi voz.
+            && <VoiceRecorder conversationId={id} viewOnce={viewOnce} replyTo={to?.messageId ?? replyTo?.id} ask={ask} held={anon ? () => toast(t('am.onlyText')) : blocked || (viewOnce && owed.length > 0) ? held : undefined}
+                answers={answering && !viewOnce ? { id: answering, name: nameOf(to!.authorId) } : null} owed={anon ? <p className="am-named" role="alert">{t('am.onlyText')}</p> : owed.length ? <OwedBar d={d} conv={conv} to={to} nudge={0} onJump={onJump} /> : null}
+                onBusy={setVoice} onSent={() => { onSending(); setReplyTo(null); setViewOnce(false); setAsk(undefined); }} />}
+          {!canTalk
+            && <button className="send" onClick={() => void send()} disabled={(empty && !drafts.ready.length) || drafts.busy || longSending || sendingAnon} aria-label={t('chat.send')} title={!anon && (canSchedule || kinds.length) ? t('composer.sendHint') : undefined}
+                {...(!anon && (canSchedule || kinds.length) ? menuProps(sendMenu) : {})}><Icon name="send" size={20} /></button>}
         </div>
         </>
-      ) : <div className="hint" style={{ textAlign: 'center', padding: 8 }}>{t('chat.readOnly')}</div>}
+      ) : <div className="hint composer-off">{t('chat.readOnly')}</div>}
     </fieldset>
   );
 }

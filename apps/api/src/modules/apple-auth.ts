@@ -9,6 +9,7 @@ import { audit, pool, tx, type Tx } from '../db.ts';
 import { ApiError, unauthorized } from '../errors.ts';
 import { randomToken, sha256 } from '../security.ts';
 import { createSession, insertUser, placeNewUser, result } from './auth.ts';
+import { acceptMailed } from './workspaces.ts';
 
 const ISSUER = 'https://appleid.apple.com';
 const CLIENT_ID = 'com.chaggu.app';
@@ -89,15 +90,15 @@ export async function challenge(input: AppleChallengeInput, actor?: LinkActor): 
   const nonce = randomBytes(32).toString('hex');
   const expiresAt = new Date(Date.now() + TTL_SECONDS * 1000).toISOString();
   await pool.query(
-    `INSERT INTO apple_auth_challenges (challenge_hash, nonce, client_challenge, device_id, link_user_id, link_session_id, org_invite_token, org_name, expires_at)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)`,
+    `INSERT INTO apple_auth_challenges (challenge_hash, nonce, client_challenge, device_id, link_user_id, link_session_id, org_invite_token, org_name, next_path, expires_at)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`,
     [sha256(challengeId), nonce, input.codeChallenge, input.device.deviceId, actor?.userId ?? null, actor?.sessionId ?? null,
-      actor ? null : input.orgInviteToken ?? null, actor ? null : input.orgName ?? null, expiresAt],
+      actor ? null : input.orgInviteToken ?? null, actor ? null : input.orgName ?? null, actor ? null : input.next ?? null, expiresAt],
   );
   return { challengeId, nonce, expiresAt };
 }
 
-async function resolveAppleUser(c: Tx, identity: AppleIdentity, flow: any, input: AppleCompleteInput, actor?: LinkActor): Promise<string> {
+async function resolveAppleUser(c: Tx, identity: AppleIdentity, flow: any, input: AppleCompleteInput, actor?: LinkActor): Promise<{ userId: string; mailed?: boolean }> {
   // Serialize by stable subject, including a concurrent first login and explicit link.
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`apple:${identity.subject}`]);
   const deleted = await c.query('SELECT deleted_at FROM apple_auth_deletions WHERE subject_hash = $1', [sha256(identity.subject)]);
@@ -123,13 +124,13 @@ async function resolveAppleUser(c: Tx, identity: AppleIdentity, flow: any, input
   if (known.rows[0]) {
     if (known.rows[0].disabled_at) throw unauthorized();
     await c.query("UPDATE user_identities SET last_login_at = now() WHERE provider = 'apple' AND subject = $1", [identity.subject]);
-    return known.rows[0].user_id;
+    return { userId: known.rows[0].user_id };
   }
   if (!identity.email || !identity.emailVerified) throw new ApiError(403, 'apple_email_unverified', 'Apple no confirmó el correo. Autoriza compartir tu correo o usar Ocultar mi correo.');
   // Separate subject and email locks avoid concurrent duplicate accounts, but email is NEVER authority to link.
   await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`apple-email:${identity.email}`]);
   const existing = await c.query("SELECT id FROM users WHERE email = $1 AND kind = 'human'", [identity.email]);
-  let userId: string;
+  let userId: string, mailed = false;
   if (actor) {
     if (existing.rows[0] && existing.rows[0].id !== actor.userId) throw linkRequired();
     const other = await c.query("SELECT subject FROM user_identities WHERE provider = 'apple' AND user_id = $1", [actor.userId]);
@@ -141,16 +142,17 @@ async function resolveAppleUser(c: Tx, identity: AppleIdentity, flow: any, input
     let place: Awaited<ReturnType<typeof placeNewUser>>;
     try {
       place = await placeNewUser(c, identity.email, { orgInviteToken: flow.org_invite_token ?? undefined,
-        orgName: flow.org_name ?? undefined, fallbackOrgName: input.fullName ? `Equipo de ${input.fullName}` : 'Mi equipo', skipDomainPlacement: true });
+        orgName: flow.org_name ?? undefined, personName: name, addressVerified: true, next: flow.next_path, phone: true, fallbackOrgName: input.fullName ? `Equipo de ${input.fullName}` : 'Mi equipo', skipDomainPlacement: true });
     } catch (error) {
       if (flow.org_invite_token && error instanceof ApiError) throw new ApiError(403, 'apple_invitation_mismatch', 'No pudimos usar esta invitación con la cuenta de Apple. Usa el correo invitado o solicita una invitación compatible.');
       throw error;
     }
     userId = await insertUser(c, { email: identity.email, name, passwordHash: null, emailVerified: true }, place);
+    mailed = place.mailed;
   }
   await c.query("INSERT INTO user_identities (provider, subject, user_id, email, last_login_at) VALUES ('apple',$1,$2,$3,now())", [identity.subject, userId, identity.email]);
   await audit(c, userId, actor ? 'auth.apple_linked' : 'auth.apple_signup', { type: 'user', id: userId });
-  return userId;
+  return { userId, mailed };
 }
 
 export async function complete(input: AppleCompleteInput): Promise<AuthResult>;
@@ -182,15 +184,19 @@ export async function complete(input: AppleCompleteInput, actor?: LinkActor): Pr
   const tokenId = randomUUID();
   await pool.query('INSERT INTO apple_auth_tokens (id, subject_hash, encrypted_token) VALUES ($1,$2,$3)',
     [tokenId, sha256(verified.subject), encryptAppleToken(exchanged.refresh_token, tokenId)]);
+  let invited: string | null = null;
   try {
-    return await tx(async (c) => {
-      const userId = await resolveAppleUser(c, verified, flow, input, actor);
+    const out = await tx(async (c) => {
+      const { userId, mailed } = await resolveAppleUser(c, verified, flow, input, actor);
+      invited = mailed ? userId : null;
       await c.query('UPDATE apple_auth_tokens SET user_id = $2 WHERE id = $1', [tokenId, userId]);
       if (actor) return { linked: true as const };
       const session = await createSession(c, userId, input.device);
       await audit(c, userId, 'auth.login', { type: 'session', id: session.sessionId }, { platform: 'ios', provider: 'apple' });
       return result(c, userId, session.sessionId, session.refreshToken);
     });
+    const conv = invited ? await acceptMailed(invited) : null;
+    return conv && !('linked' in out) ? { ...out, next: `/c/${conv}` } : out;
   } catch (error: any) {
     // The janitor also handles an interruption before this transaction can enqueue revocation.
     await tx(async (c) => { await enqueueAppleRevocations(c, [tokenId]); });

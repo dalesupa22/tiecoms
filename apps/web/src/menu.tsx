@@ -26,18 +26,39 @@ export interface MenuItem {
 const tidy = (items: MenuItem[]) => items.filter((i) => i.divider || i.label || i.strip?.length)
   .filter((it, i, all) => !it.divider || (i > 0 && i < all.length - 1 && !all[i - 1]!.divider));
 
-interface MenuState { x: number; y: number; items: MenuItem[] }
+interface MenuState { x: number; y: number; items: MenuItem[]; up?: boolean }
 let menu: MenuState | null = null;
 /** Identity only: owners of scoped menus can close their own menu after a revocation. */
 export const getMenuIdentity = (): object | null => menu;
 const menuListeners = new Set<() => void>();
 const emitMenu = () => menuListeners.forEach((l) => l());
+/** Dónde estaba el foco al abrirlo: ahí vuelve al cerrarse, y una ventana que salga del menú sabe a dónde volver después. */
+let home: HTMLElement | null = null;
+const show = (next: MenuState) => {
+  const at = document.activeElement;
+  if (!at?.closest('.ctx-menu')) home = at instanceof HTMLElement && at !== document.body ? at : null;
+  menu = next;
+  emitMenu();
+};
 
 export function openMenuAt(x: number, y: number, items: MenuItem[]) {
-  menu = { x, y, items: tidy(items) };
+  const list = tidy(items);
+  if (!list.length) return closeMenu();
+  show({ x, y, items: list });
+}
+/** Hacia arriba de un botón que está abajo en la pantalla (la caja de escribir), sin tapar lo que se está escribiendo. */
+export function openMenuAbove(el: HTMLElement, items: MenuItem[]) {
+  const r = el.getBoundingClientRect();
+  show({ x: r.left, y: r.top - 8, items: tidy(items), up: true });
+}
+export function closeMenu() {
+  if (!menu) return;
+  menu = null;
+  // En el teléfono no se vuelve a una caja de texto: saldría otra vez el teclado.
+  if (home?.isConnected && document.activeElement?.closest('.ctx-menu') && !(home.matches('input, textarea') && matchMedia('(pointer: coarse)').matches)) home.focus({ preventScroll: true });
+  home = null;
   emitMenu();
 }
-export function closeMenu() { if (menu) { menu = null; emitMenu(); } }
 
 /** Manejador listo para onContextMenu. */
 export function contextHandler(build: () => MenuItem[]) {
@@ -76,7 +97,7 @@ export function menuProps(build: () => MenuItem[]) {
   return { onContextMenu: contextHandler(build), ...longPress(build) };
 }
 
-function MenuList({ items: all, x, y, depth, onDone }: { items: MenuItem[]; x: number; y: number; depth: number; onDone: () => void }) {
+function MenuList({ items: all, x, y, up, depth, onDone }: { items: MenuItem[]; x: number; y: number; up?: boolean; depth: number; onDone: () => void }) {
   const ref = useRef<HTMLDivElement>(null);
   const items = useMemo(() => tidy(all), [all]);
   /** Con el teclado, cuál de la fila corta está señalada. */
@@ -90,9 +111,9 @@ function MenuList({ items: all, x, y, depth, onDone }: { items: MenuItem[]; x: n
     const el = ref.current!;
     const w = el.offsetWidth, h = el.offsetHeight;
     const vw = window.innerWidth, vh = window.innerHeight;
-    setPos({ x: Math.max(6, Math.min(x, vw - w - 6)), y: Math.max(6, Math.min(y, vh - h - 6)) });
+    setPos({ x: Math.max(6, Math.min(x, vw - w - 6)), y: Math.max(6, Math.min(up ? y - h : y, vh - h - 6)) });
     if (depth === 0) el.focus();
-  }, [x, y, depth]);
+  }, [x, y, up, depth]);
 
   // Con flechas, la opción activa queda a la vista dentro del menú (cuando se desplaza por dentro).
   useEffect(() => { if (active >= 0) ref.current?.querySelector<HTMLElement>(`[data-mi="${active}"]`)?.scrollIntoView({ block: 'nearest' }); }, [active]);
@@ -172,21 +193,24 @@ export function MenuHost() {
     };
   }, [m]);
   if (!m) return null;
-  return <InOverlayHost><MenuList items={m.items} x={m.x} y={m.y} depth={0} onDone={closeMenu} /></InOverlayHost>;
+  return <InOverlayHost><MenuList items={m.items} x={m.x} y={m.y} up={m.up} depth={0} onDone={closeMenu} /></InOverlayHost>;
 }
 
 // ---------- Avisos breves ----------
-interface Toast { id: number; text: string; action?: { label: string; run: () => void } }
+interface Toast { id: number; text: string; action?: { label: string; run: () => void }; key?: string }
 let toasts: Toast[] = [];
 const toastListeners = new Set<() => void>();
 let nextToast = 1;
-export function toast(text: string, action?: Toast['action'], ms = 3200) {
+/** `key`: el aviso nuevo reemplaza al anterior de esa misma clase en vez de amontonarse (guardar tres mensajes seguidos). */
+export function toast(text: string, action?: Toast['action'], ms = 3200, key?: string) {
   const id = nextToast++;
-  toasts = [...toasts.slice(-2), { id, text, action }];
+  toasts = [...(key ? toasts.filter((x) => x.key !== key) : toasts).slice(-2), { id, text, action, key }];
   toastListeners.forEach((l) => l());
   setTimeout(() => { toasts = toasts.filter((x) => x.id !== id); toastListeners.forEach((l) => l()); }, ms);
 }
 export function dismissToast(id: number) { toasts = toasts.filter((y) => y.id !== id); toastListeners.forEach((l) => l()); }
+/** Quita un aviso cuyo botón ya no corresponde a lo que hay en pantalla. */
+export function dropToast(key: string) { if (toasts.some((x) => x.key === key)) { toasts = toasts.filter((x) => x.key !== key); toastListeners.forEach((l) => l()); } }
 export function ToastHost() {
   const list = useSyncExternalStore((l) => { toastListeners.add(l); return () => toastListeners.delete(l); }, () => toasts);
   return (
@@ -209,6 +233,13 @@ export async function copyText(text: string) {
     ta.value = text; document.body.appendChild(ta); ta.select();
     try { return document.execCommand('copy'); } catch { return false; } finally { ta.remove(); }
   }
+}
+
+/** Guarda en un archivo un texto que se arma aquí mismo (una constancia, una lista, un evento). */
+export function saveText(text: string, name: string, type: string) {
+  const url = URL.createObjectURL(new Blob([text], { type })), a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
 export async function copyLink(url: string, success = t('toast.linkCopied')) {

@@ -10,6 +10,19 @@ import { client } from './app-client.ts';
 export const TAG_MAX = MEMBER_TAG_MAX;
 export const memberTags = (c: ConversationDTO | null | undefined) => c?.memberTags;
 export const memberTag = (c: ConversationDTO | null | undefined, userId: string) => memberTags(c)?.[userId] ?? null;
+/**
+ * Lo que va junto al nombre en cada mensaje, además de la institución. Manda el rol que cada quien escogió aquí. Si no ha
+ * puesto ninguno y en el grupo hay gente de varias empresas, su cargo: ahí hace falta saber quién es quién sin abrir la
+ * ficha. Entre colegas no, que ya se conocen.
+ */
+export function tagsShown(d: Pick<BootstrapDTO, 'people'>, c: ConversationDTO | null | undefined): Record<string, string> | undefined {
+  const own = memberTags(c);
+  if (!c || c.kind === 'direct') return own;
+  const inside = new Set(c.memberIds), people = d.people.filter((p) => inside.has(p.id) && p.kind !== 'agent');
+  if (new Set(people.map((p) => p.orgId ?? '')).size < 2) return own;
+  const jobs = people.flatMap((p) => { const job = own?.[p.id] ? null : cleanMemberTag(p.title); return job ? [[p.id, job] as const] : []; });
+  return jobs.length ? { ...own, ...Object.fromEntries(jobs) } : own;
+}
 /** El propio siempre; el de los demás, quien administra el grupo. */
 export const canTag = (c: ConversationDTO | null | undefined, userId: string, me: string) => !!c && c.kind !== 'direct' && !!memberTags(c) && (userId === me || !!c.canManage);
 /** Lo mismo que guarda el servidor: una línea, sin caracteres invisibles y a lo sumo TAG_MAX letras. */

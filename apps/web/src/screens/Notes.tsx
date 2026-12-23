@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { DriveFileDTO, NoteDTO, NoteInput, NoteTagDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, getLang, locale } from '../i18n.ts';
 import { Modal, conversationTitle } from '../ui.tsx';
 import { fileIcon, size } from './Files.tsx';
@@ -75,7 +76,7 @@ function NoteDialog({ note, onClose, onSaved, onDeleted }: { note?: NoteDTO; onC
     try { onSaved(await notesApi.save({ title: title.trim(), body, tags, fileIds: files.map((file) => file.id), links }, note?.id)); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   async function remove() {
-    if (!note || !confirm(tr('Eliminar esta nota? Los archivos siguen en Mis archivos.', 'Delete this note? Attachments remain in My files.'))) return;
+    if (!note || !(await askYes(tr('¿Eliminar esta nota? Los archivos siguen en Mis archivos.', 'Delete this note? Attachments remain in My files.'), tr('Eliminar nota', 'Delete note')))) return;
     setBusy(true); setError(null);
     try { await notesApi.remove(note.id); onDeleted(note.id); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }

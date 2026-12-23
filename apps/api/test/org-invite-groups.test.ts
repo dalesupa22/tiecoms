@@ -30,7 +30,7 @@ async function signup(who: string, extra: Record<string, unknown>) {
   // Correo corporativo sin invitación: la cuenta nace al confirmar el correo (docs/REGISTRO.md).
   if (r.json?.error?.code === 'email_confirm_sent') {
     const m = (await sentTo(mailOf(who))).filter((x) => x.tags?.includes('signup-confirm')).at(-1);
-    r = await call('/auth/signup/confirm', { body: { token: /\/confirmar\/([A-Za-z0-9_-]+)/.exec(m.textContent)![1], device: device() } });
+    r = await call('/auth/signup/confirm', { body: { token: /\/confirmar\/([A-Za-z0-9_-]+)/.exec(m.textContent)![1], device: device(), password: 'clave-segura-123' } });
   }
   expect(r.status, JSON.stringify(r.json)).toBe(200);
   return { token: r.json.accessToken as string, id: r.json.user.id as string, orgId: r.json.user.primaryOrgId as string };
@@ -132,7 +132,9 @@ describe('De mi empresa: invitación a la empresa con grupo', () => {
     expect((await call(`/invitations/${encodeURIComponent(r.json.token)}/accept`, { token: intruso.token, body: {} })).status).toBe(403);
     const ok = await call(`/invitations/${encodeURIComponent(r.json.token)}/accept`, { token: hugo.token, body: {} });
     expect(ok.json.conversationIds).toEqual([home.conversationId]);
-    expect((await call(`/invitations/${encodeURIComponent(r.json.token)}/accept`, { token: hugo.token, body: {} })).status).toBe(409);
+    // Ya se usó: a él lo sigue llevando a su grupo, y a nadie más le abre nada.
+    expect((await call(`/invitations/${encodeURIComponent(r.json.token)}/accept`, { token: hugo.token, body: {} })).json).toMatchObject({ kind: 'workspace', conversationIds: [home.conversationId] });
+    expect((await call(`/invitations/${encodeURIComponent(r.json.token)}/accept`, { token: intruso.token, body: {} })).status).toBe(409);
   });
 
   it('permisos y validaciones', async () => {

@@ -1,6 +1,10 @@
 import { useEffect, useState } from 'react';
 import type { PendingInvitationDTO } from '@tiecoms/contracts';
-import { client } from '../app-client.ts';
+import { client, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
+import { appLink } from '../app-links.ts';
+import { myCompany } from '../companies.ts';
+import { copyText } from '../menu.tsx';
 import { errorText, locale, t } from '../i18n.ts';
 
 type Scope = 'organizations' | 'workspaces';
@@ -16,8 +20,31 @@ export function InviteResult({ email, emailSent, link }: { email: string; emailS
       <div className="small muted">{emailSent ? t('dlg.linkBackup') : t('dlg.linkShare')}</div>
       <div className="linkbox">
         <input className="input" readOnly value={link} onFocus={(e) => e.target.select()} />
-        <button className="btn" onClick={() => { void navigator.clipboard?.writeText(link); setCopied(true); }}>{copied ? t('common.copied') : t('common.copy')}</button>
+        <button type="button" className="btn" onClick={async () => { if (await copyText(link)) setCopied(true); }}>{copied ? t('common.copied') : t('common.copy')}</button>
       </div>
+    </div>
+  );
+}
+
+/** Quien invita a su nombre no le abre cuenta a un correo personal (docs/REGISTRO.md): se le dice al invitar, y no cuando esa persona se quede afuera. */
+export function OwnNameNote() {
+  const own = useClient((s) => !!s.data && !myCompany(s.data));
+  return own ? <span className="hint">{t('share.workOnly')}</span> : null;
+}
+
+/** Los correos que no salieron. La invitación sirve igual: cada quien entra con su enlace, que se le pasa por otro lado. */
+export function UnsentInvites({ list }: { list: { email: string; url: string }[] }) {
+  const [copied, setCopied] = useState<string | null>(null);
+  if (!list.length) return null;
+  return (
+    <div className="unsent" role="status">
+      <span className="error">{t('inv.unsent')}</span>
+      {list.map((x) => (
+        <div key={x.email} className="row">
+          <b className="grow ellipsis">{x.email}</b>
+          <button type="button" className="btn small" onClick={async () => { if (await copyText(x.url)) setCopied(x.email); }}>{copied === x.email ? t('common.copied') : t('inv.copyLink')}</button>
+        </div>
+      ))}
     </div>
   );
 }
@@ -28,7 +55,7 @@ const fmt = (iso: string) => new Date(iso).toLocaleDateString(locale(), { day: '
 export function PendingInvitations({ scope, id, reload = 0 }: { scope: Scope; id: string; reload?: number }) {
   const [items, setItems] = useState<PendingInvitationDTO[] | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [note, setNote] = useState<{ id: string; text: string; bad?: boolean } | null>(null);
+  const [note, setNote] = useState<{ id: string; text: string; bad?: boolean; url?: string } | null>(null);
   const load = () => client.listInvitations(scope, id).then(setItems).catch(() => setItems([]));
   useEffect(() => { void load(); }, [scope, id, reload]);
 
@@ -36,12 +63,12 @@ export function PendingInvitations({ scope, id, reload = 0 }: { scope: Scope; id
     setBusy(inv.id); setNote(null);
     try {
       const r = await client.resendInvitation(scope, id, inv.id);
-      setNote(r.emailSent ? { id: inv.id, text: t('inv.resent') } : { id: inv.id, text: t('dlg.emailFailed', { email: inv.email }), bad: true });
+      setNote(r.emailSent ? { id: inv.id, text: t('inv.resent') } : { id: inv.id, text: '', bad: true, url: r.url ?? appLink(`/invite/${encodeURIComponent(r.token)}`) });
       await load();
     } catch (e) { setNote({ id: inv.id, text: errorText(e), bad: true }); } finally { setBusy(null); }
   }
   async function revoke(inv: PendingInvitationDTO) {
-    if (!confirm(t('inv.revokeConfirm', { email: inv.email }))) return;
+    if (!(await askYes(t('inv.revokeConfirm', { email: inv.email }), t('inv.revoke')))) return;
     setBusy(inv.id); setNote(null);
     try { await client.revokeInvitation(scope, id, inv.id); await load(); }
     catch (e) { setNote({ id: inv.id, text: errorText(e), bad: true }); } finally { setBusy(null); }
@@ -74,7 +101,7 @@ export function PendingInvitations({ scope, id, reload = 0 }: { scope: Scope; id
                   </>
                 )}
               </div>
-              {note?.id === inv.id && <div className={note.bad ? 'error' : 'small'}>{note.text}</div>}
+              {note?.id === inv.id && (note.url ? <InviteResult email={inv.email} emailSent={false} link={note.url} /> : <div className={note.bad ? 'error' : 'small'}>{note.text}</div>)}
             </div>
           );
         })}

@@ -8,9 +8,11 @@ import { client } from './app-client.ts';
 import { errorText, t } from './i18n.ts';
 import { toast } from './menu.tsx';
 import { taskLink } from './app-links.ts';
+import { sendAll, waitsInChat } from './sent.ts';
 import { navigate } from './router.ts';
 import { SECTIONS, TASKS_KEY, TASKS_SLOT, type MailProviderKey, type Section, mailKey, sectionKey, splitMain, waKey } from './grid-keys.ts';
-import { DRAG_MAIL, DRAG_TYPE, DRAG_WA, DRAG_WAMSG, type DragKind, MAX_PANES, currentPanes, dragType, openBeside, pinAt, rememberMeta } from './split.ts';
+import { type DragKind, MAX_PANES, currentPanes, dragType, openBeside, pinAt, rememberMeta } from './split.ts';
+import { asMyself } from './screens/AnonMode.tsx';
 
 export interface MailDrag { provider: MailProviderKey; id: string; subject: string; from: string }
 export interface WaDrag { accountId: string; jid: string; name: string; isGroup: boolean }
@@ -51,16 +53,19 @@ export function paneOf(p: DragPayload): { key: string; title: string; sub?: stri
   return null;
 }
 
-/** Acción 1: a un chat. Correo o mensaje de WhatsApp como tarjeta en ese chat. */
-export async function shareToChat(p: DragPayload, conversationId: string, chatName: string): Promise<boolean> {
-  try {
-    if (p.kind === 'mail') await client.shareMail({ provider: p.provider, messageId: p.id, conversationIds: [conversationId] });
-    else if (p.kind === 'task') await client.send(conversationId, `☑ ${p.title}\n${taskLink(p.id)}`);
-    else if (p.kind === 'wamsg') await client.shareWhatsApp({ accountId: p.accountId, jid: p.jid, messageId: p.messageId, conversationIds: [conversationId] });
-    else return false;
-    toast(t('grid.sharedTo', { name: chatName }), { label: t('lin.open'), run: () => navigate(`/c/${conversationId}`) });
-    return true;
-  } catch (e) { toast(errorText(e)); return false; }
+/** Acción 1: a un chat. Tarea, correo o mensaje de WhatsApp como tarjeta en ese chat. Va con mi nombre: si ahí escribo en anónimo, se avisa antes. */
+export function shareToChat(p: DragPayload, conversationId: string, chatName: string) {
+  if (p.kind !== 'mail' && p.kind !== 'task' && p.kind !== 'wamsg') return;
+  asMyself(conversationId, 'do', () => void (async () => {
+    try {
+      if (p.kind === 'mail') await client.shareMail({ provider: p.provider, messageId: p.id, conversationIds: [conversationId] });
+      else if (p.kind === 'task') {
+        const [stuck] = await sendAll([{ key: p.id, send: () => client.send(conversationId, `☑ ${p.title}\n${taskLink(p.id)}`) }], new Map());
+        if (stuck) return void waitsInChat(stuck);
+      } else await client.shareWhatsApp({ accountId: p.accountId, jid: p.jid, messageId: p.messageId, conversationIds: [conversationId] });
+      toast(t('grid.sharedTo', { name: chatName }), { label: t('lin.open'), run: () => navigate(`/c/${conversationId}`) });
+    } catch (e) { toast(errorText(e)); }
+  })());
 }
 
 /** Acción 2 desde la cuadrícula a la vista: abre al lado (o reemplaza el panel donde se soltó). */

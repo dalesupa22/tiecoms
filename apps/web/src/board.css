@@ -1,0 +1,71 @@
+/* ==================================================================================================================
+   Tableros de una comunidad (CH125). En computador las columnas van lado a lado y las tarjetas se arrastran; en el
+   celular se ve una columna a la vez.
+   ================================================================================================================== */
+.bd { max-width: 1180px; margin: 0 auto; }
+.bd ul { list-style: none; margin: 0; padding: 0; }
+.bd .btn, .bd-modal .btn { display: inline-flex; align-items: center; justify-content: center; gap: 7px; }
+.bd-head { display: flex; align-items: center; gap: 14px; } .bd-head > .grow { min-width: 0; }
+.bd-head > .cm-tile-ico { width: 52px; height: 52px; border-radius: 16px; background: var(--card); box-shadow: 0 0 0 1px var(--line); font-size: 27px; }
+.page .bd-head h1 { margin: 0; font-size: 30px; line-height: 1.1; overflow-wrap: anywhere; } .bd-head p { margin: 3px 0 0; font-size: 14px; line-height: 1.5; color: var(--ink-2); overflow-wrap: anywhere; }
+.bd-go { flex: none; display: flex; align-items: center; gap: 4px; } .bd-go .btn { min-height: 40px; padding-inline: 18px; border-radius: 99px; }
+.bd-bar { display: flex; align-items: center; gap: 6px; margin-top: 16px; } .bd-bar .icon-btn { flex: none; border-radius: 99px; } .bd-bar .icon-btn.on { background: rgb(var(--ink-rgb) / .09); }
+.bd > .cm-empty { margin-top: 12vh; }
+
+.seg.bd-seg { display: none; }
+.bd-cols { display: grid; grid-template-columns: repeat(var(--cols), minmax(262px, 1fr)); gap: 14px; align-items: start; margin: 14px -8px 0; padding: 4px 8px 12px; overflow-x: auto; }
+.bd-col { min-width: 0; min-height: 190px; padding: 6px; border-radius: 20px; background: rgb(var(--ink-rgb) / .035); transition: background .12s; }
+.bd-col.is-over { background: rgb(var(--ink-rgb) / .075); }
+.bd-col > h2 { display: flex; align-items: center; gap: 8px; min-height: 38px; margin: 0; padding: 0 2px 0 10px; font: 700 13.5px/1.3 var(--sans); color: var(--ink); }
+.bd-col > h2 i { flex: 1; font-style: normal; font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; } .bd-col > h2 .icon-btn { width: 34px; height: 34px; border-radius: 99px; color: var(--ink-2); }
+.bd-dot { flex: none; display: grid; place-items: center; width: 11px; height: 11px; border-radius: 99px; background: var(--faint); color: #fff; } .bd-dot:has(svg) { width: 16px; height: 16px; background: var(--ok); } .bd-dot svg { stroke-width: 3; } [data-theme='dark'] .bd-dot:has(svg) { color: #14251a; }
+.bd-col > ul { display: grid; gap: 8px; }
+.bd-col li { position: relative; min-width: 0; } .bd-col li.is-before::before { content: ''; position: absolute; top: -6px; left: 6px; right: 6px; height: 3px; border-radius: 3px; background: var(--accent-fill); }
+.bd-drop { height: 52px; border: 1.5px dashed var(--line-strong); border-radius: 16px; }
+.bd-none { margin: 0; padding: 22px 12px 30px; text-align: center; font-size: 13px; color: var(--muted); } .bd-more { display: block; margin: 12px auto 8px; }
+
+.bd-card { position: relative; padding: 12px 13px 10px; border-radius: 16px; background: var(--card); box-shadow: 0 0 0 1px var(--line); cursor: pointer; transition: box-shadow .15s; }
+.bd-card:hover { box-shadow: 0 0 0 1px var(--line-strong), 0 6px 16px -10px var(--shadow); } .bd-card.is-dragging { opacity: .4; }
+.bd-card h3 { margin: 0; font: inherit; } .bd-card h3 button { padding: 0; border: 0; background: none; color: var(--ink); font: 650 14.5px/1.38 var(--sans); text-align: left; overflow-wrap: anywhere; }
+.bd-card > p { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; margin: 4px 0 0; font-size: 13px; line-height: 1.48; color: var(--ink-2); white-space: pre-line; overflow-wrap: anywhere; }
+.bd-card.is-done h3 button { color: var(--ink-2); font-weight: 600; } .bd-card.is-done > p { -webkit-line-clamp: 1; color: var(--muted); }
+.bd-card footer { display: flex; align-items: center; gap: 8px; min-height: 30px; margin-top: 9px; font-size: 12.5px; color: var(--muted); } .bd-card footer b { font-weight: 600; color: var(--ink-2); }
+.bd-marks { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-bottom: 7px; }
+.bd-tag, .bd-due, .bd-new { display: inline-flex; align-items: center; gap: 4px; padding: 2px 9px; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); color: var(--ink-2); font-size: 11.5px; font-weight: 650; line-height: 1.5; }
+.bd-due.is-soon { background: var(--amber-bg); color: var(--amber-strong); } .bd-due.is-late { background: var(--red-bg); color: var(--red-ink); } .bd-new { background: var(--accent-fill); color: var(--on-accent); }
+.bd-n { flex: none; display: inline-flex; align-items: center; gap: 4px; font-variant-numeric: tabular-nums; }
+.bd-like { flex: none; display: inline-flex; align-items: center; gap: 5px; min-height: 30px; padding: 3px 10px; border: 0; border-radius: 99px; background: rgb(var(--ink-rgb) / .055); color: var(--ink-2); font: 650 12.5px/1 var(--sans); font-variant-numeric: tabular-nums; } .bd-like > span { font-size: 14px; }
+.bd-like:not(:disabled):hover { background: rgb(var(--ink-rgb) / .1); } .bd-like.is-on { background: var(--accent-soft); color: var(--accent-ink); } .bd-like:disabled { background: none; padding-inline: 2px; }
+
+/* ---------- Una tarjeta ---------- */
+.modal.bd-modal { max-width: 500px; }
+.bd-full { display: grid; gap: 14px; } .bd-full > .bd-marks { margin: 0; }
+.bd-state { display: inline-flex; align-items: center; gap: 7px; min-height: 30px; padding: 3px 11px; border: 0; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); color: var(--ink); font: 650 13px/1.3 var(--sans); } button.bd-state:hover { background: rgb(var(--ink-rgb) / .12); }
+.bd-full > h2 { margin: 0; font: 750 21px/1.3 var(--sans); letter-spacing: -.014em; overflow-wrap: anywhere; }
+.bd-author { display: flex; align-items: center; gap: 11px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; } .bd-author > .grow { display: grid; min-width: 0; } .bd-author b { font-size: 14.5px; font-weight: 650; } .bd-author .grow > span { font-size: 12.5px; color: var(--muted); }
+.bd-link { display: flex; align-items: center; gap: 10px; min-height: 46px; padding: 8px 14px; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font-weight: 600; text-decoration: none; } .bd-link:hover { box-shadow: 0 0 0 1px var(--line-strong); } .bd-link svg { flex: none; color: var(--ink-2); }
+.bd-acts { display: flex; flex-wrap: wrap; gap: 8px; } .bd-acts .btn { flex: 1 1 auto; min-height: 44px; border-radius: 14px; } .bd-acts .btn.is-on { background: var(--accent-soft); color: var(--accent-ink); border-color: transparent; }
+.bd-who h4, .bd-talk h4 { display: flex; align-items: center; gap: 8px; margin: 0 0 7px; font: 650 13.5px/1.3 var(--sans); color: var(--ink-2); } .bd-talk h4 span { font-weight: 500; color: var(--muted); } .bd-who .btn { flex: none; border-radius: 99px; }
+.bd-hint { margin: 0; font-size: 13px; line-height: 1.5; color: var(--muted); }
+.bd-talk ul { list-style: none; display: grid; gap: 14px; margin: 0 0 14px; padding: 0; } .bd-talk li { display: flex; gap: 10px; } .bd-talk li > .grow { min-width: 0; } .bd-talk .bd-text { font-size: 14.5px; line-height: 1.5; }
+.bd-by { display: flex; align-items: center; gap: 7px; min-height: 22px; font-size: 13.5px; } .bd-by time { flex: none; font-size: 12px; color: var(--muted); } .bd-by .icon-btn { width: 28px; height: 28px; margin: -3px 0 -3px auto; border-radius: 99px; color: var(--muted); }
+.bd-write { display: flex; align-items: flex-end; gap: 8px; } .bd-write textarea { flex: 1; min-width: 0; max-height: 32vh; padding: 10px 15px; border-radius: 22px; line-height: 1.5; resize: none; }
+.bd-send { flex: none; width: 42px; height: 42px; border-radius: 99px; background: var(--accent-fill); color: var(--on-accent); } .bd-send:hover { background: var(--accent-fill); filter: brightness(1.07); } .bd-send:disabled { background: rgb(var(--ink-rgb) / .09); color: var(--muted); }
+
+/* ---------- Publicar y configurar ---------- */
+.bd-pick { display: flex; flex-wrap: wrap; gap: 8px; } .bd-pick button { flex: 1 1 120px; display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 46px; border: 0; border-radius: 14px; background: var(--card); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font: 650 14.5px/1.2 var(--sans); }
+.bd-pick button:hover { box-shadow: 0 0 0 1px var(--line-strong); } .bd-pick button.on { box-shadow: 0 0 0 2px var(--accent); }
+.bd-cols-edit { display: grid; gap: 7px; } .bd-cols-edit > div { display: flex; align-items: center; gap: 8px; } .bd-cols-edit .bd-dot { margin-inline: 2px; width: 16px; height: 16px; } .bd-cols-edit .input { flex: 1; min-width: 0; }
+.bd-moved { padding: 9px 12px; border-radius: 11px; background: var(--amber-bg); color: var(--amber-ink); font-size: 13px; line-height: 1.4; font-weight: 550; }
+.bd-cols-edit .icon-btn { flex: none; width: 36px; height: 36px; border-radius: 99px; color: var(--muted); } .bd-cols-edit .icon-btn.on { background: var(--green-bg); color: var(--green-ink); }
+.bd-add-col { justify-self: start; align-self: flex-start; border-radius: 99px; }
+
+@media (max-width: 860px) {
+  .bd-head { flex-wrap: wrap; gap: 10px 12px; } .bd-head > .cm-tile-ico { width: 46px; height: 46px; font-size: 24px; } .bd-head > .grow { flex: 1 1 calc(100% - 70px); } .page .bd-head h1 { font-size: 26px; }
+  .bd-go { width: 100%; } .bd-go .btn { flex: 1; min-height: 44px; }
+  .bd-bar { margin-top: 12px; }
+  .seg.bd-seg { display: flex; margin-top: 12px; overflow-x: auto; scrollbar-width: none; } .bd-seg button { min-height: 38px; white-space: nowrap; } .bd-seg button:focus-visible { outline-offset: -2px; } .bd-seg i { margin-left: 3px; font-style: normal; font-weight: 500; color: var(--ink-2); }
+  .bd-cols { display: block; margin: 12px 0 0; padding: 0; overflow: visible; }
+  .bd-cols:has(> :nth-child(2)) > .bd-col:not(.is-here) { display: none; } .bd-col { min-height: 0; padding: 0; background: none; } .bd-cols:has(> :nth-child(2)) > .bd-col > h2 { display: none; }
+  .bd-col > ul { gap: 10px; } .bd-card { padding: 14px 15px 11px; } .bd-card h3 button { font-size: 16px; } .bd-card > p { font-size: 14px; } .bd-card footer { min-height: 38px; font-size: 13px; } .bd-like { min-height: 38px; padding-inline: 13px; }
+}

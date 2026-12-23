@@ -2,11 +2,12 @@
  * Enlaces para ver un archivo de chaggu sin cuenta (pedido de Danny, 2-oct-2026). Al arrastrar un adjunto a un chat de
  * WhatsApp (que desde chaggu solo acepta texto) se manda este enlace: https://app.chaggu.com/archivo/<token>.
  * - Solo lo crea quien puede leer el adjunto (mismas reglas que GET /attachments/:id; nunca uno de una sola vista).
- * - Caduca a los 7 días; se guarda el hash del token. Si el adjunto o su mensaje se borran, el enlace deja de servir.
+ * - Caduca a los 7 días; se guarda el hash del token. Si el adjunto o su mensaje se borran, o quien lo hizo ya no puede abrirlo (salió del
+ *   chat, lo sacaron o desactivaron su cuenta), el enlace deja de servir.
  */
 import { pool } from '../db.ts';
 import { config } from '../config.ts';
-import { notFound } from '../errors.ts';
+import { ApiError, notFound } from '../errors.ts';
 import { randomToken, sha256 } from '../security.ts';
 import { presignDownload } from '../storage.ts';
 import { INLINE_TYPES, readable } from './attachments.ts';
@@ -35,12 +36,13 @@ export async function revokeLink(userId: string, token: string) {
 async function linkRow(token: string) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw notFound('Enlace');
   const { rows } = await pool.query(
-    `SELECT l.id, l.expires_at, a.name, a.content_type, a.size_bytes, a.s3_key, u.name AS shared_by
-       FROM file_links l JOIN attachments a ON a.id = l.attachment_id LEFT JOIN messages m ON m.id = a.message_id JOIN users u ON u.id = l.created_by
+    `SELECT l.id, l.created_by, l.attachment_id, l.expires_at, a.name, a.content_type, a.size_bytes, a.s3_key, u.name AS shared_by
+       FROM file_links l JOIN attachments a ON a.id = l.attachment_id LEFT JOIN messages m ON m.id = a.message_id JOIN users u ON u.id = l.created_by AND u.disabled_at IS NULL
       WHERE l.token_hash = $1 AND l.revoked_at IS NULL AND l.expires_at > now() AND a.deleted_at IS NULL AND m.deleted_at IS NULL AND NOT COALESCE(m.view_once, false)`,
     [sha256(token)],
   );
   if (!rows[0]) throw notFound('Enlace');
+  try { await readable(rows[0].created_by, rows[0].attachment_id); } catch (e) { throw e instanceof ApiError ? notFound('Enlace') : e; }
   return rows[0];
 }
 

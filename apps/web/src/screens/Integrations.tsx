@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { ConversationDTO, IntegrationDTO, IntegrationSecretDTO } from '@tiecoms/contracts';
 import { client } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { Modal } from '../ui.tsx';
@@ -29,12 +30,13 @@ export function IntegrationsPanel({ conv }: { conv: ConversationDTO }) {
   const refresh = () => setReload((n) => n + 1);
   const date = (iso: string | null) => (iso ? new Date(iso).toLocaleString(locale(), { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }) : t('integ.never'));
 
-  const rotate = (i: IntegrationDTO) => {
-    if (!confirm(t('integ.rotateConfirm', { name: i.name }))) return;
+  const rotate = async (i: IntegrationDTO) => {
+    // Sin clave no hay nada que deje de funcionar: no hace falta confirmar.
+    if (i.tokenHint && !(await askYes(t('integ.rotateConfirm', { name: i.name }), t('integ.rotate')))) return;
     client.rotateIntegrationToken(i.id).then((r) => { setSecret({ title: t('integ.rotated'), data: r }); refresh(); }).catch((e) => toast(errorText(e)));
   };
-  const revoke = (i: IntegrationDTO) => {
-    if (!confirm(t('integ.revokeConfirm', { name: i.name }))) return;
+  const revoke = async (i: IntegrationDTO) => {
+    if (!(await askYes(t('integ.revokeConfirm', { name: i.name }), t('integ.revoke')))) return;
     client.revokeIntegration(i.id).then(refresh).catch((e) => toast(errorText(e)));
   };
 
@@ -49,8 +51,9 @@ export function IntegrationsPanel({ conv }: { conv: ConversationDTO }) {
         <div key={i.id} className="card" style={{ padding: 10, marginBottom: 6 }}>
           <div className="row">
             <span className="grow ellipsis" style={{ fontWeight: 600 }}>🔌 {i.name}</span>
-            <span className="small muted">…{i.tokenHint}</span>
+            {i.tokenHint && <span className="small muted">…{i.tokenHint}</span>}
           </div>
+          {!i.tokenHint && <div className="warn-box" role="status"><b>{t('integ.needsKey')}.</b> {t('integ.needsKeyWhy')}</div>}
           <div className="small muted">{t('integ.lastUsed', { when: date(i.lastUsedAt) })}</div>
           {i.outgoingUrl && <div className="small muted ellipsis" title={i.outgoingUrl}>↩ {i.outgoingUrl}</div>}
           {i.failingDeliveries > 0 && <div className="small" style={{ color: 'var(--danger, #C53030)' }}>{t('integ.failing', { n: i.failingDeliveries })}</div>}
@@ -58,7 +61,7 @@ export function IntegrationsPanel({ conv }: { conv: ConversationDTO }) {
             <button className="btn ghost small" onClick={() => void copyText(i.webhookUrl).then(() => toast(t('integ.copied')))}>{t('integ.copyUrl')}</button>
             {canConfigure && <>
               <button className="btn ghost small" onClick={() => setEditing(i)}>{t('integ.edit')}</button>
-              <button className="btn ghost small" onClick={() => rotate(i)}>{t('integ.rotate')}</button>
+              <button className={`btn small ${i.tokenHint ? 'ghost' : 'primary'}`} onClick={() => rotate(i)}>{t(i.tokenHint ? 'integ.rotate' : 'integ.newKey')}</button>
               <button className="btn ghost small" onClick={() => revoke(i)}>{t('integ.revoke')}</button>
             </>}
           </div>

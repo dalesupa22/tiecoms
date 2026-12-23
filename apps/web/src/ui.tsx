@@ -1,7 +1,10 @@
 import { useMinuteClock } from './minute-clock.ts';
 import { asset } from './router.ts';
-import { createContext, useContext, useEffect, useRef, type ReactNode } from 'react';
-import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
+import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { ANON_USER_ID, stripChatFormat, type AnonAliasDTO, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
+import { aliasName } from './anon.ts';
+import { AliasFace } from './alias-ui.tsx';
+import { historicalPerson } from './historical-author.ts';
 import { attachmentSummaryText, locale, systemText, t } from './i18n.ts';
 import { apiUrl } from './app-client.ts';
 import { companyLine, companyOf } from './quick-search.ts';
@@ -16,6 +19,7 @@ export function initials(name: string) {
 
 export function OrgMark({ org, size = 26 }: { org?: OrganizationDTO | null; size?: number }) {
   if (!org) return <span className="mark" style={{ width: size, height: size, background: 'var(--surface)', color: 'var(--ink-2)', fontSize: size * 0.42, border: '1px solid var(--line)' }}>◦</span>;
+  if (org.logoUrl) return <img className="mark" src={org.logoUrl.startsWith('/api/') ? apiUrl(org.logoUrl) : org.logoUrl} alt="" title={org.name} loading="lazy" draggable={false} style={{ width: size, height: size, objectFit: 'cover' }} />;
   return <span className="mark" title={org.name} style={{ width: size, height: size, background: org.colorBg, color: org.colorFg, fontSize: size * 0.4 }}>{org.mark}</span>;
 }
 
@@ -48,13 +52,15 @@ export const directOtherId = (d: BootstrapDTO, c: ConversationDTO) => c.memberId
 export const isSelfChat = (d: BootstrapDTO, c: ConversationDTO) => c.kind === 'direct' && c.memberIds.every((m) => m === d.me.id);
 export const isGgChat = (c: ConversationDTO) => c.kind === 'direct' && c.memberIds.includes(GG_ID);
 
-export function Avatar({ person, org, size = 34 }: { person?: PersonDTO | null; org?: OrganizationDTO | null; size?: number }) {
+export function Avatar({ person, org, size = 34 }: { person?: Author | null; org?: OrganizationDTO | null; size?: number }) {
   useMinuteClock();
   const availability = person?.availability;
   const mode = availability?.until && Date.parse(availability.until) <= Date.now() ? null : availability?.mode;
   const en = locale().startsWith('en');
   const states: Record<string, [string, string]> = { available: ['🟢', en ? 'Available' : 'Disponible'], busy: ['🔴', en ? 'Busy' : 'Ocupado'], focus: ['🎯', en ? 'Focus' : 'Concentración'], dnd: ['🌙', en ? 'Do not disturb' : 'No molestar'], rest: ['🛌', en ? 'Rest' : 'Descanso'] };
-  const badge = mode ? states[mode] : null;
+  // En una carita pequeña (las de un evento, el compositor) la marca tapaba las iniciales o la foto: ahí no va.
+  const badge = mode && size >= 30 ? states[mode] : null;
+  if (person?.alias) return <AliasFace a={person.alias} size={size} />;
   if (person?.id === GG_ID) return <span className="avatar gg-avatar" style={{ width: size, height: size }}><img src={asset('/gg-mark.svg')} alt="gg" draggable={false} /></span>;
   // Sin foto: iniciales sobre el color estable de la persona. Sin insignia de empresa: el nombre
   // de la empresa ya va escrito junto a la persona y la letra suelta («x») confundía.
@@ -122,25 +128,42 @@ export function SideIcon({ size = 22 }: { size?: number }) {
 
 /** «Volver» de una ficha a la que se llegó desde otra (actions.tsx). */
 export const DialogBack = createContext<(() => void) | null>(null);
-/** Los diálogos abiertos, el de encima al final: Esc cierra solo ese. */
-const openModals: object[] = [];
+/** Los diálogos abiertos, el de encima al final: Esc cierra solo ese. `home`: quién tenía el foco antes de abrirlo y, si ya no está, quién antes. */
+const openModals: { home: HTMLElement[]; leave: () => void }[] = [];
+/** Lo mismo que tocar «‹» o «×» en el diálogo de encima. false: no hay ninguno. */
+export const leaveTop = () => { const top = openModals.at(-1); top?.leave(); return !!top; };
+const STOPS = 'a[href], button:not(:disabled), input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [contenteditable="true"], [tabindex="0"]';
 
-export function Modal({ title, onClose, children, className = '', actions }: { title: string; onClose: () => void; children: ReactNode; className?: string; /** Botones junto a la «×». */ actions?: ReactNode }) {
-  const back = useContext(DialogBack);
-  const leave = useRef(onClose);
-  leave.current = back ?? onClose;
+export function Modal({ title, onClose, children, className = '', actions, ask }: { title: string; onClose: () => void; children: ReactNode; className?: string; /** Botones junto a la «×». */ actions?: ReactNode; /** Con algo sin guardar pregunta antes de cerrar (unsaved.ts). */ ask?: (go: () => void) => void }) {
+  const parent = useContext(DialogBack), box = useRef<HTMLDivElement>(null);
+  const [me] = useState(() => ({ home: [document.activeElement, ...(openModals.at(-1)?.home ?? [])].filter((x): x is HTMLElement => x instanceof HTMLElement && x !== document.body), leave: () => leave.current() }));
+  const out = (go: () => void) => () => (ask ? ask(go) : go());
+  const close = out(onClose), back = parent && out(parent), leave = useRef(close);
+  leave.current = back ?? close;
   useEffect(() => {
-    const me = {};
     openModals.push(me);
-    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && openModals.at(-1) === me) { e.preventDefault(); leave.current(); } };
+    const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && openModals.at(-1) === me) { e.preventDefault(); me.leave(); } };
     window.addEventListener('keydown', k);
-    return () => { window.removeEventListener('keydown', k); openModals.splice(openModals.indexOf(me), 1); };
-  }, []);
+    // Con teclado o lector de pantalla se entra a la ventana, y al cerrarla se vuelve a donde se estaba.
+    if (!box.current?.contains(document.activeElement)) box.current?.focus({ preventScroll: true });
+    return () => {
+      window.removeEventListener('keydown', k); openModals.splice(openModals.indexOf(me), 1);
+      if (!document.activeElement || document.activeElement === document.body) me.home.find((x) => x.isConnected)?.focus({ preventScroll: true });
+    };
+  }, [me]);
+  /** Tab da la vuelta adentro: lo de atrás está tapado. */
+  const tab = (e: ReactKeyboardEvent) => {
+    const el = box.current;
+    if (e.key !== 'Tab' || e.defaultPrevented || !el?.contains(e.target as Node)) return;
+    const stops = [...el.querySelectorAll<HTMLElement>(STOPS)].filter((x) => x.getClientRects().length), at = document.activeElement;
+    const to = e.shiftKey ? (at === stops[0] || at === el ? stops.at(-1) : null) : at === stops.at(-1) ? stops[0] : null;
+    if (to) { e.preventDefault(); to.focus(); }
+  };
   return <OverPage>
-    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title}>
-        <div className="row modal-head">{back && <button className="icon-btn modal-back" onClick={back} aria-label={t('common.back')} title={t('common.back')}><Icon name="back" size={19} /></button>}
-          <h3 className="grow">{title}</h3>{actions}<button className="icon-btn" onClick={onClose} aria-label={t('common.close')}><Icon name="close" size={18} /></button></div>
+    <div className="overlay" onMouseDown={(e) => e.target === e.currentTarget && close()}>
+      <div ref={box} tabIndex={-1} className={`modal ${className}`} role="dialog" aria-modal="true" aria-label={title} onKeyDown={tab}>
+        <div className="row modal-head">{back && <button type="button" className="icon-btn modal-back" onClick={back} aria-label={t('common.back')} title={t('common.back')}><Icon name="back" size={19} /></button>}
+          <h3 className="grow">{title}</h3>{actions}<button type="button" className="icon-btn" onClick={close} aria-label={t('common.close')}><Icon name="close" size={18} /></button></div>
         <DialogBack.Provider value={null}><InDialog.Provider value>{children}</InDialog.Provider></DialogBack.Provider>
       </div>
     </div>
@@ -168,7 +191,23 @@ export function childrenByParent(list: readonly ConversationDTO[]) {
   return m;
 }
 export const orgById = (d: BootstrapDTO, id: string | null | undefined) => (id == null ? null : indexById(d.organizations).get(id) ?? null);
+/** La cuenta «Anónimo» firma lo que cada quien escribe con su alias. No es nadie: no va en listas de personas. */
+export const isNobody = (id: string) => id === ANON_USER_ID;
 export const personById = (d: BootstrapDTO, id: string | null | undefined) => (id == null ? null : indexById(d.people).get(id) ?? null);
+
+// ---------- Quién firma un mensaje ----------
+export interface Signed { authorId: string; anon?: AnonAliasDTO | null; historicalAuthor?: unknown }
+/** Con `alias`, su cara es la del alias: `Avatar` la dibuja en cualquier pantalla. */
+export type Author = PersonDTO & { alias?: AnonAliasDTO };
+/** Su alias si lo escribió en anónimo (CH125), quien figuraba en lo importado, o la persona. */
+export function authorOf(d: BootstrapDTO, m: Signed): Author | null {
+  if (m.anon) return { id: m.authorId, name: aliasName(m.anon), kind: 'agent', orgId: null, title: null, area: null, guest: false, guestUntil: null, alias: m.anon };
+  return historicalPerson(m.historicalAuthor, m.authorId) ?? personById(d, m.authorId);
+}
+/** En corto: el primer nombre de una persona y el alias completo («Zorro Azul» no es «Zorro»). */
+export const authorShort = (d: BootstrapDTO, m: Signed) => (m.anon ? aliasName(m.anon) : authorOf(d, m)?.name.split(' ')[0] ?? '');
+/** Todos los anónimos comparten cuenta: dos alias seguidos no son la misma persona. */
+export const sameAuthor = (a: Signed, b: Signed) => a.authorId === b.authorId && a.anon?.key === b.anon?.key;
 
 export function conversationTitle(d: BootstrapDTO, c: ConversationDTO) {
   if (c.kind === 'direct') {
@@ -182,6 +221,7 @@ export function conversationTitle(d: BootstrapDTO, c: ConversationDTO) {
   }
   // Nombres que crea el sistema por defecto se muestran en el idioma de quien lee.
   if (c.kind === 'internal' && c.name === 'Equipo interno') return t('conv.defaultInternal');
+  if ((c.name === 'Avisos' || c.name === 'Announcements') && d.workspaces.some((w) => w.community?.announcementsId === c.id)) return t('cm.announcements');
   // Sidechats creados con el nombre anterior («Consulta · …»).
   if (c.deriveKind === 'side' && c.name?.startsWith('Consulta · ')) return t('side.defaultName', { excerpt: c.name.slice('Consulta · '.length) });
   return c.name ?? t('chat.aConversation');
@@ -247,18 +287,21 @@ export function dayLabel(iso: string) {
   return d.toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
 }
 
+/** De una encuesta, solo la pregunta: las opciones que siguen son para las apps que aún no la pintan (pollText). */
+export const oneLinePoll = (body: string) => (body.startsWith('📊 ') ? body.split('\n', 1)[0]! : body);
 /** Vista previa de la barra lateral: los mensajes de sistema se traducen. */
-export const previewText = (body: string | null) => (body === '①' ? t('once.message') : body ? stripChatFormat(systemText(body)) : null);
+export const previewText = (body: string | null) => (body === '①' ? t('once.message') : body ? stripChatFormat(systemText(oneLinePoll(body))) : null);
 
 /** Vista previa de una conversación: prefiere el último mensaje de una persona (con sus adjuntos) sobre los avisos de sistema. */
 export function conversationPreview(d: BootstrapDTO, c: ConversationDTO): string | null {
   const h = c.lastHumanPreview;
   if (h) {
-    const who = h.authorId === d.me.id ? t('common.youShort') : c.kind !== 'direct' ? personById(d, h.authorId)?.name.split(' ')[0] : null;
+    const who = h.authorId === d.me.id ? t('common.youShort') : c.kind !== 'direct' ? authorShort(d, h) : null;
     // Una sola vista: «① Foto», «① Mensaje» o «① Nota de voz», nunca el contenido.
     const text = h.viewOnce ? (h.attachments?.voices ? t('once.voice') : h.attachments?.images ? t('once.photo') : t('once.message'))
-      : [h.attachments ? attachmentSummaryText(h.attachments) : '', stripChatFormat(h.body).replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
+      : [h.attachments ? attachmentSummaryText(h.attachments) : '', stripChatFormat(oneLinePoll(h.body)).replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · ');
     if (text) return who ? `${who}: ${text}` : text;
   }
-  return previewText(c.lastMessagePreview);
+  // Vacío y sin otro mensaje a la mano: el último se borró.
+  return !h && c.lastMessagePreview === '' ? t('chat.deleted') : previewText(c.lastMessagePreview);
 }

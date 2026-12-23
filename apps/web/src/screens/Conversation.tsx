@@ -9,6 +9,7 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConversationDTO, IssueDTO, MessageDTO } from '@tiecoms/contracts';
 import { QUICK_REACTIONS } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askYes, onYes } from '../asking.tsx';
 import { ForwardToChatsDialog, StackedAvatars } from './Chats.tsx';
 import { openEmojiPicker, toggleReaction } from './Reactions.tsx';
 import { LinksPane } from './Links.tsx';
@@ -24,19 +25,24 @@ import { installHideActionsWhileSelecting } from '../msg-select.ts';
 import { conversationSelection, conversationText, fullMessageText } from '../conversation-copy.ts';
 import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable, useConvZoom, useWide } from '../split.ts';
 import { SplitPicker } from './SplitPicker.tsx';
-import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor } from '../ui.tsx';
+import { directOtherId, Avatar, ConvAvatar, Modal, authorOf, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, sameAuthor } from '../ui.tsx';
+import { leakIn } from '../anon.ts';
+import { writesAnon } from '../anon-mode.ts';
+import { aliasMenu, asMyself, type AnonNote } from './AnonMode.tsx';
 import { mayContactAuthor } from '../historical-author.ts';
 import { useDrafts } from './Attachments.tsx';
 import { mentionsFor, mentionsMe, type MentionToken } from './Mentions.tsx';
 import { QuickReplies, SideConnector, SideDialog, replyPrivately, takePrivateDraft } from './Side.tsx';
 import { createChatRecovery } from '../chat-recovery.ts';
-import { DerivedPendingStrip } from './Pending.tsx';
+import { DerivedPendingStrip, JoinRequestsStrip } from './Pending.tsx';
 import { GgThinking, saveToSelf } from './Assistant.tsx';
 import type { CardActions } from '../mail-bits.tsx';
 import { AddMembersDialog, ChatInfoPanel, IssueDrawer, MeetingStrip, NewIssueDialog, PersonalChatDialog, newEvent, openChatInfo, openForwardCard, openPersonProfile } from '../later.tsx';
 import type { InfoHost } from './Info.tsx';
-import { memberTags } from '../member-tags.ts';
-import { CallBanner, CallButtons } from './Call.tsx';
+import { tagsShown } from '../member-tags.ts';
+import { answerFor, owedIn } from '../asks.ts';
+import { toggleSaved } from '../saved-ui.tsx';
+import { CallBanner, CallButtons, callIn } from './Call.tsx';
 import { isClosed } from '../issue-bits.tsx';
 import { DeriveDialog, LineageBar } from './Lineage.tsx';
 import { ChatBar } from './ChatBar.tsx';
@@ -48,8 +54,9 @@ import { markAgain } from '../perf.ts';
 import { claimFileDrag, installFileDropGuard, isFileDrag } from '../file-drop.ts';
 
 import { ChatHeaderPopover } from './ChatHeaderPopover.tsx';
-import { startCall } from '../call.ts';
 import { useDirectory, useKidsByMessage, useSteadyApi } from '../steady.ts';
+import { ChatWith, CompanyButton, GroupFace } from '../companies-ui.tsx';
+import { groupCards } from '../places.ts';
 import { saveDraft } from '../drafts.ts';
 import { openedToRead } from '../read-actions.ts';
 import { trackSwipe } from '../swipe.ts';
@@ -61,7 +68,7 @@ import { MessageList, groupLinkRuns, pendingMessage, type MessageApi, type Messa
 installHideActionsWhileSelecting();
 
 /** ¿Sigue al anterior? Misma persona y menos de 5 minutos: no repite foto, nombre ni hora. */
-const follows = (prev: MessageDTO | null, m: MessageDTO) => !!prev && prev.kind === 'text' && m.kind === 'text' && prev.authorId === m.authorId && !m.replyTo && !m.forwarded
+const follows = (prev: MessageDTO | null, m: MessageDTO) => !!prev && prev.kind === 'text' && m.kind === 'text' && sameAuthor(prev, m) && !m.replyTo && !m.forwarded
   && Date.parse(m.createdAt) - Date.parse(prev.createdAt) < 5 * 60_000;
 const NO_MESSAGES: MessageDTO[] = [];
 const DETAILS_KEY = 'chaggu:chat-details';
@@ -167,6 +174,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // Entraste a ponerte al día: al final sale «Siguiente sin leer». Si respondes ya estás conversando, y se quita.
   const [catchingUp, setCatchingUp] = useState(() => !embedded && (!!entry || openedToRead(id)));
   const [newLine, setNewLine] = useState<number | null>(null);
+  /** Cuántos dice la línea: los que de verdad quedan debajo al entrar. El contador de la lista puede venir de lo guardado y estar viejo. */
+  const [newCount, setNewCount] = useState(0);
   const placing = useRef(!!entry);
   const loadingUnread = useRef(false);
   const [placementFailed, setPlacementFailed] = useState(false);
@@ -331,7 +340,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       const day = new Date(m.createdAt).toDateString();
       if (day !== lastDay) { out.push({ kind: 'day', key: `d${day}`, label: dayLabel(m.createdAt) }); lastDay = day; prev = null; }
       // Bajo la línea «N mensajes nuevos» el primer mensaje vuelve a llevar autor y hora.
-      out.push({ kind: 'msg', key: m.clientMessageId ?? m.id, m, cont: follows(prev, m) && m.seq !== newLine });
+      out.push({ kind: 'msg', key: m.clientMessageId ?? m.id, m, cont: follows(prev, m) && !(newLine != null && m.seq >= newLine && prev!.seq < newLine) });
       prev = m;
     }
     // Lo que se está enviando es ya una fila normal (misma clave antes y después): al confirmarse no cambia de forma.
@@ -366,9 +375,10 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     m.kind === 'system' && (isReadTransparentMessage(m) || (messageFeed === 'messages' && isTaskActivity(m) && !revealed.has(m.seq)))
   ).map((m) => m.seq), [local?.messages, messageFeed, revealed]);
   const topicUnread = useMemo(() => {
-    const msgs = local?.messages ?? [];
-    return topicUnreadCounts(visibleRead.size ? msgs.filter((m) => !visibleRead.has(m.seq)) : msgs, readNow, d?.me.id, activeTopicIds);
-  }, [local?.messages, readNow, d.me.id, activeTopicIds, visibleRead, seenTick]);
+    // Lo ya visto y lo que no se muestra (los avisos de tareas) no son «mensajes nuevos».
+    const msgs = local?.messages ?? [], hidden = new Set(transparent);
+    return topicUnreadCounts(visibleRead.size || hidden.size ? msgs.filter((m) => !visibleRead.has(m.seq) && !hidden.has(m.seq)) : msgs, readNow, d?.me.id, activeTopicIds);
+  }, [local?.messages, readNow, d.me.id, activeTopicIds, visibleRead, seenTick, transparent]);
   // CH028: lo pendiente en lo que veo (la píldora «↑ N nuevos» ya no cuenta los otros temas) y el siguiente tema con pendientes.
   const topicView = !activeTopicIds.size || showAll ? TOPIC_ALL : activeFilter ?? '';
   const pendingHere = pendingInView(topicUnread, topicView);
@@ -499,7 +509,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       // El chat abre en el tema del primer no leído (sin tema: «General») (topic-order.ts › filterForEntry).
       const first = filterForEntry(local.messages, entry.readFrom, d?.me.id, activeTopicIds);
       if (first) setTopicFilter(first);
-      justPlaced.current = true; setNewLine(r.seq); return;
+      const hidden = new Set(transparent), fresh = local.messages.filter((m) => m.seq >= r.seq && !hidden.has(m.seq)).length;
+      if (fresh) { setNewCount(fresh); justPlaced.current = true; setNewLine(r.seq); return; }
     }
     atBottom.current = true;
     const el = scroller.current;
@@ -638,8 +649,10 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   }, [byId, d, copyTitle]);
   // ---------- Lo que reciben los mensajes: quieto mientras no cambie de verdad (steady.ts, Messages.tsx) ----------
   const directory = useDirectory(d);
+  const card = useMemo(() => groupCards(directory).get(id), [directory, id]);
   const kids = useKidsByMessage(d.conversations, id);
   const pinned = useMemo(() => new Set(pinIds ?? []), [pinIds]);
+  const saved = useClient((s) => s.saved?.messages);
   const ggDm = !!conv && isGgChat(conv);
   // Asuntos, reuniones e hilos en todas (también directos y chats grupales). Fuera de un espacio el hilo es con
   // las mismas personas, y un hilo no se deriva otra vez.
@@ -650,11 +663,27 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // Los terceros invitados participan en los asuntos pero no los abren (el API responde 403).
   const canOpenIssues = canWork && myWsRole !== 'guest';
   const reactionActions = orgById(d, d.me.primaryOrgId)?.reactionActions !== false;
-  const direct = conv?.kind === 'direct', linkPreviews = conv?.linkPreviews ?? 'large', tags = memberTags(conv);
-  const setup = useMemo<MessageSetup>(() => ({ conversationId: id, direct, embedded: !!embedded, canPost: canWork, canThread, canOpenIssues, canSelect: !embedded && !ggDm, linkPreviews, reactionActions, tags }),
-    [id, direct, !!embedded, canWork, canThread, canOpenIssues, ggDm, linkPreviews, reactionActions, tags]);
+  // Mis alias aquí (cada día es otro): para reconocer lo que escribí en anónimo, también si el grupo ya no lo permite. Solo viven en memoria.
+  const aliases = useClient((s) => s.anonMe[id]?.mine), anonHere = !!conv?.anonAllowed || !!local?.messages.some((m) => m.anon);
+  useEffect(() => { if (canWork && anonHere && !aliases) void client.loadAnonMe(id).catch(() => {}); }, [id, canWork, anonHere, aliases]);
+  const editingNow = useRef(editing); editingNow.current = editing;
+  /** Cierra el editor de ese mensaje, no el de otro que haya abierto mientras se guardaba. Con teclado se vuelve a la caja del chat; con el dedo no, que lo haría subir otra vez. */
+  const closeEdit = (of = editingNow.current) => {
+    if (editingNow.current !== of) return;
+    const at = document.activeElement, here = !at || at === document.body || !!(hostRef.current ?? document).querySelector('.msg-edit')?.contains(at);
+    setEditing(null);
+    if (here && matchMedia('(pointer: fine)').matches) input.current?.focus();
+  };
+  const isMine = (m: MessageDTO) => m.authorId === d.me.id || (!!m.anon && !!aliases?.includes(m.anon.key));
+  /** Borrar lo mío, lo haya escrito con mi nombre o en anónimo. */
+  const drop = (m: MessageDTO) => (m.anon ? client.removeAnon(m.id) : client.deleteMessage(m.id));
+  const direct = conv?.kind === 'direct', linkPreviews = conv?.linkPreviews ?? 'large', canSave = !!saved, canManage = !!conv?.canManage;
+  // Un objeto nuevo volvería a pintar todos los mensajes: solo cuando cambian las personas o el grupo.
+  const tags = useMemo(() => tagsShown(d, conv), [d.people, conv?.kind, conv?.memberIds, conv?.memberTags]);
+  const setup = useMemo<MessageSetup>(() => ({ conversationId: id, direct, embedded: !!embedded, canPost: canWork, canThread, canOpenIssues, canSelect: !embedded && !ggDm, canSave, canManage, linkPreviews, reactionActions, tags, aliases }),
+    [id, direct, !!embedded, canWork, canThread, canOpenIssues, ggDm, canSave, canManage, linkPreviews, reactionActions, tags, aliases]);
   // Con un tema o «General» elegido, el número del chat entero no corresponde a lo que se ve (CH028): solo «Nuevos».
-  const newLabel = topicView !== TOPIC_ALL ? t('chat.newHere') : entry?.unread === 1 ? t('chat.newMessagesOne') : t('chat.newMessages', { n: entry?.unread ?? 0 });
+  const newLabel = topicView !== TOPIC_ALL ? t('chat.newHere') : newCount === 1 ? t('chat.newMessagesOne') : t('chat.newMessages', { n: newCount });
   const api = useSteadyApi<MessageApi>({
     menu: (m) => messageMenu(m),
     jump: (seq) => jumpTo(seq),
@@ -669,10 +698,13 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     openIssue: (issue) => setOpenIssue(issue),
     newIssue: (m, title) => setNewIssue({ origin: m, title }),
     tag: (el, m) => openTopicMenu(el, m, topics),
-    cancelEdit: () => setEditing(null),
-    saveEdit: (m, text) => void saveEdit(m, text),
+    cancelEdit: () => closeEdit(),
+    saveEdit: (m, text, sure) => saveEdit(m, text, sure),
     expandLinks: (key) => setExpandedGroups((g) => new Set(g).add(key)),
     cards: (m, emailId) => cardActionsFor(m, emailId),
+    save: (m) => toggleSaved(m.id),
+    vote: (m, optionIds) => { const go = () => void client.votePoll(m, optionIds).catch((e) => toast(errorText(e))); if (m.poll?.secret || m.poll?.mine?.length) go(); else asMyself(id, 'vote', go); },
+    closePoll: (m) => void client.closePoll(m).catch((e) => toast(errorText(e))),
   });
   if (!conv) return <div className="page"><div className="empty">{t('chat.notFound')}</div></div>;
 
@@ -682,7 +714,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     if (el.scrollTop < 120 && local?.hasMore && !local.loading && !placing.current) void client.loadOlder(id);
   };
   const newWhileAway = awaySeq.current != null && !nav.bottom
-    ? unreadWhileAway(awaySeq.current, readNow, conv.lastMessageSeq, conv.unread, visibleRead) : 0;
+    ? unreadWhileAway(awaySeq.current, readNow, conv.lastMessageSeq, conv.unread, transparent.length ? new Set([...visibleRead, ...transparent]) : visibleRead) : 0;
   const showJump = nav.far || newWhileAway > 0;
   const jumpToMention = () => {
     const seq = pendingMentions[0];
@@ -705,15 +737,19 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     else toast(locale().startsWith('en') ? 'No unread messages in this filter. Choose All to see other topics.' : 'No hay pendientes en este filtro. Elige Todo para ver otros temas.');
   };
 
-  const saveEdit = async (orig: MessageDTO, text: string) => {
-    const body = text.trim();
-    setEditing(null);
-    if (!body || body === orig.body) return;
+  const saveEdit = async (orig: MessageDTO, text: string, sure = false): Promise<AnonNote | null> => {
+    const body = text.trim(), close = () => { closeEdit(orig.id); return null; };
+    if (!body || body === orig.body) return close();
+    // En anónimo se revisa lo mismo que al enviar (Composer): un teléfono o un correo no salen, y si escribí mi nombre se avisa antes.
+    const leak = orig.anon ? leakIn(body, d.me.name) : null;
+    if (leak === 'contact') return { text: t('anon.leakContact') };
+    if (leak && !sure) return { text: t(leak === 'link' ? 'anon.leakLink' : 'anon.leakName'), sure: true };
     // Conserva las menciones que siguen en el texto editado.
     const kept: MentionToken[] = (orig.mentions ?? []).map((m) => ({ userId: m.userId, label: orig.body.slice(m.start + 1, m.start + m.length) }));
     // Y los #grupos que siguen en el texto.
     const keptRefs: RefToken[] = (orig.refs ?? []).map((r) => ({ conversationId: r.conversationId, label: orig.body.slice(r.start + 1, r.start + r.length) }));
-    try { await client.editMessage(orig.id, body, mentionsFor(body, kept), refsFor(body, keptRefs)); } catch (e) { toast(errorText(e)); }
+    try { await (orig.anon ? client.editAnon(orig.id, body) : client.editMessage(orig.id, body, mentionsFor(body, kept), refsFor(body, keptRefs))); } catch (e) { return { text: errorText(e) }; }
+    return close();
   };
 
   // gg: su chat (responde a todo) o cualquier chat (responde a @gg).
@@ -740,11 +776,18 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     try { const p = first ? JSON.parse(first.body) : null; return p?.k === 'side.started' ? `${p.authorName}: ${p.excerpt}` : null; } catch { return null; }
   })();
 
-  const reply = (m: MessageDTO) => { setReplyTo(m); input.current?.focus(); };
+  const reply = (m: MessageDTO) => {
+    // Con una respuesta pendiente, lo que escriba es esa respuesta: citar otra cosa la mandaría al lugar equivocado.
+    const owed = owedIn(conv), first = owed.find((a) => a.kind === 'answer');
+    if (first && !owed.some((a) => a.messageId === m.id)) toast(t('ask.firstAnswer', { name: personById(d, first.authorId)?.name.split(' ')[0] ?? '' }));
+    else setReplyTo(m);
+    input.current?.focus();
+  };
   const swipeReply = conv.canPost && !(pane && pane.count > 1);
   /** Flecha arriba con la caja vacía: corregir lo último que escribí. */
   const editLast = () => {
-    const mine = [...(local?.messages ?? [])].reverse().find((m) => m.authorId === d.me.id && m.kind === 'text' && !m.deletedAt && !m.viewOnce);
+    // Con el nombre con que estoy escribiendo: corregir lo otro sin querer mostraría que son la misma persona.
+    const mine = [...(local?.messages ?? [])].reverse().find((m) => isMine(m) && !!m.anon === writesAnon(id) && m.kind === 'text' && !m.deletedAt && !m.viewOnce);
     if (mine) setEditing(mine.id);
   };
   const react = (m: MessageDTO, emoji: string) => {
@@ -764,7 +807,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       { divider: true },
       { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(messageLink(m)) },
       // Lo que trajiste arrastrando (correo o WhatsApp) se puede quitar para todos, por si te equivocaste de chat.
-      ...(mine ? [{ divider: true }, { label: t('card.deleteAll'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('card.deleteConfirm'))) void client.deleteMessage(m.id).catch((e) => toast(errorText(e))); } }] : []),
+      ...(mine ? [{ divider: true }, { label: t('card.deleteAll'), icon: '🗑', danger: true, onSelect: () => onYes(t('card.deleteConfirm'), t('card.deleteAll'), () => client.deleteMessage(m.id).catch((e) => toast(errorText(e)))) }] : []),
     ];
     return { reply: conv.canPost ? () => reply(m) : () => {}, replyPrivately: priv, forward, menu: menuProps(() => items) as Record<string, unknown> };
   };
@@ -782,10 +825,11 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
    * seguidas y «Reenviar» salía dos veces. No se quitó ninguna.
    */
   const messageMenu = (m: MessageDTO): MenuItem[] => {
-    const mine = m.authorId === d.me.id;
+    if (m.deletedAt) return aliasMenu(m);
+    const mine = isMine(m);
     const isPinned = pinned.has(m.id);
     const markUnread: MenuItem = { label: t('menu.markUnread'), icon: '●', onSelect: () => client.markUnread(id, m.seq).then(() => toast(t('toast.markedUnread'))).catch((e) => toast(errorText(e))) };
-    const remove: MenuItem[] = mine ? [{ divider: true }, { label: t('menu.delete'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('menu.deleteConfirm'))) void client.deleteMessage(m.id).catch((e) => toast(errorText(e))); } }] : [];
+    const remove: MenuItem[] = mine ? [{ divider: true }, { label: t('menu.delete'), icon: '🗑', danger: true, onSelect: () => onYes(t('menu.deleteConfirm'), t('menu.delete'), () => drop(m).catch((e) => toast(errorText(e)))) }] : m.anon && canManage ? aliasMenu(m) : [];
     // Una sola vista: sin copiar, reenviar, fijar, editar ni convertir en tarea (el servidor responde 409).
     if (m.viewOnce) return [
       ...(conv.canPost ? [{ label: t('menu.reply'), icon: '↩', onSelect: () => reply(m) }] : []),
@@ -816,6 +860,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       ...(mine ? [{ label: t('menu.edit'), icon: '✎', onSelect: () => setEditing(m.id) }] : []),
       { divider: true },
       { label: t('common.copy'), icon: '⧉', onSelect: () => void copyWithToast(fullMessageText(m)) },
+      ...(saved ? [{ label: t(m.id in saved ? 'sv.unsave' : 'sv.save'), icon: '🔖', onSelect: () => toggleSaved(m.id) }] : []),
       forwardMenu(d, conv, m, () => openDialog((close) => <ForwardToChatsDialog source={m} onClose={close} />)),
       { divider: true },
       ...(canOpenIssues ? [{ label: t('menu.issue'), icon: '◆', onSelect: () => setNewIssue({ origin: m }) }] : []),
@@ -825,13 +870,13 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         label: t('menu.moreOptions'), icon: '⋯', items: [
           ...(!embedded && !ggDm && text ? [{ label: selected.has(m.id) ? t('ggs.clearSel') : t('ggs.select'), icon: '◯', hint: t('ggs.selectHint'), onSelect: () => toggleSel(m) }] : []),
           markUnread,
-          ...(conv.canPost ? [{ label: isPinned ? t('menu.unpin') : t('menu.pin'), icon: '📌', onSelect: () => client.setMessagePinned(m, !isPinned).then(() => toast(isPinned ? t('toast.unpinned') : t('toast.pinned'))).catch((e) => toast(errorText(e))) }] : []),
+          ...(conv.canPost ? [{ label: isPinned ? t('menu.unpin') : t('menu.pin'), icon: '📌', onSelect: () => asMyself(id, 'do', () => void client.setMessagePinned(m, !isPinned).then(() => toast(isPinned ? t('toast.unpinned') : t('toast.pinned'))).catch((e) => toast(errorText(e)))) }] : []),
           ...(topic ? [topic] : []),
           { divider: true },
           ...(!embedded ? [{ label: t('side.ask'), icon: '🔒', hint: t('menu.hintSide'), onSelect: () => setSideFor(m) }] : []),
           ...(canWork ? [{ label: t('menu.meeting'), icon: '📅', onSelect: () => newEvent({ conversationId: id, originMessageId: m.id, defaultTitle: excerpt(m.body, 80) }) }] : []),
           { label: t('menu.copyLink'), icon: '⛓', onSelect: () => copyLink(messageLink(m)) },
-          ...(!isSelfChat(d, conv) && text ? [{ label: t('self.saveHere'), icon: '🔖', onSelect: () => void saveToSelf(m, personById(d, m.authorId)?.name ?? null) }] : []),
+          ...(!isSelfChat(d, conv) && text ? [{ label: t('self.saveHere'), icon: '📝', onSelect: () => void saveToSelf(m, authorOf(d, m)?.name ?? null) }] : []),
         ],
       },
       ...remove,
@@ -840,7 +885,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
 
   // ---------- gg de este chat ----------
   const ggSource = convSource(id);
-  const quoteOf = (m: MessageDTO): Quote => ({ id: m.id, author: m.authorId === d.me.id ? t('common.youShort') : personById(d, m.authorId)?.name ?? '', text: (m.displayBody ?? m.body).slice(0, 1000) });
+  const quoteOf = (m: MessageDTO): Quote => ({ id: m.id, author: m.authorId === d.me.id ? t('common.youShort') : authorOf(d, m)?.name ?? '', text: (m.displayBody ?? m.body).slice(0, 1000) });
   const closeGg = () => { if (document.activeElement instanceof HTMLElement) document.activeElement.blur(); setGgOpen(false); setSelected(new Set()); setGgQuotes([]); setGgRequest(null); setSuggestFor(null); };
   const openGg = () => { setGgOpen(true); setGgUsed(true); };
   const askGg = (m: MessageDTO) => { setGgQuotes((q) => (q.some((x) => x.id === m.id) ? q : [...q, quoteOf(m)])); openGg(); };
@@ -857,19 +902,19 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   };
   const deleteSelected = async () => {
     const list = selectedMsgs();
-    const mine = list.filter((m) => m.authorId === d.me.id);
+    const mine = list.filter(isMine);
     if (!mine.length) return;
     const others = list.length - mine.length;
-    if (!confirm((mine.length === 1 ? t('menu.deleteConfirm') : t('sel.deleteConfirm', { n: mine.length })) + (others ? `\n\n${t('sel.deleteSkip', { n: mine.length, k: others })}` : ''))) return;
+    if (!(await askYes((mine.length === 1 ? t('menu.deleteConfirm') : t('sel.deleteConfirm', { n: mine.length })) + (others ? `\n\n${t('sel.deleteSkip', { n: mine.length, k: others })}` : ''), t('files.delete')))) return;
     let done = 0;
     for (const m of mine) {
-      try { await client.deleteMessage(m.id); done++; }
+      try { await drop(m); done++; }
       catch (e) { toast(t('sel.deleteFailed', { n: done, total: mine.length, error: errorText(e) })); setSelected(new Set()); return; }
     }
     setSelected(new Set());
     toast(t('sel.deleted', { n: done }));
   };
-  const deletableCount = (local?.messages ?? []).filter((m) => selected.has(m.id) && !m.deletedAt && m.authorId === d.me.id).length;
+  const deletableCount = (local?.messages ?? []).filter((m) => selected.has(m.id) && !m.deletedAt && isMine(m)).length;
   const forwardableCount = (local?.messages ?? []).filter((m) => selected.has(m.id) && !m.deletedAt && !m.viewOnce).length;
   const ggHost: GgHost = {
     // Elegir no es enviar: el texto cae en la caja como «Borrador de gg».
@@ -902,19 +947,19 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           if (!conv.canPost || longSending || !isFileDrag(e.dataTransfer)) return;
           e.preventDefault(); e.stopPropagation(); endDrop();
           const files = [...e.dataTransfer.files];
-          if (files.length) { drafts.add(files); input.current?.focus(); }
+          if (files.length) { if (writesAnon(id)) toast(t('am.onlyText')); else drafts.add(files); input.current?.focus(); }
         }}>
         {dropping && <div className="drop-hint" aria-hidden><span>⤓ {t('att.drop', { name: isSide ? t('side.title') : title })}</span></div>}
         <div className="conv-top" ref={topBar}>
         <header className="conv-head chat-header-compact" onContextMenu={contextHandler(() => conversationMenu(conv, { onNewMeeting: () => newEvent({ conversationId: id }) }))}>
           {!embedded && <button className="icon-btn only-mobile" aria-label={t('common.back')} onClick={() => (history.length > 1 ? history.back() : navigate('/conversaciones'))}><Icon name="back" size={22} /></button>}
           <div className="grow conv-head-title">
-            {conv.kind === 'direct' ? <Avatar person={personById(d, directOtherId(d, conv))} size={30} /> : conv.avatarUrl ? <ConvAvatar c={conv} size={30} /> : null}
+            {conv.kind === 'direct' ? <Avatar person={personById(d, directOtherId(d, conv))} size={30} /> : card ? <GroupFace c={conv} card={card} size={32} /> : conv.avatarUrl ? <ConvAvatar c={conv} size={30} /> : null}
             <div className="conv-head-text">
             <h2 className="ellipsis"><button type="button" className="head-open" title={t('info.open', { name: title })} aria-haspopup={panelFits ? undefined : 'dialog'} aria-expanded={panelFits ? panel && !ggShown && !sideConv : undefined} onClick={openInfo}>{conv.kind === 'internal' ? '◌ ' : conv.level === 'directivo' ? '◆ ' : ''}{isSide ? `💬 ${t('side.title')}` : title}</button>{muted && <> <button className="head-mute" title={`${muteLine ?? t('side.muted')} · ${t('menu.unmute')}`} aria-label={t('menu.unmute')} onClick={(e) => openMuteMenu(e.currentTarget)}>🔕</button></>}</h2>
             {isSide
               ? <div className="small muted ellipsis side-head-people"><StackedAvatars c={conv} size={18} /> 🔒 {t('side.privateN', { n: conv.memberIds.length })}</div>
-              : <div className="small muted ellipsis">{conversationSubtitle(d, conv)}{conv.kind !== 'direct' ? ` · ${tn(conv.memberIds.length, 'n.participant', 'n.participants')}` : ''}<span className="chat-header-context"> · {activeFilter ? topicById.get(activeFilter)?.name : t(generalOnly ? 'topic.general' : 'topic.all')}{messageFeed === 'activity' ? ` · ${locale().startsWith('en') ? 'Task activity' : 'Actividad de tareas'}` : ''}</span></div>}
+              : <div className="small muted ellipsis">{card ? <ChatWith d={directory} c={conv} card={card} /> : conversationSubtitle(d, conv)}{conv.kind !== 'direct' ? ` · ${tn(conv.memberIds.length, 'n.participant', 'n.participants')}` : ''}<span className="chat-header-context"> · {activeFilter ? topicById.get(activeFilter)?.name : t(generalOnly ? 'topic.general' : 'topic.all')}{messageFeed === 'activity' ? ` · ${locale().startsWith('en') ? 'Task activity' : 'Actividad de tareas'}` : ''}</span></div>}
             </div>
           </div>
           <div className="chat-header-primary">
@@ -931,13 +976,13 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               <button className="icon-btn chat-header-primary-control" aria-label={t('split.close')} title={t('split.close')} onClick={pane.onClose}><Icon name="close" size={17} /></button>
             </> : null}
             <ChatHeaderPopover>
-            <div className="chat-header-identity">{orgsHere.map((o) => o && <span key={o.id} className="row"><OrgMark org={o} size={22} /><span>{o.name}</span></span>)}</div>
+            <div className="chat-header-identity">{orgsHere.map((o) => o && <CompanyButton key={o.id} org={o} data-close-header />)}</div>
             <div className="chat-header-actions">
               {embedded && pinned.size > 0 && <button className="btn ghost small" data-close-header onClick={() => setShowPins(true)}><Icon name="pin" size={17} />{t('pins.title')} · {pinned.size}</button>}
               {embedded && conv.canManage && conv.kind !== 'direct' && <button className="btn ghost small" data-close-header onClick={() => openDialog((close) => <AddMembersDialog conversationId={id} onClose={close} />)}><Icon name="plus" size={17} />{t('bar.people')}</button>}
               {!embedded && <button className="btn ghost small" data-close-header onClick={() => openDialog((close) => <PersonalChatDialog conv={conv} onClose={close} />)}><Icon name="palette" size={17} />{locale().startsWith('en') ? 'Customize chat' : 'Personalizar chat'}</button>}
               {ws && !embedded && <button className="btn ghost small" data-close-header onClick={() => navigate(`/w/${ws.id}`)}><Icon name="folder" size={17} />{t('chat.space')}</button>}
-              {!isSide && d.features?.calls === true && conv.canPost && <button className="btn ghost small head-call-video" data-close-header aria-label={t('call.video')} onClick={() => void startCall(id, 'video').catch((e) => toast(errorText(e)))}><Icon name="video" size={17} />{t('call.video')}</button>}
+              {!isSide && d.features?.calls === true && conv.canPost && <button className="btn ghost small head-call-video" data-close-header aria-label={t('call.video')} onClick={() => callIn(id, 'video')}><Icon name="video" size={17} />{t('call.video')}</button>}
               {!embedded && splitAvailable() && (!pane || pane.count < MAX_PANES) && <button className="btn ghost small" data-close-header onClick={() => openDialog((close) => <SplitPicker activeId={id} onClose={close} />)}><Icon name="grid" size={17} />{t('split.add')}</button>}
               {!embedded && conv.canPost && !topics.length && <button className="btn ghost small" data-close-header onClick={() => newTopicDialog(id, topics, (tp) => setTopicFilter(tp.id))}><Icon name="tag" size={17} />{t('topic.newTitle')}</button>}
               <button className={`btn ghost small ${searching ? 'is-on' : ''}`} data-close-header aria-label={t('csearch.open')} aria-pressed={searching} onClick={() => setSearching((value) => !value)}><Icon name="search" size={17} />{t('csearch.open')}</button>
@@ -975,12 +1020,13 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
               )}
             </div>
             <div className="small side-anchor-clamp">
-              {embedded?.anchor ? <><b>{personById(d, embedded.anchor.authorId)?.name}</b> · {embedded.anchor.body}</> : anchorExcerpt}
+              {embedded?.anchor ? <><b>{authorOf(d, embedded.anchor)?.name}</b> · {embedded.anchor.body}</> : anchorExcerpt}
             </div>
           </div>
         )}
         <LineageBar conv={conv} />
         {!embedded && <DerivedPendingStrip conv={conv} />}
+        {!embedded && !isSide && <JoinRequestsStrip conv={conv} />}
 
         {placementFailed && <div className="error" role="alert">{t('chat.unreadLoadFailed')} <button className="link-btn" disabled={local?.loading} onClick={() => void retryUnreadHistory()}>{t('chat.retryUnread')}</button></div>}
         </div>
@@ -988,7 +1034,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         <ChatSleigh />
         {/* El número es el de ahora (no el de al abrir): baja al leer y la píldora se va cuando no queda nada. */}
         {nav.lineAbove && entry && newLine != null && pendingHere > 0 && (
-          <button className="jump-new" onClick={jumpToNewLine} aria-label={t('chat.jumpNew')} title={t('chat.jumpNew')}>{t('chat.newAbove', { n: pendingHere })}</button>
+          <button className="jump-new" onClick={jumpToNewLine} aria-label={t('chat.jumpNew')} title={t('chat.jumpNew')}>{pendingHere === 1 ? t('chat.newAboveOne') : t('chat.newAbove', { n: pendingHere })}</button>
         )}
         {nextTopic && !(nav.lineAbove && pendingHere > 0) && (
           <button className="jump-new jump-next-topic" onClick={goNextTopic} data-testid="next-topic">
@@ -1008,7 +1054,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           {retrying && <div className="hint" role="status" style={{ textAlign: 'center' }}>⟳ {t('chat.reconnecting')}</div>}
           {error && <div className="error" style={{ textAlign: 'center' }}>{error} <button className="link-btn" onClick={() => void openWithRetry()}>{t('chat.retry')}</button></div>}
           {activeFilter && local?.loaded && !rows.some((r) => r.kind === 'msg' || r.kind === 'links') && <div className="topic-empty">{t('topic.empty', { name: topicById.get(activeFilter)!.name })}</div>}
-          <MessageList rows={rows} d={directory} setup={setup} api={api} selected={selected} highlight={highlight} pinned={pinned} anchorId={sideConv?.parentMessageId ?? null} editingId={editing}
+          <MessageList rows={rows} d={directory} setup={setup} api={api} selected={selected} highlight={highlight} pinned={pinned} saved={saved} anchorId={sideConv?.parentMessageId ?? null} editingId={editing}
             byId={byId} bySeq={bySeq} topics={topicById} issues={issueByOrigin} kids={kids} newLabel={newLabel} liveFrom={liveFrom.current} />
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
           {/* CH102: «Configura tu empresa» al final, como siguientes pasos después de la bienvenida. */}
@@ -1036,14 +1082,14 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         <div className="conv-bottom" ref={bottomBar}>
         {isSide && local?.loaded && !(local.messages ?? []).some((m) => m.kind === 'text') && <div className="side-empty">💬 {t('side.emptyChat')}</div>}
         {isSide && conv.canPost && composerEmpty && lastText && lastText.authorId !== d.me.id && (
-          <QuickReplies onSend={(q) => { atBottom.current = true; setCatchingUp(false); void client.send(id, q); }} onAsk={() => setAdding(true)} />
+          <QuickReplies onSend={(q) => { atBottom.current = true; setCatchingUp(false); const { to, blocked } = answerFor(owedIn(conv), null); if (blocked) toast(t('ask.firstConfirm')); else void client.send(id, q, to?.messageId ?? null); }} onAsk={() => setAdding(true)} />
         )}
         <div className="typing">{typers.length ? t(typers.length > 1 ? 'chat.typingMany' : 'chat.typingOne', { names: typers.join(', ') }) : ''}</div>
         <Composer conv={conv} title={title} input={input} handle={composer} embedded={!!embedded} isSide={isSide} ggDm={ggDm} canOpenIssues={canOpenIssues}
           topic={activeFilter ? topicById.get(activeFilter)! : null} messages={local?.messages ?? NO_MESSAGES} lastText={lastText} drafts={drafts} longSending={longSending} setLongSending={setLongSending}
           replyTo={replyTo} setReplyTo={setReplyTo} privateReply={privateReply} setPrivateReply={setPrivateReply}
           gg={{ source: ggSource, host: ggHost, used: ggUsed, shown: ggShown, open: openGg }}
-          onSending={() => { atBottom.current = true; setCatchingUp(false); }} onEmpty={setComposerEmpty} onEditLast={editLast} onNewIssue={() => setNewIssue({})} onOpenIssue={setOpenIssue}
+          onSending={() => { atBottom.current = true; setCatchingUp(false); }} onJump={(seq) => jumpTo(seq)} onEmpty={setComposerEmpty} onEditLast={editLast} onNewIssue={() => setNewIssue({})} onOpenIssue={setOpenIssue}
           // Ancla: el mensaje al que se responde o el último visible con texto; sin ancla no se ofrece.
           onAskSide={embedded || !sideAnchorFor() ? undefined : (p) => { const anchor = sideAnchorFor(); if (anchor) setSideFor({ message: anchor, userIds: [p.id] }); }} />
         </div>
@@ -1088,8 +1134,8 @@ function PinsDialog({ conv, onJump, onClose }: { conv: ConversationDTO; onJump: 
       <div className="list">
         {list?.map((m) => (
           <button key={m.id} className="card conv-card" onClick={() => onJump(m.seq)}>
-            <Avatar person={personById(d, m.authorId)} org={orgById(d, personById(d, m.authorId)?.orgId)} size={28} />
-            <span className="grow" style={{ minWidth: 0 }}><b className="small">{personById(d, m.authorId)?.name}</b><span className="small ellipsis" style={{ display: 'block' }}>{excerpt(m.body, 140)}</span></span>
+            <Avatar person={authorOf(d, m)} org={orgById(d, authorOf(d, m)?.orgId)} size={28} />
+            <span className="grow" style={{ minWidth: 0 }}><b className="small">{authorOf(d, m)?.name}</b><span className="small ellipsis" style={{ display: 'block' }}>{excerpt(m.body, 140)}</span></span>
           </button>
         ))}
       </div>

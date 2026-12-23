@@ -3,10 +3,12 @@ import './TopicActive.css';
 import { useEffect, useRef, useState } from 'react';
 import { TOPIC_COLORS, TOPIC_LIMIT, type ConversationDTO, type MessageDTO, type TopicColor, type TopicDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { openDialog } from '../actions.tsx';
 import { errorText, t } from '../i18n.ts';
 import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { Modal, personById } from '../ui.tsx';
+import { NamedHere } from './AnonMode.tsx';
 import { TOPIC_ALL, orderTopicsForDock } from '../topic-order.ts';
 
 /**
@@ -147,6 +149,7 @@ function NewTopicDialog({ conversationId, list, onClose, onCreated, edit }: { co
   );
   return (
     <Modal title={edit ? t('topic.renameTitle') : t('topic.newTitle')} onClose={onClose}>
+      <NamedHere id={conversationId} />
       <input className="input" autoFocus value={name} maxLength={40} placeholder={t('topic.namePh')} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') void save(); }} />
       <div className="topic-pick">{ICONS.map((i) => <button key={i} className={`topic-pick-icon ${i === icon ? 'is-on' : ''}`} onClick={() => setIcon(i)} aria-label={i}>{i}</button>)}</div>
       <div className="topic-pick">{TOPIC_COLORS.map((c) => <button key={c} className={`topic-swatch c-${c} ${c === color ? 'is-on' : ''}`} onClick={() => setColor(c)} aria-label={t(`topic.colors.${c}` as any)} title={t(`topic.colors.${c}` as any)} />)}</div>
@@ -216,8 +219,8 @@ export function TopicDock({ conv, list, filter, onFilter, counts, unread = {} }:
         .then(() => toast(t('topic.archived', { name: x.name }), { label: t('issue.undo'), run: () => void client.updateTopic(x, { archived: false }).catch((e) => toast(errorText(e))) }, 5000))
         .catch((e) => toast(errorText(e)));
     } },
-    { label: t('topic.remove'), icon: '⌫', danger: true, onSelect: () => {
-      if (!confirm(t('topic.removeConfirm', { name: x.name, n: counts[x.id] ?? 0 }))) return;
+    { label: t('topic.remove'), icon: '⌫', danger: true, onSelect: async () => {
+      if (!(await askYes(t('topic.removeConfirm', { name: x.name, n: counts[x.id] ?? 0 }), t('topic.remove')))) return;
       if (filter === x.id) onFilter(null);
       void client.deleteTopic(x).then(() => toast(t('topic.removed', { name: x.name }))).catch((e) => toast(errorText(e)));
     } },

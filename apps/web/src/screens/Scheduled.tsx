@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import type { ScheduledMessageDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { giveBack, type Unsent } from '../drafts.ts';
 import { errorText, locale, t } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
 import { navigate } from '../router.ts';
 import { Modal, conversationTitle } from '../ui.tsx';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
@@ -77,6 +79,12 @@ function PickWhenDialog({ onClose, onPick, initial }: { onClose: () => void; onP
   );
 }
 
+/** No salió programado, o me arrepentí: vuelve a quedar sin enviar en su chat. Si esa caja no está a la vista, se dice dónde quedó. */
+export function backToBox(conversationId: string, name: string, x: Unsent, why?: string) {
+  const here = giveBack(conversationId, x);
+  if (why || !here) toast([why, here ? '' : t('sched.toDraft', { name })].filter(Boolean).join(' · '), undefined, 6000);
+}
+
 const excerpt = (s: string, n = 120) => { const f = s.replace(/\s+/g, ' ').trim(); return f.length > n ? `${f.slice(0, n - 1)}…` : f; };
 
 function ScheduledRow({ s, showWhere }: { s: ScheduledMessageDTO; showWhere: boolean }) {
@@ -88,7 +96,9 @@ function ScheduledRow({ s, showWhere }: { s: ScheduledMessageDTO; showWhere: boo
   const run = (p: Promise<unknown>, ok?: string) => p.then(() => ok && toast(ok)).catch((e) => toast(errorText(e)));
   const cancel = () => run(client.cancelScheduled(s.id).then(() => toast(t('sched.cancelled'), {
     label: t('issue.undo'),
-    run: () => void client.scheduleMessage(s.conversationId, { body: s.body, sendAt: new Date(Math.max(Date.parse(s.sendAt), Date.now() + 120_000)).toISOString(), mentions: s.mentions, replyTo: s.replyTo }).catch((e) => toast(errorText(e))),
+    run: () => void client.scheduleMessage(s.conversationId, { body: s.body, sendAt: new Date(Math.max(Date.parse(s.sendAt), Date.now() + 120_000)).toISOString(), mentions: s.mentions, replyTo: s.replyTo, ask: s.ask ?? null })
+      // No se pudo volver a programar, y el de antes ya se canceló: el texto no se pierde.
+      .catch((e) => backToBox(s.conversationId, conv ? conversationTitle(d, conv) : '', { text: s.body, mentions: (s.mentions ?? []).map((m) => ({ userId: m.userId, label: s.body.slice(m.start + 1, m.start + m.length) })), quote: null, ask: s.ask ?? undefined }, errorText(e))),
   })));
   return (
     <div className={`card sched-row ${failed ? 'is-failed' : ''}`}>
@@ -107,6 +117,7 @@ function ScheduledRow({ s, showWhere }: { s: ScheduledMessageDTO; showWhere: boo
           </div>
         </form>
       ) : <div className="sched-body">{excerpt(s.body, 400)}</div>}
+      {s.ask && <div className="row small muted" style={{ gap: 6 }}><Icon name={s.ask.kind === 'receipt' ? 'checks' : 'reply'} size={14} />{t(`ask.asks.${s.ask.kind}`)}</div>}
       {failed && s.error && <div className="small error">{s.error}</div>}
       {!editing && (
         <div className="row sched-actions">

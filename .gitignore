@@ -10,3 +10,4 @@ apps/mobile/android/
 apps/mobile/ios/
 .secrets/
 apps/landing/dist/
+apps/desktop/pruebas/web/

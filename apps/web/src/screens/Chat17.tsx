@@ -14,11 +14,12 @@ import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { quickSearch } from '../quick-search.ts';
 import { compareConversations } from '../home-order.ts';
-import { Avatar, ConvAvatar, Modal, conversationTitle, orgById, personById } from '../ui.tsx';
+import { Avatar, ConvAvatar, Modal, authorOf, conversationTitle, orgById, personById } from '../ui.tsx';
 import { EventChatCard, EventComments, IssueChatCard, openEvent } from '../later.tsx';
 import { CommentsNoticeLine } from '../mail-bits.tsx';
 import { issueFlags } from '../issue-bits.tsx';
 import { openDialog } from '../actions.tsx';
+import { asMyself } from './AnonMode.tsx';
 
 // ---------- #grupos ----------
 /** Conversaciones que puedo ver para «#»: el mismo buscador de «Mensaje nuevo» (grupos y chats). */
@@ -176,7 +177,7 @@ export function ChatSearchBar({ conv, onJump, onClose, scroller }: {
       {showList && s.results.length > 0 && (
         <div className="chat-search-list only-desktop" role="listbox">
           {s.results.map((r, i) => {
-            const author = personById(d, r.message.authorId);
+            const author = authorOf(d, r.message);
             return (
               <button key={r.message.id} role="option" aria-selected={i === s.index} className={`chat-search-item ${i === s.index ? 'on' : ''}`} onClick={() => go(i)}>
                 <Avatar person={author} org={orgById(d, author?.orgId)} size={24} />
@@ -325,29 +326,30 @@ function OverdueActions({ issueId, conversationId }: { issueId: string; conversa
   const i = useClient((s) => s.issues[issueId]);
   // Ya con otra fecha (o cerrada), la tarjeta queda como registro y sin botones.
   if (!i || i.status === 'done' || i.status === 'cancelled' || !issueFlags(i).overdue) return null;
-  const setDue = (dueDate: string) => client.updateIssue(issueId, { dueDate }).then(() => toast(t('overdue.moved', { date: dueDateLabel(dueDate) }))).catch((e) => toast(errorText(e)));
+  const change = (patch: Parameters<typeof client.updateIssue>[1], done?: string) => asMyself(conversationId, 'do', () => void client.updateIssue(issueId, patch).then(() => { if (done) toast(done); }).catch((e) => toast(errorText(e))));
+  const setDue = (dueDate: string) => change({ dueDate }, t('overdue.moved', { date: dueDateLabel(dueDate) }));
   const dateMenu = (el: HTMLElement) => {
     const q = quickDueDates();
     const r = el.getBoundingClientRect();
     openMenuAt(r.left, r.bottom + 4, [
-      { label: `${t('overdue.today')} · ${dueDateLabel(q.today)}`, onSelect: () => void setDue(q.today) },
-      { label: `${t('overdue.tomorrow')} · ${dueDateLabel(q.tomorrow)}`, onSelect: () => void setDue(q.tomorrow) },
-      { label: `${t('overdue.monday')} · ${dueDateLabel(q.monday)}`, onSelect: () => void setDue(q.monday) },
+      { label: `${t('overdue.today')} · ${dueDateLabel(q.today)}`, onSelect: () => setDue(q.today) },
+      { label: `${t('overdue.tomorrow')} · ${dueDateLabel(q.tomorrow)}`, onSelect: () => setDue(q.tomorrow) },
+      { label: `${t('overdue.monday')} · ${dueDateLabel(q.monday)}`, onSelect: () => setDue(q.monday) },
       { divider: true },
-      { label: t('overdue.pick'), icon: '📅', onSelect: () => openDialog((close) => <PickDateDialog onClose={close} onPick={(v) => { close(); void setDue(v); }} />) },
+      { label: t('overdue.pick'), icon: '📅', onSelect: () => openDialog((close) => <PickDateDialog onClose={close} onPick={(v) => { close(); setDue(v); }} />) },
     ]);
   };
   const conv = d.conversations.find((c) => c.id === conversationId);
   const ownerMenu = (el: HTMLElement) => {
     const r = el.getBoundingClientRect();
     const items: MenuItem[] = (conv?.memberIds ?? []).map((id) => personById(d, id)).filter((p) => p && p.kind === 'human' && p.id !== i.ownerId)
-      .map((p) => ({ label: p!.id === d.me.id ? `${p!.name} ${t('common.you')}` : p!.name, onSelect: () => void client.updateIssue(issueId, { ownerId: p!.id }).then(() => toast(t('overdue.reassigned', { name: p!.name }))).catch((e) => toast(errorText(e))) }));
+      .map((p) => ({ label: p!.id === d.me.id ? `${p!.name} ${t('common.you')}` : p!.name, onSelect: () => change({ ownerId: p!.id }, t('overdue.reassigned', { name: p!.name })) }));
     openMenuAt(r.left, r.bottom + 4, items);
   };
   return (
     <div className="overdue-actions">
       <button className="btn small" onClick={(e) => dateMenu(e.currentTarget)}>📅 {t('overdue.newDate')}</button>
-      <button className="btn small primary" onClick={() => void client.updateIssue(issueId, { status: 'done' }).catch((e) => toast(errorText(e)))}>✓ {t('overdue.markDone')}</button>
+      <button className="btn small primary" onClick={() => change({ status: 'done' })}>✓ {t('overdue.markDone')}</button>
       <button className="btn small ghost" onClick={(e) => ownerMenu(e.currentTarget)}>👤 {t('overdue.reassign')}</button>
     </div>
   );

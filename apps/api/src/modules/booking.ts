@@ -95,7 +95,7 @@ async function pageBySlug(slug: string): Promise<Page> {
 }
 
 async function publicDTO(p: Page, lang: 'es' | 'en'): Promise<BookingPagePublicDTO> {
-  const org = p.orgId ? (await pool.query('SELECT name FROM organizations WHERE id = $1', [p.orgId])).rows[0]?.name ?? null : null;
+  const org = p.orgId ? (await pool.query('SELECT name FROM organizations WHERE id = $1 AND NOT solo', [p.orgId])).rows[0]?.name ?? null : null;
   const states = await Promise.all(p.hosts.map((h) => connectedCalendar(h.id)));
   return {
     slug: p.slug, title: (lang === 'en' && p.titleEn) || p.title, description: (lang === 'en' && p.descriptionEn) || p.description,

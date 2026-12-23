@@ -4,6 +4,7 @@ import { client } from '../app-client.ts';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { orgById, personById } from '../ui.tsx';
+import { asMyself } from './AnonMode.tsx';
 
 /**
  * Reacciones y emojis (mismas reglas en web, iOS y Android: docs/REACCIONES_ENLACES.md).
@@ -90,7 +91,7 @@ function EmojiPicker({ state, onClose }: { state: PickerState; onClose: () => vo
   useEffect(() => { void loadEmojis().then(setList).catch(() => setList([])); }, []);
   useEffect(() => {
     const down = (e: MouseEvent) => { if (box.current && !box.current.contains(e.target as Node)) onClose(); };
-    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    const key = (e: globalThis.KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); onClose(); } };
     setTimeout(() => document.addEventListener('mousedown', down), 0);
     document.addEventListener('keydown', key);
     return () => { document.removeEventListener('mousedown', down); document.removeEventListener('keydown', key); };
@@ -169,7 +170,11 @@ export function lookRemindAt(now = new Date()) {
   return at;
 }
 
+/** Poner o quitar una reacción. Todas pasan por aquí: si estoy escribiendo en anónimo, antes se avisa que sale con mi nombre. */
 export async function toggleReaction(m: MessageDTO, emoji: string, on: boolean, opts: { actions: boolean; onIssue?: (id: string) => void }) {
+  if (on) asMyself(m.conversationId, 'react', () => void react(m, emoji, on, opts)); else await react(m, emoji, on, opts);
+}
+async function react(m: MessageDTO, emoji: string, on: boolean, opts: { actions: boolean; onIssue?: (id: string) => void }) {
   try {
     const remindAt = on && opts.actions && emoji === REACTION_ACTIONS.look ? lookRemindAt().toISOString() : undefined;
     const r = await client.react(m, emoji, on, { remindAt });
@@ -177,7 +182,8 @@ export async function toggleReaction(m: MessageDTO, emoji: string, on: boolean, 
     else if (on && emoji === REACTION_ACTIONS.done && r.closedReminderIds?.length) toast(t('react.doneReminders'));
     if (r.openIssueId) {
       const issue = client.getState().issues[r.openIssueId];
-      toast(t('react.closeIssue', { title: issue?.title ?? '' }), { label: t('react.closeIssueBtn'), run: () => void client.updateIssue(r.openIssueId!, { status: 'done' }).then(() => toast(t('react.issueClosed'))).catch((e) => toast(errorText(e))) }, 8000);
+      const close = () => void client.updateIssue(r.openIssueId!, { status: 'done' }).then(() => toast(t('react.issueClosed'))).catch((e) => toast(errorText(e)));
+      toast(t('react.closeIssue', { title: issue?.title ?? '' }), { label: t('react.closeIssueBtn'), run: () => asMyself(issue?.conversationId ?? m.conversationId, 'do', close) }, 8000);
     }
   } catch (e) { toast(errorText(e)); }
 }

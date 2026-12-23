@@ -1,18 +1,23 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
-import type { BootstrapDTO, ConversationDTO, PersonDTO } from '@tiecoms/contracts';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { ANON_MIN_MEMBERS, openAccess, type AskKind, type BootstrapDTO, type CalendarEventDTO, type ConversationDTO, type IssueDTO, type PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { onYes } from '../asking.tsx';
 import { muteOptions, mutedText, openCard, openDialog, soundMenu, soundName, unmute } from '../actions.tsx';
 import { byStart, groupsWith, meetingsWith, tasksWith } from '../agenda.ts';
+import { askKinds } from '../asks.ts';
 import { startCall } from '../call.ts';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { isClosed } from '../issue-bits.tsx';
 import { TAG_MAX, canTag, cleanTag, groupMembers, memberTag, saveMemberTag } from '../member-tags.ts';
 import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
+import { AuthorFrom } from '../author-ui.tsx';
+import { ChatWith, CompanyButton } from '../companies-ui.tsx';
 import { groupCards } from '../places.ts';
 import { navigate } from '../router.ts';
 import { Avatar, Modal, OrgMark, conversationSubtitle, conversationTitle, directOtherId, orgById, personById, personInk } from '../ui.tsx';
-import { AddMembersDialog, ConversationIssues, EventRow, IntegrationsPanel, IssueDrawer, IssueRow, NewIssueDialog, PersonalChatDialog, newEvent } from '../later.tsx';
+import { AddMembersDialog, ConversationIssues, EventRow, IntegrationsPanel, IssueDrawer, IssueRow, NewIssueDialog, PersonalChatDialog, newEvent, openCompany, openGroupAccess } from '../later.tsx';
+import { callIn } from './Call.tsx';
 import { RowAvatar } from './InboxList.tsx';
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
 import { openProfile } from './Profile.tsx';
@@ -23,17 +28,16 @@ import '../info.css';
  * están enlazadas: del grupo a su gente, y de cada persona a las reuniones, tareas y grupos que tienen en común.
  */
 
-/** Lo que solo puede hacer el chat que está detrás de la ficha. */
 /** Lo que solo se puede hacer con el chat a la vista. Sin él (desde la lista) la ficha no lo ofrece. */
 export interface InfoHost { search: () => void; pins: () => void; links: () => void; pinned: number }
 const fail = (e: unknown) => toast(errorText(e));
-const first = (name: string) => name.split(' ')[0]!;
-const under = (el: HTMLElement, items: MenuItem[]) => { const r = el.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, items); };
-const openIssue = (id: string) => openCard((close) => <IssueDrawer id={id} onClose={close} />);
-const newTask = (conversationId: string, assigneeIds?: string[]) => openDialog((close) => <NewIssueDialog conversationId={conversationId} assigneeIds={assigneeIds} onClose={close} />);
+export const first = (name: string) => name.split(' ')[0]!;
+export const under = (el: HTMLElement, items: MenuItem[]) => { const r = el.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, items); };
+export const openIssue = (id: string) => openCard((close) => <IssueDrawer id={id} onClose={close} />);
+export const newTask = (conversationId: string, assigneeIds?: string[]) => openDialog((close) => <NewIssueDialog conversationId={conversationId} assigneeIds={assigneeIds} onClose={close} />);
 
 /** Pide los datos al abrir, y distingue «no hay» de «todavía no llegan» y de «no se pudo». */
-function useAsk(ask: () => Promise<unknown>, key: string): { state: 'wait' | 'ok' | 'failed'; again: () => void } {
+export function useAsk(ask: () => Promise<unknown>, key: string): { state: 'wait' | 'ok' | 'failed'; again: () => void } {
   const [n, setN] = useState(0);
   const [state, setState] = useState<'wait' | 'ok' | 'failed'>('wait');
   useEffect(() => {
@@ -46,22 +50,22 @@ function useAsk(ask: () => Promise<unknown>, key: string): { state: 'wait' | 'ok
 }
 
 // ---------- Piezas ----------
-function Section({ title, n, action, children }: { title: string; n?: number; action?: ReactNode; children: ReactNode }) {
+export function Section({ title, n, action, children }: { title: string; n?: number; action?: ReactNode; children: ReactNode }) {
   return <section className="info-sec"><div className="info-sec-head"><h4>{title}{n ? <span>{n}</span> : null}</h4>{action}</div><div className="info-box">{children}</div></section>;
 }
-function Line({ icon, label, value, onClick, tone, end }: { icon: Parameters<typeof Icon>[0]['name']; label: ReactNode; value?: ReactNode; onClick?: (el: HTMLElement) => void; tone?: 'danger' | 'accent'; end?: ReactNode }) {
+export function Line({ icon, label, value, onClick, tone, end }: { icon: Parameters<typeof Icon>[0]['name']; label: ReactNode; value?: ReactNode; onClick?: (el: HTMLElement) => void; tone?: 'danger' | 'accent'; end?: ReactNode }) {
   const body = <><span className="info-ico" aria-hidden><Icon name={icon} size={18} /></span><span className="grow"><span className="info-label">{label}</span>{value && <span className="info-value">{value}</span>}</span></>;
   const cls = `info-line ${tone ? `is-${tone}` : ''}`;
   if (!onClick || end) return <div className={cls}>{onClick ? <button type="button" className="info-line-main" onClick={(e) => onClick(e.currentTarget)}>{body}</button> : body}{end}</div>;
   return <button type="button" className={cls} onClick={(e) => onClick(e.currentTarget)}>{body}<Icon name="down" size={16} /></button>;
 }
-function Actions({ items }: { items: ({ icon: Parameters<typeof Icon>[0]['name']; label: string; onClick: () => void; main?: boolean } | false | undefined)[] }) {
+export function Actions({ items }: { items: ({ icon: Parameters<typeof Icon>[0]['name']; label: string; onClick: (el: HTMLElement) => void; main?: boolean } | false | undefined)[] }) {
   const list = items.filter((x) => !!x);
-  return <div className="info-actions">{list.map((a) => <button key={a.label} type="button" className={`info-action ${a.main ? 'is-main' : ''}`} onClick={a.onClick}><Icon name={a.icon} size={20} /><span>{a.label}</span></button>)}</div>;
+  return <div className="info-actions">{list.map((a) => <button key={a.label} type="button" className={`info-action ${a.main ? 'is-main' : ''}`} onClick={(e) => a.onClick(e.currentTarget)}><Icon name={a.icon} size={20} /><span>{a.label}</span></button>)}</div>;
 }
-const Plus = ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" className="icon-btn info-plus" aria-label={label} title={label} onClick={onClick}><Icon name="plus" size={18} /></button>;
+export const Plus = ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" className="icon-btn info-plus" aria-label={label} title={label} onClick={onClick}><Icon name="plus" size={18} /></button>;
 /** Lo que se dice mientras no hay filas que mostrar. */
-function Nothing({ ask, children }: { ask: ReturnType<typeof useAsk>; children: ReactNode }) {
+export function Nothing({ ask, children }: { ask: ReturnType<typeof useAsk>; children: ReactNode }) {
   if (ask.state === 'wait') return <div className="info-wait" role="status" aria-label={t('common.loading')}><i /><i /></div>;
   if (ask.state === 'failed') return <div className="info-none">{t('info.failed')} <button type="button" className="link-btn" onClick={ask.again}>{t('chat.retry')}</button></div>;
   return <div className="info-none">{children}</div>;
@@ -69,15 +73,15 @@ function Nothing({ ask, children }: { ask: ReturnType<typeof useAsk>; children: 
 
 // ---------- Hablar, llamar, reunirse o dejarle una tarea ----------
 /** Con su chat directo (se crea si no lo había). */
-const withDirect = (userId: string, then: (id: string) => unknown) => void client.openDirect(userId).then((r) => then(r.id)).catch(fail);
-const goDirect = (userId: string, onClose: () => void, call?: 'audio' | 'video') => withDirect(userId, (id) => { onClose(); navigate(`/c/${id}`); return call && startCall(id, call); });
+export const withDirect = (userId: string, then: (id: string) => unknown) => void client.openDirect(userId).then((r) => then(r.id)).catch(fail);
+export const goDirect = (userId: string, onClose: () => void, call?: 'audio' | 'video') => withDirect(userId, (id) => { onClose(); navigate(`/c/${id}`); return call && startCall(id, call); });
 
 /** Todo lo que se puede hacer con alguien de un grupo (clic derecho, mantener pulsado o «···»). */
 export function memberMenu(conv: ConversationDTO, p: PersonDTO): MenuItem[] {
   const d = client.getState().data!;
   const me = p.id === d.me.id, bot = p.kind === 'agent', group = conv.kind !== 'direct', admin = !!conv.adminIds?.includes(p.id), creator = conv.createdBy === p.id;
   const calls = d.features?.calls === true;
-  const setAdmin = (on: boolean) => { if (confirm(t(on ? 'chat.makeAdminConfirm' : 'chat.unmakeAdminConfirm', { name: p.name }))) void client.setMemberAdmin(conv.id, p.id, on).catch(fail); };
+  const setAdmin = (on: boolean) => onYes(t(on ? 'chat.makeAdminConfirm' : 'chat.unmakeAdminConfirm', { name: p.name }), t(on ? 'chat.makeAdmin' : 'chat.unmakeAdmin'), () => client.setMemberAdmin(conv.id, p.id, on).catch(fail), on);
   return [
     { label: t('person.view'), icon: '👤', onSelect: () => openPerson(p, conv.id) },
     ...(me || bot ? [] : [
@@ -91,7 +95,7 @@ export function memberMenu(conv: ConversationDTO, p: PersonDTO): MenuItem[] {
     ...(group && conv.canManage && conv.adminIds && !bot && !p.guest && !(admin && creator) && (!me || admin)
       ? [{ label: t(admin ? (me ? 'chat.leaveAdmin' : 'chat.unmakeAdmin') : 'chat.makeAdmin'), icon: '👑', onSelect: () => setAdmin(!admin) }] : []),
     ...(group && conv.canManage && !me && !creator && !bot
-      ? [{ divider: true }, { label: t('chat.remove'), icon: '⎋', danger: true, onSelect: () => { if (confirm(t('chat.removeConfirm', { name: p.name }))) void client.removeMember(conv.id, p.id).catch(fail); } }] : []),
+      ? [{ divider: true }, { label: t('chat.remove'), icon: '⎋', danger: true, onSelect: () => onYes(t('chat.removeConfirm', { name: p.name }), t('chat.remove'), () => client.removeMember(conv.id, p.id).catch(fail)) }] : []),
   ];
 }
 
@@ -129,7 +133,7 @@ function RoleDialog({ conversationId, userId, onClose }: { conversationId: strin
           <span className="role-preview-title">{t('mtag.preview')}</span>
           <Avatar person={p} org={null} size={34} />
           <div className="role-bubble">
-            <div className="msg-meta"><span className="msg-author" style={{ color: personInk(p.id) }}>{p.name}</span>{clean && <span className="role-chip">{clean}</span>}</div>
+            <div className="msg-meta"><span className="msg-author" style={{ color: personInk(p.id) }}>{p.name}</span><AuthorFrom org={orgById(d, p.orgId)} guest={p.guest} role={clean} still /></div>
             {said ? <span className="role-said">{said.replace(/\s+/g, ' ')}</span> : <><i /><i /></>}
           </div>
         </div>
@@ -183,7 +187,7 @@ function Members({ d, conv }: { d: BootstrapDTO; conv: ConversationDTO }) {
         if (!people.length) return null;
         return (
           <div key={g.org?.id ?? ''} role="group" aria-label={g.org?.name ?? t('info.noCompany')}>
-            {groups.length > 1 && <div className="member-org">{g.org && <OrgMark org={g.org} size={16} />}<span className="ellipsis">{g.org?.name ?? t('info.noCompany')}</span><span>{g.people.length}</span></div>}
+            {groups.length > 1 && <div className="member-org">{g.org ? <CompanyButton org={g.org} size={16} /> : <span className="ellipsis">{t('info.noCompany')}</span>}<span>{g.people.length}</span></div>}
             {people.map((p) => <MemberRow key={p.id} d={d} conv={conv} p={p} />)}
           </div>
         );
@@ -233,13 +237,39 @@ function Shared({ conv, host, onClose }: { conv: ConversationDTO; host?: InfoHos
   );
 }
 
+/**
+ * En un grupo que no es de una comunidad: si cada quien puede escoger escribir en anónimo. Lo decide quien lo administra y lo ven
+ * todos. En una comunidad va junto a quién entra (<Access>).
+ */
+function LetAnon({ conv }: { conv: ConversationDTO }) {
+  const on = !!conv.anonAllowed, can = conv.canManage && ['group', 'internal', 'multi'].includes(conv.kind) && !conv.parentId, [busy, setBusy] = useState(false);
+  const d = useClient((s) => s.data)!, short = ANON_MIN_MEMBERS - conv.memberIds.filter((id) => personById(d, id)?.kind !== 'agent').length;
+  if (conv.communityAccess || (!on && !can)) return null;
+  const set = () => { setBusy(true); void client.letAnon(conv.id, !on).catch(fail).finally(() => setBusy(false)); };
+  return (
+    <Line icon="shield" label={t('am.let')} value={on && short > 0 ? (short === 1 ? t('am.missingOne') : t('am.missing', { n: short })) : t(can ? 'am.letHint' : 'cm.canAnon', { n: ANON_MIN_MEMBERS })}
+      end={can ? <button type="button" className="switch" role="switch" aria-checked={on} aria-label={t('am.let')} disabled={busy} onClick={set} /> : undefined} />
+  );
+}
+
+const always = { receipt: 'ask.alwaysReceipt', answer: 'ask.alwaysAnswer' } as const;
 function Settings({ conv }: { conv: ConversationDTO }) {
+  const d = useClient((s) => s.data)!;
+  // Solo si el servidor ya sabe pedirlo (los anteriores no traen comunidades ni guardados).
+  const ready = useClient((s) => !!s.saved), asks = ready ? askKinds(conv, d.me.id, (id) => personById(d, id)?.kind === 'human') : [];
+  const pick = (alwaysAsk: AskKind | null) => void client.setConversationPrefs(conv.id, { alwaysAsk }).catch(fail);
   const muted = !!conv.mutedUntil && Date.parse(conv.mutedUntil) > Date.now();
   const toggle = (el: HTMLElement) => { if (muted) void unmute(conv); else under(el, [{ label: t('mute.how'), disabled: true }, ...muteOptions(conv)]); };
   return (
     <Section title={t('info.settings')}>
       <Line icon={muted ? 'bellOff' : 'bell'} label={t('mute.switch')} value={mutedText(conv) ?? t('mute.switchHint')} onClick={toggle}
         end={<button type="button" className="switch" role="switch" aria-checked={muted} aria-label={t('mute.switch')} onClick={(e) => toggle(e.currentTarget)} />} />
+      {asks.length > 0 && <Line icon="checks" label={t('ask.alwaysTitle')} value={t(conv.alwaysAsk ? always[conv.alwaysAsk] : 'ask.alwaysNone')} onClick={(el) => under(el, [
+        { label: t('ask.alwaysHint'), disabled: true },
+        { label: t('ask.alwaysNone'), icon: '○', hint: conv.alwaysAsk ? undefined : '✓', onSelect: () => pick(null) },
+        ...asks.map((k) => ({ label: t(always[k]), icon: k === 'receipt' ? '✔✔' : '↩', hint: conv.alwaysAsk === k ? '✓' : undefined, onSelect: () => pick(k) })),
+      ])} />}
+      <LetAnon conv={conv} />
       <Line icon="music" label={t('sound.chat')} value={soundName(conv.sound)} onClick={(el) => under(el, soundMenu(conv).items!)} />
       <Line icon="palette" label={t('info.customize')} onClick={() => openDialog((close) => <PersonalChatDialog conv={conv} onClose={close} />)} />
     </Section>
@@ -260,7 +290,7 @@ function GroupHero({ d, conv }: { d: BootstrapDTO; conv: ConversationDTO }) {
   });
   const photo = (el: HTMLElement) => (conv.avatarUrl ? under(el, [
     { label: t('group.changePhoto'), icon: '📷', onSelect: choose },
-    { label: t('group.removePhoto'), icon: '🗑', danger: true, onSelect: () => { if (confirm(t('group.removeConfirm'))) void client.removeConversationAvatar(conv.id).then(() => toast(t('group.photoRemoved'))).catch(fail); } },
+    { label: t('group.removePhoto'), icon: '🗑', danger: true, onSelect: () => onYes(t('group.removeConfirm'), t('group.removePhoto'), () => client.removeConversationAvatar(conv.id).then(() => toast(t('group.photoRemoved'))).catch(fail)) },
   ]) : choose());
   const save = (e: FormEvent) => {
     e.preventDefault();
@@ -283,25 +313,42 @@ function GroupHero({ d, conv }: { d: BootstrapDTO; conv: ConversationDTO }) {
         </form>
       ) : canEdit ? <button type="button" className="info-name is-editable" title={t('group.rename')} onClick={() => setName(conv.name ?? title)}>{title}<Icon name="edit" size={16} /></button>
         : <div className="info-name">{title}</div>}
-      <div className="info-sub">{[conversationSubtitle(d, conv), tn(conv.memberIds.length, 'n.participant', 'n.participants')].filter(Boolean).join(' · ')}</div>
+      <div className="info-sub">{card ? <ChatWith d={d} c={conv} card={card} /> : conversationSubtitle(d, conv)}{(card?.others.length ?? 0) > 1 ? <span className="is-line">{tn(conv.memberIds.length, 'n.participant', 'n.participants')}</span> : ` · ${tn(conv.memberIds.length, 'n.participant', 'n.participants')}`}</div>
     </div>
+  );
+}
+
+/** En un grupo de una comunidad: si es público o privado, cómo se entra y si se puede escribir en anónimo. */
+function Access({ conv }: { conv: ConversationDTO }) {
+  const a = conv.communityAccess, ws = conv.workspaceId;
+  if (!a || !ws) return null;
+  const how = a === 'announcements' ? t('cm.announceHint') : t(`cm.access.${a}Hint`);
+  return (
+    <section className="info-sec"><div className="info-box">
+      <Line icon={a === 'open' ? 'globe' : a === 'announcements' ? 'megaphone' : a === 'everyone' ? 'people' : 'lock'} label={t(a === 'everyone' ? 'cm.forAll' : `cm.access.${a}`)}
+        value={conv.anonAllowed ? <>{how}<br />{t('cm.canAnon')}.</> : how} onClick={conv.canManage && a !== 'announcements' ? () => openGroupAccess(ws, conv.id) : undefined} />
+    </div></section>
   );
 }
 
 function GroupInfo({ d, conv, host, onClose }: { d: BootstrapDTO; conv: ConversationDTO; host?: InfoHost; onClose: () => void }) {
   const calls = d.features?.calls === true && conv.canPost;
   const mine = memberTag(conv, d.me.id), side = conv.deriveKind === 'side';
-  const scope = conv.kind === 'internal' ? t('chat.scopeInternal', { org: orgById(d, conv.internalOrgId)?.name ?? '' }) : conv.kind === 'multi' ? t('chat.scopeMulti') : t('chat.scopeGroup');
+  // En una comunidad, quién lo lee depende de cómo se entra. Uno oculto es como cualquier otro grupo: nadie puede pedir entrar.
+  const access = conv.communityAccess, open = !!access && openAccess(access);
+  const scope = conv.kind === 'internal' ? t('chat.scopeInternal', { org: orgById(d, conv.internalOrgId)?.name ?? '' }) : conv.kind === 'multi' ? t('chat.scopeMulti')
+    : t(!access || access === 'hidden' ? 'chat.scopeGroup' : access === 'open' || access === 'private' ? `cm.scope.${access}` : 'cm.scope.all');
   return (
     <>
       <GroupHero d={d} conv={conv} />
       <Actions items={[
-        calls && !side && { icon: 'phone', label: t('person.call'), onClick: () => { onClose(); void startCall(conv.id, 'audio').catch(fail); } },
-        calls && !side && { icon: 'video', label: t('info.video'), onClick: () => { onClose(); void startCall(conv.id, 'video').catch(fail); } },
+        calls && !side && { icon: 'phone', label: t('person.call'), onClick: () => { onClose(); callIn(conv.id, 'audio'); } },
+        calls && !side && { icon: 'video', label: t('info.video'), onClick: () => { onClose(); callIn(conv.id, 'video'); } },
         conv.canPost && { icon: 'calendar', label: t('info.meeting'), onClick: () => newEvent({ conversationId: conv.id }) },
         conv.canPost && { icon: 'task', label: t('issue.drawerTitle'), onClick: () => newTask(conv.id) },
         host ? { icon: 'search', label: t('info.search'), onClick: () => { onClose(); host.search(); } } : { icon: 'thread', label: t('cal.toChat'), main: true, onClick: () => { onClose(); navigate(`/c/${conv.id}`); } },
       ]} />
+      <Access conv={conv} />
       {canTag(conv, d.me.id, d.me.id) && <section className="info-sec"><div className="info-box"><Line icon="tag" label={t('mtag.mine')} value={mine ?? t('mtag.empty')} onClick={() => openRole(conv.id, d.me.id)} /></div></section>}
       <Members d={d} conv={conv} />
       {conv.canPost && <Meetings conv={conv} />}
@@ -310,8 +357,8 @@ function GroupInfo({ d, conv, host, onClose }: { d: BootstrapDTO; conv: Conversa
       <Settings conv={conv} />
       {(conv.kind === 'group' || conv.kind === 'internal') && conv.workspaceId && <div className="info-integrations"><IntegrationsPanel conv={conv} /></div>}
       <section className="info-sec"><div className="info-box">
-        <Line icon="leave" tone="danger" label={t('chat.leave')} onClick={() => { if (confirm(t('chat.leaveConfirm'))) void client.removeMember(conv.id, d.me.id).then(() => { onClose(); navigate('/'); }).catch(fail); }} />
-      </div><p className="info-scope"><Icon name="lock" size={13} /> {scope}</p></section>
+        <Line icon="leave" tone="danger" label={t('chat.leave')} onClick={() => onYes(t('chat.leaveConfirm'), t('chat.leave'), () => client.removeMember(conv.id, d.me.id).then(() => { onClose(); navigate('/'); }).catch(fail))} />
+      </div><p className="info-scope"><Icon name={open ? 'globe' : 'lock'} size={13} /> {scope}</p></section>
     </>
   );
 }
@@ -339,32 +386,49 @@ function Security({ d, p }: { d: BootstrapDTO; p: PersonDTO }) {
   );
 }
 
+/** Unas pocas, y las demás al pedirlas. */
+export function Some<T>({ list, n = 4, children }: { list: readonly T[]; n?: number; children: (x: T) => ReactNode }) {
+  const [all, setAll] = useState(false), more = list.length - n;
+  return <>{(all || more < 2 ? list : list.slice(0, n)).map(children)}{more > 1 && <button type="button" className="info-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('info.less') : t('info.more', { n: more })}</button>}</>;
+}
+/** Reuniones con alguien o con una empresa: las que vienen y, si se piden, las que ya pasaron. */
+export function CommonMeetings({ title, none, pick, action }: { title: string; none: string; pick: (all: CalendarEventDTO[]) => { next: CalendarEventDTO[]; past: CalendarEventDTO[] }; action?: ReactNode }) {
+  const events = useClient((s) => s.events), [past, setPast] = useState(false);
+  const ask = useAsk(() => client.loadEvents(new Date(Date.now() - 45 * 86400_000), new Date(Date.now() + 60 * 86400_000)), 'events');
+  const meets = useMemo(() => pick(Object.values(events)), [events, pick]);
+  return (
+    <Section title={title} n={meets.next.length} action={action}>
+      {meets.next.length ? <Some list={meets.next}>{(e) => <EventRow key={e.id} ev={e} />}</Some> : <Nothing ask={ask}>{none}</Nothing>}
+      {past && meets.past.slice(0, 6).map((e) => <EventRow key={e.id} ev={e} />)}
+      {meets.past.length > 0 && <button type="button" className="info-more" aria-expanded={past} onClick={() => setPast(!past)}>{past ? t('info.less') : t('info.pastMeetings')}</button>}
+    </Section>
+  );
+}
+/** Tareas abiertas con alguien o con una empresa, según a quién le tocan. */
+export function CommonTasks({ title, none, pick, action, owner = false }: { title: string; none: string; pick: (all: IssueDTO[]) => { label: string; list: IssueDTO[] }[]; action?: ReactNode; owner?: boolean }) {
+  const issues = useClient((s) => s.issues), ask = useAsk(() => client.loadIssues({ open: true }), 'issues');
+  const parts = useMemo(() => pick(Object.values(issues)).filter((x) => x.list.length), [issues, pick]);
+  return (
+    <Section title={title} n={parts.reduce((n, x) => n + x.list.length, 0)} action={action}>
+      {parts.map((x) => <Fragment key={x.label}><div className="info-sub-head">{x.label}</div><Some list={x.list}>{(i) => <IssueRow key={i.id} i={i} showOwner={owner} onOpen={openIssue} />}</Some></Fragment>)}
+      {!parts.length && <Nothing ask={ask}>{none}</Nothing>}
+    </Section>
+  );
+}
+
 /** Lo que tenemos en común: reuniones, tareas de lado y lado, y los grupos donde estamos los dos. */
 function InCommon({ d, p, onClose }: { d: BootstrapDTO; p: PersonDTO; onClose: () => void }) {
-  const events = useClient((s) => s.events), issues = useClient((s) => s.issues);
-  const askEvents = useAsk(() => client.loadEvents(new Date(Date.now() - 45 * 86400_000), new Date(Date.now() + 60 * 86400_000)), 'events');
-  const askIssues = useAsk(() => client.loadIssues({ open: true }), 'issues');
-  const [past, setPast] = useState(false), [more, setMore] = useState(false), [allMeets, setAllMeets] = useState(false), [allTasks, setAllTasks] = useState(false);
-  const meets = useMemo(() => meetingsWith(Object.values(events), d.me.id, p.id, Date.now()), [events, d.me.id, p.id]);
-  const tasks = useMemo(() => tasksWith(Object.values(issues), d.me.id, p.id), [issues, d.me.id, p.id]);
+  const [more, setMore] = useState(false), me = d.me.id, name = first(p.name);
+  const meets = useCallback((all: CalendarEventDTO[]) => meetingsWith(all, me, p.id, Date.now()), [me, p.id]);
+  const tasks = useCallback((all: IssueDTO[]) => { const x = tasksWith(all, me, p.id); return [{ label: t('info.yourTurn'), list: x.mine }, { label: t('info.theirTurn', { name }), list: x.theirs }]; }, [me, p.id, name]);
   const groups = useMemo(() => groupsWith(d, p.id), [d, p.id]);
   const cards = useMemo(() => groupCards(d), [d]);
-  const name = first(p.name), direct = d.conversations.find((c) => c.kind === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(p.id));
+  const direct = d.conversations.find((c) => c.kind === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(p.id));
   const shownGroups = more ? groups : groups.slice(0, 4);
   return (
     <>
-      <Section title={t('info.commonMeetings')} n={meets.next.length} action={<Plus label={t('info.meetWith', { name })} onClick={() => withDirect(p.id, (id) => newEvent({ conversationId: id }))} />}>
-        {meets.next.length ? (allMeets ? meets.next : meets.next.slice(0, 4)).map((e) => <EventRow key={e.id} ev={e} />) : <Nothing ask={askEvents}>{t('info.noCommonMeetings')}</Nothing>}
-        {!allMeets && meets.next.length > 4 && <button type="button" className="info-more" onClick={() => setAllMeets(true)}>{t('info.seeAllF', { n: meets.next.length })}</button>}
-        {past && meets.past.slice(0, 6).map((e) => <EventRow key={e.id} ev={e} />)}
-        {meets.past.length > 0 && <button type="button" className="info-more" onClick={() => setPast(!past)}>{past ? t('info.less') : t('info.pastMeetings')}</button>}
-      </Section>
-      <Section title={t('info.commonTasks')} n={tasks.theirs.length + tasks.mine.length} action={direct && <Plus label={t('info.giveTask')} onClick={() => newTask(direct.id, [p.id])} />}>
-        {tasks.mine.length > 0 && <><div className="info-sub-head">{t('info.yourTurn')}</div>{(allTasks ? tasks.mine : tasks.mine.slice(0, 4)).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
-        {tasks.theirs.length > 0 && <><div className="info-sub-head">{t('info.theirTurn', { name })}</div>{(allTasks ? tasks.theirs : tasks.theirs.slice(0, 4)).map((i) => <IssueRow key={i.id} i={i} showOwner={false} onOpen={openIssue} />)}</>}
-        {!allTasks && Math.max(tasks.mine.length, tasks.theirs.length) > 4 && <button type="button" className="info-more" onClick={() => setAllTasks(true)}>{t('info.seeAllF', { n: tasks.mine.length + tasks.theirs.length })}</button>}
-        {!tasks.mine.length && !tasks.theirs.length && <Nothing ask={askIssues}>{t('info.noCommonTasks')}</Nothing>}
-      </Section>
+      <CommonMeetings title={t('info.commonMeetings')} none={t('info.noCommonMeetings')} pick={meets} action={<Plus label={t('info.meetWith', { name })} onClick={() => withDirect(p.id, (id) => newEvent({ conversationId: id }))} />} />
+      <CommonTasks title={t('info.commonTasks')} none={t('info.noCommonTasks')} pick={tasks} action={direct && <Plus label={t('info.giveTask')} onClick={() => newTask(direct.id, [p.id])} />} />
       {groups.length > 0 && <Section title={t('person.inGroups')} n={groups.length}>
         {shownGroups.map((c) => {
           const role = memberTag(c, p.id);
@@ -397,7 +461,8 @@ function PersonInfo({ d, p, conv, host, onClose }: { d: BootstrapDTO; p: PersonD
         <span className="info-photo"><Avatar person={p} org={org} size={92} /></span>
         <div className="info-name">{p.name}{me ? <span className="muted"> {t('common.you')}</span> : null}</div>
         {role && <button type="button" className="role-chip is-big" disabled={!canRole} onClick={() => openRole(group!.id, p.id)}>{role}</button>}
-        <div className="info-sub">{[p.title, p.company || org?.name, p.guest ? t('person.guest') : null, bot ? t('chat.bot') : null].filter(Boolean).join(' · ')}</div>
+        <div className="info-sub">{[p.title, org || !p.company ? null : t('person.saysFrom', { company: p.company }), p.guest ? t('person.guest') : null, bot ? t('chat.bot') : null].filter(Boolean).join(' · ')}</div>
+        {org && <button type="button" className="co-chip" title={t('co.view', { name: org.name })} onClick={() => openCompany(`org:${org.id}`)}><OrgMark org={org} size={20} /><span className="ellipsis">{org.name}</span><Icon name="down" size={14} /></button>}
         {time && !me && <div className="info-sub"><Icon name="clock" size={13} /> {t('person.local')}: {time}</div>}
       </div>
       {me ? <Actions items={[{ icon: 'edit', label: t('profile.edit'), onClick: openProfile, main: true }, canRole && { icon: 'tag', label: t('mtag.mine'), onClick: () => openRole(group!.id, p.id) }]} />

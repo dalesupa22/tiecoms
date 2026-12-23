@@ -2,6 +2,8 @@ import { audit, enqueueOutbox, pool, tx } from '../db.ts';
 import { badRequest, forbidden, unauthorized } from '../errors.ts';
 import { verifyPassword } from '../security.ts';
 import { lockAppleAccountForDeletion, queueAppleAccountRevocation } from './apple-auth.ts';
+import { leadGone } from './communities.ts';
+import { PEOPLE } from './domains.ts';
 
 /**
  * Eliminar la cuenta (lo exigen App Store y Google Play). Los mensajes en
@@ -54,11 +56,22 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
     const convs = await c.query('UPDATE conversation_memberships SET removed_at = now(), tag = NULL WHERE user_id = $1 AND removed_at IS NULL RETURNING conversation_id', [userId]);
     for (const r of convs.rows) await enqueueOutbox(c, 'rooms.leave', { conversationId: r.conversation_id, userIds: [userId] });
     await c.query('UPDATE workspace_memberships SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
-    await c.query('DELETE FROM organization_memberships WHERE user_id = $1', [userId]);
+    await leadGone(c, userId, userId, 'account_deleted');
+    const left = await c.query('DELETE FROM organization_memberships WHERE user_id = $1 RETURNING org_id', [userId]);
+    // La empresa que se queda sin nadie suelta sus dominios: quien llegue después con uno abre la suya, sin pedirle permiso a nadie.
+    const orgs = [left.rows.map((r) => r.org_id)];
+    await c.query(`DELETE FROM org_domains d WHERE d.org_id = ANY($1::uuid[]) AND ${PEOPLE('d.org_id')} = 0`, orgs);
+    // Tampoco deja sus papeles (RUT, cámara de comercio, certificación bancaria): ya no hay quien los pueda quitar.
+    const papers = await c.query(
+      `WITH gone AS (DELETE FROM org_documents d WHERE d.org_id = ANY($1::uuid[]) AND ${PEOPLE('d.org_id')} = 0 RETURNING d.file_id)
+       UPDATE files SET deleted_at = COALESCE(deleted_at, now()), updated_at = now() WHERE id IN (SELECT file_id FROM gone) RETURNING id, s3_key`, orgs);
     await c.query('UPDATE invitations SET revoked_at = now() WHERE invited_by = $1 AND accepted_at IS NULL AND revoked_at IS NULL', [userId]);
     await c.query('UPDATE org_invitations SET revoked_at = now() WHERE invited_by = $1 AND accepted_at IS NULL AND revoked_at IS NULL', [userId]);
     await c.query('DELETE FROM user_identities WHERE user_id = $1', [userId]);
     await c.query('DELETE FROM sso_codes WHERE user_id = $1', [userId]);
+    await c.query('DELETE FROM password_resets WHERE user_id = $1', [userId]);
+    await c.query('DELETE FROM company_matches WHERE user_id = $1', [userId]);
+    await c.query('DELETE FROM signup_confirmations WHERE email = $1', [u.email]);
     await c.query('DELETE FROM reminders WHERE user_id = $1', [userId]);
     await c.query('DELETE FROM personal_notes WHERE owner_id = $1', [userId]);
     await c.query('DELETE FROM user_personal_preferences WHERE user_id = $1', [userId]);
@@ -74,7 +87,7 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
         WHERE owner_id = $1 AND (purpose = 'avatar' OR (purpose = 'document' AND (visibility = 'private' OR (workspace_id IS NULL AND conversation_id IS NULL))))
         RETURNING id, s3_key`, [userId],
     );
-    for (const file of personalFiles.rows) {
+    for (const file of [...personalFiles.rows, ...papers.rows]) {
       await c.query(
         `INSERT INTO jobs (kind, payload, dedupe_key) VALUES ('account.delete_file', $1, $2)
           ON CONFLICT (dedupe_key) DO NOTHING`,

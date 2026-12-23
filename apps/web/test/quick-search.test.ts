@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BootstrapDTO, ConversationDTO } from '@tiecoms/contracts';
-import { companyLine, companyOf, destinationLabel, directWith, issueDestinations, peopleByOrg, quickSearch, recentPeopleIds, searchChats, searchGroups, searchPeople, type Namer } from '../src/quick-search.ts';
+import { companyLine, companyOf, destinationLabel, directWith, issueDestinations, peopleByOrg, quickSearch, recentPeopleIds, searchChats, searchCompanies, searchGroups, searchPeople, type Namer } from '../src/quick-search.ts';
 
 // Búsqueda rápida (personas, grupos y chats), «Recientes» de Mensaje nuevo y destinos de «＋ Nuevo asunto».
 // Mismo escenario que apps/ios/TieComsTests/QuickSearchTests.swift.
@@ -37,6 +37,15 @@ const names: Namer = { title: (c) => c.kind === 'direct' ? d.people.find((p) => 
 const ids = (xs: { id: string }[]) => xs.map((x) => x.id);
 
 describe('búsqueda rápida', () => {
+  it('empresas: por parte del nombre, la mía de última; también la que aún no entra, y no la de quien va a su nombre', () => {
+    const found = (q: string, extra: Partial<BootstrapDTO> = {}) => searchCompanies({ ...d, ...extra } as BootstrapDTO, q).map((c) => c.key);
+    expect(found('ongo')).toEqual(['org:oB']);
+    expect(found('XERT')).toEqual(['org:oA']);
+    expect(found('e', {})).toEqual([]); // Con una sola letra saldrían todas.
+    expect(found('er', { organizations: [...d.organizations, org('oD', 'Mercurio')] })).toEqual(['org:oD', 'org:oA']);
+    expect(found('laura', { organizations: [...d.organizations, { ...org('oL', 'Laura Pineda'), personId: 'laura' }] })).toEqual([]);
+    expect(found('nest', { workspaces: [...d.workspaces, { ...ws('wNew', 'Nestlé', 'oA', ['oA']), counterpartName: 'Nestlé' }] })).toEqual(['pending:nestlé']);
+  });
   it('personas sin directo también salen; nunca los agentes', () => {
     expect(ids(searchPeople(d, 'mariana'))).toEqual(['mar']);
     expect(searchPeople(d, 'asist')).toEqual([]);

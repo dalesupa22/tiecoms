@@ -1,11 +1,12 @@
 import type { ClientNotice } from '@tiecoms/client-core';
-import { client, platform } from './app-client.ts';
+import { client, onOtherAccount, platform } from './app-client.ts';
 import { getLang, t } from './i18n.ts';
 import { stripChatFormat } from '@tiecoms/contracts';
-import { toast } from './menu.tsx';
+import { dropToast, toast } from './menu.tsx';
 import { BASE, navigate } from './router.ts';
 import { isOpenInPanes } from './split.ts';
-import { conversationTitle, personById } from './ui.tsx';
+import { authorOf, conversationTitle, personById } from './ui.tsx';
+import { companiesIn, companiesShort } from './companies.ts';
 import { placeWorkspace } from './places.ts';
 import type { BootstrapDTO, ConversationDTO } from '@tiecoms/contracts';
 import { activeUntil, mayAlert, shouldSound } from './silence.ts';
@@ -39,11 +40,14 @@ function farFromEnd(conversationId: string) {
   return el.scrollHeight - el.scrollTop - el.clientHeight > el.clientHeight;
 }
 
-/** «Empresa - Grupo» (p. ej. «Xertify - General») para chats de un espacio; igual que en los push del servidor. */
+/** «Empresa - Grupo» (p. ej. «Xertify - General», «Los Andes + Rosario - Comité») para chats de un espacio; igual que en los push del servidor (groupLabels). */
 export function groupNoticeTitle(d: BootstrapDTO, c: ConversationDTO): string | null {
   const ws = c.workspaceId ? d.workspaces.find((w) => w.id === c.workspaceId) : null;
   if (!ws || c.kind === 'direct') return null;
-  return `${placeWorkspace(d, ws).name} - ${conversationTitle(d, c)}`;
+  const inside = ws.community ? [] : companiesIn(d, c), home = placeWorkspace(d, ws), title = conversationTitle(d, c);
+  // Lo que hice a mi nombre no es de una empresa: solo el nombre del grupo.
+  if (!inside.length && home.section === 'org' && home.org?.personId) return title;
+  return `${inside.length > 1 ? companiesShort(inside) : inside[0]?.name ?? home.name} - ${title}`;
 }
 
 /**
@@ -94,8 +98,18 @@ function anotherClientAlerts(): boolean {
   return platform === 'web' && (devices.desktop || webPush.active);
 }
 
+// El aviso de que esta pestaña se cerró sobra apenas alguien vuelve a entrar en ella.
+onOtherAccount(() => { if (client.getState().data) dropToast('other-account'); });
+
 export function handleNotice(n: ClientNotice) {
   if (n.kind === 'devices') { devices.desktop = n.desktop; devices.webFocused = n.webFocused; return; }
+  if (n.kind === 'otherAccount') {
+    // La pestaña se cierra enseguida: antes, las cajas guardan lo último que se alcanzó a escribir.
+    window.dispatchEvent(new Event('pagehide'));
+    toast(`${t('tab.other', { name: n.name })}${n.unsent ? ` ${t('tab.otherKept')}` : ''}`, { label: t('tab.otherGo'), run: () => location.assign(`${BASE}/`) }, 86_400_000, 'other-account');
+    return;
+  }
+  if (n.kind === 'askDropped') { toast(t('ask.dropped'), undefined, 9000); return; }
   const d = client.getState().data;
   if (!d) return;
   const dnd = activeUntil(d.me.dndUntil);
@@ -115,7 +129,7 @@ export function handleNotice(n: ClientNotice) {
     // queda en la pestaña (CH093): si el sistema bloquea esas notificaciones, es lo que se ve al volver.
     const deferred = hidden && anotherClientAlerts();
     if (!deferred && shouldSound(check)) playMessageSound(conv?.sound ?? d.me.messageSound, !!n.mentioned);
-    const who = personById(d, n.message.authorId)?.name ?? '';
+    const who = authorOf(d, n.message)?.name ?? '';
     // Una sola vista: nunca el contenido en la notificación.
     const body = n.message.viewOnce ? (n.message.attachments?.some((x) => x.kind === 'voice') ? t('once.voice') : n.message.attachments?.length ? t('once.photo') : t('once.message')) : stripChatFormat(n.message.body).slice(0, 160);
     const group = conv ? groupNoticeTitle(d, conv) : null;
@@ -143,7 +157,7 @@ export function handleNotice(n: ClientNotice) {
       // Escritorio en segundo plano sin notificaciones del sistema: que al menos rebote el Dock / parpadee la barra.
       if (hidden && isDesktopApp() && !notified && !deferred) void import('./desktop.ts').then((m) => m.nudge());
       // En otra pantalla (o con la pestaña oculta y sin permiso de avisos): burbuja con quién, dónde y el mensaje; un clic abre el chat.
-      const person = personById(d, n.message.authorId) ?? null;
+      const person = authorOf(d, n.message);
       showMessageBubble({
         conversationId: n.conversationId, seq: n.message.seq, person, mentioned: !!n.mentioned, body,
         title: n.mentioned ? t('mention.mentionedYou', { name: who }) : who,

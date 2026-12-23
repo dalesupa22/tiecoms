@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEve
 import { TASK_STATES, taskState, taskStateLabel, type TaskState } from '@tiecoms/contracts';
 import type { BootstrapDTO, IssueDTO, IssueEventDTO, IssueFieldValue, IssueReview, IssueStatus, IssueVisibility, TaskInboxReason } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { myCompany } from '../companies.ts';
 import { updateIssuePreferences, usePersonalPreferences } from '../personal-prefs.ts';
 import { PinToGrid } from './Tray.tsx';
 import { setDrag } from '../grid-actions.ts';
@@ -21,6 +22,7 @@ import { TaskAttachments } from './TaskAttachments.tsx';
 import { FieldControl, TaskColumnsDialog, columnsOf, useTaskColumns } from './TaskColumns.tsx';
 import { historicalPerson } from '../historical-author.ts';
 import { HistoricalAuthorBadge, HistoricalRoles, historicalAuthorLabel } from '../historical-author-badge.tsx';
+import { NamedHere, asMyself } from './AnonMode.tsx';
 
 /** Autor histórico se usa solo para mostrar este evento ya autorizado; nunca como contacto. */
 function issueEventPerson(d: BootstrapDTO, e: IssueEventDTO) {
@@ -231,6 +233,8 @@ export function TaskReply({ issue, compact = false, onSent }: { issue: IssueDTO;
   };
   return (
     <div ref={box} className={`task-reply ${compact ? 'is-compact' : ''} ${isTicket && toClient ? 'is-to-client' : ''}`} {...dropProps}>
+      {/* En la ficha ya lo dice arriba. */}
+      {compact && (!!text || files.length > 0) && <NamedHere id={issue.conversationId} />}
       <textarea className="input" rows={compact ? 1 : 3} maxLength={20000} value={text} placeholder={compact ? t('task.cardComment') : t('issue.commentPh')}
         onChange={(e) => setText(e.target.value)}
         onPaste={onPaste}
@@ -442,6 +446,7 @@ function NewFlowCardDialog({ defaultConv, onClose, onCreated }: { defaultConv: s
   };
   return (
     <Modal title={taskText('Nueva tarjeta', 'New card')} onClose={onClose}>
+      <NamedHere id={conv} />
       <form className="new-card" onSubmit={(e) => void submit(e)}>
         <label className="field"><span>{taskText('Título', 'Title')}</span>
           <input className="input" autoFocus required minLength={2} maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} placeholder={taskText('Qué hay que hacer (p. ej. Habilitar la cuenta de Moodle para las microcredenciales)', 'What needs to be done')} /></label>
@@ -621,6 +626,7 @@ export function QuickAddIssue({ conversationId, defaultDest }: { conversationId?
   }
   return (
     <form className="issue-quick" onSubmit={submit}>
+      {typing && <NamedHere id={conv} />}
       <span className="issue-check ghost" aria-hidden>＋</span>
       <input className="grow" placeholder={t('issue.quickPh')} onKeyDown={(e) => { if (e.key === 'Escape') setTitle(''); }} maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} aria-label={t('issue.title')} />
       {typing && !conversationId && (
@@ -719,6 +725,7 @@ export function NewIssueDialog({ conversationId, originMessageId, defaultTitle =
   }
   return (
     <Modal title={t('issue.newTitle')} onClose={onClose}>
+      <NamedHere id={conv} />
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <label className="field"><span>{t('issue.title')}</span><input className="input" required minLength={2} maxLength={200} autoFocus value={title} onChange={(e) => setTitle(e.target.value)} /></label>
         {!conversationId && (
@@ -824,6 +831,7 @@ export function IssueDrawer({ id: startId, onClose }: { id: string; onClose: () 
   // Un solo paso por pregunta: ¿quién?, ¿para cuándo?, ¿cómo va? Y un solo botón grande para terminar.
   return (
     <Modal title={isPersonal(i) ? `🔒 ${t('issue.personalOption')}` : conv ? conversationTitle(d, conv) : t('nav.issues')} onClose={onClose}>
+      <NamedHere id={i.conversationId} />
       <label className="issue-title-wrap">
         <input key={i.title} className={`issue-title-edit ${done ? 'is-done' : ''}`} defaultValue={i.title} maxLength={200} aria-label={t('issue.title')}
           onKeyDown={(e) => { if (e.key === 'Enter') e.currentTarget.blur(); if (e.key === 'Escape') { e.currentTarget.value = i.title; e.currentTarget.blur(); } }}
@@ -1111,12 +1119,14 @@ export function IssuesBody() {
   for (const i of eligible) { const k = i.parentIssueId && all[i.parentIssueId] ? all[i.parentIssueId]!.conversationId : i.conversationId; if (k) groupCounts.set(k, (groupCounts.get(k) ?? 0) + 1); }
   const groupOptions = [...groupCounts.entries()].map(([k, n]) => [k, convTitle(k), n] as [string, string, number]).sort((a, b) => a[1].localeCompare(b[1]));
   const fresh = inbox.map((x) => ({ x, i: all[x.issueId] })).filter((r): r is { x: typeof r.x; i: IssueDTO } => !!r.i);
-  const move = async (taskId: string, status: IssueStatus) => {
-    if (!all[taskId] || pendingMoves.has(taskId) || all[taskId]!.status === status) return;
-    setPendingMoves((ids) => new Set([...ids, taskId])); setError(null);
-    try { await client.updateIssue(taskId, { status }); }
-    catch (err) { setError(errorText(err)); }
-    finally { setPendingMoves((ids) => { const next = new Set(ids); next.delete(taskId); return next; }); }
+  /** Mover una tarjeta se ve con mi nombre en su chat. */
+  const moving = (i: IssueDTO, run: () => Promise<unknown>) => asMyself(i.conversationId, 'do', () => {
+    setPendingMoves((ids) => new Set([...ids, i.id])); setError(null);
+    void run().catch((err) => setError(errorText(err))).finally(() => setPendingMoves((ids) => { const next = new Set(ids); next.delete(i.id); return next; }));
+  });
+  const move = (taskId: string, status: IssueStatus) => {
+    const i = all[taskId];
+    if (i && !pendingMoves.has(taskId) && i.status !== status) moving(i, () => client.updateIssue(taskId, { status }));
   };
   // Soltar en una etapa del flujo: a la IA (el agente del grupo), por revisar, intervención humana o aprobar.
   // Esperando respuesta con un agente a cargo = el agente preguntó algo.
@@ -1126,15 +1136,14 @@ export function IssuesBody() {
   // Grupo o chat de la tarea (en la tarjeta del flujo cuando no hay filtro de grupo).
   const groupName = (i: IssueDTO) => { const k = convOf(i); if (k === PERSONAL) return t('issue.personalShort'); const c = d.conversations.find((x) => x.id === k); return c ? conversationTitle(d, c) : null; };
   // Soltar en una columna: en espera (sin responsable), en proceso, por revisar, necesita persona o completar.
-  const moveToStage = async (taskId: string, stage: FlowStage) => {
+  const moveToStage = (taskId: string, stage: FlowStage) => {
     const i = all[taskId];
     if (!i || pendingMoves.has(taskId) || flowStage(i, agentAsks(i)) === stage) return;
-    setPendingMoves((ids) => new Set([...ids, taskId])); setError(null);
-    try {
+    // Sin responsable hay que elegir a quién (agente o persona): se abre la tarjeta.
+    if (stage === 'work' && !taskAssignees(i).length) { setOpen(i.id); return; }
+    moving(i, async () => {
       if (stage === 'new') { if (i.review) await client.reviewIssue(i.id, null); await client.updateIssue(i.id, { assigneeIds: [], status: 'open' }); }
       else if (stage === 'work') {
-        // Sin responsable hay que elegir a quién (agente o persona): se abre la tarjeta.
-        if (!taskAssignees(i).length) { setOpen(i.id); return; }
         // Desde «Por revisar» o «Necesita persona»: arrastrar a «En proceso» = devolverla a quien la resolvió (el agente
         // vuelve a tomarla y lee los comentarios y archivos nuevos). El servidor la reasigna a quien pidió la revisión.
         if (i.review === 'pending' || i.review === 'human') {
@@ -1146,8 +1155,7 @@ export function IssuesBody() {
       } else if (stage === 'review') await client.reviewIssue(i.id, 'pending');
       else if (stage === 'human') await client.reviewIssue(i.id, 'human');
       else if (stage === 'done') { if (i.review === 'pending') await client.reviewIssue(i.id, 'approved'); else await client.updateIssue(i.id, { status: 'done' }); }
-    } catch (err) { setError(errorText(err)); }
-    finally { setPendingMoves((ids) => { const next = new Set(ids); next.delete(taskId); return next; }); }
+    });
   };
   return (
     <>
@@ -1199,12 +1207,12 @@ export function IssuesBody() {
         groupFilter === 'all' ? taskText('Todos los grupos y chats', 'All groups and chats') : convTitle(groupFilter),
         stateFilter === 'all' ? null : stateFilter === 'open' ? taskText('Abiertas', 'Open') : stateLabel(stateFilter),
       ].filter(Boolean).join(' · ')}</div>}
-      {view === 'board' && <div className="task-board">{ISSUE_STATUSES.map((status) => <section key={status} className="task-board-column" aria-busy={pendingMoves.size > 0} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-chaggu-issue-id')) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; } }} onDrop={(e) => { e.preventDefault(); e.stopPropagation(); const taskId = e.dataTransfer.getData('application/x-chaggu-issue-id'); void move(taskId, status); }}><h3>{t(`issue.st.${status}`)} · {list.filter((i) => i.status === status).length}</h3>{list.filter((i) => i.status === status).map((i) => <IssueRow key={i.id} i={i} showWhere onOpen={setOpen} />)}</section>)}</div>}
+      {view === 'board' && <div className="task-board">{ISSUE_STATUSES.map((status) => <section key={status} className="task-board-column" aria-busy={pendingMoves.size > 0} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-chaggu-issue-id')) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; } }} onDrop={(e) => { e.preventDefault(); e.stopPropagation(); const taskId = e.dataTransfer.getData('application/x-chaggu-issue-id'); move(taskId, status); }}><h3>{t(`issue.st.${status}`)} · {list.filter((i) => i.status === status).length}</h3>{list.filter((i) => i.status === status).map((i) => <IssueRow key={i.id} i={i} showWhere onOpen={setOpen} />)}</section>)}</div>}
       {view === 'table' && list.length > 0 && <IssueTable list={list} onOpen={setOpen} />}
       {view === 'flow' && <div className="flow-live small muted" title={taskText('Las tarjetas se mueven solas cuando cambian', 'Cards move by themselves when they change')}><span className="flow-live-dot" aria-hidden />{taskText('En vivo', 'Live')}</div>}
       {view === 'flow' && <div className="task-board task-flow">{FLOW_STAGES.map((stage) => {
         const items = list.filter((i) => !i.parentIssueId && flowStage(i, agentAsks(i)) === stage);
-        return <section key={stage} className={`task-board-column flow-${stage}`} aria-busy={pendingMoves.size > 0} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-chaggu-issue-id')) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; } }} onDrop={(e) => { e.preventDefault(); e.stopPropagation(); void moveToStage(e.dataTransfer.getData('application/x-chaggu-issue-id'), stage); }}><h3>{flowLabel(stage)} · {items.length}</h3>{stage === 'new' && <button className="chip fc-new-btn" onClick={() => setCreating(true)}>＋ {taskText('Nueva tarjeta', 'New card')}</button>}{items.map((i) => <FlowCard key={i.id} i={i} stage={stage} where={groupFilter === 'all' ? groupName(i) : null} needsCustomer={customerGroups.has(convOf(i))} onOpen={setOpen} onError={setError} />)}{items.length === 0 && <div className="fc-empty small muted">{stage === 'new' ? taskText('Los tickets nuevos esperan aquí a que alguien los asigne a un agente o a una persona.', 'New tickets wait here until someone assigns them.') : taskText('Nada aquí', 'Nothing here')}</div>}</section>;
+        return <section key={stage} className={`task-board-column flow-${stage}`} aria-busy={pendingMoves.size > 0} onDragOver={(e) => { if (e.dataTransfer.types.includes('application/x-chaggu-issue-id')) { e.preventDefault(); e.stopPropagation(); e.dataTransfer.dropEffect = 'move'; } }} onDrop={(e) => { e.preventDefault(); e.stopPropagation(); moveToStage(e.dataTransfer.getData('application/x-chaggu-issue-id'), stage); }}><h3>{flowLabel(stage)} · {items.length}</h3>{stage === 'new' && <button className="chip fc-new-btn" onClick={() => setCreating(true)}>＋ {taskText('Nueva tarjeta', 'New card')}</button>}{items.map((i) => <FlowCard key={i.id} i={i} stage={stage} where={groupFilter === 'all' ? groupName(i) : null} needsCustomer={customerGroups.has(convOf(i))} onOpen={setOpen} onError={setError} />)}{items.length === 0 && <div className="fc-empty small muted">{stage === 'new' ? taskText('Los tickets nuevos esperan aquí a que alguien los asigne a un agente o a una persona.', 'New tickets wait here until someone assigns them.') : taskText('Nada aquí', 'Nothing here')}</div>}</section>;
       })}</div>}
       {view !== 'board' && view !== 'table' && view !== 'flow' && sections.map(([k, items]) => (
         <section key={k} style={{ marginBottom: 18 }}>
@@ -1234,7 +1242,8 @@ export function IssuesScreen() {
 /** Visibilidad por defecto de una tarea: si en el chat hay más de una empresa, «solo mi empresa». */
 function defaultVisibility(d: BootstrapDTO, conversationId: string | null): IssueVisibility {
   const orgs = new Set(membersOf(d, conversationId).map((p) => p.orgId ?? 'guest'));
-  return orgs.size > 1 && d.me.primaryOrgId ? 'org' : 'all';
+  // Sin empresa, «solo mi empresa» sería solo yo.
+  return orgs.size < 2 || !d.me.primaryOrgId ? 'all' : myCompany(d) ? 'org' : 'private';
 }
 
 /**
@@ -1256,7 +1265,7 @@ function TaskQuickAdd({ parent, conversationId, autoFocus }: { parent: IssueDTO;
   const [pickOther, setPickOther] = useState(false);
   const outsider = assigneeIds.some((uid) => !members.some((p) => p.id === uid));
   const effective: IssueVisibility = outsider && vis === 'all' ? 'private' : vis;
-  const myOrg = orgById(d, d.me.primaryOrgId);
+  const myOrg = myCompany(d);
   const contacts = d.people.filter((p) => p.kind === 'human' && !members.some((m) => m.id === p.id) && p.id !== d.me.id);
   const owner = personById(d, ownerId);
   async function submit(e: FormEvent) {
@@ -1337,6 +1346,7 @@ export function TasksDialog({ parentId, conversationId, onClose }: { parentId: s
   if (!parent) return null;
   return (
     <Modal title={t('task.dialogTitle', { title: parent.title })} onClose={onClose}>
+      <NamedHere id={parent.conversationId} />
       <TasksSection parentId={parentId} conversationId={conversationId} onOpen={setOpen} />
       <div className="modal-actions"><button className="btn primary" onClick={onClose}>{t('common.done')}</button></div>
     </Modal>
@@ -1346,7 +1356,7 @@ export function TasksDialog({ parentId, conversationId, onClose }: { parentId: s
 /** Quién ve la tarea (solo quien la creó lo cambia). */
 function VisibilityChoice({ issue }: { issue: IssueDTO }) {
   const d = useClient((s) => s.data)!;
-  const myOrg = orgById(d, d.me.primaryOrgId);
+  const myOrg = myCompany(d);
   const set = (visibility: IssueVisibility) => client.updateIssue(issue.id, { visibility }).catch((e) => toast(errorText(e)));
   const opts: [IssueVisibility, string][] = [['all', t('task.visAll')], ...(myOrg ? [['org', t('task.visOrg', { org: myOrg.name })] as [IssueVisibility, string]] : []), ['private', t('task.visPrivate')]];
   return (
@@ -1377,6 +1387,7 @@ export function SideFromIssueDialog({ issue, onClose }: { issue: IssueDTO; onClo
   };
   return (
     <Modal title={t('task.sidechat')} onClose={onClose}>
+      <NamedHere id={issue.conversationId} />
       <div className="muted">{t('task.sideExplain', { title: issue.title })}</div>
       <div className="chips" style={{ margin: '12px 0' }}>
         {others.map((p) => (

@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState, type ReactNode, type Ref } from 'react';
-import { MailPickDialog, NewIssueDialog, newEvent, newRoomDialog, startMeetingNow } from '../later.tsx';
+import { MailPickDialog, NewIssueDialog, newEvent, newRoomDialog, openCompany, openNewCommunity, startMeetingNow } from '../later.tsx';
 import type { BootstrapDTO, ChatSearchResultDTO, ConversationDTO, PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { openDialog } from '../actions.tsx';
+import { CompanyLogo } from '../companies-ui.tsx';
 import { errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { flashPane } from '../split.ts';
-import { Avatar, conversationSubtitle, conversationTitle, orgById, personById } from '../ui.tsx';
-import { directWith, issueDestinations, quickSearch, type Namer, type QuickResults } from '../quick-search.ts';
+import { Avatar, authorShort, conversationSubtitle, conversationTitle, orgById } from '../ui.tsx';
+import { directWith, isEmptyResults, issueDestinations, quickSearch, type Namer, type QuickResults } from '../quick-search.ts';
 import { NewChatDialog } from './Chats.tsx';
 import { JoinWithCodeDialog, openCreateGroup } from './Groups.tsx';
 import { ChatRow, useRowData } from './InboxList.tsx';
@@ -25,6 +26,7 @@ export function createMenuItems(): MenuItem[] {
   const canIssue = !!d && issueDestinations(d).length > 0;
   return [
     { label: t('groups.new'), icon: '▦', onSelect: () => openCreateGroup() },
+    { label: t('cm.new'), icon: '🏘', onSelect: () => openNewCommunity() },
     { label: t('issue.newTitle'), icon: '◆', disabled: !canIssue,
       onSelect: () => openDialog((close) => <NewIssueDialog onClose={close} onCreated={(i) => navigate(`/c/${i.conversationId}?issue=${i.id}`)} />) },
     // Como «Nueva» de Google Meet: un enlace para después, una reunión ya, o programarla en el calendario.
@@ -85,10 +87,11 @@ export const namerFor = (d: BootstrapDTO): Namer => ({ title: (c) => conversatio
 export const roleLine = (p: PersonDTO) => [p.title, p.area].filter(Boolean).join(' · ');
 
 /** Persona con su foto, cargo o empresa y un globito (clic = abre el chat). */
-export function PersonRow({ d, p, active = false, onOpen }: { d: BootstrapDTO; p: PersonDTO; active?: boolean; onOpen: () => void }) {
+/** `within`: ya estoy en la página de su empresa, así que no se repite en cada fila. */
+export function PersonRow({ d, p, active = false, within = false, onOpen }: { d: BootstrapDTO; p: PersonDTO; active?: boolean; within?: boolean; onOpen: () => void }) {
   const org = orgById(d, p.orgId);
   const me = p.id === d.me.id;
-  const line = me ? t('self.rowHint') : [roleLine(p), org?.name ?? (p.guest ? t('common.guest') : '')].filter(Boolean).join(' · ');
+  const line = me ? t('self.rowHint') : [roleLine(p), within ? '' : org?.name ?? (p.guest ? t('common.guest') : '')].filter(Boolean).join(' · ');
   return (
     <button type="button" className={`person-row ${active ? 'is-active' : ''}`} onClick={onOpen} title={t('search.opensChat')} data-active={active || undefined}>
       <Avatar person={p} org={org} size={32} />
@@ -117,19 +120,29 @@ export function firstResult(r: QuickResults, order: Part[]): (() => void) | null
     const c: ConversationDTO | undefined = part === 'groups' ? r.groups[0] : part === 'chats' ? r.chats[0] : undefined;
     if (c) return () => navigate(`/c/${c.id}`);
   }
-  return null;
+  // Buscar es, casi siempre, para escribir: Enter abre un chat, y el perfil de una empresa solo si no hay nada más.
+  const co = r.companies[0];
+  return co ? () => openCompany(co.key) : null;
 }
 
 /** Al buscar en Grupos o DMs también salen personas (clic = escribirle), grupos y chats; quien tiene su directo en Chats no se repite. */
 export function QuickSearchSections({ query, order, withMessages = false }: { query: string; order: Part[]; withMessages?: boolean }) {
   const { dir: d, groups, day } = useRowData();
   const r = useQuickResults(query);
-  const empty = !r.people.length && !r.groups.length && !r.chats.length;
   // Si abajo se buscan mensajes, el «sin resultados» lo decide esa sección.
-  if (empty) return withMessages ? null : <div className="empty">{t('search.none', { q: query.trim() })}</div>;
-  const head = (k: 'search.people' | 'search.groups' | 'search.chats') => <div className="eyebrow quick-head">{t(k)}</div>;
+  if (isEmptyResults(r)) return withMessages ? null : <div className="empty">{t('search.none', { q: query.trim() })}</div>;
+  const head = (k: 'search.companies' | 'search.people' | 'search.groups' | 'search.chats') => <div className="eyebrow quick-head">{t(k)}</div>;
   return (
     <div className="quick-results">
+      {r.companies.length > 0 && (
+        <section>{head('search.companies')}
+          {r.companies.slice(0, 3).map((x) => (
+            <button key={x.key} type="button" className="person-row" onClick={() => openCompany(x.key)}>
+              <CompanyLogo co={x} size={32} /><b className="grow ellipsis">{x.name}</b>{(x.pending || x.org?.myRole) && <span className="tag">{t(x.pending ? 'gh.pending' : 'gh.mine')}</span>}<Icon name="next" size={15} />
+            </button>
+          ))}
+        </section>
+      )}
       {order.map((part) => {
         if (part === 'people' && r.people.length) return (
           <section key={part}>{head('search.people')}
@@ -211,7 +224,6 @@ export function MessageSearchSection({ query, hasQuick }: { query: string; hasQu
       {results?.length === 0 && hasQuick && <div className="hint" style={{ padding: '4px 10px' }}>{t('search.noMessages')}</div>}
       {results?.map((r) => {
         const conv = d.conversations.find((c) => c.id === r.message.conversationId);
-        const author = personById(d, r.message.authorId);
         return (
           <button key={r.message.id} className="msg-search-row" onClick={() => navigate(`/c/${r.message.conversationId}?m=${r.message.seq}`)}>
             <span className="row" style={{ gap: 6 }}>
@@ -220,7 +232,7 @@ export function MessageSearchSection({ query, hasQuick }: { query: string; hasQu
             </span>
             <span className="small msg-search-snip">
               {r.field === 'mail' ? '✉ ' : r.field === 'attachment' ? '📎 ' : r.field === 'transcript' ? '🎙 ' : ''}
-              <b>{r.message.authorId === d.me.id ? t('common.youShort') : author?.name.split(' ')[0] ?? ''}</b>{': '}{hl(r.snippet, r.matches)}
+              <b>{r.message.authorId === d.me.id ? t('common.youShort') : authorShort(d, r.message)}</b>{': '}{hl(r.snippet, r.matches)}
             </span>
           </button>
         );

@@ -5,18 +5,19 @@ import { enqueueOutbox, pool, tx } from '../db.ts';
 import { badRequest } from '../errors.ts';
 
 /** Fijar y silenciar son preferencias personales: solo cambian la vista de quien las pone. */
-export async function setConversationPrefs(userId: string, conversationId: string, input: { pinned?: boolean; mutedUntil?: string | null; linkPreviews?: 'large' | 'compact' | 'none'; sound?: string | null }) {
+export async function setConversationPrefs(userId: string, conversationId: string, input: { pinned?: boolean; mutedUntil?: string | null; linkPreviews?: 'large' | 'compact' | 'none'; sound?: string | null; alwaysAsk?: 'receipt' | 'answer' | null }) {
   return tx(async (c) => {
     await conversationAccess(c, userId, conversationId, 'read');
     await c.query(
-      `INSERT INTO conversation_prefs (user_id, conversation_id, pinned_at, muted_until, link_previews, sound) VALUES ($1,$2,$3,$4,$7,$8)
+      `INSERT INTO conversation_prefs (user_id, conversation_id, pinned_at, muted_until, link_previews, sound, always_ask) VALUES ($1,$2,$3,$4,$7,$8,$10)
        ON CONFLICT (user_id, conversation_id) DO UPDATE SET
          pinned_at = CASE WHEN $5 THEN EXCLUDED.pinned_at ELSE conversation_prefs.pinned_at END,
          muted_until = CASE WHEN $6 THEN EXCLUDED.muted_until ELSE conversation_prefs.muted_until END,
          link_previews = COALESCE(EXCLUDED.link_previews, conversation_prefs.link_previews),
          sound = CASE WHEN $9 THEN EXCLUDED.sound ELSE conversation_prefs.sound END,
+         always_ask = CASE WHEN $11 THEN EXCLUDED.always_ask ELSE conversation_prefs.always_ask END,
          updated_at = now()`,
-      [userId, conversationId, input.pinned ? new Date() : null, input.mutedUntil ?? null, input.pinned !== undefined, input.mutedUntil !== undefined, input.linkPreviews ?? null, input.sound ?? null, input.sound !== undefined],
+      [userId, conversationId, input.pinned ? new Date() : null, input.mutedUntil ?? null, input.pinned !== undefined, input.mutedUntil !== undefined, input.linkPreviews ?? null, input.sound ?? null, input.sound !== undefined, input.alwaysAsk ?? null, input.alwaysAsk !== undefined],
     );
     await enqueueOutbox(c, 'account.event', { userIds: [userId], event: { type: 'prefs.updated', conversationId } });
     return { ok: true };

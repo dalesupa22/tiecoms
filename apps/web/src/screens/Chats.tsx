@@ -4,13 +4,16 @@ import { client, useClient } from '../app-client.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { toast } from '../menu.tsx';
+import { sendAll, takeBack, useHere, waitsInChat, whyNot } from '../sent.ts';
 import { openDialog } from '../actions.tsx';
+import { NamedHere } from './AnonMode.tsx';
 import { groupWorkspaces } from './Shell.tsx';
 import { CreateGroupDialog } from './Groups.tsx';
 import { repairLegacyLink } from '../app-links.ts';
+import { CommunityLink, communityOfLink } from '../companies-ui.tsx';
 import { followSharedLink, navigate } from '../router.ts';
-import { directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
-import { companyLine, destinationLabel, peopleByOrg, recentPeopleIds, searchChats, searchGroups } from '../quick-search.ts';
+import { authorOf, directOtherId, Avatar, ConvAvatar, Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
+import { companyLine, peopleByOrg, recentPeopleIds, searchChats, searchGroups } from '../quick-search.ts';
 import { namerFor, openChat, openDirect } from './Quick.tsx';
 import { contactText } from './ContactActions.tsx';
 import { Formatted } from '../fmt.tsx';
@@ -25,7 +28,8 @@ export function Linkify({ text }: { text: string }) {
     const trail = part.match(/[.,;:!?¿¡)\]}»”’]+$/u)?.[0] ?? '';
     const href = repairLegacyLink(trail ? part.slice(0, -trail.length) : part);
     if (!/^https?:/i.test(href)) return part;
-    return <span key={i}><a href={href} onClick={followSharedLink} target="_blank" rel="noopener noreferrer nofollow">{href}</a>{trail}</span>;
+    const to = communityOfLink(href);
+    return <span key={i}><a href={href} onClick={followSharedLink} target="_blank" rel="noopener noreferrer nofollow">{to ? <CommunityLink href={href} to={to} /> : href}</a>{trail}</span>;
   })}</>;
 }
 
@@ -346,59 +350,76 @@ export function StackedAvatars({ c, size = 22 }: { c: ConversationDTO; size?: nu
 }
 
 // ---------- Reenviar a otros chats ----------
-/** Reenvía uno o varios mensajes (selección múltiple, 6-oct-2026) a hasta 10 chats; los varios salen en su orden. */
+/**
+ * Reenvía uno o varios mensajes (selección múltiple, 6-oct-2026) a hasta 10 chats; los varios salen en su orden. Dice
+ * «Reenviado» cuando el servidor los recibió; el chat que no los quiso se queda escogido, con el motivo.
+ */
 export function ForwardToChatsDialog({ source, sources, onClose }: { source?: MessageDTO; sources?: MessageDTO[]; onClose: () => void }) {
-  const d = useClient((s) => s.data)!;
+  const d = useClient((s) => s.data)!, offline = useClient((s) => s.connection) !== 'online';
   const [q, setQ] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
+  /** Por qué no llegó a cada chat. */
+  const [stuck, setStuck] = useState<{ id: string; why: string }[]>([]);
+  const here = useHere(), went = useRef(new Map<string, string>());
   // Una sola vista no se reenvía (el servidor responde 409); lo eliminado no tiene contenido.
   const msgs = (sources ?? (source ? [source] : [])).filter((m) => !m.viewOnce && !m.deletedAt).sort((a, b) => a.seq - b.seq);
   const first = msgs[0];
-  const authorOf = (m: MessageDTO) => personById(d, m.authorId)?.name ?? null;
+  const nameOf = (m: MessageDTO) => authorOf(d, m)?.name ?? null;
   const needle = q.trim().toLowerCase();
   const fromIds = new Set(msgs.map((m) => m.conversationId));
   const list = d.conversations
     .filter((c) => c.canPost && !fromIds.has(c.id) && (!needle || conversationTitle(d, c).toLowerCase().includes(needle)))
     .sort((a, b) => (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? ''));
   const toggle = (id: string) => setPicked((x) => (x.includes(id) ? x.filter((y) => y !== id) : x.length >= 10 ? x : [...x, id]));
-  async function send() {
-    setBusy(true);
+  const send = async () => {
+    if (!picked.length || busy) return;
+    setBusy(true); setStuck([]);
+    const note = comment.trim();
     try {
-      for (const target of picked) {
-        if (comment.trim()) await client.send(target, comment.trim());
+      const left = await sendAll(picked.flatMap((target) => [
+        ...(note ? [{ key: `${target} ${note}`, send: () => client.send(target, note) }] : []),
         // Los adjuntos se reenvían como copias del mismo archivo (forwardAttachmentIds).
-        for (const m of msgs) {
-          await client.send(target, m.displayBody ?? m.body, null, { source: 'tiecoms', author: authorOf(m), sentAt: m.createdAt, fromConversationId: m.conversationId },
-            { forwardAttachmentIds: (m.attachments ?? []).map((a) => a.id) });
-        }
-      }
-      const one = picked.length === 1 ? picked[0]! : null;
-      toast(picked.length === 1 ? t('toast.sent') : t('fwd.sentMany', { n: picked.length }), one ? { label: t('lin.open'), run: () => navigate(`/c/${one}`) } : undefined);
-      onClose();
-    } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
-  }
+        ...msgs.map((m) => ({ key: `${target} ${m.id}`, send: () => client.send(target, m.displayBody ?? m.body, null, { source: 'tiecoms', author: nameOf(m), sentAt: m.createdAt, fromConversationId: m.conversationId },
+          { forwardAttachmentIds: (m.attachments ?? []).map((a) => a.id) }) })),
+      ]), went.current);
+      if (!left.length) {
+        const one = picked.length === 1 ? picked[0]! : null;
+        toast(one ? t('toast.sent') : t('fwd.sentMany', { n: picked.length }), one ? { label: t('lin.open'), run: () => navigate(`/c/${one}`) } : undefined);
+        if (here.current) onClose();
+      } else if (here.current) {
+        takeBack(left);
+        const why = new Map(left.map((p) => [p.conversationId, whyNot(p)]));
+        setPicked(picked.filter((id) => why.has(id)));
+        setStuck([...why].map(([id, x]) => ({ id, why: x })));
+      } else waitsInChat(left[0]!);
+    } catch (e) { if (here.current) toast(errorText(e)); } finally { setBusy(false); }
+  };
+  const named = (id: string) => { const c = d.conversations.find((x) => x.id === id); return c ? conversationTitle(d, c) : ''; };
   if (!first) return null;
   return (
     <Modal title={msgs.length > 1 ? t('fwd.titleMany', { n: msgs.length }) : t('fwd.title')} onClose={onClose}>
       {msgs.length > 1
-        ? <div className="derive-quote fwd-many">{msgs.slice(0, 4).map((m) => <div key={m.id} className="ellipsis"><b>{authorOf(m) ?? ''}</b> · {(m.displayBody ?? m.body).slice(0, 120) || (m.attachments?.length ? `📎 ${m.attachments[0]!.name}` : '')}</div>)}{msgs.length > 4 && <div className="small muted">{t('fwd.andMore', { n: msgs.length - 4 })}</div>}</div>
-        : <blockquote className="derive-quote">{first.body ? `“${first.body.slice(0, 240)}”` : null}{first.attachments?.length ? ` ${attachmentSummaryText({ count: first.attachments.length, images: first.attachments.filter((a) => a.contentType.startsWith('image/')).length, videos: first.attachments.filter((a) => a.contentType.startsWith('video/')).length, files: 0, firstName: first.attachments[0]!.name })}` : null}{authorOf(first) ? <span className="small muted"> — {authorOf(first)}</span> : null}</blockquote>}
+        ? <div className="derive-quote fwd-many">{msgs.slice(0, 4).map((m) => <div key={m.id} className="ellipsis"><b>{nameOf(m) ?? ''}</b> · {(m.displayBody ?? m.body).slice(0, 120) || (m.attachments?.length ? `📎 ${m.attachments[0]!.name}` : '')}</div>)}{msgs.length > 4 && <div className="small muted">{t('fwd.andMore', { n: msgs.length - 4 })}</div>}</div>
+        : <blockquote className="derive-quote">{first.body ? `“${first.body.slice(0, 240)}”` : null}{first.attachments?.length ? ` ${attachmentSummaryText({ count: first.attachments.length, images: first.attachments.filter((a) => a.contentType.startsWith('image/')).length, videos: first.attachments.filter((a) => a.contentType.startsWith('video/')).length, files: 0, firstName: first.attachments[0]!.name })}` : null}{nameOf(first) ? <span className="small muted"> — {nameOf(first)}</span> : null}</blockquote>}
       <input className="input" placeholder={t('fwd.search')} value={q} onChange={(e) => setQ(e.target.value)} autoFocus />
       <div className="list" style={{ maxHeight: 280, overflow: 'auto', gap: 4 }}>
-        {list.map((c) => <ChatOption key={c.id} d={d} c={c} on={picked.includes(c.id)} onToggle={() => toggle(c.id)} />)}
+        {list.map((c) => <ChatOption key={c.id} d={d} c={c} on={picked.includes(c.id)} off={busy} onToggle={() => toggle(c.id)} />)}
       </div>
-      <input className="input" placeholder={t('fwd.comment')} value={comment} onChange={(e) => setComment(e.target.value)} />
+      <input className="input" placeholder={t('fwd.comment')} value={comment} disabled={busy} onChange={(e) => setComment(e.target.value)} />
+      <NamedHere id={picked} />
+      {stuck.map((x) => <div key={x.id} className="error" role="alert"><b>{named(x.id)}</b> · {x.why}</div>)}
+      {busy && offline && <div className="hint" role="status">{t('conn.offline')}</div>}
       <div className="modal-actions">
-        <button className="btn ghost" onClick={onClose}>{t('common.cancel')}</button>
-        <button className="btn primary" disabled={!picked.length || busy} onClick={send}>{picked.length > 1 ? t('fwd.sendMany', { n: picked.length }) : t('fwd.send')}</button>
+        <button className="btn ghost" onClick={onClose}>{t(busy ? 'common.close' : 'common.cancel')}</button>
+        <button className="btn primary" disabled={!picked.length || busy} onClick={() => void send()}>{busy ? t('chat.sending') : picked.length > 1 ? t('fwd.sendMany', { n: picked.length }) : t('fwd.send')}</button>
       </div>
     </Modal>
   );
 }
 
-function ChatOption({ d, c, on, onToggle }: { d: BootstrapDTO; c: ConversationDTO; on: boolean; onToggle: () => void }) {
+function ChatOption({ d, c, on, off, onToggle }: { d: BootstrapDTO; c: ConversationDTO; on: boolean; off?: boolean; onToggle: () => void }) {
   const other = c.kind === 'direct' ? personById(d, directOtherId(d, c)) : null;
   const ws = d.workspaces.find((w) => w.id === c.workspaceId);
   const orgIds = [...new Set(c.memberIds.map((m) => personById(d, m)?.orgId).filter(Boolean) as string[])];
@@ -406,7 +427,7 @@ function ChatOption({ d, c, on, onToggle }: { d: BootstrapDTO; c: ConversationDT
     : ws ? ws.name : t('chat.groupChat');
   return (
     <label className={`check fwd-opt ${on ? 'is-on' : ''}`}>
-      <input type="checkbox" checked={on} onChange={onToggle} />
+      <input type="checkbox" checked={on} disabled={off} onChange={onToggle} />
       {other ? <Avatar person={other} org={orgById(d, other.orgId)} size={30} /> : c.kind === 'multi' ? <StackedAvatars c={c} size={24} /> : <span className="fwd-hash">{c.kind === 'internal' ? '◌' : '#'}</span>}
       <span className="grow" style={{ minWidth: 0 }}>
         <b className="ellipsis" style={{ display: 'block' }}>{conversationTitle(d, c)}</b>

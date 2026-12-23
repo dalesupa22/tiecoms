@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { client, useClient } from '../app-client.ts';
 import { locale, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
+import { owedOf } from '../asks.ts';
 import { arrange, type InboxRow } from '../inbox.ts';
 import { isClosed } from '../issue-bits.tsx';
 import { IssueDrawer, IssueRow, MailConnectNudge, RemindersSection, TodayAgenda, TodayTaskStats } from '../later.tsx';
@@ -9,6 +10,7 @@ import { goNextUnread, nextKeys } from '../read-actions.ts';
 import { navigate } from '../router.ts';
 import { useInbox } from '../use-inbox.ts';
 import { openCreateGroup } from './Groups.tsx';
+import { CompanyMatchCard } from './Welcome.tsx';
 import { ChatRow, Count, MarkAllButton, WaChatRow, useListSurface, useRowData, useSteadyPhotos } from './InboxList.tsx';
 
 /**
@@ -25,10 +27,12 @@ export function TodayScreen() {
   const { still, surface } = useListSurface();
   const photos = useSteadyPhotos(rows, null, still);
   const pending = useMemo(() => arrange(rows, photos, { place: 'all', unreadOnly: true }).flatMap((b) => b.rows), [rows, photos]);
-  const recent = useMemo(() => arrange(rows, photos, { place: 'all', unreadOnly: false }).filter((b) => b.bucket !== 'unread').flatMap((b) => b.rows).filter((r) => !pending.includes(r)).slice(0, FIRST), [rows, photos, pending]);
+  const recent = useMemo(() => arrange(rows, photos, { place: 'all', unreadOnly: false }).filter((b) => b.bucket !== 'unread').flatMap((b) => b.rows).filter((r) => !pending.includes(r) && !owedOf(r)).slice(0, FIRST), [rows, photos, pending]);
   const at = (r: InboxRow) => (r.sum.unreadMentions ?? 0) > 0;
   const date = new Date().toLocaleDateString(locale(), { weekday: 'long', day: 'numeric', month: 'long' });
-  const mentioned = pending.filter(at);
+  // Primero lo que alguien no puede seguir sin mí.
+  const owed = useMemo(() => rows.filter((r) => owedOf(r)), [rows]);
+  const left = pending.filter((r) => !owed.includes(r)), mentioned = left.filter(at);
 
   return (
     <div className="page"><div className="page-narrow today">
@@ -44,6 +48,7 @@ export function TodayScreen() {
           <MarkAllButton place="all" />
         </div>}
       </header>
+      <CompanyMatchCard />
       <MailConnectNudge />
       {d.workspaces.length === 0 && !pending.length ? (
         <div className="card today-start">
@@ -54,10 +59,11 @@ export function TodayScreen() {
       ) : (
         <div className="cols">
           <section className="today-chats inbox" {...surface}>
+            <TodayBlock title={t('ask.today')} rows={owed} />
             <TodayBlock title={t('today.mentions')} rows={mentioned} />
-            <TodayBlock title={t('today.directs')} rows={pending.filter((r) => !at(r) && r.place === 'dms')} />
-            <TodayBlock title={t('today.groups')} rows={pending.filter((r) => !at(r) && r.place === 'groups')} />
-            {!pending.length && <div className="inbox-done"><span className="inbox-done-ico"><Icon name="checks" size={26} /></span><b>{t('read.caughtUp')}</b><span className="muted small">{t('today.nothing')}</span></div>}
+            <TodayBlock title={t('today.directs')} rows={left.filter((r) => !at(r) && r.place === 'dms')} />
+            <TodayBlock title={t('today.groups')} rows={left.filter((r) => !at(r) && r.place === 'groups')} />
+            {!pending.length && !owed.length && <div className="inbox-done"><span className="inbox-done-ico"><Icon name="checks" size={26} /></span><b>{t('read.caughtUp')}</b><span className="muted small">{t('today.nothing')}</span></div>}
             <div className="today-recent"><TodayBlock title={t('today.recent')} rows={recent} count={false} /></div>
           </section>
           <section className="today-side">

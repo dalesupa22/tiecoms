@@ -2,8 +2,8 @@
  * Registro por empresa con correo corporativo (docs/REGISTRO.md). Necesita el Brevo falso:
  *   node test/fake-brevo.mjs 59111   y en el API: BREVO_API_KEY=xkeysib-falsa BREVO_API_URL=http://localhost:59111/v3/smtp/email
  *   API_URL=… BREVO_FAKE=http://localhost:59111 npx vitest run test/signup-domain.test.ts
- * El primero de la empresa la crea al confirmar su correo; los demás con el mismo dominio se suman al confirmar.
- * Si dos se registran a la vez, el que confirma después se suma a la del primero (la empresa no se parte).
+ * El primero de la empresa la crea al confirmar su correo; los demás con el mismo dominio dicen al confirmar si es la suya y se suman.
+ * Si dos se registran a la vez, el que confirma después puede sumarse a la del primero (la empresa no se parte).
  */
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
@@ -25,8 +25,10 @@ async function call(path: string, body?: unknown, token?: string) {
   try { json = await res.json(); } catch {}
   return { status: res.status, json };
 }
+/** Lo que guarda el navegador donde se pide la cuenta. */
+const KEY = 'esto-lo-guarda-mi-navegador';
 const signup = (local: string, name: string, extra: Record<string, unknown> = {}) =>
-  call('/auth/signup', { name, email: `${local}@${domain}`, password: 'clave-segura-123', orgName: `${name} SAS`, device: device(), ...extra });
+  call('/auth/signup', { name, email: `${local}@${domain}`, password: 'clave-segura-123', orgName: `${name} SAS`, device: device(), confirmKey: KEY, ...extra });
 
 /** Token del último correo de confirmación que recibió esa dirección. */
 async function linkFor(email: string) {
@@ -38,7 +40,7 @@ async function linkFor(email: string) {
   }
   throw new Error(`no llegó el correo a ${email}`);
 }
-const confirm = (token: string) => call('/auth/signup/confirm', { token, device: device() });
+const confirm = (token: string, join?: boolean, by: { key?: string; password?: string } = { key: KEY }) => call('/auth/signup/confirm', { token, device: device(), ...by, ...(join === undefined ? {} : { join }) });
 
 describe('registro por empresa con correo corporativo', () => {
   let anaOrg: string;
@@ -64,9 +66,9 @@ describe('registro por empresa con correo corporativo', () => {
     anaOrg = ana.json.user.primaryOrgId;
     expect(ana.json.accessToken).toBeTruthy();
 
-    // Beto pidió el enlace antes de que existiera la empresa; al confirmar ya existe y se suma.
-    expect((await call(`/auth/signup/confirm/${betoToken}`)).json).toMatchObject({ orgName: 'Ana SAS', joining: true });
-    const b = await confirm(betoToken);
+    // Beto pidió el enlace antes de que existiera la empresa; al confirmar ya existe, le preguntan si es la suya y se suma.
+    expect((await call(`/auth/signup/confirm/${betoToken}`)).json).toEqual({ email: `beto@${domain}`, name: 'Beto', orgName: null, joining: false, join: { orgName: 'Ana SAS', domain } });
+    const b = await confirm(betoToken, true);
     expect(b.status).toBe(200);
     expect(b.json.user.primaryOrgId).toBe(anaOrg);
     const boot = await call('/bootstrap', undefined, b.json.accessToken);
@@ -78,8 +80,8 @@ describe('registro por empresa con correo corporativo', () => {
     expect(r.json.error.code).toBe('email_confirm_sent');
     expect(r.json.error.message).toContain('Ana SAS');
     const token = await linkFor(`carla@${domain}`);
-    expect((await call(`/auth/signup/confirm/${token}`)).json).toMatchObject({ orgName: 'Ana SAS', joining: true });
-    const c = await confirm(token);
+    expect((await call(`/auth/signup/confirm/${token}`)).json).toMatchObject({ joining: false, join: { orgName: 'Ana SAS', domain } });
+    const c = await confirm(token, true);
     expect(c.json.user.primaryOrgId).toBe(anaOrg);
     // El enlace es de un solo uso; con la cuenta hecha, entra con su contraseña.
     expect((await confirm(token)).json.error.code).toBe('confirm_used');
@@ -88,8 +90,21 @@ describe('registro por empresa con correo corporativo', () => {
   });
 
   it('enlaces inventados o vencidos no sirven', async () => {
-    expect((await call('/auth/signup/confirm/abcdefghijklmnopqrstuvwxyz0123')).status).toBe(404);
-    expect((await confirm('abcdefghijklmnopqrstuvwxyz0123')).status).toBe(404);
+    for (const x of ['abcdefghijklmnopqrstuvwxyz0123', 'abcdefghijklmnopqrstuvwxyz012345']) {
+      expect((await call(`/auth/signup/confirm/${x}`)).status).toBe(404);
+      expect((await confirm(x)).status).toBe(404);
+    }
+  });
+
+  it('desde las apps instaladas, que no guardan nada: se confirma en el navegador escribiendo la contraseña, y con esa se entra a la app', async () => {
+    const email = `movil@${domain}`, phone = { deviceId: randomUUID(), name: 'iPhone', platform: 'ios' };
+    expect((await signup('movil', 'Móvil', { confirmKey: undefined, device: phone })).json.error.code).toBe('email_confirm_sent');
+    const token = await linkFor(email), no = await confirm(token, undefined, {});
+    expect([no.status, no.json.error.code, no.json.error.message]).toEqual([409, 'password_needed', expect.stringContaining('Escribe la contraseña con la que quieres entrar')]);
+    expect((await confirm(token, undefined, { password: 'corta' })).status).toBe(400);
+    expect((await confirm(token, undefined, { password: 'la-que-yo-quiero-2' })).status).toBe(200);
+    const enter = async (password: string) => (await call('/auth/login', { email, password, device: phone })).status;
+    expect([await enter('la-que-yo-quiero-2'), await enter('clave-segura-123')]).toEqual([200, 401]);
   });
 
   it('correos personales y con invitación siguen entrando al momento', async () => {

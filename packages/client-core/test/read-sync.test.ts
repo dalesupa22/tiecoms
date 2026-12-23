@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TieComsClient } from '../src/client.ts';
 import { ApiRequestError } from '../src/api.ts';
+import { MemoryStorage } from '../src/storage.ts';
 
 const chat = { id: 'chat', lastMessageSeq: 12, lastEventSeq: 15, lastReadSeq: 2, historyFromSeq: 0, readRevision: 3, unread: 10, unreadMentions: 1 };
 function fixture() {
@@ -142,5 +143,176 @@ describe('read receipts while scrolling', () => {
     event(6, 4, { unreadMentions: 0 });
     event(6, 4, { unreadMentions: 0 });
     expect(changed).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('what I write myself', () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const created = (seq: number, extra: object) => ({ type: 'message.created', conversationId: 'chat', eventSeq: seq + 3, message: { id: `m${seq}`, conversationId: 'chat', seq, kind: 'text', body: 'hola', createdAt: '2026-12-22T17:00:00Z', ...extra } });
+
+  it('leaves the chat read, but not one I marked unread by hand', async () => {
+    for (const marked of [false, true]) {
+      const { c, current } = fixture();
+      c.request = vi.fn(async () => ({ lastReadSeq: 11, readRevision: 4 }));
+      if (marked) { await c.markUnread('chat', 12); expect(current()).toMatchObject({ lastReadSeq: 11, unread: 1 }); }
+      c.state.pending = [{ clientMessageId: 'mine', conversationId: 'chat' }];
+      c.onConversationEvent(created(13, { authorId: 'me', clientMessageId: 'mine' }));
+      expect(current()).toMatchObject(marked ? { lastReadSeq: 11, unread: 2 } : { lastReadSeq: 13, unread: 0, unreadMentions: 0 });
+      // Reading it is what takes the mark away.
+      c.releaseUnreadHold('chat');
+      c.markRead('chat', 13);
+      expect(current().unread).toBe(0);
+    }
+  });
+
+  const mine = { key: 'hoy' }, other = { key: 'otro' };
+  const anonymous = (patch = {}) => {
+    const f = fixture();
+    f.c.state.data = f.boot({ lastReadSeq: 12, unread: 0, unreadMentions: 0, ...patch });
+    f.c.state.anonMe = { chat: { alias: mine, mine: [], missing: 0, mutedUntil: null } };
+    f.c.request = vi.fn(async (_: string, init: any) => ({ lastReadSeq: init.json.seq, readRevision: 9 }));
+    return f;
+  };
+  it('under an alias it is not new to me, and the server hears of it later, not at that moment', async () => {
+    const { c, current } = anonymous();
+    c.onConversationEvent(created(13, { authorId: 'anon', anon: mine }));
+    expect(current()).toMatchObject({ lastMessageSeq: 13, unread: 0 });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(c.request).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(50_000);
+    expect(c.request.mock.calls.map((x: any) => [x[0], x[1].json])).toEqual([['/conversations/chat/read', { seq: 13 }]]);
+    // Somebody else's alias does count.
+    c.onConversationEvent(created(14, { authorId: 'anon', anon: other }));
+    expect(current().unread).toBe(1);
+  });
+  it('under an alias it does not swallow what I had not read', async () => {
+    const { c, current } = anonymous({ lastReadSeq: 9, unread: 3 });
+    c.onConversationEvent(created(13, { authorId: 'anon', anon: mine }));
+    expect(current()).toMatchObject({ lastReadSeq: 9, unread: 3 });
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(c.request).not.toHaveBeenCalled();
+  });
+  it('reading on, or leaving the app, does not wait for that minute', async () => {
+    const { c } = anonymous();
+    c.onConversationEvent(created(13, { authorId: 'anon', anon: mine }));
+    c.onConversationEvent(created(14, { authorId: 'ana' }));
+    c.markRead('chat', 14);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(c.request.mock.calls.map((x: any) => x[1].json.seq)).toEqual([14]);
+    c.onConversationEvent(created(15, { authorId: 'anon', anon: mine }));
+    c.flushReads();
+    expect(c.request.mock.calls.map((x: any) => x[1].json.seq)).toEqual([14, 15]);
+  });
+  it('written in another tab or device it does not alert me: which alias is mine is asked first, once a day', async () => {
+    const { c, current } = anonymous(), heard: number[] = [];
+    let today = mine;
+    c.opts.onNotice = (n: any) => heard.push(n.message.seq);
+    c.state.anonMe = {};
+    c.request = vi.fn(async (path: string, init: any) => (path.endsWith('/me') ? { alias: today, mine: [], missing: 0, mutedUntil: null } : { lastReadSeq: init.json.seq, readRevision: 9 }));
+    const asked = () => c.request.mock.calls.filter((x: any) => x[0] === '/anon/conversations/chat/me').length;
+    c.onConversationEvent(created(13, { authorId: 'anon', anon: mine }));
+    c.onConversationEvent(created(14, { authorId: 'anon', anon: other }));
+    expect(heard).toEqual([]);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard).toEqual([14]);
+    expect(current().unread).toBe(1);
+    c.onConversationEvent(created(15, { authorId: 'anon', anon: other }));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(heard).toEqual([14, 15]);
+    expect(asked()).toBe(1);
+    // Another day, another alias.
+    today = { key: 'manana' };
+    vi.setSystemTime(Date.now() + 26 * 3_600_000);
+    c.onConversationEvent(created(16, { authorId: 'anon', anon: today }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard).toEqual([14, 15]);
+    expect(asked()).toBe(2);
+    // Without an answer it is better to alert than to keep quiet about somebody else's message.
+    vi.setSystemTime(Date.now() + 26 * 3_600_000);
+    c.request = vi.fn(async () => { throw new TypeError('offline'); });
+    c.onConversationEvent(created(17, { authorId: 'anon', anon: other }));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(heard).toEqual([14, 15, 17]);
+  });
+  it('the answer of the server is enough to know it is mine', async () => {
+    const { c, current } = anonymous();
+    c.state.anonMe = {};
+    c.request = vi.fn(async () => ({ message: created(13, { authorId: 'anon', anon: mine }).message }));
+    await c.sendAnon('chat', 'hola', null, 'intento-1', 'tema-1');
+    expect(c.request.mock.calls[0][1].json).toEqual({ clientMessageId: 'intento-1', body: 'hola', topicId: 'tema-1' });
+    expect(current()).toMatchObject({ lastMessageSeq: 13, unread: 0 });
+  });
+});
+
+describe('what I send and the server does not take', () => {
+  const queue = () => {
+    const { c } = fixture();
+    c.opts.storage = new MemoryStorage();
+    c.scheduleFlush = vi.fn();
+    return c;
+  };
+  it('tells whoever sent it how it ended', async () => {
+    const c = queue();
+    const id = await c.send('chat', 'hola');
+    const ended = c.sent(id);
+    c.updatePending(id, { status: 'failed', error: 'Primero responde' });
+    expect(await ended).toMatchObject({ body: 'hola', error: 'Primero responde' });
+    const again = c.sent(await c.send('chat', 'otra'));
+    c.state.pending = [c.state.pending[0]]; c.set({});
+    expect(await again).toBeNull();
+    expect(await c.send('chat', '  ')).toBeUndefined();
+  });
+  it('a new account never hears about the message of the one before', async () => {
+    const c = queue();
+    const ended = c.sent(await c.send('chat', 'hola'));
+    c.sessionGeneration++; c.set({ pending: [] });
+    await expect(ended).rejects.toMatchObject({ code: 'session_changed' });
+  });
+  it('trying again forgets that it was held back for an answer', async () => {
+    const c = queue();
+    await c.send('chat', 'una vez', null, null, { viewOnce: true });
+    const id = c.state.pending[0].clientMessageId;
+    c.updatePending(id, { status: 'failed', error: 'Primero responde', needsAnswer: true });
+    c.retry(id);
+    expect(c.state.pending[0]).toMatchObject({ status: 'pending', viewOnce: true });
+    expect(c.state.pending[0].needsAnswer).toBeUndefined();
+  });
+});
+
+describe('what the chat list says about the last message', () => {
+  const text = (seq: number, body: string, extra = {}) => ({ id: `m${seq}`, conversationId: 'chat', seq, authorId: 'ana', kind: 'text', body, createdAt: `2026-12-22T17:00:${seq}Z`, editedAt: null, deletedAt: null, ...extra });
+  const alias = { key: 'a1', name: 'Lobo lila', nameEn: 'Lilac Wolf', emoji: '🐺', color: '#7c4d9e' };
+  const updated = (message: object, eventSeq: number) => ({ type: 'message.updated', conversationId: 'chat', eventSeq, message });
+  const open = (c: any, messages: object[]) => { c.state.conversations = { chat: { loaded: true, messages, lastEventSeq: 15 } }; };
+
+  it('a live message keeps the alias it was written with', () => {
+    const { c, current } = fixture();
+    c.onConversationEvent({ type: 'message.created', conversationId: 'chat', eventSeq: 16, message: text(13, 'hola', { authorId: 'nadie', anon: alias }) });
+    expect(current().lastHumanPreview).toMatchObject({ messageId: 'm13', body: 'hola', anon: alias });
+  });
+  it('editing the last message changes it, open or not', () => {
+    for (const loaded of [true, false]) {
+      const { c, current, boot } = fixture();
+      c.state.data = boot({ lastHumanPreview: { messageId: 'm12', seq: 12, authorId: 'ana', body: 'viejo' }, lastMessagePreview: 'viejo' });
+      if (loaded) open(c, [text(12, 'viejo')]);
+      c.onConversationEvent(updated(text(12, 'nuevo'), 16));
+      expect(current()).toMatchObject({ lastMessagePreview: 'nuevo', lastHumanPreview: { body: 'nuevo' } });
+    }
+  });
+  it('a deleted message leaves the list: the one before it takes its place', () => {
+    const { c, current, boot } = fixture();
+    c.state.data = boot({ lastHumanPreview: { messageId: 'm12', seq: 12, authorId: 'ana', body: 'no debía' }, lastMessagePreview: 'no debía' });
+    open(c, [text(10, 'antes'), text(11, 'borrado', { deletedAt: '2026-12-22T17:00:00Z' }), text(12, 'no debía')]);
+    c.onConversationEvent(updated(text(12, '', { deletedAt: '2026-12-22T17:01:00Z' }), 16));
+    expect(current()).toMatchObject({ lastMessagePreview: '', lastHumanPreview: { messageId: 'm10', body: 'antes' } });
+  });
+  it('without the earlier ones at hand it shows nothing rather than the deleted text; older messages change nothing', () => {
+    const { c, current, boot } = fixture();
+    c.state.data = boot({ lastHumanPreview: { messageId: 'm12', seq: 12, authorId: 'ana', body: 'no debía' }, lastMessagePreview: 'no debía' });
+    c.onConversationEvent(updated(text(9, 'otro texto'), 16));
+    expect(current()).toMatchObject({ lastMessagePreview: 'no debía', lastHumanPreview: { messageId: 'm12' } });
+    c.onConversationEvent(updated(text(12, '', { deletedAt: '2026-12-22T17:01:00Z' }), 17));
+    expect(current()).toMatchObject({ lastMessagePreview: '', lastHumanPreview: null });
   });
 });

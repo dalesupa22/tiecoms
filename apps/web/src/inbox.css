@@ -28,7 +28,6 @@
 .row-thread { display: inline-block; vertical-align: -2px; margin-right: 4px; color: var(--ink-2); }
 .row-thread svg { display: block; }
 .row-ico { flex: none; display: inline-grid; place-items: center; color: var(--muted); }
-.row-hash { flex: none; width: 18px; display: inline-grid; place-items: center; color: var(--muted); font-weight: 600; }
 .row-issues { flex: none; font-size: 11.5px; font-weight: 700; color: var(--ink-2); padding: 1px 6px; border-radius: 99px; white-space: nowrap; cursor: pointer; }
 .row-issues:hover, .row-issues.on { background: var(--paper-3); color: var(--ink); }
 .row-issues.is-late { color: var(--red-ink); }
@@ -47,10 +46,7 @@
 .is-muted > .inbox-open .row-name { color: var(--ink-2); font-weight: 500; }
 
 /* Con quién: el logo de la empresa o la foto de la persona, siempre del mismo tamaño. */
-.row-av { position: relative; flex: none; display: inline-block; }
 .row-logo { flex: none; display: grid; place-items: center; border-radius: 11px; object-fit: cover; font-weight: 800; letter-spacing: -.02em; }
-.row-logo.is-pending { background: var(--paper-3); color: var(--ink-2); border: 1px dashed var(--line-strong); }
-.row-av-badge { position: absolute; right: -4px; bottom: -4px; width: 18px; height: 18px; display: grid; place-items: center; border-radius: 99px; background: var(--card); color: var(--ink-2); box-shadow: 0 0 0 1.5px var(--paper-2); }
 .row-duo { position: relative; flex: none; display: inline-block; }
 .row-duo > span { position: absolute; line-height: 0; border-radius: 99px; }
 .row-duo > span:first-child { left: 0; top: 0; }
@@ -83,7 +79,6 @@
 
 .inbox-page { margin: 8px -8px 0; }
 .inbox-page .row-duo > span:last-child, .inbox-page .wa-inbox-badge { box-shadow: 0 0 0 2px var(--paper); }
-.inbox-page .row-av-badge { box-shadow: 0 0 0 1.5px var(--paper); }
 .inbox-empty { padding: 8px 10px; }
 .inbox-new { display: flex; align-items: center; gap: 10px; padding: 10px; border: 0; border-radius: 12px; background: transparent; color: var(--ink-2); font-weight: 600; text-align: left; }
 .inbox-new:hover { background: var(--paper-3); }

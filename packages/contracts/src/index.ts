@@ -8,6 +8,8 @@
  */
 import { z } from 'zod';
 import type { DriveFileDTO } from './drive.ts';
+import { ORG_CONTACTS_MAX, OrgContactInput, OrgOfferInput, SHOW_OFFERS_MAX, ShowcaseInput, type OrgContactDTO, type OrgDocumentDTO, type OrgOfferDTO, type ShowPhotoDTO } from './showcase.ts';
+import { AskInput, AskKind, PollInput, type AnonAliasDTO, type AskDTO, type CommunityAccess, type CommunityCardDTO, type CommunityInfoDTO, type PendingAskDTO, type PollDTO, type SocialAccountEvent } from './social.ts';
 
 export const API_VERSION = 1;
 export const CONTRACT_VERSION = '2026-09-29.2';
@@ -51,17 +53,43 @@ export const SignupInput = z.object({
   /** …o se une a una existente con una invitación de empresa. */
   orgInviteToken: z.string().min(8).max(200).optional(),
   title: z.string().trim().max(120).optional(),
-  /** A dónde vuelve tras registrarse; si es el enlace de un grupo (/invite/…), al confirmar entra a ese grupo. */
+  /** A dónde vuelve tras registrarse. Si es el enlace de un grupo (/invite/…) cuenta como su invitación, y al confirmar entra a ese grupo. */
   next: z.string().max(400).regex(/^\/(?!\/)[^\s\\]*$/).optional(),
+  /** Algo al azar que se queda en este navegador: con eso, al confirmar aquí mismo no hay que volver a escribir la contraseña. */
+  confirmKey: z.string().min(20).max(100).optional(),
   device: DeviceInfo,
 });
 /** Sin empresa ni invitación solo con correo corporativo: se suma a la del dominio o la crea con su nombre (el API lo valida). */
 export type SignupInput = z.infer<typeof SignupInput>;
 
 export const LoginInput = z.object({ email, password: z.string().min(1).max(200), device: DeviceInfo });
-/** POST /auth/signup/confirm: el enlace del correo de confirmación (registro con correo corporativo). */
-export const SignupConfirmInput = z.object({ token: z.string().min(20).max(100), device: DeviceInfo });
-export interface SignupConfirmPreviewDTO { email: string; name: string; orgName: string | null; joining: boolean }
+/**
+ * POST /auth/signup/confirm: el enlace del correo de confirmación (registro con correo corporativo). `join`: entrar con la empresa que
+ * dice la vista previa en `join`; sin él (y en clientes viejos) entra a su nombre. Si la vista previa no trae `join`, no cambia nada.
+ * `key`: lo que guardó este navegador al pedir la cuenta (`confirmKey`). Sin eso hay que mandar `password`, que reemplaza la de quien la pidió:
+ * el correo de otro lo puede escribir cualquiera. Si falta, contesta `password_needed`.
+ */
+export const SignupConfirmInput = z.object({ token: z.string().min(20).max(100), device: DeviceInfo, join: z.boolean().optional(), key: z.string().max(100).optional(), password: password.optional() });
+/** POST /auth/password/forgot: contesta siempre `{ ok: true }`, haya o no cuenta. El correo trae un enlace a /clave/<token>. */
+export const PasswordForgotInput = z.object({ email, lang: z.enum(['es', 'en']).optional() });
+/** POST /auth/password/reset: cambia la contraseña con ese enlace y devuelve la sesión (AuthResult). */
+export const PasswordResetInput = z.object({ token: z.string().min(20).max(100), password, device: DeviceInfo });
+/** GET /auth/password/reset/:token: de quién es el enlace, a medio tapar (a…@empresa.com). */
+export interface PasswordResetPreviewDTO { email: string }
+/**
+ * GET /auth/signup/options: quién puede abrir una cuenta por su lado (docs/REGISTRO.md). `corporate`: con el correo de su empresa, si queda
+ * probado; con uno personal, invitado. `invite`: solo invitados. `mail`: se puede confirmar un correo con un enlace; sin eso, el de empresa se prueba con Google o Microsoft.
+ */
+export interface SignupOptionsDTO { mode: 'open' | 'corporate' | 'invite'; mail: boolean; google: boolean; microsoft: boolean }
+/**
+ * `orgName`: a la que entra (`joining`) o la que abre; null = a su nombre. `join`: antes hay que preguntarle si es de esa empresa (`join: true`); si no,
+ * abre `orgName` o entra a su nombre. Es la de su dominio, que solo se probó por correo, o una que lo invitó sin haberlo comprobado (`invited`).
+ * `orgDomain`: el dominio que comprobó la empresa que lo invitó (null: ninguno). `group`: a dónde más entra, por el enlace con el que se pidió la cuenta.
+ */
+export interface SignupConfirmPreviewDTO {
+  email: string; name: string; orgName: string | null; joining: boolean; orgDomain?: string | null; group?: { name: string; by: string };
+  join?: { orgName: string; domain: string; invited?: true; orgDomain?: string | null };
+}
 export type LoginInput = z.infer<typeof LoginInput>;
 
 export const RefreshInput = z.object({ refreshToken: z.string().optional() });
@@ -257,6 +285,8 @@ export const AppleChallengeInput = z.object({
   device: DeviceInfo.extend({ platform: z.literal('ios') }),
   orgInviteToken: z.string().min(8).max(200).optional(),
   orgName: z.string().trim().min(2).max(120).optional(),
+  /** El enlace del grupo que abrió (/invite/…): cuenta como su invitación. */
+  next: z.string().max(400).regex(/^\/(?!\/)[^\s\\]*$/).optional(),
 });
 export type AppleChallengeInput = z.infer<typeof AppleChallengeInput>;
 export interface AppleChallengeDTO { challengeId: string; nonce: string; expiresAt: string }
@@ -291,8 +321,10 @@ export interface AuthResult {
   refreshToken?: string;
   sessionId: string;
   user: UserDTO;
-  /** Tras confirmar el registro desde el enlace de un grupo: la ruta de ese grupo. */
+  /** Tras confirmar el registro desde el enlace de un grupo: la ruta de ese grupo. También si lo habían invitado por correo y llegó sin el enlace. */
   next?: string;
+  /** 'password_cleared': al entrar con Google o Microsoft se borró una contraseña puesta antes de comprobar el correo y se cerraron sus sesiones. Decirlo una vez. */
+  notice?: 'password_cleared';
 }
 
 // ---------- Entidades ----------
@@ -355,6 +387,10 @@ export interface OrganizationDTO {
   /** none: sin verificar; idp: dominio confirmado por Google Workspace o Microsoft Entra; dns: registro TXT verificado. */
   verification?: 'none' | 'idp' | 'dns';
   verifiedDomain?: string | null;
+  /** El dominio que alguien de la empresa probó como suyo, de cualquier forma (también confirmando su correo). null: nadie lo ha probado, y su nombre es solo lo que escribieron. */
+  mailDomain?: string | null;
+  /** No es una empresa: es esta persona, que entró invitada con un correo personal y participa a su nombre. En `people` va sin empresa. */
+  personId?: string;
   /**
    * Solo para owner/admin: 'auto' = quien entra con Google Workspace o Microsoft Entra del dominio verificado
    * queda en la empresa sin invitación; 'invite' = hace falta invitación.
@@ -368,29 +404,52 @@ export interface OrganizationDTO {
 }
 
 // ---------- CH102 Administrar la empresa y su perfil público ----------
-export interface OrgOfferDTO { icon: string; name: string; desc: string; tag?: string | null }
 /** Perfil público: lo ven las otras empresas en los grupos (de chaggu o de WhatsApp) que comparten. */
 export interface OrgProfileDTO {
   id: string; name: string; mark: string; colorBg: string; colorFg: string; logoUrl: string | null;
   color: string | null; tagline: string | null; website: string | null; description: string | null; industry: string | null;
   city: string | null; size: string | null; founded: number | null; offers: OrgOfferDTO[]; verified: boolean; domain: string | null;
+  /** CH125 · La vitrina (showcase.ts). */
+  cover?: ShowPhotoDTO | null; links?: string[]; gallery?: ShowPhotoDTO[];
+  /** Solo al pedir una empresa; en una lista no van. `documents`: los que puede abrir quien pregunta. */
+  contacts?: OrgContactDTO[]; documents?: OrgDocumentDTO[];
 }
 export interface OrgAdminMemberDTO {
   userId: string; name: string; email: string | null; title: string | null; avatarUrl: string | null;
-  role: OrgRole; status: 'active' | 'suspended'; joinedAt: string; lastActiveAt: string | null;
+  role: OrgRole; status: 'active' | 'suspended'; joinedAt: string;
+  /** Vacío desde CH125: de la última actividad solo va el día (`lastActiveDay`, 'AAAA-MM-DD'), y solo a quien administra. */
+  lastActiveAt: string | null; lastActiveDay?: string | null;
 }
 export interface OrgAdminInviteDTO { id: string; email: string; role: OrgRole; createdAt: string; expiresAt: string; invitedBy: string | null }
-export interface OrgAdminDTO { org: OrgProfileDTO; myRole: OrgRole; members: OrgAdminMemberDTO[]; invitations: OrgAdminInviteDTO[] }
-export const OrgOfferInput = z.object({ icon: z.string().trim().max(8).default('•'), name: z.string().trim().min(1).max(60), desc: z.string().trim().max(200).default(''), tag: z.string().trim().max(24).nullish() });
-const optText = (n: number) => z.string().trim().max(n).nullish().transform((v) => (v ? v : null));
+/** Alguien con un correo comprobado del dominio que la empresa dice tener, y que pide que lo sumen (docs/REGISTRO.md). */
+export interface OrgJoinRequestDTO { userId: string; name: string; email: string; avatarUrl: string | null; domain: string; askedAt: string }
+/** `requests` solo cuando hay alguien esperando. */
+export interface OrgAdminDTO { org: OrgProfileDTO; myRole: OrgRole; members: OrgAdminMemberDTO[]; invitations: OrgAdminInviteDTO[]; requests?: OrgJoinRequestDTO[] }
+/** POST /organizations/:id/requests/:userId */
+export const OrgJoinAnswerInput = z.object({ accept: z.boolean() });
+/**
+ * GET /me/company-match: estoy a mi nombre y hay una empresa que puede ser la mía. `proven`: comprobó mi dominio; si no, dice que es suyo, o me invitó a
+ * su equipo sin haberlo comprobado (`invited`). `enters`: con «Es la mía» entro de una; si no, queda pedido. `asked`: ya pedí que me sumen;
+ * `declined`: contestaron que no. `opens`: con «No es la mía» abro la mía; si no, solo se quita la pregunta.
+ */
+export interface CompanyMatchDTO { orgId: string; orgName: string; domain: string; proven: boolean; invited: boolean; enters: boolean; opens: boolean; asked: boolean; declined: boolean }
+export interface CompanyMatchResultDTO { match: CompanyMatchDTO | null; /** Qué pasó al contestar: me sumaron, quedó pedido o nació mi empresa. */ done?: 'joined' | 'asked' | 'created'; orgId?: string }
+/** POST /me/company-match. `orgId`: por cuál empresa contesta (la que vio). `orgName`: cómo se llama la mía (con `mine: false`); sin él, lo que escribí al registrarme o el dominio. */
+export const CompanyMatchInput = z.object({ mine: z.boolean(), orgId: z.uuid(), orgName: z.string().trim().min(2).max(120).optional() });
+/** Sin el campo queda lo que había; vacío o null lo quita. */
+const optText = (n: number) => z.string().trim().max(n).nullish().transform((v) => (v === undefined ? undefined : v || null));
 export const OrgProfileInput = z.object({
   name: z.string().trim().min(2).max(120).optional(),
-  tagline: optText(140), website: optText(200), description: optText(600), industry: optText(60), city: optText(60), size: optText(40),
-  founded: z.number().int().min(1800).max(2100).nullish(),
+  tagline: optText(140), website: optText(300), description: optText(600), industry: optText(60), city: optText(60), size: optText(40),
+  founded: z.number().int().min(1000).max(2100).nullish(),
   color: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullish(),
-  offers: z.array(OrgOfferInput).max(12).optional(),
+  offers: z.array(OrgOfferInput).max(SHOW_OFFERS_MAX).optional(),
+  ...ShowcaseInput.shape,
+  contacts: z.array(OrgContactInput).max(ORG_CONTACTS_MAX).optional(),
 });
 export type OrgProfileInput = z.infer<typeof OrgProfileInput>;
+/** Lo que manda una app: solo lo que cambió. */
+export type OrgProfilePatch = z.input<typeof OrgProfileInput>;
 export const OrgMemberRoleInput = z.object({ role: z.enum(['owner', 'admin', 'member']) });
 
 // ---------- CH102 Empresas en un grupo de WhatsApp ----------
@@ -476,6 +535,8 @@ export interface WorkspaceDTO {
    * no tenga otra empresa, se muestra en «Relaciones» con este nombre y como pendiente. Clientes viejos: ausente.
    */
   counterpartName?: string | null;
+  /** CH125 El espacio es una comunidad: varios grupos con anuncios y, si quiere, un espacio anónimo. Ausente = no lo es. */
+  community?: CommunityInfoDTO;
 }
 
 export interface ConversationDTO {
@@ -533,12 +594,22 @@ export interface ConversationDTO {
   lastHumanPreview?: MessagePreviewDTO | null;
   /** Menciones a mí (o @todos) sin leer: con seq mayor que lo que ya leí. Clientes viejos: ausente. */
   unreadMentions?: number;
+  /** CH125 De lo que cuenta `unread`, los avisos que la web no muestra en el chat (tareas y abrir un hilo): ella los descuenta. Ausente = ninguno. */
+  quietSeqs?: number[];
   /** Preferencia personal de vista previa de enlaces en esta conversación (ausente = 'large'). */
   linkPreviews?: LinkPreviewMode;
   /** Sonido de este chat para mí (ausente o null = mi predeterminado). */
   sound?: SoundChoice | null;
   /** Enlaces compartidos en la conversación (visibles para mí). Clientes viejos: ausente. */
   linkCount?: number;
+  /** CH125 Lo que me piden confirmar o contestar aquí, del más viejo al más nuevo. Ausente = nada pendiente. */
+  asks?: PendingAskDTO[];
+  /** CH125 Lo que pido siempre al escribir aquí (preferencia mía). Ausente = nada. */
+  alwaysAsk?: AskKind;
+  /** CH125 Grupo de una comunidad: cómo se entra. Ausente = no es de una comunidad. */
+  communityAccess?: CommunityAccess;
+  /** CH125 En este grupo se puede participar con un alias en vez del nombre. */
+  anonAllowed?: boolean;
 }
 
 /** Una entrada de la bandeja «Menciones» (GET /mentions). */
@@ -569,6 +640,8 @@ export interface MessagePreviewDTO {
   createdAt: string;
   /** Una sola vista (tanda 1.7): mostrar «① Foto», «① Mensaje» o «① Nota de voz», nunca el contenido. */
   viewOnce?: boolean;
+  /** CH125 Lo escribió alguien del grupo con su alias. */
+  anon?: AnonAliasDTO | null;
 }
 
 /**
@@ -899,6 +972,8 @@ export interface ScheduledMessageDTO {
   error: string | null;
   createdAt: string;
   sentAt: string | null;
+  /** CH125 Lo que pide al salir: confirmar recibido o una respuesta. */
+  ask?: AskInput;
 }
 
 export interface ReminderDTO {
@@ -1190,6 +1265,12 @@ export interface MessageDTO {
   viewOnceState?: ViewOnceState;
   /** Quién lo abrió y cuándo (el autor lo muestra como «Visto por …»). */
   openedBy?: { userId: string; at: string }[];
+  /** CH125 Encuesta. `body` trae la pregunta y las opciones en texto para versiones anteriores. */
+  poll?: PollDTO | null;
+  /** CH125 Pide confirmar recibido o una respuesta obligatoria. */
+  ask?: AskDTO | null;
+  /** CH125 Lo escribió alguien del grupo con su alias. `authorId` es ANON_USER_ID: quién fue no se sabe. */
+  anon?: AnonAliasDTO | null;
   createdAt: string;
   editedAt: string | null;
   deletedAt: string | null;
@@ -1294,6 +1375,10 @@ export interface CreateGroupResultDTO {
   workspaceId: string; conversationId: string; invited: number;
   /** Con shareLink: el enlace y el código para compartir. */
   inviteUrl?: string; inviteCode?: string | null;
+  /** A quienes no les salió el correo: la invitación sirve, y se les pasa su enlace por otro lado. */
+  unsent?: { email: string; url: string }[];
+  /** Con shareLink: lo hizo alguien a su nombre, y solo sirve con correo de empresa o a quien ya tenga cuenta. */
+  workEmailOnly?: true;
 }
 
 /** Supervisión: los grupos donde participa gente de mi empresa (solo owner/admin de la empresa). */
@@ -1509,7 +1594,11 @@ export const CreateInvitationInput = z.object({
   multiUse: z.boolean().optional(),
 });
 /** Respuesta de crear una invitación: `url` para compartir y, si no lleva correo, `code` (K7QM-4XPA) para escribir en la app. */
-export interface InvitationCreatedDTO { id: string; token: string; url: string; code: string | null; expiresAt: string; emailSent: boolean; emailStatus: string | null }
+export interface InvitationCreatedDTO {
+  id: string; token: string; url: string; code: string | null; expiresAt: string; emailSent: boolean; emailStatus: string | null;
+  /** Lo hizo alguien a su nombre: solo sirve con correo de empresa o a quien ya tenga cuenta. Avisar a quien lo crea. */
+  workEmailOnly?: true;
+}
 
 export const JoinPolicyInput = z.object({ joinPolicy: z.enum(['invite', 'auto']) });
 
@@ -1542,6 +1631,8 @@ export interface OrgInvitationPreviewDTO {
   /** Grupos a los que entra además de la empresa. Clientes viejos: ausente. */
   groupNames?: string[];
   multiUse?: boolean;
+  /** El dominio que la empresa comprobó. null = sin comprobar: su nombre es lo que escribieron. */
+  orgDomain?: string | null;
 }
 
 const isoDate = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
@@ -1672,6 +1763,12 @@ export interface InvitationPreviewDTO {
   kind?: 'workspace' | 'org';
   /** Con kind 'org': la empresa a la que entra. */
   orgName?: string;
+  /** Es una comunidad (CH125): su cara y de qué se trata. Clientes viejos: solo ven el nombre. */
+  community?: Omit<CommunityCardDTO, 'name' | 'groupCount'>;
+  /** El dominio que comprobó la empresa de quien invita. null = sin comprobar (su nombre es lo que escribieron); ausente si invita a su nombre. */
+  invitedByDomain?: string | null;
+  /** Lo hizo alguien a su nombre: sin cuenta, solo sirve con correo de empresa. No prometer Gmail. */
+  workEmailOnly?: true;
 }
 
 // ---------- Mensajes ----------
@@ -1692,6 +1789,8 @@ export const MentionInput = z.object({
   start: z.number().int().min(0).max(8000),
   length: z.number().int().min(2).max(200),
 });
+/** Cuántas personas se pueden nombrar en un mensaje. */
+export const MENTIONS_MAX = 50;
 export interface MentionDTO { userId: string | 'all'; start: number; length: number }
 
 /**
@@ -1721,16 +1820,25 @@ export const SendMessageInput = z.object({
   /** Reenvío: adjuntos de mensajes que puedo leer; el servidor crea copias que apuntan al mismo archivo. */
   forwardAttachmentIds: z.array(z.uuid()).max(10).optional(),
   /** Menciones sobre el body. Las inválidas se descartan (droppedMentions en la respuesta), no dan error. */
-  mentions: z.array(MentionInput).max(50).optional(),
+  mentions: z.array(MentionInput).max(MENTIONS_MAX).optional(),
   /** Tema activo de esta conversación (docs/TEMAS.md). */
   topicId: z.uuid().nullable().optional(),
   /** #grupos etiquetados (tanda 1.7). */
   refs: z.array(RefInput).max(MAX_REFS_PER_MESSAGE).optional(),
   /** Una sola vista: texto, imágenes y notas de voz; no con archivos ni reenvíos (400). */
   viewOnce: z.boolean().optional(),
-}).refine((v) => v.body.length > 0 || !!v.attachmentIds?.length || !!v.forwardAttachmentIds?.length, { message: 'body_or_attachments', path: ['body'] })
+  /** CH125 Encuesta: el texto del mensaje lo arma el servidor. */
+  poll: PollInput.optional(),
+  /** CH125 Pedir confirmar recibido o una respuesta obligatoria. */
+  ask: AskInput.optional(),
+  /**
+   * CH125 Esta app muestra en el chat lo que me piden: solo a ella se le exige contestar antes de seguir. A una anterior no se
+   * le puede exigir (no explicaría por qué no sale el mensaje), y tampoco se toma lo que escriba como respuesta.
+   */
+  showsAsks: z.boolean().optional(),
+}).refine((v) => v.body.length > 0 || !!v.attachmentIds?.length || !!v.forwardAttachmentIds?.length || !!v.poll, { message: 'body_or_attachments', path: ['body'] })
   .refine((v) => (v.attachmentIds?.length ?? 0) + (v.forwardAttachmentIds?.length ?? 0) <= 10, { message: 'max_10_attachments', path: ['attachmentIds'] });
-export const EditMessageInput = z.object({ body: z.string().trim().min(1).max(8000), mentions: z.array(MentionInput).max(50).optional(), refs: z.array(RefInput).max(MAX_REFS_PER_MESSAGE).optional() });
+export const EditMessageInput = z.object({ body: z.string().trim().min(1).max(8000), mentions: z.array(MentionInput).max(MENTIONS_MAX).optional(), refs: z.array(RefInput).max(MAX_REFS_PER_MESSAGE).optional() });
 
 // ---------- Buscar dentro del chat (tanda 1.7) ----------
 /** GET /conversations/:id/search?q=&before=&limit= — before = seq del último resultado que ya tienes. */
@@ -1779,7 +1887,9 @@ export type Ringtone = (typeof RINGTONES)[number];
 /** PUT /me/sounds: el sonido predeterminado de los chats y el tono de llamada (null = el de fábrica). */
 export const SoundsInput = z.object({ messageSound: SoundChoice.nullable().optional(), ringtone: z.enum(RINGTONES).nullable().optional() });
 /** sound: el de este chat (null = el predeterminado de la persona). */
-export const ConversationPrefsInput = z.object({ pinned: z.boolean().optional(), mutedUntil: z.iso.datetime().nullable().optional(), linkPreviews: z.enum(['large', 'compact', 'none']).optional(), sound: SoundChoice.nullable().optional() });
+export const ConversationPrefsInput = z.object({ pinned: z.boolean().optional(), mutedUntil: z.iso.datetime().nullable().optional(), linkPreviews: z.enum(['large', 'compact', 'none']).optional(), sound: SoundChoice.nullable().optional(),
+  /** CH125 Pedir siempre confirmar recibido o respuesta en lo que yo escriba aquí (null = no). */
+  alwaysAsk: AskKind.nullable().optional() });
 export const WorkspacePrefsInput = z.object({ pinned: z.boolean() });
 /** Constante para «Hasta que lo reactive» (chat silenciado o «No molestar»). */
 export const MUTE_FOREVER = '9999-12-31T00:00:00Z';
@@ -1792,13 +1902,14 @@ export const SleepInput = z.object({ on: z.boolean().optional(), start: HHMM.opt
 export const MarkUnreadInput = z.object({ seq: z.number().int().min(1) });
 export const CreateScheduledInput = z.object({
   body: z.string().trim().min(1).max(8000),
-  mentions: z.array(MentionInput).max(50).optional(),
+  mentions: z.array(MentionInput).max(MENTIONS_MAX).optional(),
   replyTo: z.uuid().nullable().optional(),
   sendAt: z.iso.datetime({ offset: true }),
+  ask: AskInput.nullable().optional(),
 });
 export const UpdateScheduledInput = z.object({
   body: z.string().trim().min(1).max(8000).optional(),
-  mentions: z.array(MentionInput).max(50).optional(),
+  mentions: z.array(MentionInput).max(MENTIONS_MAX).optional(),
   sendAt: z.iso.datetime({ offset: true }).optional(),
 });
 export const CreateReminderInput = z.object({
@@ -1852,8 +1963,17 @@ export interface PushData {
   /** side = mensaje de un sidechat (categoría TC_SIDE; trae sideOf). reaction = reaccionaron a mi mensaje (abre el mensaje). */
   /** call = llamada entrante (categoría TC_CALL; trae callId y kind). */
   /** wa.drafts = hay WhatsApp por aprobar que dejó una integración (abrir WhatsApp › Por enviar; conversationId vacío). */
-  type: 'message' | 'reminder' | 'event' | 'side' | 'mention' | 'reaction' | 'issue' | 'call' | 'wa.drafts';
+  /** CH125 group_join = alguien pide entrar a un grupo privado de una comunidad, o ya me aceptaron (abre el grupo). */
+  /** CH125 store = confirmaron mi pago o me falta la cuota de una comunidad (abre su tienda en itemId; conversationId es el de avisos). */
+  /**
+   * Android hasta la 1.7.32 descarta los tipos que no conoce. Por FCM esos dos llegan como 'reminder' (un aviso sencillo que abre
+   * el chat, sin botón de responder), con lo que son en `what`.
+   */
+  type: 'message' | 'reminder' | 'event' | 'side' | 'mention' | 'reaction' | 'issue' | 'call' | 'wa.drafts' | 'group_join' | 'store';
+  what?: 'group_join' | 'store';
   conversationId: string;
+  communityId?: string;
+  itemId?: string;
   count?: number;
   callId?: string;
   kind?: 'audio' | 'video';
@@ -2047,7 +2167,8 @@ export type AccountEvent =
   | { type: 'wa.privacy'; accountId: string; jids?: string[]; reset?: boolean }
   /** Cambió un chat de WhatsApp de la bandeja (se movió, fijó o sacó, o le entró un mensaje): reemplazar la fila por accountId+jid. */
   | { type: 'wa.inbox'; chat: WaChatDTO }
-  | { type: 'drive.updated'; workspaceId: string | null; conversationId?: string | null };
+  | { type: 'drive.updated'; workspaceId: string | null; conversationId?: string | null }
+  | SocialAccountEvent;
 
 export interface EventsPage {
   events: ConversationEvent[];
@@ -2243,6 +2364,11 @@ export type PersonalPreferencesDTO = z.infer<typeof PersonalPreferencesInput>;
 // GIFs y memes (docs/GIFS.md).
 export * from './gifs.ts';
 export * from './task-state.ts';
+export * from './community.ts';
+export * from './company-names.ts';
+export * from './mail-domains.ts';
+export * from './showcase.ts';
+export * from './social.ts';
 
 /** Atomic partial merge; a legacy full PUT does not erase additive preferences. */
 export const PersonalPreferencesPatchInput = z.object({ appearance: z.object({ mode: z.enum(['system', 'light', 'dark']).optional(), accent: z.string().regex(/^#[0-9a-fA-F]{6}$/).nullable().optional() }).optional(), issues: IssuePersonalPreferencesInput.optional() });

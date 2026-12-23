@@ -3,13 +3,18 @@
  * pendientes, reenviar y revocar. Crear la invitación vive en auth.ts (empresa) y
  * workspaces.ts (espacio); aquí se envía el correo y se lleva su estado.
  */
-import type { PendingInvitationDTO } from '@tiecoms/contracts';
+import { isSchoolDomain, mailTarget, mainDomain, type PendingInvitationDTO } from '@tiecoms/contracts';
 import { workspaceAccess } from '../access.ts';
 import { config } from '../config.ts';
-import { audit, pool, tx, type Tx } from '../db.ts';
+import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
-import { invitationMail, trySendMail, type MailResult } from '../mail.ts';
-import { randomToken, sha256 } from '../security.ts';
+import { invitationMail, mailGoesTo, trySendMail, type MailResult } from '../mail.ts';
+import { countKey, randomToken, sha256 } from '../security.ts';
+import { ORG_TZ } from './chat-notices.ts';
+import { communityOf } from './communities.ts';
+import { emailDomain, isPublicDomain, orgVerification } from './domains.ts';
+import { spaceNameOpen } from './space-name.ts';
+import { inviteOpens, orgInviteStands, workEmailOnly } from './workspaces.ts';
 
 export type InvitationKind = 'org' | 'workspace';
 
@@ -24,21 +29,54 @@ export const invitationUrl = (kind: InvitationKind, token: string) => kind === '
   ? `${config.publicOrigin}/signup?org=${encodeURIComponent(token)}`
   : `${config.publicOrigin}/invite/${encodeURIComponent(token)}`;
 
+/** Invitaciones por correo al día de una empresa. Sin comprobar su dominio la abre cualquiera, y chaggu no es para escribirle a quien no lo pidió. */
+const MAILS_A_DAY = { proven: 200, unproven: 20 };
+/** Y las que recibe una misma persona, vengan de donde vengan. */
+const MAILS_TO_ONE = 10;
+/** Suma `n` a lo que salió hoy en esa cuenta (`key`). false: pasaría de `cap`, y no suma nada. */
+async function spend(db: Db, key: string, n: number, cap: number): Promise<boolean> {
+  return n <= cap && !!(await db.query(
+    `INSERT INTO invite_mail_days (key, day, sent) VALUES ($1, (now() AT TIME ZONE '${ORG_TZ}')::date, $2)
+     ON CONFLICT (key, day) DO UPDATE SET sent = invite_mail_days.sent + EXCLUDED.sent WHERE invite_mail_days.sent + EXCLUDED.sent <= $3`, [key, n, cap])).rowCount;
+}
+/**
+ * Descuenta del tope de hoy los correos que sí van a salir. Cuenta por la empresa principal de quien invita, sea quien sea (con quien está a su
+ * nombre, igual), y por su dominio principal: con uno solo se abre una empresa por cada subdominio, y todas juntas mandan lo que una.
+ */
+export async function spendInviteMails(c: Tx, userId: string, emails: string[]) {
+  const n = emails.filter(mailGoesTo).length;
+  if (!n) return;
+  const { rows: [org] } = await c.query(
+    `SELECT o.id, o.solo, u.email, (SELECT d.domain::text FROM org_domains d WHERE d.org_id = o.id AND d.status <> 'pending' ORDER BY d.verified_at, d.domain LIMIT 1) AS proven
+       FROM users u JOIN organizations o ON o.id = u.primary_org_id WHERE u.id = $1`, [userId]);
+  if (!org) return;
+  const mine = emailDomain(org.email ?? ''), cap = org.proven ? MAILS_A_DAY.proven : MAILS_A_DAY.unproven;
+  // El de un correo personal o de una universidad es de mucha gente que no tiene que ver.
+  const site: string | null = org.proven ?? (!mine || isPublicDomain(mine) || isSchoolDomain(mine) ? null : mine), all = site && mainDomain(site);
+  const [who, limit] = !(await spend(c, `org:${org.id}`, n, cap)) ? [org.solo ? 'A tu nombre puedes' : org.proven ? 'Tu empresa puede' : 'Mientras tu empresa no compruebe su dominio puede', cap]
+    : all && !(await spend(c, `site:${all}`, n, MAILS_A_DAY.proven)) ? [`Entre todas las empresas de ${all} pueden`, MAILS_A_DAY.proven] : [];
+  if (limit) throw new ApiError(429, 'invite_limit', `${who} mandar ${limit} invitaciones por correo al día, y ya no alcanza para ${n === 1 ? 'esta' : 'estas'}. Comparte un enlace o sigue mañana.`, { limit });
+}
+
 /** Envía (o reenvía) el correo de una invitación con su enlace vigente y guarda el resultado. */
 export async function deliverInvitation(kind: InvitationKind, invitationId: string, token: string): Promise<MailResult> {
   const target = kind === 'org'
     ? 'JOIN organizations t ON t.id = i.org_id'
-    : 'JOIN workspaces t ON t.id = i.workspace_id';
+    : 'JOIN workspaces t ON t.id = i.workspace_id JOIN organizations own ON own.id = t.owning_org_id';
   const { rows } = await pool.query(
-    `SELECT i.email, i.lang, i.expires_at, u.name AS inviter_name, u.email AS inviter_email, t.name AS target_name
-       FROM ${TABLE[kind]} i JOIN users u ON u.id = i.invited_by ${target} WHERE i.id = $1`,
+    `SELECT i.email, i.lang, i.expires_at, i.invited_by, u.name AS inviter_name, u.email AS inviter_email, firm.id AS firm_id, firm.name AS firm_name, t.name${kind === 'org' ? '' : `, t.counterpart_name, t.is_org_home, own.name AS owning_name, EXISTS (SELECT 1 FROM communities k WHERE k.workspace_id = t.id) AS community,
+            CASE WHEN own.solo AND t.is_org_home THEN (SELECT string_agg(g.name, ', ' ORDER BY g.created_at) FROM conversations g WHERE g.id = ANY(i.conversation_ids)) END AS own_groups`}
+       FROM ${TABLE[kind]} i JOIN users u ON u.id = i.invited_by ${target} LEFT JOIN organizations firm ON firm.id = ${kind === 'org' ? 't.id' : 'u.primary_org_id'} AND NOT firm.solo WHERE i.id = $1`,
     [invitationId],
   );
   const r = rows[0];
   if (!r?.email) return { status: 'skipped', error: 'no_email' };
-  const result = await trySendMail(invitationMail({
-    lang: r.lang, to: r.email, inviterName: r.inviter_name, inviterEmail: r.inviter_email, targetName: r.target_name,
-    kind, url: invitationUrl(kind, token), expiresAt: new Date(r.expires_at),
+  // Pasado el tope de esa persona no sale: queda el enlace, para compartirlo.
+  const room = !mailGoesTo(r.email) || await spend(pool, `to:${countKey('invite:to', mailTarget(r.email))}`, 1, MAILS_TO_ONE);
+  const firm = r.firm_id ? { name: r.firm_name as string, domain: (await orgVerification(pool, [r.firm_id])).get(r.firm_id)?.mail ?? null } : null;
+  const result: MailResult = !room ? { status: 'skipped', error: 'recipient_limit' } : await trySendMail(invitationMail({
+    lang: r.lang, to: r.email, inviterName: r.inviter_name, inviterEmail: r.inviter_email, targetName: kind === 'org' ? r.name : r.own_groups ?? spaceNameOpen(r), group: !!r.own_groups, community: !!r.community,
+    kind, url: invitationUrl(kind, token), expiresAt: new Date(r.expires_at), company: firm, accountOnly: await workEmailOnly(pool, r.invited_by, r.email),
   }));
   await pool.query(
     `UPDATE ${TABLE[kind]} SET email_status = $2, email_error = $3,
@@ -53,16 +91,17 @@ export async function deliverInvitation(kind: InvitationKind, invitationId: stri
 /**
  * Antes de crear una invitación con correo: la persona no debe estar ya dentro, y
  * las invitaciones anteriores a ese correo que sigan pendientes se revocan (solo
- * vale el último enlace).
+ * vale el último enlace). «Ya está» solo si confirmó ese correo: con uno sin confirmar
+ * pudo registrarse cualquiera, y el enlace le llega a quien sí tiene el buzón.
  */
 export async function prepareInvitationFor(c: Tx, kind: InvitationKind, scopeId: string, email: string) {
   const member = kind === 'org'
     ? await c.query(
-      `SELECT 1 FROM users u JOIN organization_memberships om ON om.user_id = u.id AND om.org_id = $1 WHERE u.email = $2`,
+      `SELECT 1 FROM users u JOIN organization_memberships om ON om.user_id = u.id AND om.org_id = $1 WHERE u.email = $2 AND u.email_verified_at IS NOT NULL`,
       [scopeId, email])
     : await c.query(
       `SELECT 1 FROM users u JOIN workspace_memberships wm ON wm.user_id = u.id AND wm.workspace_id = $1
-        WHERE u.email = $2 AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())`,
+        WHERE u.email = $2 AND u.email_verified_at IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())`,
       [scopeId, email]);
   if (member.rows.length) {
     throw new ApiError(409, 'already_member', kind === 'org' ? `${email} ya es parte de tu empresa` : `${email} ya está en este espacio`);
@@ -88,6 +127,8 @@ async function access(c: Tx | typeof pool, kind: InvitationKind, userId: string,
 
 export async function listPendingInvitations(kind: InvitationKind, userId: string, scopeId: string): Promise<PendingInvitationDTO[]> {
   const { admin } = await access(pool, kind, userId, scopeId);
+  // En una comunidad hay gente que no se conoce: a quién invitaron por correo lo ve quien la administra (y cada quien, lo suyo).
+  const all = admin || (kind === 'workspace' && !(await communityOf(pool, scopeId)));
   const { rows } = await pool.query(
     `SELECT i.id, i.email, i.role, i.invited_by, u.name AS inviter_name, i.created_at, i.expires_at,
             i.email_status, i.email_error, i.email_sent_at, i.send_count, i.conversation_ids
@@ -95,7 +136,7 @@ export async function listPendingInvitations(kind: InvitationKind, userId: strin
       WHERE i.${SCOPE[kind]} = $1 AND i.accepted_at IS NULL AND i.revoked_at IS NULL AND i.email IS NOT NULL
         AND i.expires_at > now() - interval '30 days' AND ($2 OR i.invited_by = $3)
       ORDER BY i.created_at DESC LIMIT 200`,
-    [scopeId, admin || kind === 'workspace', userId],
+    [scopeId, all, userId],
   );
   return rows.map((r) => ({
     id: r.id, email: r.email, role: r.role, invitedById: r.invited_by, invitedByName: r.inviter_name,
@@ -119,7 +160,8 @@ async function lockManageable(c: Tx, kind: InvitationKind, userId: string, scope
 
 /**
  * Reenvía el correo con un enlace nuevo (el anterior deja de servir) y renueva la
- * vigencia, también si ya había vencido.
+ * vigencia, también si ya había vencido. El enlace vale por quien invita: si ya no
+ * podría hacerlo, responde por él quien reenvía; y si tampoco puede, no se manda.
  */
 export async function resendInvitation(kind: InvitationKind, userId: string, scopeId: string, invitationId: string) {
   const token = randomToken(24);
@@ -129,15 +171,19 @@ export async function resendInvitation(kind: InvitationKind, userId: string, sco
     if (inv.email_sent_at && Date.now() - new Date(inv.email_sent_at).getTime() < RESEND_COOLDOWN_S * 1000) {
       throw new ApiError(429, 'resend_too_soon', 'Acabamos de enviarla; espera un minuto antes de reenviar');
     }
+    const stands = async (by: string) => !!(await (kind === 'org' ? orgInviteStands : inviteOpens)(c, { ...inv, invited_by: by }));
+    const by = (await stands(inv.invited_by)) ? inv.invited_by : userId;
+    if (by !== inv.invited_by && !(await stands(by))) throw conflict('Quien la envió ya no puede invitar a esos grupos, y tú no estás en ellos. Crea una invitación nueva', { reason: 'resend_dead' });
+    await spendInviteMails(c, userId, [inv.email]);
     await c.query(
-      `UPDATE ${TABLE[kind]} SET token_hash = $2, expires_at = GREATEST(expires_at, now() + make_interval(days => $3)) WHERE id = $1`,
-      [invitationId, sha256(token), RESEND_DAYS[kind]],
+      `UPDATE ${TABLE[kind]} SET token_hash = $2, expires_at = GREATEST(expires_at, now() + make_interval(days => $3)), invited_by = $4, renewed_at = now() WHERE id = $1`,
+      [invitationId, sha256(token), RESEND_DAYS[kind], by],
     );
     await audit(c, userId, `${kind === 'org' ? 'org_invitation' : 'invitation'}.resent`,
       kind === 'org' ? { type: 'organization', id: scopeId } : { type: 'invitation', id: invitationId, workspaceId: scopeId }, { email: inv.email });
   });
   const mail = await deliverInvitation(kind, invitationId, token);
-  return { token, emailSent: mail.status === 'sent', emailStatus: mail.status };
+  return { token, url: invitationUrl(kind, token), emailSent: mail.status === 'sent', emailStatus: mail.status };
 }
 
 export async function revokeInvitation(kind: InvitationKind, userId: string, scopeId: string, invitationId: string) {

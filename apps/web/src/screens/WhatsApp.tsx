@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { WaAccountDTO, WaCategory, WaChatDTO, WaKind, WaMessageDTO } from '@tiecoms/contracts';
 import { isWorkChat, setWorkOnly, useWorkOnly } from '../wa-work-only.ts';
 import { client, useClient } from '../app-client.ts';
+import { askYes, onYes } from '../asking.tsx';
 import { errorText, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { captureWaPrivacy, openWaDialog, openWaMenuAt, useWaPrivacy, waMenuProps, waPrivacySyncing } from '../wa-privacy-ui.tsx';
@@ -38,7 +39,7 @@ const api = {
  * Lo usan la tarjeta de la cuenta y el panel de la cuadrícula. Devuelve true si cambió.
  */
 export async function setWaSend(a: { id: string; label: string }, on: boolean): Promise<boolean> {
-  if (on && !confirm(t('wa.sendConfirm', { name: a.label }))) return false;
+  if (on && !(await askYes(t('wa.sendConfirm', { name: a.label }), t('notif.askBtn'), true))) return false;
   try {
     await client.request(`/whatsapp/accounts/${a.id}`, { method: 'PATCH', json: { sendEnabled: on } });
     toast(t(on ? 'wa.sendOnToast' : 'wa.sendOffToast'));
@@ -48,7 +49,7 @@ export async function setWaSend(a: { id: string; label: string }, on: boolean): 
 
 /** «Compartir con integraciones» (MCP: Claude, ChatGPT, Semillero…). El personal viene apagado (docs/MCP.md). */
 export async function setWaIntegrations(a: { id: string; label: string }, on: boolean): Promise<boolean> {
-  if (on && !confirm(t('wa.intConfirm', { name: a.label }))) return false;
+  if (on && !(await askYes(t('wa.intConfirm', { name: a.label }), t('wa.intYes'), true))) return false;
   try {
     await client.request(`/whatsapp/accounts/${a.id}`, { method: 'PATCH', json: { integrationsEnabled: on } });
     toast(t(on ? 'wa.intOnToast' : 'wa.intOffToast'));
@@ -277,7 +278,7 @@ function AccountCard({ a, onChanged }: { a: WaAccountDTO; onChanged: () => void 
         <span><b>{t('wa.intOpt')}</b><span className="small muted" style={{ display: 'block' }}>{t('wa.intHint')}</span></span>
       </label>
       <div className="row" style={{ marginTop: 10, justifyContent: 'flex-end' }}>
-        <button className="btn ghost small" disabled={busy} onClick={() => { if (confirm(t('wa.disconnectConfirm', { label: a.label }))) void run(() => api.remove(a.id)); }}>{t('wa.disconnect')}</button>
+        <button className="btn ghost small" disabled={busy} onClick={() => onYes(t('wa.disconnectConfirm', { label: a.label }), t('wa.disconnect'), () => run(() => api.remove(a.id)))}>{t('wa.disconnect')}</button>
       </div>
     </div>
   );
@@ -462,7 +463,7 @@ function WaDrafts({ revision }: { revision: number }) {
   return (
     <div className="card wa-drafts">
       <div className="row"><b className="grow">{t('wa.drafts', { n: drafts.length })}</b>
-        {drafts.length > 1 && <button className="btn ghost small" disabled={!!busy} onClick={() => { if (confirm(t('wa.draftsDiscardAll'))) void Promise.all(drafts.map((d) => client.discardWaDraft(d.id))).then(load); }}>{t('wa.draftDiscardAll')}</button>}
+        {drafts.length > 1 && <button className="btn ghost small" disabled={!!busy} onClick={() => onYes(t('wa.draftsDiscardAll'), t('wa.draftDiscardAll'), () => Promise.all(drafts.map((d) => client.discardWaDraft(d.id))).then(load))}>{t('wa.draftDiscardAll')}</button>}
       </div>
       <div className="small muted">{t('wa.draftsHint')}</div>
       {drafts.map((d) => (

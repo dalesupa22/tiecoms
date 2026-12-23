@@ -40,6 +40,13 @@ describe('Destino compartido', () => {
     expect(internalPath(host + '/equipo' + path, '/equipo')).toBe(path);
     expect(internalPath('https://www.tiecoms.com' + path)).toBe(path);
   });
+  it('lleva a una comunidad y a lo que tiene adentro, sin pasar por un escritorio que no la conoce', () => {
+    for (const to of ['/comunidad/c1', '/comunidad/c1/personas', '/comunidad/c1/empresas', '/comunidad/c1/anonimo/r1/p1?c=x9', '/comunidad/c1/tablero', '/comunidad/c1/tablero/b1?c=t2', '/comunidad/c1/tienda', '/comunidad/c1/tienda/i1']) {
+      expect(internalPath(host + to)).toBe(to);
+      expect(desktopTarget(new URL(host + to), 'Macintosh', 0, 'navigate')).toBeNull();
+    }
+    for (const no of ['/comunidad', '/comunidad/c1/otra', '/comunidad/c1/anonimo/r1/p1/x', '/comunidad/c1?nuevo=grupo', '/comunidad/c1/tienda/i1?c=a%2Fb']) expect(internalPath(host + no)).toBeNull();
+  });
   it.each(['https://app.chaggu.com.fake.test', 'https://app.chaggu.com@fake.test', 'https://evil@app.chaggu.com',
     'https://app.chaggu.com:444', 'tauri://elsewhere', 'http://app.chaggu.com', 'https://tauri.localhost.test'])('no intercepta %s', (origin) => {
     expect(internalPath(origin + path)).toBeNull();

@@ -1,4 +1,5 @@
 import type { BootstrapDTO, ConversationDTO, OrganizationDTO, PersonDTO, WorkspaceDTO } from '@tiecoms/contracts';
+import { companiesIn, type Company } from './companies.ts';
 import { activityOf, compareConversations, companyUnder } from './home-order.ts';
 
 /**
@@ -7,7 +8,7 @@ import { activityOf, compareConversations, companyUnder } from './home-order.ts'
  * Módulo puro (mismas reglas que iOS, QuickSearch.swift): los títulos llegan desde la interfaz (dependen del idioma).
  */
 export interface Namer { title: (c: ConversationDTO) => string; subtitle?: (c: ConversationDTO) => string }
-export interface QuickResults { people: PersonDTO[]; groups: ConversationDTO[]; chats: ConversationDTO[] }
+export interface QuickResults { companies: Company[]; people: PersonDTO[]; groups: ConversationDTO[]; chats: ConversationDTO[] }
 
 /** Sin tildes ni mayúsculas: «Ánalía» coincide con «ana». */
 export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
@@ -45,8 +46,9 @@ function counterpartOf(d: BootstrapDTO, ws: WorkspaceDTO) {
 }
 
 /**
- * La empresa que va en la línea pequeña bajo el nombre (1.7.1, igual en iOS y Android). Grupos: la de la otra
- * parte (Relaciones), la anfitriona si soy invitado, la pendiente de una relación sin aceptar o la mía.
+ * La empresa que va en la línea pequeña bajo el nombre (1.7.1, igual en iOS y Android). Grupos: las de fuera que están
+ * adentro (companies.ts), su comunidad, la de la otra parte (canal propio de una relación), la anfitriona si soy
+ * invitado, la pendiente de una relación sin aceptar o la mía.
  * Directo 1:1: la empresa de la otra persona. Chats de varias personas y sidechats: ninguna.
  */
 export function companyOf(d: BootstrapDTO, c: ConversationDTO): string | null {
@@ -68,6 +70,9 @@ export function companyOf(d: BootstrapDTO, c: ConversationDTO): string | null {
   }
   const ws = wsOf(d, c);
   if (!ws) return null;
+  if (ws.community) return ws.name;
+  const inside = companiesIn(d, c).map((x) => x.name);
+  if (inside.length) return inside.length > 2 ? `${inside[0]} + ${inside.length - 1}` : inside.join(' + ');
   if (ws.myRole === 'guest') return orgOf(d, ws.owningOrgId)?.name ?? null;
   const mine = new Set(d.organizations.filter((o) => o.myRole).map((o) => o.id));
   const other = ws.organizationIds.find((id) => !mine.has(id));
@@ -114,14 +119,14 @@ export function searchPeople(d: BootstrapDTO, query: string, exclude: Iterable<s
     });
 }
 
-/** Grupos (con espacio, sin hilos) por nombre, espacio o empresa de la otra parte. */
+/** Grupos (con espacio, sin hilos) por nombre, espacio o cualquiera de las empresas que participan. */
 export function searchGroups(d: BootstrapDTO, query: string, names: Namer): ConversationDTO[] {
   const q = fold(query.trim());
   if (!q) return [];
   return d.conversations.filter((c) => isGroupRow(c) && !isThread(c))
     .filter((c) => {
       const ws = wsOf(d, c);
-      const hay = [names.title(c), ws?.name, ws?.counterpartName, ws ? counterpartOf(d, ws)?.name : null];
+      const hay = [names.title(c), ws?.name, ws?.counterpartName, ws ? counterpartOf(d, ws)?.name : null, ...companiesIn(d, c).map((x) => x.name)];
       return hay.some((x) => !!x && fold(x).includes(q));
     })
     .sort(compareConversations);
@@ -140,13 +145,26 @@ export function searchChats(d: BootstrapDTO, query: string, names: Namer): Conve
     .sort(compareConversations);
 }
 
+/** Empresas por su nombre, para abrir su perfil. También las que invité y aún no entran; la mía, de última. */
+export function searchCompanies(d: BootstrapDTO, query: string): Company[] {
+  const q = fold(query.trim());
+  if (q.length < 2) return [];
+  const list: Company[] = d.organizations.filter((o) => !o.personId).map((org) => ({ key: `org:${org.id}`, name: org.name, org, pending: false, people: 0 }));
+  for (const w of d.workspaces) {
+    const name = w.organizationIds.length < 2 && !w.community ? w.counterpartName : null;
+    if (name && !list.some((x) => fold(x.name) === fold(name))) list.push({ key: `pending:${name.toLowerCase()}`, name, org: null, pending: true, people: 0 });
+  }
+  const rank = (x: Company) => (x.org?.myRole ? 2 : 0) + (fold(x.name).startsWith(q) ? 0 : 1);
+  return list.filter((x) => fold(x.name).includes(q)).sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+}
+
 /** Todo junto: quien ya tiene su directo entre los chats encontrados sale una sola vez (en Chats). */
 export function quickSearch(d: BootstrapDTO, query: string, names: Namer): QuickResults {
   const chats = searchChats(d, query, names);
   const inChats = chats.filter((c) => c.kind === 'direct').flatMap((c) => isSelfConv(d, c) ? [d.me.id] : c.memberIds.filter((m) => m !== d.me.id));
-  return { people: searchPeople(d, query, inChats), groups: searchGroups(d, query, names), chats };
+  return { companies: searchCompanies(d, query), people: searchPeople(d, query, inChats), groups: searchGroups(d, query, names), chats };
 }
-export const isEmptyResults = (r: QuickResults) => !r.people.length && !r.groups.length && !r.chats.length;
+export const isEmptyResults = (r: QuickResults) => !r.companies.length && !r.people.length && !r.groups.length && !r.chats.length;
 
 /**
  * Personas agrupadas por empresa para «Mensaje nuevo»: mi equipo primero, luego por nombre, al final terceros.
@@ -183,5 +201,5 @@ export const issueDestinations = (d: BootstrapDTO) =>
 export function destinationLabel(d: BootstrapDTO, c: ConversationDTO, title: string) {
   const ws = wsOf(d, c);
   if (!ws) return title;
-  return `${title} · ${counterpartOf(d, ws)?.name ?? ws.counterpartName ?? ws.name}`;
+  return `${title} · ${companyOf(d, c) ?? ws.name}`;
 }

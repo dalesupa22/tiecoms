@@ -46,6 +46,8 @@ const PATHS = {
   download: <path d="M12 4.5v11M7.8 11.5l4.2 4.2 4.2-4.2M5 19.5h14" />,
   archive: <><rect x="3.8" y="5" width="16.4" height="4.2" rx="1.4" /><path d="M5.3 9.2v8A1.8 1.8 0 0 0 7.1 19h9.8a1.8 1.8 0 0 0 1.8-1.8v-8M10 12.6h4" /></>,
   bookmark: <path d="M7 4.8h10v14.4l-5-3.6-5 3.6z" />,
+  poll: <path d="M5 6.2h9M5 12h14M5 17.8h6" strokeWidth="2.6" />,
+  refresh: <path d="M19 12a7 7 0 1 1-2.1-5M19 4.4v4.4h-4.4" />,
   bell: <path d="M6.5 16.5h11L16 13.8V10a4 4 0 0 0-8 0v3.8zM10.2 19a2 2 0 0 0 3.6 0" />,
   note: <path d="M6 4.5h8.5l4 4v11H6zM9 11h6M9 14.5h4.5" />,
   hash: <path d="M9.5 5 8 19M16 5l-1.5 14M5.5 9.5h14M4.5 14.5h14" />,
@@ -82,6 +84,10 @@ const PATHS = {
   info: <><circle cx="12" cy="12" r="8" /><path d="M12 11v5M12 8h.01" /></>,
   play: <path d="M8 5.5v13l10.5-6.5z" />,
   gif: <><rect x="3" y="6" width="18" height="12" rx="3.2" /><path d="M9.6 10.4a1.9 1.9 0 1 0 .1 3.1v-1.4H8.6M12.4 10v4M15 14v-4h2.3M15 12.1h1.9" strokeWidth="1.5" /></>,
+  community: <><circle cx="12" cy="5" r="2.3" /><circle cx="5.5" cy="16.25" r="2.3" /><circle cx="18.5" cy="16.25" r="2.3" /><path d="M15.3 5.8a7.5 7.5 0 0 1 4.2 7.2M16.2 18.7a7.5 7.5 0 0 1-8.4 0M4.5 13a7.5 7.5 0 0 1 4.2-7.2" /></>,
+  company: <><path d="M5.5 20V6.2a1.7 1.7 0 0 1 1.7-1.7h5.6a1.7 1.7 0 0 1 1.7 1.7V20M14.5 10h2.8a1.7 1.7 0 0 1 1.7 1.7V20M3.8 20h16.4" /><path d="M8.6 8.4h2.8M8.6 11.9h2.8M8.6 15.4h2.8" /></>,
+  flag: <path d="M6.5 20.5v-16M6.5 5.2h11l-2.4 4 2.4 4h-11" />,
+  pause: <path d="M9 6.5v11M15 6.5v11" strokeWidth="2.2" />,
   globe: <><circle cx="12" cy="12" r="8" /><path d="M4 12h16M12 4c2.4 2.3 3.6 5 3.6 8s-1.2 5.7-3.6 8c-2.4-2.3-3.6-5-3.6-8S9.6 6.3 12 4z" /></>,
 } satisfies Record<string, ReactNode>;
 export type IconName = keyof typeof PATHS;
@@ -92,6 +98,7 @@ export const Icon = ({ name, size = 18 }: { name: IconName; size?: number }) => 
 
 /** Los menús se escriben con un símbolo (`icon: '⧉'`); aquí se dibuja como ícono de línea. Lo que no esté sale tal cual. */
 const GLYPHS: Record<string, IconName> = {
+  '📊': 'poll', '🏢': 'company', '🚩': 'flag', '⏸': 'pause', '→': 'next', '🏘': 'community', '✔✔': 'checks', '⟳': 'refresh',
   '⧉': 'copy', '✉': 'mail', '📌': 'pin', '📅': 'calendar', '◆': 'task', '＋': 'plus', '🗑': 'trash', '↗': 'open', '🕒': 'clock', '⏰': 'alarm', '🔗': 'link', '⛓': 'link',
   '💬': 'thread', '◍': 'thread', '✎': 'edit', '✨': 'spark', '📣': 'megaphone', '🏷': 'tag', '⤴': 'share', '⤓': 'download', '⭳': 'download', '✓': 'check', '✅': 'check',
   '✆': 'phone', '📱': 'phone', '◯': 'circle', '○': 'circle', '●': 'dot', '⌫': 'close', '↪': 'forward', '↦': 'forward', '↩': 'reply', '#': 'hash', '🗄': 'archive', '🔖': 'bookmark',

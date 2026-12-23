@@ -55,7 +55,7 @@ Llamadas individuales y grupales dentro de cualquier conversación: directos, ch
 Las llaves AWS son las mismas del servidor, las del usuario IAM de S3. A ese usuario le faltan estos permisos:
 
 ```
-chime:CreateMeeting, chime:DeleteMeeting, chime:GetMeeting, chime:CreateAttendee,
+chime:CreateMeeting, chime:DeleteMeeting, chime:GetMeeting, chime:CreateAttendee, chime:DeleteAttendee,
 chime:StartMeetingTranscription, chime:StopMeetingTranscription,
 transcribe:StartStreamTranscription, iam:CreateServiceLinkedRole (para AWSServiceRoleForAmazonChimeTranscription)
 ```

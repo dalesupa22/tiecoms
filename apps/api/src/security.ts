@@ -42,6 +42,14 @@ export function normalizeInviteCode(raw: string): string | null {
 }
 export const inviteCodeHash = (normalized: string) => sha256(`invite-code:${normalized}`);
 export const sha256 = (s: string) => createHash('sha256').update(s).digest();
+/** Para contar pedidos sin guardar de quién son: del correo o de la IP queda una huella hecha con la clave del servidor. `what`: qué se cuenta. */
+export const countKey = (what: string, value: string) => createHmac('sha256', config.jwtSecret).update(`${what}:${value}`).digest('base64url');
+/** Cuenta de a uno los pedidos de esas huellas: varios juntos pasarían el tope. Siempre en el mismo orden, para que dos no se esperen. */
+export async function oneByOne(c: { query(sql: string, values: unknown[]): Promise<unknown> }, keys: string[]) {
+  for (const k of [...keys].sort()) await c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [k]);
+}
+/** ¿`given` es el secreto del que solo se guardó la huella? */
+export const matchesHash = (given: string | null | undefined, stored: Buffer | null) => !!given && !!stored && stored.length === 32 && timingSafeEqual(sha256(given), stored);
 
 /**
  * Refresh token siguiente al que se presenta: HMAC del anterior con una clave del servidor. Es impredecible sin el
@@ -103,13 +111,26 @@ export function verifyOnce(token: string): { attachmentId: string; userId: strin
 const PALETTE: Array<[string, string]> = [
   ['#dcd0f2', '#3b2a5a'], ['#e8d5a8', '#4a3a14'], ['#c5d8ee', '#1f3a54'],
   ['#ecc3d2', '#4d2338'], ['#f0c6b4', '#5a2e1e'], ['#c9dcc9', '#263b29'],
+  ['#bfe0dc', '#17403c'], ['#cfd5f5', '#2a3363'], ['#dde3a9', '#3f4514'],
+  ['#f3b9b0', '#5c1f17'], ['#bcdfe9', '#153f4c'], ['#dcc7b6', '#46311f'],
 ];
+
+// Ni los conectores ni la forma jurídica dicen quién es: «Universidad de los Andes» es UA y «Kiggu S.A.S.», K.
+const FILLER = new Set(['de', 'del', 'la', 'las', 'el', 'los', 'y', 'e', 'en', 'para', 'por', 'of', 'the', 'and', 'for', 'sas', 'sa', 'srl', 'ltda', 'esp', 'inc', 'llc', 'corp', 'gmbh', 'cia']);
+/** Las iniciales de una empresa. Siempre salen de su nombre: se calculan al leer, no de lo que quedó guardado. */
+export function orgMark(name: string) {
+  const words = name.trim().split(/\s+/).filter((w) => /^[\p{L}\p{N}]/u.test(w));
+  const own = words.filter((w) => !FILLER.has(w.toLowerCase().replace(/[^\p{L}\p{N}]/gu, '')));
+  const [a, b] = own.length ? own : words;
+  return ([...(a ?? name.trim())][0] ?? '?').toUpperCase() + (b ? [...b][0]!.toUpperCase() : '');
+}
+
+/** Para nombrar un correo ajeno sin entregarlo: h…@hotmail.com. */
+export const maskEmail = (email: string) => `${email.slice(0, 1)}…${email.slice(email.lastIndexOf('@'))}`;
 
 export function orgLook(name: string) {
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const [bg, fg] = PALETTE[h % PALETTE.length]!;
-  const words = name.trim().split(/\s+/).filter((w) => /^[\p{L}\p{N}]/u.test(w) && w.length > 2);
-  const mark = (words.length >= 2 ? words[0]![0]! + words[1]![0]! : name.trim().slice(0, 1)).toUpperCase();
-  return { mark, bg, fg };
+  return { mark: orgMark(name), bg, fg };
 }

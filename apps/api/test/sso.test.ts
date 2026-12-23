@@ -164,6 +164,47 @@ describeDb('flujo SSO con la base de pruebas', () => {
     expect(ub.user.id).toBe(ua.user.id);
   });
 
+  it('si la cuenta tenía una contraseña y nadie había probado el correo, deja de servir y a quien entra se le avisa una vez', async () => {
+    const email = `clave.${run}@gmail.com`, claims = google(email), { login, signup } = await import('../src/modules/auth.ts');
+    const old = await signup({ name: 'Clave', email, password: 'clave-segura-123', orgName: 'Clave', device: device('web') } as any);
+    const enter = async (x: Record<string, unknown>) => { const r = await roundTrip('google', x, {}, 'web'); return sso.exchange({ code: r.target.searchParams.get('code')!, codeVerifier: r.verifier, device: device('web') }); };
+    const back = await enter(claims);
+    expect([back.user.id, back.notice]).toEqual([old.user.id, 'password_cleared']);
+    await expect(login({ email, password: 'clave-segura-123', device: device('web') } as any)).rejects.toMatchObject({ status: 401, message: 'Correo o contraseña incorrectos. Si entraste con Google o Microsoft, usa ese botón.', details: { reason: 'wrong_login', how: 'Google/Microsoft' } });
+    await expect(login({ email: `nadie.${run}@gmail.com`, password: 'clave-segura-123', device: device('web') } as any)).rejects.toMatchObject({ status: 401, message: 'Correo o contraseña incorrectos. Si entraste con Google o Microsoft, usa ese botón.', details: { reason: 'wrong_login', how: 'Google/Microsoft' } });
+    // La segunda vez ya no, ni a quien abre su cuenta con Google.
+    for (const x of [claims, google(`primera.${run}@gmail.com`)]) expect(await enter(x)).not.toHaveProperty('notice');
+    // Con el correo ya probado, Google se suma y la contraseña sigue.
+    const proven = `probado.${run}@gmail.com`;
+    await signup({ name: 'Probado', email: proven, password: 'clave-segura-123', orgName: 'Probado', device: device('web') } as any);
+    await pool.query('UPDATE users SET email_verified_at = now() WHERE email = $1', [proven]);
+    expect(await enter(google(proven))).not.toHaveProperty('notice');
+    expect((await login({ email: proven, password: 'clave-segura-123', device: device('web') } as any)).user.email).toBe(proven);
+  });
+
+  it('a quien invitaron por correo y llega sin el enlace se le lleva a ese grupo; si iba a otra parte, a esa', async () => {
+    const { createGroup } = await import('../src/modules/groups.ts'), { CreateGroupInput } = await import('@tiecoms/contracts');
+    const boss = `jefa-${run}.co`, r = await roundTrip('google', google(`jefa@${boss}`, boss)), owner = await sso.exchange({ code: r.target.searchParams.get('code')!, codeVerifier: r.verifier, device: device('ios') });
+    process.env.SIGNUP_MODE = 'corporate';
+    try {
+      const who = ['mario', 'marta', 'mateo'].map((x) => `${x}.${run}@gmail.com`);
+      const g = await createGroup(owner.user.id, CreateGroupInput.parse({ name: 'Obra', target: { kind: 'org' }, memberIds: [], inviteEmails: who }));
+      const lands = async (email: string, extra: Record<string, string>) => (await roundTrip('google', google(email), extra, 'web')).target.searchParams.get('next');
+      expect([await lands(who[0]!, {}), await lands(who[1]!, { next: '/' }), await lands(who[2]!, { next: '/tasks' })]).toEqual([`/c/${g.conversationId}`, `/c/${g.conversationId}`, '/tasks']);
+      // En un celular el rechazo dice qué hacer ahí.
+      const no = async (platform: string) => (await roundTrip('google', google(`sola.${run}@gmail.com`), {}, platform)).target.searchParams;
+      expect([(await no('ios')).get('error'), (await no('ios')).get('message')?.includes('navegador del celular'), (await no('web')).get('message')?.includes('celular')]).toEqual(['work_email_needed', true, false]);
+    } finally { delete process.env.SIGNUP_MODE; }
+  });
+
+  it('lo vencido del ingreso se borra solo', async () => {
+    await pool.query(`INSERT INTO password_resets (email_key, ip_key, expires_at, created_at) VALUES ('viejo-${run}','x', now() - interval '8 days', now() - interval '8 days'), ('nuevo-${run}','x', now(), now())`);
+    await pool.query(`INSERT INTO signup_confirmations (email, name, password_hash, token_hash, expires_at) VALUES ('viejo.${run}@acme.co','V','h',$1, now() - interval '31 days'), ('nuevo.${run}@acme.co','N','h',$2, now() - interval '1 day')`, [randomBytes(32), randomBytes(32)]);
+    await sso.cleanupExpired();
+    expect((await pool.query("SELECT email_key FROM password_resets WHERE email_key LIKE $1", [`%-${run}`])).rows).toEqual([{ email_key: `nuevo-${run}` }]);
+    expect((await pool.query("SELECT email::text FROM signup_confirmations WHERE email::text LIKE $1", [`%.${run}@acme.co`])).rows).toEqual([{ email: `nuevo.${run}@acme.co` }]);
+  });
+
   it('las apps nuevas vuelven a chaggu:// y las anteriores a tiecoms://', async () => {
     const nuevo = await roundTrip('google', google(`nuevo.${run}@gmail.com`), { redirect_scheme: 'chaggu' });
     expect(`${nuevo.target.protocol}//${nuevo.target.host}${nuevo.target.pathname}`).toBe('chaggu://auth/callback');
@@ -210,6 +251,25 @@ describeDb('flujo SSO con la base de pruebas', () => {
     } finally {
       delete process.env.SIGNUP_INVITE_ONLY;
     }
+  });
+
+  it('al volver trae el código y el motivo, no solo un texto; y lo que no cuadra no dice que la contraseña está mal', async () => {
+    process.env.SIGNUP_INVITE_ONLY = 'true';
+    try {
+      const unproven = { iss: `https://login.microsoftonline.com/${MS_TID}/v2.0`, tid: MS_TID, oid: randomUUID(), email: `ceo@pausa-${run}.com` };
+      const q = (await roundTrip('microsoft', unproven, {}, 'web')).target.searchParams;
+      expect([q.get('error'), q.get('reason'), /[Cc]rea tu cuenta/.test(q.get('message')!)]).toEqual(['signup_paused', 'sso_paused', false]);
+    } finally { delete process.env.SIGNUP_INVITE_ONLY; }
+    const bad = (await roundTrip('google', { ...google(`mal.${run}@gmail.com`), iss: 'https://otro.example' }, {}, 'web')).target.searchParams;
+    expect([bad.get('error'), bad.has('reason')]).toEqual(['sso_failed', false]);
+  });
+
+  it('a quien se pasa del tope se le devuelve a la entrada, en la web o en su app', () => {
+    const at = (q: unknown) => { const u = new URL(sso.tooMany(q)); return [`${u.protocol}//${u.host}${u.pathname}`, u.searchParams.get('error'), u.searchParams.get('message')!.includes('Espera un minuto')]; };
+    expect(at({ platform: 'web' })[0]).toMatch(/\/auth\/sso$/);
+    expect([at({ platform: 'ios', redirect_scheme: 'chaggu' }), at({ platform: 'android' })]).toEqual([['chaggu://auth/callback', 'rate_limited', true], ['tiecoms://auth/callback', 'rate_limited', true]]);
+    // Nada de lo que venga en la dirección decide a dónde se vuelve.
+    for (const q of [undefined, {}, { platform: 'https://malo.example', redirect_scheme: 'https' }, { platform: ['web', 'x'] }]) expect(at(q)).toEqual(at({ platform: 'web' }));
   });
 
   it('el state debe volver al mismo navegador', async () => {

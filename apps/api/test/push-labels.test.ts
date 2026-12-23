@@ -21,12 +21,13 @@ const signup = async (name: string, extra: object) => {
 };
 
 describe('títulos Empresa - Grupo', () => {
-  let ana: Awaited<ReturnType<typeof signup>>, laura: typeof ana, beto: typeof ana;
-  const A = `Xertify ${run}`, B = `Estudio Norte ${run}`;
+  let ana: Awaited<ReturnType<typeof signup>>, laura: typeof ana, beto: typeof ana, caro: typeof ana;
+  const A = `Xertify ${run}`, B = `Estudio Norte ${run}`, C = `Universidad del Sur ${run}`;
   beforeAll(async () => {
     ana = await signup('Ana', { orgName: A });
     laura = await signup('Laura', { orgInviteToken: (await call(`/organizations/${ana.orgId}/invitations`, ana.token, {})).token });
     beto = await signup('Beto', { orgName: B });
+    caro = await signup('Caro', { orgName: C });
   });
   afterAll(async () => { await pool.end(); });
 
@@ -44,6 +45,27 @@ describe('títulos Empresa - Grupo', () => {
     const l = await groupLabels(g.conversationId, [ana.id, beto.id]);
     expect(l.get(ana.id)).toBe(`${B} - Lanzamiento`);
     expect(l.get(beto.id)).toBe(`${A} - Lanzamiento`);
+  });
+
+  it('de tres empresas: cada lado ve a las otras dos, en corto; quien sale deja de contar', async () => {
+    const g = await call('/groups', ana.token, { name: 'Comité', target: { kind: 'company', companyName: B }, memberIds: [], shareLink: true });
+    await call(`/invitations/${g.inviteCode}/accept`, beto.token, {});
+    const link = await call(`/workspaces/${g.workspaceId}/invitations`, ana.token, { role: 'guest', conversationIds: [g.conversationId], multiUse: true });
+    await call(`/invitations/${link.token}/accept`, caro.token, {});
+    const l = await groupLabels(g.conversationId, [ana.id, beto.id, caro.id]), short = `Sur ${run}`;
+    // La de la relación va primero: el grupo nació con ella.
+    expect(l.get(ana.id)).toBe(`${B} + ${short} - Comité`);
+    expect(l.get(beto.id)).toBe(`${A} + ${short} - Comité`);
+    expect(l.get(caro.id)).toBe(`${A} + ${B} - Comité`);
+    await pool.query('UPDATE conversation_memberships SET removed_at = now() WHERE conversation_id = $1 AND user_id = $2', [g.conversationId, caro.id]);
+    expect((await groupLabels(g.conversationId, [ana.id])).get(ana.id)).toBe(`${B} - Comité`);
+  });
+
+  it('lo que hago a mi nombre no lleva empresa: el aviso dice solo el nombre del grupo', async () => {
+    const g = await call('/groups', ana.token, { name: 'Bocetos', target: { kind: 'org' }, memberIds: [laura.id] });
+    await pool.query('UPDATE organizations SET solo = true WHERE id = $1', [ana.orgId]);
+    try { expect((await groupLabels(g.conversationId, [ana.id])).get(ana.id)).toBe('Bocetos'); }
+    finally { await pool.query('UPDATE organizations SET solo = false WHERE id = $1', [ana.orgId]); }
   });
 
   it('directos: sin etiqueta', async () => {

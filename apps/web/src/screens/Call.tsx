@@ -8,11 +8,13 @@ import { createPortal } from 'react-dom';
 import { flashTitle } from '../bubbles.tsx';
 import type { ActiveCallDTO, CallDTO, CallDeviceDTO, CallHistoryItemDTO, CallTranscriptDTO, ConversationDTO } from '@tiecoms/contracts';
 import { client, isDesktop, useClient } from '../app-client.ts';
+import { calling } from '../leaving.ts';
 import { bindTile, canShareScreen, chooseAudioInput, chooseAudioOutput, currentCall, hangUp, joinCall, listAudioInputs, listAudioOutputs, passHere, setTranscription, startCall, startScreenShare, stopScreenShare, subscribeCall, toggleCamera, toggleMute, type CallView } from '../call.ts';
 import { errorText, locale, t } from '../i18n.ts';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { openDialog } from '../actions.tsx';
+import { asMyself } from './AnonMode.tsx';
 import { startRingtone, stopRingtone } from '../sound.ts';
 import { setOverlayHost } from '../overlay-host.tsx';
 import { directOtherId, Avatar, ConvAvatar, Modal, conversationTitle, personById } from '../ui.tsx';
@@ -28,6 +30,10 @@ const fail = (e: unknown) => toast(errorText(e));
 /** El chat de la conversación dentro de la llamada (se carga al abrirlo; Conversation.tsx también importa este archivo). */
 const ConversationScreen = lazy(() => import('./Conversation.tsx').then((m) => ({ default: m.ConversationScreen })));
 
+/** Llamar o entrar a la llamada de un chat: queda dicho ahí con mi nombre. A la que me suena no se le pregunta nada: contesto yo. */
+export const callIn = (conversationId: string, kind: CallDTO['kind']) => asMyself(conversationId, 'do', () => void startCall(conversationId, kind).catch(fail));
+const enter = (call: CallDTO) => asMyself(call.conversationId, 'do', () => void joinCall(call.id, false).catch(fail));
+
 /** 📞 y 🎥 del encabezado (solo con las llamadas prendidas en el servidor y si puedo escribir). */
 export function CallButtons({ conv }: { conv: ConversationDTO }) {
   const on = useClient((s) => s.data?.features?.calls === true);
@@ -35,8 +41,8 @@ export function CallButtons({ conv }: { conv: ConversationDTO }) {
   useEffect(() => { if (on && active === undefined) void client.loadCall(conv.id).catch(() => {}); }, [on, conv.id, active]);
   if (!on || !conv.canPost) return null;
   return <>
-    <button className="icon-btn" aria-label={t('call.audio')} title={t('call.audio')} onClick={() => void startCall(conv.id, 'audio').catch(fail)}><Icon name="phone" /></button>
-    <button className="icon-btn head-call-video" aria-label={t('call.video')} title={t('call.video')} onClick={() => void startCall(conv.id, 'video').catch(fail)}>🎥</button>
+    <button className="icon-btn" aria-label={t('call.audio')} title={t('call.audio')} onClick={() => callIn(conv.id, 'audio')}><Icon name="phone" /></button>
+    <button className="icon-btn head-call-video" aria-label={t('call.video')} title={t('call.video')} onClick={() => callIn(conv.id, 'video')}>🎥</button>
   </>;
 }
 
@@ -50,7 +56,7 @@ export function CallBanner({ conversationId }: { conversationId: string }) {
   return (
     <div className="call-banner" role="status">
       <span className="grow">{call.kind === 'video' ? '🎥' : '📞'} {t('call.inProgress')}{names ? ` · ${names}` : ''}{call.transcribing ? ` · ${t('call.transcribingShort')}` : ''}</span>
-      <button className="btn accent small" onClick={() => void joinCall(call.id, false).catch(fail)}>{t('call.join')}</button>
+      <button className="btn accent small" onClick={() => enter(call)}>{t('call.join')}</button>
     </div>
   );
 }
@@ -62,6 +68,7 @@ let ringTimer: ReturnType<typeof setTimeout> | null = null;
 export function showIncomingCall(call: CallDTO, callerName: string, title: string | null) {
   if (currentCall()?.call.id === call.id) return;
   ringing = { call, callerName, title };
+  calling.add('ring');
   ringListeners.forEach((l) => l());
   // Quien llama ve «Sonando…» (CH029).
   void client.ringingCall(call.id).catch(() => {});
@@ -73,7 +80,7 @@ export function showIncomingCall(call: CallDTO, callerName: string, title: strin
   // Deja de sonar a los 45 s si nadie contesta.
   ringTimer = setTimeout(dismissRing, 45_000);
 }
-function dismissRing() { stopRingtone(); flashTitle(null); ringing = null; ringListeners.forEach((l) => l()); }
+function dismissRing() { stopRingtone(); flashTitle(null); ringing = null; calling.delete('ring'); ringListeners.forEach((l) => l()); }
 /** Contesté o rechacé en otro de mis dispositivos (call.answered / call.declined): aquí deja de sonar. */
 export function dismissIncomingCall(callId: string) { if (ringing?.call.id === callId) dismissRing(); }
 
@@ -633,7 +640,7 @@ function LiveNow() {
               <div className="small muted ellipsis">{call.kind === 'video' ? '🎥' : '📞'} {call.activeUserIds.map((id) => firstName(d, id, call.names)).join(', ')}</div>
             </button>
             <button className="btn ghost small" onClick={() => openAddToCall(call)}>{t('call.addShort')}</button>
-            {!inside && <button className="btn accent small" onClick={() => void joinCall(call.id, false).catch(fail)}>{t('call.join')}</button>}
+            {!inside && <button className="btn accent small" onClick={() => enter(call)}>{t('call.join')}</button>}
           </div>
         );
       })}
@@ -728,7 +735,7 @@ function CallDetailDialog({ callId, onClose }: { callId: string; onClose: () => 
     const byWhat = (w: ShareWhat): MenuItem[] => [
       { label: t('calls.shareChat'), icon: '💬', onSelect: () => openDialog((close) => <PickConversationDialog title={t('calls.pickChat')} onClose={close} onPick={(c) => {
           close();
-          client.shareCall(callId, c.id, w).then(() => toast(t('calls.shared', { name: d ? conversationTitle(d, c) : '' }), { label: t('rem.open'), run: () => navigate(`/c/${c.id}`) }), fail);
+          asMyself(c.id, 'do', () => void client.shareCall(callId, c.id, w).then(() => toast(t('calls.shared', { name: d ? conversationTitle(d, c) : '' }), { label: t('rem.open'), run: () => navigate(`/c/${c.id}`) }), fail));
         }} />) },
       ...(typeof navigator.share === 'function' ? [{ label: t('calls.shareSystem'), icon: '↗', onSelect: () => void navigator.share({ title: t('call.transcriptTitle'), text: asText(data, w) }).catch(() => {}) }] : []),
       { label: t('call.copy'), icon: '⧉', onSelect: () => void navigator.clipboard.writeText(asText(data, w)).then(() => toast(t('call.copied'))) },
@@ -825,7 +832,7 @@ export function CallsScreen() {
     const last = items?.at(-1);
     if (last) client.callHistory(last.call.startedAt).then((r) => { setItems([...(items ?? []), ...r.calls]); setMore(r.hasMore); }, fail);
   };
-  const newCall = (kind: 'audio' | 'video') => openDialog((close) => <PickConversationDialog title={t('calls.pick')} onClose={close} onPick={(c) => { close(); void startCall(c.id, kind).catch(fail); }} />);
+  const newCall = (kind: 'audio' | 'video') => openDialog((close) => <PickConversationDialog title={t('calls.pick')} onClose={close} onPick={(c) => { close(); callIn(c.id, kind); }} />);
   if (!d) return null;
   return (
     <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
@@ -882,8 +889,8 @@ function CallRow({ item }: { item: CallHistoryItemDTO }) {
         </div>}
       </button>
       {live
-        ? <button className="btn accent small" onClick={() => void joinCall(c.id, false).catch(fail)}>{t('call.join')}</button>
-        : <button className="icon-btn" title={t('calls.callBack')} aria-label={t('calls.callBack')} onClick={() => void startCall(c.conversationId, c.kind).catch(fail)}>{c.kind === 'video' ? '🎥' : '📞'}</button>}
+        ? <button className="btn accent small" onClick={() => enter(c)}>{t('call.join')}</button>
+        : <button className="icon-btn" title={t('calls.callBack')} aria-label={t('calls.callBack')} onClick={() => callIn(c.conversationId, c.kind)}>{c.kind === 'video' ? '🎥' : '📞'}</button>}
     </div>
   );
 }

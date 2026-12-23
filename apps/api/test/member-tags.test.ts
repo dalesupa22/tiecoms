@@ -85,6 +85,22 @@ describe('rol en el grupo', () => {
     for (const bad of [undefined, 7, 'x'.repeat(401)]) expect((await setTag(caro, obra, caro, bad)).status).toBe(400);
   });
 
+  it('en un hilo del grupo cada quien conserva su rol, y ahí puede poner otro; en una consulta aparte no se trae', async () => {
+    const plan = await group(ana, 'Plan', [beto, caro]), m = await send(ana, plan, '¿Quién lleva esto?');
+    await setTag(ana, plan, beto, 'Finanzas'); await setTag(ana, plan, caro, 'Compras');
+    const hilo = (await call(`/conversations/${plan}/derive`, { token: ana.token, body: { messageId: m.id, kind: 'same', name: 'Quién lleva' } })).json.id as string;
+    for (const who of [ana, beto]) expect((await chat(who, hilo)).memberTags).toEqual({ [beto.id]: 'Finanzas', [caro.id]: 'Compras' });
+    expect((await setTag(beto, hilo, beto, 'Responsable')).json.memberTags).toEqual({ [beto.id]: 'Responsable', [caro.id]: 'Compras' });
+    expect((await chat(ana, plan)).memberTags![beto.id]).toBe('Finanzas');
+    expect((await setTag(beto, hilo, beto, '')).json.memberTags[beto.id]).toBe('Finanzas');
+    // Quien ya no está en el grupo no deja su rol en el hilo.
+    await call(`/conversations/${plan}/members/${caro.id}`, { method: 'DELETE', token: ana.token });
+    expect((await chat(ana, plan)).memberTags).toEqual({ [beto.id]: 'Finanzas' });
+    const aparte = await call(`/conversations/${plan}/side`, { token: ana.token, body: { messageId: m.id, userIds: [beto.id] } });
+    expect(aparte.status).toBe(200);
+    expect((await chat(ana, aparte.json.id)).memberTags).toEqual({});
+  });
+
   it('a los demás les llega en vivo con el evento de miembros, y no deja aviso en el chat', async () => {
     const before = await chat(ana, obra);
     await setTag(ana, obra, ana, 'Dirección');

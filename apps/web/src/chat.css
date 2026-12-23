@@ -120,7 +120,7 @@
   .conv-main .msgs { --act: 34px; }
   .msg-actions :is(.is-mid, .is-wide) { display: none; }
   @container (min-width: 520px) { .conv-main .msgs { --act: 100px; } .msg-actions .is-mid { display: grid; } }
-  @container (min-width: 760px) { .conv-main .msgs { --act: 164px; } .msg-actions .is-wide { display: grid; } }
+  @container (min-width: 760px) { .conv-main .msgs { --act: 196px; } .msg-actions .is-wide { display: grid; } }
 }
 
 /* Elegir varios */
@@ -187,6 +187,7 @@
 
 /* ---------- Contraste: todo lo que se lee llega a 4,5 ---------- */
 .rail-item:not(.lit):not(.on) { color: var(--ink-2); }
+.rail-label.is-long { max-width: 100%; font-size: 10px; letter-spacing: -.03em; }
 .rail-item:not(.lit):not(.on) > :is(svg, .rail-glyph) { opacity: .82; }
 .quick-chat kbd { color: var(--ink-2); }
 .wa-item.me .wa-item-who { color: var(--green-ink); }
@@ -220,7 +221,8 @@
 .gg-draft.is-wait i { display: block; height: 11px; border-radius: 6px; background: linear-gradient(100deg, rgb(var(--ink-rgb) / .06) 30%, rgb(var(--ink-rgb) / .13) 50%, rgb(var(--ink-rgb) / .06) 70%) 0 0 / 220% 100%; animation: later-sheen 1.3s linear infinite; }
 @media (max-width: 860px) { .gg-reply-pop { left: 6px; width: auto; transform-origin: 20% 100%; } }
 @media (prefers-reduced-motion: reduce) { .gg-reply-pop, .gg-draft.is-wait i { animation: none; } }
-html.gg-replying .ai-bubble { opacity: 0; pointer-events: none; transform: scale(.8); }
+/* Mientras escojo a quién o qué chat mencionar, la lista llega hasta el borde: la burbuja taparía un rol. */
+html.gg-replying .ai-bubble, .shell:has(.mention-picker) > .ai-bubble { opacity: 0; pointer-events: none; transform: scale(.8); }
 
 /* ---------- Teclado del iPhone abierto (keyboard.ts) ---------- */
 html.kb-open #root { height: calc(100% - var(--kb, 0px)); }
@@ -235,7 +237,15 @@ html.kb-open .toasts { margin-bottom: var(--kb, 0px); }
 .dialog-layer[hidden] { display: none; }
 /* Un enlace a la izquierda y botones cortos a la derecha, sin partirlos en dos renglones. */
 .modal-actions.is-row { align-items: center; } .modal-actions.is-row > .btn { flex: none; white-space: nowrap; } .modal-actions.is-row > .link-btn { margin-right: auto; text-align: left; }
-.modal-head { gap: 4px; min-height: 36px; }
+/* Una pregunta corta (asking.tsx): encima de todo, también del visor de fotos y del editor de archivos. */
+.overlay:has(> .asking) { z-index: 115; }
+.modal.asking { max-width: 420px; gap: 12px; }
+.asking > .modal-head { min-height: 0; } .asking > .modal-head > .icon-btn { display: none; }
+.asking > .modal-head > h3 { font-size: 23px; line-height: 1.22; overflow-wrap: anywhere; text-wrap: balance; }
+.asking-more { margin: 0; color: var(--ink-2); line-height: 1.5; white-space: pre-line; overflow-wrap: anywhere; }
+.asking-form { display: grid; gap: 14px; } .asking .modal-actions { margin-top: 8px; }
+@media (max-width: 860px) { .asking .modal-actions { flex-direction: column-reverse; } .asking .modal-actions > .btn { width: 100%; min-height: 48px; justify-content: center; } }
+.modal-head { flex: none; gap: 4px; min-height: 36px; }
 .modal-head .icon-btn { flex: none; border-radius: 99px; }
 .modal-back { margin-left: -8px; }
 
@@ -246,9 +256,18 @@ html.kb-open .toasts { margin-bottom: var(--kb, 0px); }
 .role-chip { display: inline-block; max-width: 24ch; padding: 1px 7px; border: 0; border-radius: 99px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 600 11px/1.5 var(--sans, inherit); color: var(--ink-2); background: rgb(var(--ink-rgb) / .065); align-self: center; }
 .role-chip.is-big { margin: 2px 0 1px; padding: 3px 11px; max-width: 100%; font-size: 12.5px; color: var(--accent-ink); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 button.role-chip:not(:disabled) { cursor: pointer; }
-/* Con poco ancho, el rol dice más que la empresa. */
-@container (max-width: 520px) { .msg-org.has-role { display: none; } }
-@media (max-width: 860px) { .msg-org.has-role { display: none; } }
+/* De dónde es y qué hace, siempre los dos: si no caben al lado del nombre bajan juntos, con la hora (author-ui.tsx). */
+.msg-id { display: inline-flex; align-items: baseline; gap: 7px; min-width: 0; max-width: 100%; }
+.msg-id > .msg-org { display: block; flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Si no caben, cede el rol: la institución ya va en corto y se lee entera. */
+.msg-id > .role-chip { flex: 0 999 auto; min-width: 7ch; max-width: 26ch; }
+.msg-id > .msg-time { flex: none; }
+.org-short { display: none; }
+@container (max-width: 520px) { .org-full { display: none; } .org-short { display: inline; } }
+/* La lista de «@» y de «#»: cada renglón se corta en su ancho y, donde el chat es angosto, ocupa toda la caja de escribir. */
+.mention-picker { grid-template-columns: minmax(0, 1fr); overflow: hidden auto; }
+@container (max-width: 520px) { .mention-wrap > .mention-picker { left: -44px; right: -84px; } }
+.msg-author-btn { font-weight: 700; }
 .msg-face { display: block; padding: 0; border: 0; border-radius: 99px; background: none; cursor: pointer; }
 .msg-face .avatar { transition: transform .14s ease-out; }
 @media (hover: hover) { .msg-face:hover .avatar { transform: scale(1.06); } }
@@ -264,4 +283,21 @@ button.role-chip:not(:disabled) { cursor: pointer; }
 .head-open:focus-visible { outline: none; }
 .head-open:focus-visible::after { outline: 2px solid var(--accent); }
 .head-mute { position: relative; z-index: 1; flex: none; }
+/* Todo el bloque abre la info del chat; encima, el nombre de la empresa abre su perfil. */
+.conv-head .co-go { position: relative; z-index: 1; }
 @media (prefers-reduced-motion: reduce) { .msg-face .avatar { transition: none; } }
+
+/* ---------- Con mi nombre o en anónimo (AnonMode.tsx) ---------- */
+.composer-box .composer-who { position: relative; }
+.composer-who-more { position: absolute; right: 1px; bottom: 1px; display: grid; place-items: center; width: 15px; height: 15px; border-radius: 99px; background: var(--card); color: var(--ink-2); box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .12); }
+/* El color del alias rodea la caja: se nota sin leer que lo que salga de aquí va sin mi nombre. */
+.composer-box.is-anon { box-shadow: 0 0 0 2px var(--al, var(--ink-2)); background: color-mix(in srgb, var(--al, var(--ink-2)) 10%, transparent); }
+.composer-box.is-anon:focus-within { background: color-mix(in srgb, var(--al, var(--ink-2)) 10%, transparent); }
+.anon-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 9px; min-height: 36px; margin: 0 6px 6px; padding: 6px 4px 6px 12px; border-radius: 16px; background: color-mix(in srgb, var(--card) 94%, transparent); box-shadow: 0 0 0 1px rgb(var(--ink-rgb) / .09); color: var(--ink-2); font-size: 13px; line-height: 1.35; -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); }
+/* En el celular, con dos botones, el aviso va arriba y ellos debajo: al lado lo dejaban en una columna de dos palabras. */
+.anon-bar > svg { flex: none; } .anon-bar > .grow { flex: 1 1 150px; min-width: 0; } .anon-acts { display: flex; flex-wrap: wrap; justify-content: flex-end; margin-left: auto; } .anon-bar b { color: var(--ink); font-weight: 650; }
+.anon-bar .link-btn { flex: none; min-height: 32px; padding: 0 10px; font-weight: 650; }
+.anon-bar.is-off { background: var(--amber-bg); color: var(--amber-ink); } .msg-edit .anon-bar { margin: 0; }
+
+/* Escribo en anónimo y abro algo que sale con mi nombre: se dice antes de llenar el formulario. */
+.am-named { display: flex; align-items: center; gap: 8px; margin: 0; padding: 9px 12px; border-radius: 11px; background: var(--amber-bg); color: var(--amber-ink); font-size: 13.5px; line-height: 1.4; font-weight: 600; }

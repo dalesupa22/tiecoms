@@ -5,6 +5,7 @@
 // micrófono, cámara y pantalla compartida.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod actualizar;
 mod os_alerts;
 #[cfg(target_os = "macos")]
 mod mac_notifications;
@@ -37,7 +38,8 @@ fn copy_image(png: Vec<u8>) -> Result<(), String> {
 }
 
 const MAIN: &str = "main";
-const KEYRING_SERVICE: &str = "com.chaggu.desktop";
+/// Una copia de prueba se compila con CHAGGU_KEYRING_SERVICE para no leer ni pisar la sesión de la app instalada.
+const KEYRING_SERVICE: &str = match option_env!("CHAGGU_KEYRING_SERVICE") { Some(s) => s, None => "com.chaggu.desktop" };
 const KEYRING_USER: &str = "refresh-token";
 
 /// Ruta interna pendiente de un enlace que llegó antes de que la web estuviera lista.
@@ -223,8 +225,11 @@ fn main() {
     .plugin(notifications)
     .plugin(tauri_plugin_opener::init())
     .plugin(tauri_plugin_window_state::Builder::default().build())
+    .plugin(tauri_plugin_updater::Builder::new().build())
     .manage(PendingPath::default())
-    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings])
+    .manage(actualizar::Found::default())
+    .invoke_handler(tauri::generate_handler![take_pending_path, secret_get, secret_set, set_theme, copy_image, os_alerts::notification_status, os_alerts::open_notification_settings,
+      actualizar::update_check, actualizar::update_download, actualizar::update_install])
     .setup(|app| {
       let handle = app.handle().clone();
 

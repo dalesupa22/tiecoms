@@ -3,7 +3,7 @@
 Se escribe ahora y sale solo a la hora elegida. Solo lo ve quien lo escribió hasta que sale.
 
 ## API (migración 025)
-- `POST /api/v1/conversations/:id/scheduled` `{ body, sendAt, mentions?, replyTo? }`. `sendAt` debe estar entre +30 s y +1 año, y hay que poder escribir en la conversación.
+- `POST /api/v1/conversations/:id/scheduled` `{ body, sendAt, mentions?, replyTo?, ask? }`. `ask` es lo que pide al salir ([confirmar recibido o una respuesta](CH125-COMUNIDADES-Y-RESPUESTAS.md#confirmar-recibido-y-respuesta-obligatoria)). `sendAt` debe estar entre +30 s y +1 año, y hay que poder escribir en la conversación.
 - `GET /api/v1/scheduled[?conversationId=]`: mis pendientes, los que se están enviando y los fallidos (de conversaciones donde sigo).
 - `PATCH /api/v1/scheduled/:id` `{ body?, sendAt? }`: si estaba fallido, vuelve a la cola.
 - `DELETE /api/v1/scheduled/:id`: cancela.
@@ -29,7 +29,7 @@ Cuando llega la hora se revalida el acceso. Un error 4xx (por ejemplo, ya no est
 - Encima del compositor hay una franja: «🕒 N mensajes programados · el próximo sale …» con «Ver». La franja se vuelve naranja si alguno falló.
 - La lista tiene «Enviar ahora», «Cambiar hora», «Editar» y «Cancelar envío». Cancelar también tiene «Deshacer».
 - Pantalla «Programados» en Más, en `/programados`.
-- Solo se programa texto (con menciones y respuesta). Los adjuntos y las notas de voz se envían al momento.
+- Solo se programa texto (con menciones, la cita y lo que pida). En la lista dice «↩ Pide respuesta» o «✔✔ Pide confirmar»; por ahora se programa así desde la web. Los adjuntos y las notas de voz se envían al momento.
 
 # No molestar todas las noches (modo sueño)
 

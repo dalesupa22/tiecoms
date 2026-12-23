@@ -1,0 +1,130 @@
+/* ==================================================================================================================
+   Encuestas, confirmar recibido y respuesta obligatoria (CH125). Un solo color de acento: naranja es «te toca a ti»;
+   verde, «ya está»; gris, «va en camino».
+   ================================================================================================================== */
+
+/* ---------- Encuesta ---------- */
+.poll { width: min(100%, 440px); margin: 4px 0 2px; padding: 14px; border-radius: 18px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+.poll-q { font-size: 15.5px; font-weight: 700; line-height: 1.35; letter-spacing: -.005em; overflow-wrap: anywhere; white-space: pre-wrap; }
+.poll-how { display: flex; align-items: center; gap: 4px; margin-top: 2px; font-size: 12.5px; color: var(--muted); }
+.poll-list { display: grid; gap: 6px; margin-top: 12px; }
+.poll-opt {
+  position: relative; isolation: isolate; display: flex; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 8px 12px 8px 10px; overflow: hidden;
+  border: 0; border-radius: 12px; background: rgb(var(--ink-rgb) / .045); color: var(--ink); font: 500 14.5px/1.35 var(--sans); text-align: left; transition: background .15s, box-shadow .15s;
+}
+.poll-opt:not(:disabled):hover { background: rgb(var(--ink-rgb) / .08); }
+.poll-opt:disabled { cursor: default; }
+.poll-opt:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.poll-opt.is-on { box-shadow: inset 0 0 0 1.5px var(--accent); }
+.poll-fill { position: absolute; inset: 0; z-index: -1; transform-origin: left; background: rgb(var(--ink-rgb) / .09); transition: transform .4s cubic-bezier(.2, .8, .2, 1); }
+.poll-opt.is-on .poll-fill { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+.poll-mark { flex: none; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 99px; box-shadow: inset 0 0 0 1.6px var(--line-strong); color: #fff; }
+.poll-opt.is-many .poll-mark, .poll-mark.is-many { border-radius: 6px; }
+.poll-opt.is-on .poll-mark, .poll-mark.is-on { background: var(--accent-fill); box-shadow: none; }
+.poll-mark svg { stroke-width: 2.6; }
+.poll-text { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.poll-faces { flex: none; display: flex; padding-left: 6px; }
+.poll-faces .avatar { margin-left: -6px; box-shadow: 0 0 0 2px var(--card); }
+.poll-n { flex: none; min-width: 14px; font-size: 13.5px; font-weight: 650; text-align: right; font-variant-numeric: tabular-nums; }
+.poll.is-closed .poll-mark { display: none; }
+.poll.is-closed .poll-opt { padding-left: 14px; opacity: .8; }
+.poll.is-closed .poll-opt.is-top { opacity: 1; font-weight: 700; }
+.poll-foot { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; font-size: 12.5px; color: var(--muted); }
+.poll-foot .link-btn { padding: 4px 0; font-size: 12.5px; font-weight: 600; }
+.msg.pending .poll { opacity: .7; }
+
+/* Hacer una */
+.modal.poll-modal { max-width: 460px; }
+.poll-form { display: flex; flex-direction: column; gap: 14px; }
+.poll-question { font-size: 17px; font-weight: 600; resize: none; }
+.poll-edit { display: grid; gap: 8px; }
+.poll-edit-row { display: flex; align-items: center; gap: 10px; }
+.poll-edit-row .input { flex: 1; min-width: 0; }
+.poll-send { min-height: 44px; }
+.toggle-line { cursor: pointer; }
+.toggle-line.is-off { opacity: .55; }
+.poll-form .switch[aria-checked="true"], .cm-form .switch[aria-checked="true"] { background: var(--accent-fill); }
+
+/* ---------- Lo que se pide con un mensaje ---------- */
+.ask-line { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0 4px; }
+.ask-line .btn { display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; padding-inline: 13px; }
+.ask-line .btn.ghost { background: rgb(var(--ink-rgb) / .05); }
+.ask-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 11px 3px 8px; border: 0; border-radius: 99px; background: rgb(var(--ink-rgb) / .055); color: var(--ink-2); font: 600 12.5px/1.3 var(--sans); text-align: left; }
+button.ask-chip:hover { background: rgb(var(--ink-rgb) / .1); }
+.ask-chip.is-done { background: var(--green-bg); color: var(--green-ink); }
+.ask-chip.is-off { color: var(--muted); }
+.ask-when { font-weight: 500; opacity: .82; }
+.ask-ring { flex: none; width: 14px; height: 14px; border-radius: 99px; background: conic-gradient(var(--accent) var(--p), rgb(var(--ink-rgb) / .2) 0); -webkit-mask: radial-gradient(circle at center, transparent 3.6px, #000 4.1px); mask: radial-gradient(circle at center, transparent 3.6px, #000 4.1px); }
+/* El mensaje que espera algo de mí se distingue al pasar la vista. */
+.conv-main .msg.asks-me { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); border-radius: 4px 14px 14px 4px; padding-block: 8px; }
+
+/* ---------- Lo que debo, sobre la caja de escribir ---------- */
+.owed { display: grid; margin: 0 0 6px; border-radius: 18px; background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-line); overflow: hidden; animation: owed-in .22s cubic-bezier(.2, .8, .3, 1) both; }
+@keyframes owed-in { from { opacity: 0; transform: translateY(8px); } }
+.owed-row { display: flex; align-items: center; gap: 10px; min-height: 52px; padding: 7px 8px 7px 12px; }
+.owed-row + .owed-row { border-top: 1px solid var(--accent-line); }
+.owed-ico { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; background: var(--accent-fill); color: #fff; }
+.owed-text { flex: 1; min-width: 0; display: grid; gap: 1px; padding: 0; border: 0; background: none; color: var(--ink); font: 13px/1.35 var(--sans); text-align: left; }
+.owed-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.owed-text b { font-weight: 700; } .owed-text b i { margin-left: 6px; font-style: normal; font-weight: 500; color: var(--ink-2); }
+.owed-text span { color: var(--ink-2); }
+.owed .btn { flex: none; display: inline-flex; align-items: center; gap: 6px; border-radius: 99px; }
+.owed .btn.ghost:hover { background: rgb(var(--ink-rgb) / .08); }
+.composer-box.is-answer { box-shadow: 0 0 0 1.5px var(--accent); }
+
+/* ---------- Lo que pido yo ---------- */
+/* En un celular, qué pido y a quién no siempre caben en un renglón: bajan al siguiente, y la × no se mueve de su esquina. */
+.ask-bar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-height: 40px; margin: 0 0 6px; padding: 4px 44px 4px 4px; }
+.ask-bar > .icon-btn { position: absolute; top: 0; right: 2px; }
+.ask-pill { flex: none; display: inline-flex; align-items: center; gap: 6px; max-width: 100%; min-height: 32px; padding: 4px 11px; border: 0; border-radius: 99px; background: var(--ink); color: var(--paper); font: 650 13px/1.3 var(--sans); }
+.ask-pill i { font-style: normal; font-weight: 500; opacity: .8; }
+.ask-pill.is-who { background: rgb(var(--ink-rgb) / .07); color: var(--ink); }
+.ask-pill.is-who:hover { background: rgb(var(--ink-rgb) / .12); }
+.ask-why { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--muted); }
+
+/* ---------- Quién va en qué, y la constancia ---------- */
+/* flex: none: con mucha gente en la lista, la ventana la aplastaba y no se leía de qué mensaje se trata. */
+.ask-quote { flex: none; margin: 0 2px 14px; padding: 10px 14px; border-left: 3px solid var(--accent); border-radius: 4px 14px 14px 4px; background: var(--card); font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 5; -webkit-box-orient: vertical; overflow: hidden; }
+.ask-quote span { display: block; margin-top: 3px; font-size: 12px; color: var(--muted); }
+.ask-person > svg:last-child, .ask-person > .poll-mark { transform: none; }
+.ask-time { flex: none; font-size: 12px; color: var(--muted); }
+.ask-tick { color: var(--accent-ink); }
+.ask-person .info-value { white-space: normal; }
+.modal.proof-modal { max-width: 560px; }
+.proof { padding: 18px; border-radius: 14px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); font-size: 13.5px; line-height: 1.5; }
+.proof dl { display: grid; gap: 4px; margin: 0; }
+.proof dl > div { display: grid; grid-template-columns: minmax(92px, 28%) minmax(0, 1fr); gap: 10px; }
+.proof dt { color: var(--muted); } .proof dd { margin: 0; overflow-wrap: anywhere; }
+.proof blockquote { margin: 14px 0; padding: 12px 14px; border-left: 3px solid var(--accent); background: rgb(var(--ink-rgb) / .045); white-space: pre-wrap; overflow-wrap: anywhere; }
+.proof code { font: 11.5px/1.5 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+.proof-hash { display: grid; gap: 2px; margin: 0; font-size: 12px; color: var(--muted); }
+.proof h4 { margin: 18px 0 8px; font: 700 13.5px/1.3 var(--sans); }
+.proof section { margin: 0 0 8px; padding: 10px 12px; border-radius: 10px; box-shadow: inset 0 0 0 1px var(--line); }
+.proof .is-ok { color: var(--green-ink); font-weight: 600; } .proof .is-no { color: var(--amber-ink); font-weight: 600; }
+.proof footer { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); font-size: 12px; color: var(--muted); }
+.proof footer p { margin: 0 0 6px; }
+.proof-modal .modal-actions .btn { display: inline-flex; align-items: center; gap: 7px; }
+
+/* ---------- En la lista y en Hoy ---------- */
+.row-owed { color: var(--accent-ink); font-weight: 650; }
+.owed-strip { display: flex; align-items: center; gap: 10px; width: calc(100% - 16px); min-height: 42px; margin: 2px 8px 8px; padding: 6px 12px 6px 8px; border: 0; border-radius: 14px; background: var(--accent-soft); color: var(--accent-ink); box-shadow: 0 0 0 1px var(--accent-line); font: 650 13px/1.3 var(--sans); text-align: left; }
+.owed-strip:hover { background: var(--accent-soft-2); }
+.owed-strip .owed-ico { width: 26px; height: 26px; }
+.owed-strip > .grow { min-width: 0; }
+
+@media (max-width: 860px) {
+  .poll { width: 100%; }
+  .poll-opt { min-height: 48px; font-size: 16px; }
+  .ask-line .btn { min-height: 38px; font-size: 14.5px; }
+  .ask-chip { min-height: 32px; font-size: 13.5px; }
+  .owed-text { font-size: 14px; }
+  .owed .btn { min-height: 38px; }
+  .owed-strip { min-height: 48px; font-size: 14.5px; }
+}
+@container (max-width: 460px) { .ask-why { display: none; } }
+@media (prefers-reduced-motion: reduce) { .poll-fill, .owed { transition: none; animation: none; } }
+.poll-must { display: inline-flex; margin-top: 8px; padding: 3px 10px; border-radius: 99px; background: var(--accent-soft); color: var(--accent-ink); font-size: 12.5px; font-weight: 650; }
+.msg-failed { flex-wrap: wrap; margin-top: 4px; }
+.composer-off { padding: 8px; text-align: center; }
+/* «Esto sale con tu nombre» encima de una caja: en un hilo, y en la tarea rápida, donde va en su propio renglón. */
+.composer > .am-named { margin: 0 6px 6px; } .issue-quick > .am-named { flex: 1 0 100%; }

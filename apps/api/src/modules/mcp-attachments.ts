@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { conversationAccess } from '../access.ts';
 import { pool, type Tx } from '../db.ts';
-import { badRequest, notFound } from '../errors.ts';
+import { badRequest, notFoundBecause, notFound } from '../errors.ts';
 import { sha256 } from '../security.ts';
 import * as attachments from './attachments.ts';
 import * as issues from './issues.ts';
@@ -89,7 +89,7 @@ const IMAGE_TYPES = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp
 export async function readTaskAttachment(userId: string, taskId: string, attachmentId: string) {
   const task = await issues.loadVisible(pool, userId, taskId);
   const meta = (task.attachments ?? []).find((x) => x.id === attachmentId);
-  if (!meta) throw notFound('Ese archivo no es de esta tarea');
+  if (!meta) throw notFoundBecause('Ese archivo no es de esta tarea');
   const type = String(meta.contentType ?? 'application/octet-stream');
   return readContent(userId, { id: meta.id, name: meta.name, contentType: type, sizeBytes: meta.sizeBytes }, { taskId });
 }

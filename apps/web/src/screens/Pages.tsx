@@ -8,9 +8,12 @@ import { client, useClient } from '../app-client.ts';
 import { errorText, getLang, langPreference, locale, setLang, t, tn, useLang, type Lang } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { openProfile } from './Profile.tsx';
+import { CompanyButton } from '../companies-ui.tsx';
+import { Icon } from '../icons.tsx';
+import { fold } from '../quick-search.ts';
 import { openPersonProfile } from '../later.tsx';
 import { NewChatDialog, StackedAvatars } from './Chats.tsx';
-import { directOtherId, Avatar, ConvAvatar, OrgMark, SideIcon, conversationSubtitle, conversationTitle, counterpartOrg, orgById, personById, conversationPreview, timeLabel } from '../ui.tsx';
+import { directOtherId, Avatar, ConvAvatar, OrgMark, SideIcon, conversationSubtitle, conversationTitle, counterpartOrg, isNobody, orgById, personById, conversationPreview, timeLabel } from '../ui.tsx';
 import { InviteDialog, NewGroupDialog } from './Dialogs.tsx';
 import { InviteResult, PendingInvitations } from './Invitations.tsx';
 import { IssueDrawer, IssueRow, isClosed } from './Issues.tsx';
@@ -78,7 +81,7 @@ export function SpacesScreen() {
       {groups.length === 0 && <div className="empty">{t('spaces.empty')}</div>}
       {groups.map((g) => (
         <section key={g.org?.id ?? 'none'} style={{ marginTop: 18 }}>
-          <div className="row" style={{ marginBottom: 8 }}><OrgMark org={g.org} /><b>{g.org?.name ?? t('common.noCompany')}</b></div>
+          <div className="row" style={{ marginBottom: 8 }}>{g.org ? <CompanyButton org={g.org} size={26} /> : <b>{t('common.noCompany')}</b>}</div>
           <div className="list">
             {g.workspaces.map((w) => (
               <button key={w.id} className="card conv-card" onClick={() => navigate(`/w/${w.id}`)}>
@@ -102,6 +105,9 @@ export function WorkspaceScreen({ id }: { id: string }) {
   const issues = useClient((s) => s.issues);
   const [openIssue, setOpenIssue] = useState<string | null>(null);
   useEffect(() => { client.loadIssues({ workspaceId: id }).catch(() => {}); }, [id]);
+  const community = !!ws?.community;
+  useEffect(() => { if (community) navigate(`/comunidad/${id}`, true); }, [community, id]);
+  if (community) return null;
   if (!ws) return <div className="page"><div className="empty">{t('ws.notFound')}</div></div>;
   const convs = d.conversations.filter((c) => c.workspaceId === id);
   const orgs = ws.organizationIds.map((o) => orgById(d, o)).filter(Boolean);
@@ -113,9 +119,9 @@ export function WorkspaceScreen({ id }: { id: string }) {
   return (
     <div className="page"><div className="page-narrow">
       <button className="btn ghost small only-mobile" onClick={() => navigate('/espacios')}>{t('spaces.back')}</button>
-      <div className="row" style={{ gap: 6, marginTop: 6 }}>{orgs.map((o) => <OrgMark key={o!.id} org={o} size={24} />)}</div>
       <h1>{ws.name}</h1>
-      <div className="muted">{[ws.department, orgs.map((o) => o!.name).join(' · '), t(ROLE_KEY[ws.myRole])].filter(Boolean).join(' · ')}</div>
+      <div className="row" style={{ gap: '6px 16px', flexWrap: 'wrap', margin: '2px 0 4px' }}>{orgs.map((o) => <CompanyButton key={o!.id} org={o!} />)}</div>
+      <div className="muted">{[ws.department, t(ROLE_KEY[ws.myRole])].filter(Boolean).join(' · ')}</div>
       {!isGuest && (
         <div className="row" style={{ margin: '16px 0 24px', flexWrap: 'wrap' }}>
           <button className="btn primary" onClick={() => setDialog('invite')}>{t('ws.invite')}</button>
@@ -155,7 +161,7 @@ export function WorkspaceScreen({ id }: { id: string }) {
           {isGuest && <div className="hint">{t('ws.guestHint')}</div>}
           {[...byOrg.entries()].map(([orgId, people]) => (
             <div key={orgId} className="card" style={{ padding: 12, marginBottom: 10 }}>
-              <div className="row" style={{ marginBottom: 6 }}><OrgMark org={orgById(d, orgId)} size={22} /><b>{orgById(d, orgId)?.name ?? t('common.guests')}</b></div>
+              <div className="row" style={{ marginBottom: 6 }}>{orgById(d, orgId) ? <CompanyButton org={orgById(d, orgId)!} /> : <b>{t('common.guests')}</b>}</div>
               {people.map((p) => (
                 <div key={p!.id} className="member">
                   <Avatar person={p} org={orgById(d, p!.orgId)} size={30} />
@@ -178,25 +184,30 @@ export function PeopleScreen() {
   const d = useClient((s) => s.data)!;
   const [q, setQ] = useState('');
   // Yo también salgo: mi mensaje abre «Tú», notas para ti.
-  const people = d.people.filter((p) => (!q || `${p.name} ${p.title ?? ''} ${p.phone ?? ''} ${p.company ?? ''} ${orgById(d, p.orgId)?.name ?? ''}`.toLowerCase().includes(q.toLowerCase())));
+  const words = fold(q).split(/\s+/).filter(Boolean);
+  const people = d.people.filter((p) => { if (isNobody(p.id)) return false; const all = fold(`${p.name} ${p.title ?? ''} ${p.area ?? ''} ${p.phone ?? ''} ${p.company ?? ''} ${orgById(d, p.orgId)?.name ?? ''}`); return words.every((w) => all.includes(w)); });
   const byOrg = new Map<string, typeof people>();
-  for (const p of people) { const k = p.kind === 'agent' ? 'agents' : p.orgId ?? 'guest'; byOrg.set(k, [...(byOrg.get(k) ?? []), p]); }
+  for (const p of people) { const k = p.kind === 'agent' ? 'agents' : p.orgId ?? (p.guest ? 'guest' : 'alone'); byOrg.set(k, [...(byOrg.get(k) ?? []), p]); }
+  // Primero mi empresa, después las demás por nombre; al final los invitados, quienes van a su nombre y los agentes.
+  const at = (k: string) => { const o = orgById(d, k); return o ? (o.myRole ? 0 : 1) : k === 'agents' ? 4 : k === 'alone' ? 3 : 2; };
+  const sections = [...byOrg.entries()].sort(([a], [b]) => at(a) - at(b) || (orgById(d, a)?.name ?? '').localeCompare(orgById(d, b)?.name ?? ''));
   return (
     <div className="page"><div className="page-narrow" style={{ maxWidth: 860 }}>
       <h1>{t('nav.directory')}</h1>
       <div className="muted">{t('people.subtitle')}</div>
       <input className="input" style={{ margin: '14px 0' }} placeholder={t('people.search')} value={q} onChange={(e) => setQ(e.target.value)} />
       {people.length === 0 && <div className="empty">{t('people.empty')}</div>}
-      {[...byOrg.entries()].map(([k, list]) => (
+      {sections.map(([k, list]) => (
         <section key={k} style={{ marginBottom: 18 }}>
-          <div className="row" style={{ marginBottom: 8 }}>{k !== 'agents' && k !== 'guest' && <OrgMark org={orgById(d, k)} />}<b>{k === 'agents' ? t('common.agents') : k === 'guest' ? t('common.guests') : orgById(d, k)?.name}</b><span className="small muted">{list.length}</span>{k === 'agents' && <button className="btn small ghost" style={{ marginLeft: 'auto' }} onClick={() => navigate('/agentes')}>{getLang() === 'en' ? 'See all agents ›' : 'Ver todos los agentes ›'}</button>}</div>
+          <div className="row" style={{ marginBottom: 8 }}>{k !== 'agents' && orgById(d, k) ? <CompanyButton org={orgById(d, k)!} size={26} /> : <b>{t(k === 'agents' ? 'common.agents' : k === 'alone' ? 'common.ownName' : 'common.guests')}</b>}<span className="small muted">{list.length}</span>{k === 'agents' && <button className="btn small ghost" style={{ marginLeft: 'auto' }} onClick={() => navigate('/agentes')}>{getLang() === 'en' ? 'See all agents ›' : 'Ver todos los agentes ›'}</button>}</div>
           <div className="list">
             {list.map((p) => (
               <div key={p.id} className="card conv-card" {...menuProps(() => personMenu(p))}>
+                <button type="button" className="dir-who" title={t('people.seeProfile', { name: p.name })} onClick={() => openPersonProfile(p)}>
                 <Avatar person={p} org={orgById(d, p.orgId)} size={36} />
                 <span className="grow" style={{ minWidth: 0 }}><b className="ellipsis" style={{ display: 'block' }}>{p.name}{p.id === d.me.id && <span className="muted"> ({t('self.you')})</span>}</b><span className="small muted ellipsis" style={{ display: 'block' }}>{[p.title, p.area].filter(Boolean).join(' · ')}{p.guest && p.guestUntil ? ` · ${t('people.until', { date: new Date(p.guestUntil).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) })}` : ''}</span></span>
-                <button className="btn small ghost" onClick={() => openPersonProfile(p)}>{getLang() === 'en' ? 'Profile' : 'Perfil'}</button>
-                {<button className="btn small" onClick={() => client.openDirect(p.id).then((r) => navigate(`/c/${r.id}`)).catch((e) => toast(errorText(e)))}>✉ {t('people.sendMessage')}</button>}
+                </button>
+                <button type="button" className="btn small" onClick={() => client.openDirect(p.id).then((r) => navigate(`/c/${r.id}`)).catch((e) => toast(errorText(e)))}><Icon name="mail" size={15} /> {t('people.sendMessage')}</button>
               </div>
             ))}
           </div>
@@ -245,7 +256,8 @@ export function SettingsScreen() {
   const load = () => client.sessions().then(setSessions).catch(() => {});
   useEffect(() => { void load(); }, []);
   const myOrg = orgById(d, d.me.primaryOrgId);
-  const canInvite = myOrg?.myRole === 'owner' || myOrg?.myRole === 'admin';
+  // Quien entró a su nombre no tiene empresa que administrar, supervisar ni a la que invitar colegas.
+  const canInvite = !myOrg?.personId && (myOrg?.myRole === 'owner' || myOrg?.myRole === 'admin');
   const pref = langPreference();
   const PLAT: Record<string, string> = { web: 'Web', macos: 'macOS', windows: 'Windows', android: 'Android', ios: 'iOS' };
   const langOptions: [Lang | null, string][] = [[null, t('settings.langAuto')], ['es', 'Español'], ['en', 'English']];
@@ -255,13 +267,13 @@ export function SettingsScreen() {
       <div className="row" style={{ flexWrap: 'wrap', marginBottom: 16 }}>{([['/notas', 'nav.notes'], ['/alertas', 'nav.alerts'], ['/comunidad', 'nav.community'], ['/organizar', 'nav.organize'], ['/participantes', 'nav.directory'], ['/agentes', 'nav.agents'], ['/archivos', 'nav.files']] as const).map(([to, label]) => <button key={to} className="btn small" onClick={() => navigate(to)}>{t(label)}</button>)}</div>
       <div className="card" style={{ padding: 18, display: 'flex', gap: 14, alignItems: 'center', margin: '14px 0 24px', flexWrap: 'wrap' }}>
         <Avatar person={personById(d, d.me.id)} org={myOrg} size={48} />
-        <div className="grow"><b>{d.me.name}</b><div className="small muted">{d.me.email} · {[d.me.title, myOrg?.name].filter(Boolean).join(' · ')}</div></div>
+        <div className="me-line"><b>{d.me.name}</b><div className="small muted">{d.me.email} · {[d.me.title, myOrg?.personId ? t('common.myOwnName') : myOrg?.name].filter(Boolean).join(' · ')}</div></div>
         <button className="btn" onClick={openProfile}>{t('profile.edit')}</button>
         <SignOutButton />
       </div>
 
       {/* PROTOTIPO CH102: administrar la empresa (personas, roles y perfil). Los miembros entran en lectura. */}
-      {d.organizations.filter((o) => o.id === d.me.primaryOrgId).map((o) => (
+      {d.organizations.filter((o) => o.id === d.me.primaryOrgId && !o.personId).map((o) => (
         <button key={`adm-${o.id}`} className="card conv-card ca-entry" style={{ marginBottom: 24 }} onClick={() => navigate(`/empresa/${o.id}`)}>
           <span style={{ fontSize: 22 }} aria-hidden>🏢</span>
           <span className="grow"><b>{o.myRole === 'owner' || o.myRole === 'admin' ? (getLang() === 'en' ? `Manage ${o.name}` : `Administrar ${o.name}`) : (getLang() === 'en' ? `${o.name}: people and profile` : `${o.name}: personas y perfil`)}</b>
@@ -275,13 +287,13 @@ export function SettingsScreen() {
         <span className="grow"><b>{t('join.title')}</b><span className="small muted" style={{ display: 'block' }}>{t('join.hint')}</span></span>
         <span className="muted">›</span>
       </button>
-      {d.organizations.filter((o) => (o.myRole === 'owner' || o.myRole === 'admin') && o.verifiedDomain).map((o) => (
+      {d.organizations.filter((o) => (o.myRole === 'owner' || o.myRole === 'admin') && (o.mailDomain ?? o.verifiedDomain)).map((o) => (
         <label key={`jp-${o.id}`} className="card conv-card check" style={{ marginBottom: 12 }}>
           <input type="checkbox" checked={o.joinPolicy === 'auto'} onChange={(e) => client.setJoinPolicy(o.id, e.target.checked ? 'auto' : 'invite').catch((err) => toast(errorText(err)))} />
-          <span className="grow"><b>{t('org.autoJoin', { domain: o.verifiedDomain ?? '' })}</b><span className="small muted" style={{ display: 'block' }}>{t('org.autoJoinHint', { org: o.name })}</span></span>
+          <span className="grow"><b>{t('org.autoJoin', { domain: o.mailDomain ?? o.verifiedDomain ?? '' })}</b><span className="small muted" style={{ display: 'block' }}>{t('org.autoJoinHint', { org: o.name })}</span></span>
         </label>
       ))}
-      {d.organizations.filter((o) => o.myRole === 'owner' || o.myRole === 'admin').map((o) => (
+      {d.organizations.filter((o) => (o.myRole === 'owner' || o.myRole === 'admin') && !o.personId).map((o) => (
         <button key={o.id} className="card conv-card" style={{ marginBottom: 24 }} onClick={() => navigate(`/supervision/${o.id}`)}>
           <span style={{ fontSize: 22 }} aria-hidden>◉</span>
           <span className="grow"><b>{t('over.title', { org: o.name })}</b><span className="small muted" style={{ display: 'block' }}>{t('over.entryHint')}</span></span>
@@ -297,12 +309,12 @@ export function SettingsScreen() {
       {d.organizations.filter((o) => o.myRole === 'owner' || o.myRole === 'admin').map((o) => (
         <label key={`ra-${o.id}`} className="card conv-card check" style={{ marginBottom: 12 }}>
           <input type="checkbox" checked={o.reactionActions !== false} onChange={(e) => client.setReactionActions(o.id, e.target.checked).catch((err) => toast(errorText(err)))} />
-          <span className="grow"><b>{t('react.actionsSetting', { org: o.name })}</b><span className="small muted" style={{ display: 'block' }}>{t('react.actionsSettingHint')}</span></span>
+          <span className="grow"><b>{o.personId ? t('react.actionsMine') : t('react.actionsSetting', { org: o.name })}</b><span className="small muted" style={{ display: 'block' }}>{t('react.actionsHow')}{o.personId ? '' : ` ${t('react.actionsWho')}`}</span></span>
         </label>
       ))}
-      <button className="card conv-card" style={{ marginBottom: 24 }} onClick={() => navigate('/ver-despues')}>
+      <button className="card conv-card" style={{ marginBottom: 24 }} onClick={() => navigate('/guardados')}>
         <span style={{ fontSize: 22 }} aria-hidden>🔖</span>
-        <span className="grow"><b>{t('nav.saved')}</b><span className="small muted" style={{ display: 'block' }}>{t('link.savedIntro')}</span></span>
+        <span className="grow"><b>{t('sv.title')}</b><span className="small muted" style={{ display: 'block' }}>{t('sv.intro')}</span></span>
         <span className="muted">›</span>
       </button>
 

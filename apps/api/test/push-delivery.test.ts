@@ -3,7 +3,7 @@ const mocks = vi.hoisted(() => ({ query: vi.fn(), apns: vi.fn(), fcm: vi.fn() })
 vi.mock('../src/db.ts', () => ({ pool: { query: mocks.query }, tx: vi.fn() }));
 vi.mock('../src/push-transport.ts', () => ({ sendApns: mocks.apns, sendFcm: mocks.fcm }));
 vi.mock('../src/modules/attachments.ts', () => ({ summarize: () => null, summaryText: () => '' }));
-import { pushMessage, pushStats } from '../src/modules/push.ts';
+import { newKind, pushMessage, pushStats } from '../src/modules/push.ts';
 import { safePushReason } from '../src/push-reason.ts';
 
 const secret = 'SYNTHETIC_PRIVATE_DEVICE_TOKEN';
@@ -45,6 +45,11 @@ describe('push outcome evidence with mocked DB and transport', () => {
     targets = targets.map((t) => ({ ...t, provider: 'fcm' }));
     await pushMessage('message');
     expect(mocks.fcm.mock.calls.map((c) => c[1].badge)).toEqual(['9', '2']);
+  });
+  it('sends the community notices to Android as a kind the installed versions already show', () => {
+    // Hasta la 1.7.32 descarta los tipos que no conoce; un recordatorio abre el chat y no ofrece responder.
+    expect(newKind('fcm', 'store', 'store-paid-1')).toEqual({ type: 'reminder', what: 'store', reminderId: 'store-paid-1' });
+    expect(newKind('apns', 'group_join', 'x')).toEqual({ type: 'group_join' });
   });
   it('records no eligible recipients without invoking either provider', async () => {
     targets = []; await pushMessage('message');

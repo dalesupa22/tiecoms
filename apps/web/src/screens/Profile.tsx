@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { UserDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { dndMenu, openDialog } from '../actions.tsx';
 import { setSoundEnabled, soundEnabled } from '../sound.ts';
 import { errorText, getLang, langPreference, setLang, t, type Lang } from '../i18n.ts';
@@ -46,7 +47,7 @@ export function ProfileDialog({ onClose }: { onClose: () => void }) {
     } finally { setBusy(null); }
   }
   async function removePhoto() {
-    if (!confirm(t('photo.removeConfirm'))) return;
+    if (!(await askYes(t('photo.removeConfirm'), t('photo.remove')))) return;
     setBusy('photo'); setError(null);
     try { await client.request('/me/avatar', { method: 'DELETE' }); setPreview(null); await client.loadBootstrap(); toast(t('photo.removed')); } catch (e) { setError(errorText(e)); } finally { setBusy(null); }
   }

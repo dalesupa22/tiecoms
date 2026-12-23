@@ -1,6 +1,6 @@
 import { AnnouncementView, useAnnouncement } from './seasonal.tsx';
 import { Suspense, lazy, useEffect, useRef } from 'react';
-import { notices, useClient } from './app-client.ts';
+import { isDesktop, notices, useClient } from './app-client.ts';
 import { handleNotice } from './notices.ts';
 import { initPresenceAndPush } from './webpush.ts';
 import { installSoundUnlock } from './sound.ts';
@@ -11,7 +11,7 @@ import { asset, navigate, parse, usePath } from './router.ts';
 import { ConversationArea, GridScreen } from './screens/Split.tsx';
 import { DragTray } from './screens/Tray.tsx';
 import { useGridSide } from './split.ts';
-import { AgendaScreen, AgentsScreen, AlertsScreen, AnnouncementsAdmin, AuthScreen, CommunityScreen, CompanyAdminScreen, ConfirmSignupScreen, FilesScreen, InboxScreen, InviteScreen, IssuesScreen, MailScreen, McpAuthorizeScreen, NotesScreen, PeopleScreen, PersonalChatsScreen, SettingsScreen, ShareScreen, SpacesScreen, SsoReturnScreen, WaChatScreen, WhatsAppScreen, WorkspaceScreen } from './later.tsx';
+import { AgendaScreen, AgentsScreen, AlertsScreen, AnnouncementsAdmin, AuthScreen, CommunityScreen, CompanyAdminScreen, ConfirmSignupScreen, FilesScreen, InboxScreen, InviteScreen, IssuesScreen, MailScreen, McpAuthorizeScreen, NotesScreen, PasswordScreen, PeopleScreen, PersonalChatsScreen, SettingsScreen, ShareScreen, SpacesScreen, SsoReturnScreen, WaChatScreen, WhatsAppScreen, WorkspaceScreen, SavedScreen } from './later.tsx';
 import { TodayScreen } from './screens/Today.tsx';
 import { Shell } from './screens/Shell.tsx';
 import { TrazoScreen } from './screens/Lineage.tsx';
@@ -22,7 +22,6 @@ import { MenuHost, ToastHost } from './menu.tsx';
 import { BubbleHost, useTabBadge, NotifyBar } from './bubbles.tsx';
 import { UpdateBanner } from './update.tsx';
 import { EmojiPickerHost } from './screens/Reactions.tsx';
-import { SavedLinksScreen } from './screens/Links.tsx';
 import { ScheduledScreen } from './screens/Scheduled.tsx';
 import { CallDock, CallsScreen, IncomingCallHost, OtherDeviceCallBar } from './screens/Call.tsx';
 /** «Documentos que firmé»: se carga aparte junto con el visor de PDF. */
@@ -49,6 +48,8 @@ import { markOnce } from './perf.ts';
 export function App() {
   const path = usePath();
   const status = useClient((s) => s.status);
+  // Si la sesión pasa a otra persona con la página abierta (entró en otra pestaña), nada de lo que había en pantalla sigue ahí.
+  const me = useClient((s) => s.data?.me.id);
   // Cambiar de idioma vuelve a pintar toda la app (key={lang}).
   const lang = useLang();
   const route = parse(path);
@@ -59,7 +60,7 @@ export function App() {
   const ann = useAnnouncement(status);
 
   useEffect(() => {
-    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup'].includes(route.name)) {
+    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup', 'password'].includes(route.name)) {
       const next = route.name === 'mcpAuthorize' ? path + location.search : sharedPath(path, location.search) ?? path;
       navigate(path === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`, true);
     }
@@ -81,18 +82,19 @@ export function App() {
   if (status === 'loading') return <div className="auth"><img src={asset("/chaggu-logo.svg")} alt="chaggu" width={128} height={56} style={{ opacity: 0.6 }} /></div>;
   if (route.name === 'sso') return <SsoReturnScreen key={lang} />;
   if (route.name === 'confirmSignup') return <ConfirmSignupScreen key={lang} token={route.token} />;
+  if (route.name === 'password') return <PasswordScreen key={`${lang}:${route.token}`} token={route.token} />;
   if (route.name === 'invite') return <InviteScreen key={lang} token={route.token} />;
-  if (status === 'anonymous') return <><AuthScreen key={lang} mode={route.name === 'signup' ? 'signup' : 'login'} after={nextParam()} /><ToastHost /></>;
+  if (status === 'anonymous') return <><AuthScreen key={lang} mode={route.name === 'signup' ? 'signup' : 'login'} after={nextParam()} />{isDesktop && <UpdateBanner />}<ToastHost /></>;
   if (route.name === 'login' || route.name === 'signup') return null;
   if (route.name === 'mcpAuthorize') return <McpAuthorizeScreen key={lang} />;
 
   return (
     <>
-    <Shell key={lang} route={route}>
+    <Shell key={`${lang}:${me}`} route={route}>
       {route.name === 'notes' && <NotesScreen />}
       {route.name === 'organize' && <PersonalChatsScreen />}
       {route.name === 'alerts' && <AlertsScreen />}
-      {route.name === 'community' && <CommunityScreen />}
+      {route.name === 'community' && <CommunityScreen id={route.id} tab={route.tab} item={route.item} post={route.post} />}
       {route.name === 'announcements' && <AnnouncementsAdmin />}
       {route.name === 'today' && <TodayScreen />}
       {route.name === 'inbox' && <InboxScreen />}
@@ -106,7 +108,7 @@ export function App() {
       {route.name === 'whatsapp' && <WhatsAppScreen />}
       {route.name === 'waChat' && <WaChatScreen key={`${route.accountId}|${route.jid}`} accountId={route.accountId} jid={route.jid} />}
       {route.name === 'files' && <FilesScreen />}
-      {route.name === 'saved' && <SavedLinksScreen />}
+      {route.name === 'saved' && <SavedScreen tab={route.tab} />}
       {route.name === 'scheduled' && <ScheduledScreen />}
       {route.name === 'calls' && <CallsScreen />}
       {route.name === 'mail' && <MailScreen />}

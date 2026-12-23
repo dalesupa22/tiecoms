@@ -49,7 +49,7 @@ grupo las ven sin secretos. Cada integración publica como un participante bot (
 | Crear | `POST /api/v1/conversations/{id}/integrations` `{ name, outgoingUrl? }` → `IntegrationSecretDTO` (token y secreto **una vez**) |
 | Listar | `GET /api/v1/conversations/{id}/integrations` → `{ integrations, canConfigure }` |
 | Editar | `PATCH /api/v1/integrations/{id}` `{ name?, outgoingUrl?, rotateOutgoingSecret? }` |
-| Rotar token | `POST /api/v1/integrations/{id}/rotate` |
+| Rotar token | `POST /api/v1/integrations/{id}/rotate`. Si del grupo sacan a quien sacó el token, o la suspenden, deja de servir y el chat lo avisa: hay que rotarlo |
 | Revocar | `DELETE /api/v1/integrations/{id}` (el bot sale; mensajes y asuntos quedan) |
 
 ### Webhook entrante (formato Slack)

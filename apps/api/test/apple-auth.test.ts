@@ -135,9 +135,9 @@ const dbUp = safeDb && await pool.query('SELECT 1').then(() => true, () => false
 const integration = dbUp ? describe : describe.skip;
 
 integration('Apple flow with isolated PostgreSQL', () => {
-  async function flow(extra: { subject?: string; email?: string; claims?: Record<string, any>; exchangeClaims?: Record<string, any>; actor?: { userId: string; sessionId: string }; orgInviteToken?: string } = {}) {
+  async function flow(extra: { subject?: string; email?: string; claims?: Record<string, any>; exchangeClaims?: Record<string, any>; actor?: { userId: string; sessionId: string }; orgInviteToken?: string; next?: string } = {}) {
     const proof = pkce(); const d = device();
-    const ch = await apple.challenge({ codeChallenge: proof.challenge, device: d, orgInviteToken: extra.orgInviteToken }, extra.actor);
+    const ch = await apple.challenge({ codeChallenge: proof.challenge, device: d, orgInviteToken: extra.orgInviteToken, next: extra.next }, extra.actor);
     const claims = { sub: extra.subject ?? randomUUID(), email: extra.email ?? `${randomUUID()}@privaterelay.appleid.com`, email_verified: true, nonce: ch.nonce, ...extra.claims };
     const nativeToken = await token(claims);
     const code = randomToken(); const refresh = randomToken();
@@ -237,6 +237,25 @@ integration('Apple flow with isolated PostgreSQL', () => {
     expect(await counts('SELECT count(*) FROM users WHERE email = $1', [bad.claims.email])).toBe(0);
     const good = await flow({ orgInviteToken: unrestricted });
     expect((await apple.complete(good.input)).user.primaryOrgId).toBe(owner.user.primaryOrgId);
+  });
+  it('con la regla de producción: sin invitación se le dice qué hacer en el celular, y a quien invitaron por correo se le lleva a su grupo', async () => {
+    const { createGroup } = await import('../src/modules/groups.ts'), { CreateGroupInput } = await import('@tiecoms/contracts');
+    const boss = await existing(), mine = `${randomUUID()}@icloud.com`, firm = `${randomUUID()}@corp-example.invalid`;
+    const g = await createGroup(boss.user.id, CreateGroupInput.parse({ name: 'Obra', target: { kind: 'org' }, memberIds: [], inviteEmails: [mine, firm] }));
+    const solo = async (id: string) => (await pool.query('SELECT o.solo FROM users u JOIN organizations o ON o.id = u.primary_org_id WHERE u.id = $1', [id])).rows[0].solo;
+    process.env.SIGNUP_MODE = 'corporate';
+    try {
+      const alone = await flow();
+      await expect(apple.complete(alone.input)).rejects.toMatchObject({ code: 'work_email_needed', message: expect.stringContaining('ábrelo en el navegador del celular'), details: { reason: 'open_in_browser' } });
+      expect(await counts('SELECT count(*) FROM users WHERE email = $1', [alone.claims.email])).toBe(0);
+      const invited = await apple.complete((await flow({ email: mine })).input);
+      expect([invited.next, await solo(invited.user.id)]).toEqual([`/c/${g.conversationId}`, true]);
+      expect(await counts('SELECT count(*) FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [g.conversationId, invited.user.id])).toBe(1);
+      // Apple verificó esa dirección alguna vez, no que siga en la empresa: sin SU enlace no entra; con él, a su nombre.
+      await expect(apple.complete((await flow({ email: firm })).input)).rejects.toMatchObject({ code: 'work_email_open_link', message: expect.stringContaining('en el navegador del celular') });
+      const next = new URL(g.unsent!.find((x) => x.email === firm)!.url).pathname;
+      expect(await solo((await apple.complete((await flow({ email: firm, next })).input)).user.id)).toBe(true);
+    } finally { delete process.env.SIGNUP_MODE; }
   });
   it('deletion commits while Apple is down, queues encrypted-only revocation; retry cleans vault without reviving auth', async () => {
     const f = await flow(); const signed = await apple.complete(f.input);

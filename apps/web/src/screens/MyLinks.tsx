@@ -5,6 +5,7 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { BookingHostBookingDTO, BookingHours, BookingPageDTO, RoomDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { onYes } from '../asking.tsx';
 import { openCard, openDialog } from '../actions.tsx';
 import { startRoom } from '../call.ts';
 import { errorText, locale, t } from '../i18n.ts';
@@ -230,7 +231,7 @@ function LinksCard({ onClose }: { onClose: () => void }) {
               {b.status === 'cancelled' ? <span className="links-badge">{t('links.cancelled')}</span> : (
                 <div className="links-actions">
                   {b.joinUrl && <a className="btn small primary" href={b.joinUrl} target="_blank" rel="noreferrer" aria-label={t('links.enter')}><Icon name="video" size={16} /></a>}
-                  <button className="btn small ghost" onClick={() => { if (confirm(t('links.cancelBookingAsk', { name: b.guestName }))) void client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.cancelBooking')}</button>
+                  <button className="btn small ghost" onClick={() => onYes(t('links.cancelBookingAsk', { name: b.guestName }), t('links.cancelBooking'), () => client.cancelBooking(b.id).then(load).catch((e) => toast(errorText(e))))}>{t('links.cancelBooking')}</button>
                 </div>
               )}
             </div>
@@ -247,7 +248,7 @@ function LinksCard({ onClose }: { onClose: () => void }) {
               <div className="links-actions">
                 <button className="btn small" onClick={() => copy(r.url)}>{t('links.copy')}</button>
                 <button className="btn small primary" onClick={() => void startRoom(r.id).catch((e) => toast(errorText(e)))}>🎥 {t('links.enter')}</button>
-                <button className="btn small ghost" onClick={() => { if (confirm(t('links.deleteAsk'))) void client.deleteRoom(r.id).then(load).catch((e) => toast(errorText(e))); }}>{t('links.delete')}</button>
+                <button className="btn small ghost" onClick={() => onYes(t('links.deleteAsk'), t('links.delete'), () => client.deleteRoom(r.id).then(load).catch((e) => toast(errorText(e))))}>{t('links.delete')}</button>
               </div>
             </div>
           ))}

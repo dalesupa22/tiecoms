@@ -1,12 +1,14 @@
 import { Icon } from '../icons.tsx';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { ForwardSource, ReminderDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, locale, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { navigate, queryParam } from '../router.ts';
+import { sendAll, takeBack, useHere, waitsInChat, whyNot } from '../sent.ts';
 import { ConvAvatar, Modal, conversationSubtitle, conversationTitle } from '../ui.tsx';
 import { MAX_ATTACHMENT_BYTES } from '@tiecoms/contracts';
+import { NamedHere } from './AnonMode.tsx';
 import { FileChip } from './Attachments.tsx';
 
 // ---------- WhatsApp: «[24/9/26, 10:12] Juan: texto» o «24/9/26 10:12 - Juan: texto» ----------
@@ -43,19 +45,18 @@ export function BringDialog({ conversationId, initialText = '', initialSource = 
   const [error, setError] = useState<string | null>(null);
   const parsed = useMemo(() => (source === 'whatsapp' ? parseWhatsApp(text) : []), [source, text]);
   const mail = source === 'email' ? parseEmail(text) : null;
+  const here = useHere(), went = useRef(new Map<string, string>());
 
   async function submit() {
     setBusy(true); setError(null);
+    const who = author || parsed[0]?.author || mail?.from || null;
+    const lines = parsed.length > 1 && split ? parsed : [{ body: text.trim(), author: who, sentAt: parsed[0]?.sentAt ?? null }];
     try {
-      if (parsed.length > 1 && split) {
-        for (const l of parsed) await client.send(conversationId, l.body, null, { source, author: l.author, sentAt: l.sentAt });
-      } else {
-        const who = author || parsed[0]?.author || mail?.from || null;
-        await client.send(conversationId, text.trim(), null, { source, author: who, sentAt: parsed[0]?.sentAt ?? null });
-      }
+      const left = await sendAll(lines.map((l, i) => ({ key: `${i} ${l.body}`, send: () => client.send(conversationId, l.body, null, { source, author: l.author, sentAt: l.sentAt }) })), went.current);
+      if (left.length) { if (here.current) { takeBack(left); setError(whyNot(left[0]!)); } else waitsInChat(left[0]!); return; }
       toast(t('toast.sent'));
       onDone?.();
-      onClose();
+      if (here.current) onClose();
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   }
   return (
@@ -78,8 +79,9 @@ export function BringDialog({ conversationId, initialText = '', initialSource = 
       {!(parsed.length > 1 && split) && (
         <label className="field"><span>{t('imp.author')}</span><input className="input" maxLength={120} value={author} placeholder={parsed[0]?.author ?? mail?.from ?? ''} onChange={(e) => setAuthor(e.target.value)} /></label>
       )}
-      {error && <div className="error">{error}</div>}
-      <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t('common.cancel')}</button><button className="btn primary" disabled={busy || !text.trim()} onClick={submit}>{t('imp.send')}</button></div>
+      <NamedHere id={conversationId} />
+      {error && <div className="error" role="alert">{error}</div>}
+      <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t(busy ? 'common.close' : 'common.cancel')}</button><button className="btn primary" disabled={busy || !text.trim()} onClick={submit}>{t(busy ? 'chat.sending' : 'imp.send')}</button></div>
     </Modal>
   );
 }
@@ -130,6 +132,7 @@ export function ShareScreen() {
   const toggle = (id: string) => setPicked((x) => (x.includes(id) ? x.filter((y) => y !== id) : x.length >= 5 ? (toast(t('share.max5')), x) : [...x, id]));
   const tooBig = (shared?.files ?? []).find((f) => f.size > MAX_ATTACHMENT_BYTES);
   const items = (shared?.files.length ?? 0) + (shared?.text ? 1 : 0);
+  const here = useHere(), went = useRef(new Map<string, string>());
 
   async function send() {
     if (!shared) return;
@@ -138,7 +141,7 @@ export function ShareScreen() {
     try {
       const steps = picked.length * (shared.files.length + 1);
       let step = 0;
-      for (const conv of picked) {
+      const left = await sendAll(picked.map((conv) => ({ key: `${conv} ${body}`, send: async () => {
         // Los adjuntos pertenecen a una conversación: se suben a cada destino.
         const attachments = [];
         for (const f of shared.files) {
@@ -146,10 +149,17 @@ export function ShareScreen() {
           attachments.push(await client.uploadAttachment(conv, f, f.name));
         }
         setProgress(t('share.progress', { i: ++step, n: steps }));
-        await client.send(conv, body, null, null, { attachments });
+        return client.send(conv, body, null, null, { attachments });
+      } })), went.current);
+      // Se queda escogido el chat al que no llegó, con el motivo.
+      if (left.length) {
+        if (!here.current) return waitsInChat(left[0]!);
+        takeBack(left); setPicked(picked.filter((id) => left.some((p) => p.conversationId === id)));
+        setError(whyNot(left[0]!)); setProgress(null);
+        return;
       }
       toast(picked.length === 1 ? t('share.sentOne') : t('share.sentMany', { n: picked.length }));
-      navigate(picked.length === 1 ? `/c/${picked[0]}` : '/', true);
+      if (here.current) navigate(picked.length === 1 ? `/c/${picked[0]}` : '/', true);
     } catch (e) { setError(errorText(e) || t('share.failed')); setProgress(null); }
   }
 
@@ -180,7 +190,8 @@ export function ShareScreen() {
         ))}
       </div>
       <textarea className="input" rows={2} style={{ marginTop: 10 }} placeholder={t('share.addMessage')} value={note} onChange={(e) => setNote(e.target.value)} />
-      {error && <div className="error">{error}</div>}
+      <NamedHere id={picked} />
+      {error && <div className="error" role="alert">{error}</div>}
       <div className="modal-actions" style={{ marginTop: 10 }}>
         <span className="small muted grow">{progress ?? ''}</span>
         <button className="btn ghost" onClick={() => navigate('/', true)}>{t('common.cancel')}</button>

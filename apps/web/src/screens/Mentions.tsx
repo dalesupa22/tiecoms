@@ -3,13 +3,19 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObjec
 import type { BootstrapDTO, ConversationDTO, MentionDTO, MentionItemDTO, MessageDTO, MessageRefDTO, PersonDTO } from '@tiecoms/contracts';
 import { ggRanges, segmentBody } from '../chat17.ts';
 import { openRef } from './Chat17.tsx';
+import type { PendingMessage } from '@tiecoms/client-core';
 import { client, useClient } from '../app-client.ts';
+import { answerFor, owedIn } from '../asks.ts';
 import { attachmentSummaryText, errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
+import { FromLine } from '../author-ui.tsx';
+import { memberTag } from '../member-tags.ts';
 import { openMenuAt, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
-import { Avatar, GG_ID, conversationTitle, orgById, personById, personInk, timeLabel } from '../ui.tsx';
+import { Avatar, GG_ID, authorOf, conversationTitle, isNobody, orgById, personById, personInk, timeLabel } from '../ui.tsx';
 import { personMenu } from '../actions.tsx';
+import { useHere, waitsInChat, whyNot } from '../sent.ts';
+import { NamedHere } from './AnonMode.tsx';
 import { Linkify } from './Chats.tsx';
 
 /** Sin tildes y en minúsculas, para buscar «@maria» y encontrar a «María». */
@@ -64,7 +70,7 @@ function options(d: BootstrapDTO, conv: ConversationDTO, messages: MessageDTO[],
   const list: Opt[] = members.filter(match).sort((a, b) => (counts.get(b.id) ?? 0) - (counts.get(a.id) ?? 0) || a.name.localeCompare(b.name)).slice(0, 8).map((p) => ({ kind: 'person', p }));
   if (conv.kind !== 'direct' && (!q || fold(t('mention.all')).startsWith(q) || 'all'.startsWith(q) || 'todos'.startsWith(q))) list.push({ kind: 'all' });
   const inChat = new Set(conv.memberIds);
-  const outsiders = q.length >= 2 ? d.people.filter((p) => !inChat.has(p.id) && p.id !== d.me.id && match(p)).slice(0, 2) : [];
+  const outsiders = q.length >= 2 ? d.people.filter((p) => !inChat.has(p.id) && p.id !== d.me.id && !isNobody(p.id) && match(p)).slice(0, 2) : [];
   return { list, outsiders };
 }
 
@@ -112,7 +118,7 @@ export function useMentionPicker({ conv, text, caret, messages, onPick, onAddPer
         <button key={o.p.id} type="button" role="option" aria-selected={i === index} className={i === index ? 'on' : ''} onMouseDown={(e) => { e.preventDefault(); pick(o); }}>
           <Avatar person={o.p} org={orgById(d, o.p.orgId)} size={28} />
           <span className="grow" style={{ minWidth: 0 }}><b className="ellipsis" style={{ display: 'block' }}>{o.p.name}</b>
-            <span className="small muted ellipsis" style={{ display: 'block' }}>{[o.p.title, orgById(d, o.p.orgId)?.name].filter(Boolean).join(' · ')}</span></span>
+            <span className="small muted ellipsis" style={{ display: 'block' }}><FromLine org={orgById(d, o.p.orgId)} guest={o.p.guest} role={memberTag(conv, o.p.id) ?? o.p.title} /></span></span>
         </button>
       ))}
       {!list.length && !outsiders.length && <div className="hint" style={{ padding: 8 }}>{t('mention.noMatch')}</div>}
@@ -191,9 +197,6 @@ function TextWithGg({ text }: { text: string }) {
   return <>{out}</>;
 }
 
-/** «- » o «* » al inicio de línea se ve como viñeta; mide lo mismo, así las posiciones de las menciones no cambian. */
-const bullets = (s: string) => s.replace(/(^|\n)([ \t]*)[-*] (?=\S)/g, '$1$2• ');
-
 function PlainMessageText({ d, body: raw, mentions, refs }: { d: BootstrapDTO; body: string; mentions?: MentionDTO[]; refs?: MessageRefDTO[] }) {
   const body = raw;
   if (!mentions?.length && !refs?.length) return <TextWithGg text={body} />;
@@ -261,36 +264,69 @@ export function MentionsInbox() {
   const [query, setQuery] = useState('');
   const [q, setQ] = useState('');
   const [open, setOpen] = useState<string | null>(null);
+  /** Cerrar la caja sin enviar deja el foco en el «Responder» de esa mención. */
+  const back = useRef<string | null>(null), shut = (id: string) => { back.current = id; setOpen(null); };
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   // Respondidas en esta sesión: siguen a la vista con «✓ Respondida» hasta recargar (no saltan de golpe).
   const [done, setDone] = useState<Set<string>>(() => new Set());
   const setPending = (v: boolean) => { setPendingState(v); try { localStorage.setItem(PENDING_KEY, v ? '1' : '0'); } catch {} };
   useEffect(() => { const h = setTimeout(() => setQ(query.trim()), 250); return () => clearTimeout(h); }, [query]);
-  const gen = useRef(0);
+  const gen = useRef(0), typed = useRef(drafts), shown = useRef('');
+  typed.current = drafts;
   const load = (before?: string) => {
-    const my = before ? gen.current : ++gen.current;
+    const my = before ? gen.current : ++gen.current, view = `${pending} ${q}`;
     return client.listMentions(before, 50, { q, pending }).then((r) => {
       if (my !== gen.current) return;
       setError(null);
-      setItems((x) => (before ? [...(x ?? []), ...r.mentions] : r.mentions)); setMore(r.hasMore);
+      // Al escribir otra cosa en ese chat ya no sale en «Sin responder»: la que estoy contestando aquí se queda, con lo que llevo escrito.
+      const mine = shown.current === view ? (x: MentionItemDTO) => !!typed.current[x.message.id]?.trim() && !r.mentions.some((y) => y.message.id === x.message.id) : () => false;
+      shown.current = view;
+      setItems((x) => (before ? [...(x ?? []), ...r.mentions] : [...r.mentions, ...(x ?? []).filter(mine)].sort((a, b) => b.createdAt.localeCompare(a.createdAt)))); setMore(r.hasMore);
     }).catch((e) => { if (my === gen.current) setError(errorText(e)); });
   };
   const unread = d.conversations.reduce((n, c) => n + (c.unreadMentions ?? 0), 0);
   useEffect(() => { void load(); }, [unread, q, pending]);
   useEffect(() => { setDone(new Set()); }, [q, pending]);
 
-  const send = (it: MentionItemDTO, place: string) => {
-    const text = (drafts[it.message.id] ?? '').trim();
-    if (!text) return;
-    void client.send(it.conversationId, text, it.message.id, null, it.message.topicId ? { topicId: it.message.topicId } : {});
-    client.markRead(it.conversationId, it.message.seq);
-    setDrafts((x) => { const n = { ...x }; delete n[it.message.id]; return n; });
-    setDone((x) => new Set(x).add(it.message.id));
-    // Al responder, se abre la siguiente pendiente para seguir de corrido.
-    const list = items ?? [];
-    const next = list.slice(list.findIndex((x) => x.message.id === it.message.id) + 1).find((x) => !x.answered && !done.has(x.message.id));
-    setOpen(next && d.conversations.find((c) => c.id === next.conversationId)?.canPost ? next.message.id : null);
+  /** Cada respuesta que mandé desde aquí: '' mientras sale; si no salió, por qué. */
+  const [trips, setTrips] = useState<Record<string, string>>({});
+  const trip = (key: string, how?: string) => setTrips(({ [key]: _, ...rest }) => (how === undefined ? rest : { ...rest, [key]: how }));
+  const here = useHere(), seen = useRef({ items, done });
+  seen.current = { items, done };
+
+  /** «Enviado» y «Respondida» se dicen cuando el servidor la recibió. Hasta entonces lo escrito sigue en su caja. */
+  const send = async (it: MentionItemDTO, conv: ConversationDTO, place: string) => {
+    const key = it.message.id, text = (drafts[key] ?? '').trim();
+    if (!text || trips[key] === '') return;
+    // Si en ese chat me piden otra cosa, el servidor no recibe esta hasta que la conteste: se dice antes de enviar.
+    const { to, blocked } = answerFor(owedIn(conv), key), first = blocked ? owedIn(conv)[0]! : to && to.messageId !== key ? to : null;
+    if (first) {
+      toast(blocked ? t('ask.firstConfirm') : t('ask.firstAnswer', { name: personById(d, first.authorId)?.name.split(' ')[0] ?? t('chat.formerParticipant') }),
+        { label: t('ask.see'), run: () => navigate(`/c/${conv.id}?m=${first.seq}`) }, 7000, 'mention-owed');
+      return;
+    }
+    trip(key, '');
+    client.markRead(conv.id, it.message.seq);
+    let stuck: PendingMessage | null = null;
+    try {
+      const id = await client.send(conv.id, text, key, null, it.message.topicId ? { topicId: it.message.topicId } : {});
+      if (id) stuck = await client.sent(id);
+    } catch { if (here.current) trip(key); return; } // Se cerró la sesión: ya no hay a quién decírselo.
+    if (stuck) {
+      // Sigo aquí: queda en su caja. Si ya me fui, espera en el chat, donde se reintenta o se descarta.
+      if (here.current) { client.discard(stuck.clientMessageId); trip(key, whyNot(stuck)); }
+      else waitsInChat(stuck);
+      return;
+    }
     toast(t('mention.sent', { place }));
+    if (!here.current) return;
+    trip(key);
+    setDrafts(({ [key]: _, ...rest }) => rest);
+    setDone((x) => new Set(x).add(key));
+    // Se abre la siguiente pendiente para seguir de corrido, si no me puse antes con otra.
+    const list = seen.current.items ?? [], next = list.slice(list.findIndex((x) => x.message.id === key) + 1).find((x) => !x.answered && !seen.current.done.has(x.message.id));
+    const canNext = !!next && !!client.getState().data?.conversations.find((c) => c.id === next.conversationId)?.canPost;
+    setOpen((now) => (now === key ? (canNext ? next.message.id : null) : now));
   };
 
   const head = (
@@ -312,12 +348,13 @@ export function MentionsInbox() {
       <div className="mention-inbox">
         {items.map((it) => {
           const conv = d.conversations.find((c) => c.id === it.conversationId);
-          const author = personById(d, it.message.authorId);
+          const author = authorOf(d, it.message);
           const place = mentionPlace(d, conv);
           const where = place.kind === 'direct' ? place.label : `${place.label} · ${place.title}`;
           const answered = it.answered || done.has(it.message.id);
           const isOpen = open === it.message.id;
           const canPost = !!conv?.canPost;
+          const how = trips[it.message.id], going = how === '', reply = () => void send(it, conv!, place.title || place.label);
           const files = it.message.attachments?.length ? attachmentSummaryText({ count: it.message.attachments.length, images: 0, videos: 0, files: it.message.attachments.length, firstName: it.message.attachments[0]!.name }) : '';
           const goTo = () => navigate(`/c/${it.conversationId}?m=${it.message.seq}`);
           return (
@@ -336,25 +373,27 @@ export function MentionsInbox() {
               </button>
               {isOpen && canPost ? (
                 <div className="mention-reply">
-                  <textarea autoFocus rows={2} value={drafts[it.message.id] ?? ''} placeholder={t('mention.replyHere', { place: place.kind === 'direct' ? place.title : place.title || place.label })}
-                    onChange={(e) => setDrafts((x) => ({ ...x, [it.message.id]: e.target.value }))}
+                  <NamedHere id={conv.id} />
+                  <textarea autoFocus rows={2} value={drafts[it.message.id] ?? ''} readOnly={going} placeholder={t('mention.replyHere', { place: place.kind === 'direct' ? place.title : place.title || place.label })}
+                    onChange={(e) => { setDrafts((x) => ({ ...x, [it.message.id]: e.target.value })); if (how) trip(it.message.id); }}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); send(it, place.title || place.label); }
-                      if (e.key === 'Escape') { e.preventDefault(); setOpen(null); }
+                      if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); reply(); }
+                      if (e.key === 'Escape') { e.preventDefault(); shut(it.message.id); }
                     }} />
+                  {how && <div className="error small" role="alert">{how}</div>}
                   <div className="row mention-actions">
                     <span className="grow hint small">{t('mention.enterHint')}</span>
-                    <button type="button" className="btn ghost small" onClick={() => setOpen(null)}>{t('mention.cancel')}</button>
-                    <button type="button" className="btn small primary" disabled={!(drafts[it.message.id] ?? '').trim()} onClick={() => send(it, place.title || place.label)}>{t('mention.send')}</button>
+                    <button type="button" className="btn ghost small" onClick={() => shut(it.message.id)}>{t('mention.cancel')}</button>
+                    <button type="button" className="btn small primary" disabled={going || !(drafts[it.message.id] ?? '').trim()} onClick={reply}>{t(going ? 'chat.sending' : 'mention.send')}</button>
                   </div>
                 </div>
               ) : (
                 <div className="row mention-actions">
-                  {answered ? <span className="mention-done">✓ {t('mention.answered')}</span> : null}
+                  {answered ? <span className="mention-done">✓ {t('mention.answered')}</span> : going ? <span className="hint small" role="status">{t('chat.sending')}</span> : how ? <span className="error small">{how}</span> : null}
                   <span className="grow" />
                   {!it.read && !answered && <button type="button" className="btn ghost small" onClick={() => { client.markRead(it.conversationId, it.message.seq); setItems((x) => x?.map((y) => (y.message.id === it.message.id ? { ...y, read: true } : y)) ?? null); }} title={t('mention.markRead')}>✓ {t('mention.readShort')}</button>}
                   <button type="button" className="btn ghost small" onClick={goTo} title={t('mention.open')}>{t('mention.openShort')} ›</button>
-                  {canPost ? <button type="button" className="btn small primary" onClick={() => setOpen(it.message.id)}><Icon name="reply" size={15} /> {t('mention.reply')}</button>
+                  {canPost ? <button type="button" ref={(el) => { if (el && back.current === it.message.id) { back.current = null; el.focus(); } }} className="btn small primary" onClick={() => setOpen(it.message.id)}><Icon name="reply" size={15} /> {t('mention.reply')}</button>
                     : <span className="hint small">{t('mention.cantPost')}</span>}
                 </div>
               )}
@@ -365,9 +404,4 @@ export function MentionsInbox() {
       </div>
     </>
   );
-}
-
-export function toastDropped(d: BootstrapDTO, ids: string[]) {
-  if (!ids.length) return;
-  toast(t('mention.dropped', { names: ids.map((id) => (id === 'all' ? t('mention.allLabel') : personById(d, id)?.name ?? '?')).join(', ') }));
 }

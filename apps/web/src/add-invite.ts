@@ -2,7 +2,7 @@
  * Reglas puras del diálogo «Agregar al grupo» con invitar (docs/GRUPOS.md › «Invitar desde
  * «Agregar al grupo» (28-sep-2026)»). Sin React ni cliente, para probarlas y replicarlas en iOS y Android.
  */
-import type { BootstrapDTO, ConversationDTO, PendingInvitationDTO, PersonDTO, WorkspaceDTO } from '@tiecoms/contracts';
+import { emailDomain, isPersonalDomain, type BootstrapDTO, type ConversationDTO, type PendingInvitationDTO, type PersonDTO, type WorkspaceDTO } from '@tiecoms/contracts';
 
 /** Minúsculas y sin tildes, para buscar «jose» y encontrar «José». */
 export const fold = (s: string) => s.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
@@ -21,7 +21,8 @@ export function addCandidates(d: BootstrapDTO, conv: ConversationDTO): PersonDTO
   const ws = d.workspaces.find((w) => w.id === conv.workspaceId);
   if (!ws) return [];
   const inWs = new Set(ws.memberIds);
-  const myOrg = myOrgIn(d, ws);
+  // A una comunidad entra quien decida quien la administra: los demás suman a sus grupos solo a quien ya está en ella.
+  const myOrg = !ws.community || runsCommunity(ws) ? myOrgIn(d, ws) : null;
   let list = others.filter((p) => inWs.has(p.id) || (!!myOrg && p.orgId === myOrg && !p.guest));
   if (conv.kind === 'internal') list = list.filter((p) => p.orgId === conv.internalOrgId);
   return list;
@@ -42,6 +43,9 @@ export function myOrgIn(d: BootstrapDTO, ws: WorkspaceDTO): string | null {
   return here.find((id) => id === d.me.primaryOrgId) ?? here[0] ?? null;
 }
 
+/** Una comunidad la administran quien la creó y los administradores que nombre. */
+export const runsCommunity = (ws: WorkspaceDTO) => !!ws.community && (ws.myRole === 'lead' || ws.myRole === 'admin');
+
 /** Tipo de persona a invitar. 'mine' = colega de mi empresa (invitación a la empresa con el grupo). */
 export type InviteKind =
   | { key: 'mine'; orgId: string; name: string }
@@ -55,14 +59,17 @@ export interface InviteOptions {
   /** false = soy tercero (o no hay espacio): no salen los botones, sale «Solo los miembros pueden invitar». */
   canInvite: boolean;
   workspaceId: string | null;
+  /** Es un grupo de una comunidad: se invita a la comunidad, con su propio enlace. */
+  community?: WorkspaceDTO;
 }
 
 export function inviteOptions(d: BootstrapDTO, conv: ConversationDTO): InviteOptions {
   const ws = d.workspaces.find((w) => w.id === conv.workspaceId);
   if (!ws || (conv.kind !== 'group' && conv.kind !== 'internal')) return { kinds: [], initial: null, canInvite: false, workspaceId: null };
   if (ws.myRole === 'guest') return { kinds: [], initial: null, canInvite: false, workspaceId: ws.id };
+  if (ws.community) return { kinds: [], initial: null, canInvite: runsCommunity(ws), workspaceId: ws.id, community: ws };
   const kinds: InviteKind[] = [];
-  const myOrg = myOrgIn(d, ws);
+  const home = myOrgIn(d, ws), myOrg = d.organizations.some((o) => o.id === home && !o.personId) ? home : null;
   const orgName = (id: string) => d.organizations.find((o) => o.id === id)?.name ?? '';
   if (myOrg) kinds.push({ key: 'mine', orgId: myOrg, name: orgName(myOrg) });
   // Un grupo interno es solo de mi empresa; en «Tu organización» la gente de fuera entra como tercero.
@@ -83,6 +90,17 @@ export function inviteOptions(d: BootstrapDTO, conv: ConversationDTO): InviteOpt
   const other = kinds.find((k) => k.key !== 'mine' && k.key !== 'guest');
   const initial = ws.isOrgHome || conv.kind === 'internal' ? (myOrg ? 'mine' : 'guest') : other ? other.key : 'guest';
   return { kinds, initial: kinds.some((k) => k.key === initial) ? initial : kinds[0]?.key ?? null, canInvite: kinds.length > 0, workspaceId: ws.id };
+}
+
+/**
+ * De dónde es alguien según su correo: con el dominio de mi empresa o de otra del grupo, de ahí; con uno personal (Gmail, Hotmail…), entra a su
+ * nombre. null: el correo no lo dice, y vale lo que esté elegido.
+ */
+export function kindForEmail(d: Pick<BootstrapDTO, 'organizations'>, kinds: InviteKind[], email: string): string | null {
+  const domain = emailDomain(email.trim().toLowerCase());
+  if (isPersonalDomain(domain)) return kinds.some((k) => k.key === 'guest') ? 'guest' : null;
+  const org = d.organizations.find((o) => o.mailDomain === domain);
+  return org ? kinds.find((k) => 'orgId' in k && k.orgId === org.id)?.key ?? null : null;
 }
 
 /** Qué endpoint usa cada tipo. */
@@ -110,6 +128,8 @@ export function cachedLink(key: string, now = Date.now()): CachedLink | null {
   return l;
 }
 export const rememberLink = (key: string, l: CachedLink) => { links.set(key, l); };
+/** Un enlace dice quién lo creó: no lo reparte otra cuenta. */
+export const forgetLinks = () => links.clear();
 
 /** Pendientes de este grupo (de la empresa y del espacio), las más nuevas primero. */
 export function pendingForGroup(conversationId: string, lists: { scope: 'organizations' | 'workspaces'; id: string; items: PendingInvitationDTO[] }[]) {

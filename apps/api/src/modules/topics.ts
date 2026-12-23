@@ -116,7 +116,7 @@ export async function deleteTopic(userId: string, topicId: string) {
 /** Etiquetar un mensaje (de cualquiera): solo con un tema activo del mismo chat. null lo deja sin tema. */
 export async function setMessageTopic(userId: string, messageId: string, topicId: string | null) {
   return tx(async (c) => {
-    const { rows } = await c.query('SELECT conversation_id, seq, kind, deleted_at FROM messages WHERE id = $1', [messageId]);
+    const { rows } = await c.query('SELECT conversation_id, seq, kind, deleted_at, anon IS NOT NULL AS alias FROM messages WHERE id = $1', [messageId]);
     const m = rows[0];
     if (!m) throw notFound('Mensaje');
     const a = await conversationAccess(c, userId, m.conversation_id, 'post', true);
@@ -125,7 +125,8 @@ export async function setMessageTopic(userId: string, messageId: string, topicId
       const { rowCount } = await c.query('SELECT 1 FROM conversation_topics WHERE id = $1 AND conversation_id = $2 AND archived_at IS NULL', [topicId, m.conversation_id]);
       if (!rowCount) throw badRequest('Ese tema no está activo en esta conversación');
     }
-    const { rows: out } = await c.query('UPDATE messages SET topic_id = $2, topic_by = $3 WHERE id = $1 RETURNING *', [messageId, topicId, topicId ? userId : null]);
+    // Quien le pone tema a un mensaje anónimo suele ser quien lo escribió: «tema puesto por Eva» lo firmaría.
+    const { rows: out } = await c.query('UPDATE messages SET topic_id = $2, topic_by = $3 WHERE id = $1 RETURNING *', [messageId, topicId, topicId && !m.alias ? userId : null]);
     const message = toMessageDTO(out[0]);
     await appendEvent(c, m.conversation_id, { type: 'message.updated', conversationId: m.conversation_id, message }, messageId);
     return message;

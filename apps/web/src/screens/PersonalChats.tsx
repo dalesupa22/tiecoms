@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import type { ConversationDTO } from '@tiecoms/contracts';
 import { useClient } from '../app-client.ts';
+import { askText, askYes } from '../asking.tsx';
 import { openDialog } from '../actions.tsx';
 import { getLang } from '../i18n.ts';
 import { navigate } from '../router.ts';
@@ -57,11 +58,11 @@ export function PersonalChatsScreen() {
     try { const id = crypto.randomUUID(); await updatePersonalPreferences((current) => ({ ...current, sections: [...current.sections, { id, name: newName.trim() }] })); setNewName(''); setView(id); } catch { /* reported by helper */ } finally { setBusy(false); }
   }
   async function removeSection(id: string) {
-    if (!confirm(tr('Eliminar esta sección personal? Los chats se conservan.', 'Delete this personal section? Chats will be kept.'))) return;
+    if (!(await askYes(tr('¿Eliminar esta sección personal? Los chats se conservan.', 'Delete this personal section? Chats will be kept.'), tr('Eliminar sección', 'Delete section')))) return;
     try { await updatePersonalPreferences((current) => ({ ...current, sections: current.sections.filter((section) => section.id !== id), conversations: Object.fromEntries(Object.entries(current.conversations).map(([chatId, pref]) => [chatId, pref.sectionId === id ? { ...pref, sectionId: null } : pref])) })); setView('all'); } catch { /* reported by helper */ }
   }
   async function renameSection(id: string, currentName: string) {
-    const name = prompt(tr('Nombre de la sección', 'Section name'), currentName)?.trim();
+    const name = await askText(tr('Nombre de la sección', 'Section name'), tr('Guardar', 'Save'), currentName);
     if (!name) return;
     try { await updatePersonalPreferences((current) => ({ ...current, sections: current.sections.map((section) => section.id === id ? { ...section, name } : section) })); } catch { /* reported by helper */ }
   }

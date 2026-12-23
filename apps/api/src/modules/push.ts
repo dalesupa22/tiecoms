@@ -4,14 +4,16 @@
  * sin «No molestar» activo, sin bloqueo con el autor, en todas sus sesiones activas con token.
  * Payload (APNs y FCM) en docs/PUSH.md.
  */
-import { stripChatFormat, type PushData } from '@tiecoms/contracts';
+import { companyNames, moneyText, stripChatFormat, type AnonAliasDTO, type PushData } from '@tiecoms/contracts';
 import { pool, tx } from '../db.ts';
 import { ApiError } from '../errors.ts';
 import { allowedPushEndpoint, sendApns, sendFcm, sendWebPush, webPushConfig, type PushResult } from '../push-transport.ts';
 import { webPushQuiet } from './presence.ts';
 import { safePushReason } from '../push-reason.ts';
+import { notWrittenBy } from './anon-chat.ts';
 import { summarize, summaryText } from './attachments.ts';
 import { visibleWaChatSql } from './wa-privacy.ts';
+import { VISIBLE } from './issues.ts';
 
 type Lang = 'es' | 'en';
 
@@ -67,7 +69,7 @@ export async function removeToken(sessionId: string) {
   return { ok: true };
 }
 
-interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip' | 'webpush'; token: string; environment: 'sandbox' | 'production'; lang: Lang; badge_chats: boolean; mentioned?: boolean }
+interface Target { user_id: string; sub_id: string; provider: 'apns' | 'fcm' | 'apns_voip' | 'webpush'; token: string; environment: 'sandbox' | 'production'; lang: Lang; badge_chats: boolean; mentioned?: boolean; asked?: boolean }
 
 /**
  * Sesiones con token de quien no tiene «No molestar» activo ni está en su modo sueño (horario de descanso): con dnd_until > now() no sale ningún push
@@ -161,7 +163,11 @@ async function sideExcerpt(sideId: string): Promise<string | null> {
 
 const clip = (s: string, n: number) => { const t = s.replace(/\s+/g, ' ').trim(); return t.length > n ? `${t.slice(0, n - 1)}…` : t; };
 
-interface Note { title: string; subtitle?: string | null; body: string; threadId: string; category: string; data: PushData; collapseId?: string }
+interface Note {
+  title: string; subtitle?: string | null; body: string; threadId: string; category: string; data: PushData; collapseId?: string;
+  /** CH125 No dejar en el registro a quién le llegó: en un mensaje anónimo, el único que falta en la lista es quien lo escribió. */
+  untraced?: boolean;
+}
 
 /** aps para iOS (Communication Notifications los completa la Notification Service Extension). */
 export function apnsPayload(n: Note, badge: number) {
@@ -206,12 +212,13 @@ export const pushStats = { sent: 0, failed: 0, removed: 0 };
  * «Aceptado» = el proveedor devolvió 200; NO prueba que el teléfono lo haya mostrado.
  */
 function logDelivery(t: Target, n: Note, r: PushResult, cleanup?: 'removed' | 'not_present' | 'failed') {
+  // Un mensaje anónimo no deja recibo: contando los aparatos que sí lo recibieron se sabe cuál falta.
+  if (n.untraced) return;
   const reason = r.ok ? undefined : safePushReason(r.error);
   const result = r.ok ? 'accepted' : r.invalidToken ? cleanup === 'removed' ? 'invalid_token_removed' : 'invalid_token'
     : reason === 'apns_not_configured' || reason === 'fcm_not_configured' || reason === 'webpush_not_configured' ? 'not_configured' : 'failed';
   console.log(JSON.stringify({
-    evt: 'push.delivery', result, type: n.data.type, messageId: n.data.messageId ?? null, conversationId: n.data.conversationId ?? null,
-    user: t.user_id, sub: t.sub_id, provider: t.provider, env: t.environment, ...(reason ? { reason } : {}), ...(cleanup ? { cleanup } : {}),
+    evt: 'push.delivery', result, type: n.data.type, messageId: n.data.messageId ?? null, conversationId: n.data.conversationId ?? null, user: t.user_id, sub: t.sub_id, provider: t.provider, env: t.environment, ...(reason ? { reason } : {}), ...(cleanup ? { cleanup } : {}),
   }));
 }
 
@@ -280,16 +287,22 @@ async function deliver(targets: Target[], note: (t: Target) => Note) {
  * el árbol de Grupos (placeWorkspace): invitado → la empresa anfitriona; si en el espacio hay otra empresa que no
  * es mía → esa; relación pendiente → su nombre; si no → la empresa dueña (Tu organización). Por persona, porque
  * cada lado ve a la otra empresa. Directos y chats sin espacio no llevan etiqueta (mapa vacío).
+ *
+ * Manda quién está adentro, como en la lista de la app (web/src/companies.ts): si a un grupo con Los Andes entró alguien
+ * de Rosario, el aviso dice «Los Andes + Rosario» y no solo la primera.
  */
 export async function groupLabels(conversationId: string, userIds: string[]): Promise<Map<string, string>> {
   const out = new Map<string, string>();
   const c = (await pool.query(
-    `SELECT c.name, c.workspace_id, w.owning_org_id, w.counterpart_name, o.name AS owning_name
+    `SELECT c.name, c.kind, c.workspace_id, w.owning_org_id, w.counterpart_name, o.name AS owning_name, o.solo AS owning_solo,
+            (SELECT w.name FROM communities co WHERE co.workspace_id = w.id) AS community
        FROM conversations c JOIN workspaces w ON w.id = c.workspace_id JOIN organizations o ON o.id = w.owning_org_id
       WHERE c.id = $1 AND c.kind <> 'direct'`,
     [conversationId],
   )).rows[0];
   if (!c || !userIds.length) return out;
+  // Un grupo de una comunidad se nombra con ella, no con una empresa.
+  if (c.community) return new Map(c.name ? userIds.map((u) => [u, `${c.community} - ${c.name}`]) : []);
   const orgs = (await pool.query(
     `SELECT wo.org_id, o.name FROM workspace_organizations wo JOIN organizations o ON o.id = wo.org_id
       WHERE wo.workspace_id = $1 AND wo.left_at IS NULL ORDER BY wo.joined_at, wo.org_id`,
@@ -302,10 +315,22 @@ export async function groupLabels(conversationId: string, userIds: string[]): Pr
     if (!mine.has(r.user_id)) mine.set(r.user_id, new Set());
     mine.get(r.user_id)!.add(r.org_id);
   }
+  // El canal propio de una relación habla de la otra empresa, pero nadie de ella está adentro. Quien entró a su nombre no es una empresa.
+  const inside = c.kind === 'internal' ? [] : (await pool.query(
+    `SELECT o.id AS org_id, o.name FROM conversation_memberships m
+       JOIN users p ON p.id = m.user_id AND p.kind <> 'agent' JOIN organizations o ON o.id = p.primary_org_id AND NOT o.solo
+      WHERE m.conversation_id = $1 AND m.removed_at IS NULL GROUP BY o.id, o.name ORDER BY count(*) DESC, o.name`,
+    [conversationId],
+  )).rows as { org_id: string; name: string }[];
   for (const u of new Set(userIds)) {
-    const my = mine.get(u) ?? new Set<string>();
-    const company = roles.get(u) === 'guest' ? c.owning_name
-      : orgs.find((o) => !my.has(o.org_id))?.name ?? c.counterpart_name ?? c.owning_name;
+    const my = mine.get(u) ?? new Set<string>(), others = inside.filter((o) => !my.has(o.org_id));
+    const relation = roles.get(u) === 'guest' ? [{ org_id: c.owning_org_id as string, name: c.owning_name as string }] : orgs.filter((o) => !my.has(o.org_id)), first = relation[0];
+    // Un grupo de una relación con una sola empresa es con ella, aunque de allá todavía no haya entrado nadie.
+    if (relation.length === 1 && !others.some((o) => o.org_id === first!.org_id)) others.push(first!);
+    others.sort((a, b) => Number(b.org_id === first?.org_id) - Number(a.org_id === first?.org_id));
+    // Lo que hice a mi nombre no es de una empresa: el aviso lleva solo el nombre del grupo.
+    if (!others.length && !c.counterpart_name && c.owning_solo) { if (c.name) out.set(u, c.name); continue; }
+    const company = others.length > 1 ? companyNames(others.map((o) => o.name)) : others[0]?.name ?? first?.name ?? c.counterpart_name ?? c.owning_name;
     if (company && c.name) out.set(u, `${company} - ${c.name}`);
   }
   return out;
@@ -314,17 +339,17 @@ export async function groupLabels(conversationId: string, userIds: string[]): Pr
 /** Mensaje de texto nuevo. */
 export async function pushMessage(messageId: string) {
   const { rows } = await pool.query(
-    `SELECT m.id, m.conversation_id, m.seq, m.author_id, m.body, m.attachments, m.deleted_at, m.kind, m.view_once, c.kind AS conv_kind, c.name AS conv_name,
+    `SELECT m.id, m.conversation_id, m.seq, m.author_id, m.body, m.attachments, m.deleted_at, m.kind, m.view_once, m.anon, m.ask->>'kind' AS ask_kind, c.kind AS conv_kind, c.name AS conv_name,
             c.derive_kind, c.parent_conversation_id, c.parent_message_id,
             u.name AS author_name, u.avatar_file_id, o.name AS org_name
        FROM messages m JOIN conversations c ON c.id = m.conversation_id JOIN users u ON u.id = m.author_id
-       LEFT JOIN organizations o ON o.id = u.primary_org_id WHERE m.id = $1`,
+       LEFT JOIN organizations o ON o.id = u.primary_org_id AND NOT o.solo WHERE m.id = $1`,
     [messageId],
   );
   const m = rows[0];
   if (!m || m.deleted_at || m.kind !== 'text') return 0;
   const { rows: targets } = await pool.query<Target>(
-    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats, (mm.user_id IS NOT NULL) AS mentioned
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats, (mm.user_id IS NOT NULL) AS mentioned, (ap.user_id IS NOT NULL) AS asked
        FROM conversation_memberships cm
        JOIN conversations c ON c.id = cm.conversation_id AND c.archived_at IS NULL
        JOIN users u ON u.id = cm.user_id AND u.disabled_at IS NULL
@@ -332,24 +357,36 @@ export async function pushMessage(messageId: string) {
        LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = u.id
        LEFT JOIN conversation_prefs cp ON cp.conversation_id = c.id AND cp.user_id = u.id
        LEFT JOIN message_mentions mm ON mm.message_id = $4 AND mm.user_id = u.id
+       LEFT JOIN message_ask_people ap ON ap.message_id = $4 AND ap.user_id = u.id AND ap.done_at IS NULL
       WHERE cm.conversation_id = $1 AND cm.removed_at IS NULL AND cm.user_id <> $2 AND cm.history_from_seq < $3
         AND (c.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())))
-        -- Silenciada: solo pasa una mención, salvo el silencio «siempre» (más de un año).
-        AND (cp.muted_until IS NULL OR cp.muted_until <= now() OR (mm.user_id IS NOT NULL AND cp.muted_until < now() + interval '366 days'))
+        -- Silenciada: solo pasa una mención o algo que le piden contestar, salvo el silencio «siempre» (más de un año).
+        AND (cp.muted_until IS NULL OR cp.muted_until <= now() OR ((mm.user_id IS NOT NULL OR ap.user_id IS NOT NULL) AND cp.muted_until < now() + interval '366 days'))
         AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id = u.id AND b.blocked_id = $2) OR (b.blocker_id = $2 AND b.blocked_id = u.id))`,
     [m.conversation_id, m.author_id, m.seq, m.id],
   );
+  // Anónimo: a quien lo escribió no le suena su propio mensaje. Se sabe por la huella, sin que quede escrito quién es.
+  if (m.anon) targets.splice(0, targets.length, ...await notWrittenBy(m.anon.key, targets));
   // Sin destinatarios: dejarlo dicho (sesión cerrada, sin token, silencio, DND o descanso), para no confundirlo con un envío.
-  if (!targets.length) console.log(JSON.stringify({ evt: 'push.delivery', result: 'no_eligible_targets', type: 'message', messageId: m.id, conversationId: m.conversation_id }));
+  if (!targets.length && !m.anon) console.log(JSON.stringify({ evt: 'push.delivery', result: 'no_eligible_targets', type: 'message', messageId: m.id, conversationId: m.conversation_id }));
   const direct = m.conv_kind === 'direct';
   const avatar = m.avatar_file_id ? `/api/v1/avatars/${m.avatar_file_id}` : '';
+  const alias = m.anon as AnonAliasDTO | null;
+  const author = (t: Target) => (alias ? `${alias.emoji} ${t.lang === 'en' ? alias.nameEn : alias.name}` : m.author_name as string);
   const labels = await groupLabels(m.conversation_id, targets.map((t) => t.user_id));
   const convTitle = (t: Target) => labels.get(t.user_id) ?? m.conv_name ?? null;
+  // Pide confirmar recibido o una respuesta: se dice antes del texto.
+  const text = (t: Target) => {
+    const body = messageText(m.body, m.attachments, t.lang, m.view_once);
+    if (!t.asked) return body;
+    const en = t.lang === 'en';
+    return clip(`${m.ask_kind === 'answer' ? (en ? '❗ Needs your answer' : '❗ Pide tu respuesta') : (en ? '☑️ Confirm you got it' : '☑️ Confirma que lo recibiste')}: ${body}`, 180);
+  };
   // Mención: «Ana te mencionó» (subtitle = la conversación). Los demás reciben el push normal (o de sidechat).
   const mentionNote = (t: Target): Note => ({
     title: t.lang === 'en' ? `${m.author_name} mentioned you` : `${m.author_name} te mencionó`,
     subtitle: direct ? null : convTitle(t) || null,
-    body: messageText(m.body, m.attachments, t.lang, m.view_once),
+    body: text(t),
     threadId: m.conversation_id, category: 'TC_MESSAGE', collapseId: m.id,
     data: { type: 'mention', conversationId: m.conversation_id, messageId: m.id, authorId: m.author_id, authorName: m.author_name, authorAvatarUrl: avatar },
   });
@@ -364,19 +401,85 @@ export async function pushMessage(messageId: string) {
     await deliver(targets, (t) => ({
       title: t.lang === 'en' ? `💬 Sidechat from ${m.author_name}` : `💬 Sidechat de ${m.author_name}`,
       subtitle: excerpt ? `${t.lang === 'en' ? 'About' : 'Sobre'}: «${excerpt}»` : null,
-      body: messageText(m.body, m.attachments, t.lang, m.view_once),
+      body: text(t),
       threadId: m.conversation_id, category: 'TC_SIDE', collapseId: m.id,
       data: { type: 'side', conversationId: m.conversation_id, messageId: m.id, authorId: m.author_id, authorName: m.author_name, authorAvatarUrl: avatar, sideOf },
     }));
     return targets.length;
   }
   await deliver(targets, (t) => ({
-    title: direct ? m.author_name : convTitle(t) || m.author_name,
-    subtitle: direct ? null : [m.author_name, m.org_name].filter(Boolean).join(' · '),
-    body: messageText(m.body, m.attachments, t.lang, m.view_once),
-    threadId: m.conversation_id, category: 'TC_MESSAGE', collapseId: m.id,
-    data: { type: 'message', conversationId: m.conversation_id, messageId: m.id, authorId: m.author_id, authorName: m.author_name, authorAvatarUrl: avatar },
+    title: direct ? m.author_name : convTitle(t) || author(t),
+    subtitle: direct ? null : [author(t), m.org_name].filter(Boolean).join(' · '),
+    body: text(t),
+    threadId: m.conversation_id, category: 'TC_MESSAGE', collapseId: m.id, ...(alias ? { untraced: true } : {}),
+    data: { type: 'message', conversationId: m.conversation_id, messageId: m.id, authorId: m.author_id, authorName: author(t), authorAvatarUrl: avatar },
   }));
+  return targets.length;
+}
+
+/** Android hasta la 1.7.32 descarta los tipos que no conoce: por FCM va como un recordatorio, que abre el chat, y `what` dice qué es. */
+export const newKind = (provider: Target['provider'], type: 'group_join' | 'store', id: string): Pick<PushData, 'type' | 'what' | 'reminderId'> =>
+  provider === 'fcm' ? { type: 'reminder', what: type, reminderId: id } : { type };
+
+/** Qué se dice de una compra: a quien compró, o (`sent`) a quienes administran, que tienen que mirar si llegó la plata. */
+const ABOUT_ORDER = {
+  paid: { es: 'Pago confirmado', en: 'Payment confirmed', when: "o.status = 'paid'" },
+  sent: { es: 'dice que ya pagó', en: 'says they paid', when: "o.status = 'pending' AND o.sent_at IS NOT NULL" },
+  cancelled: { es: 'Se canceló tu compra', en: 'Your order was cancelled', when: "o.status = 'cancelled' AND o.closed_by IS NOT NULL" },
+  refunded: { es: 'Quedó anotada la devolución', en: 'Refund recorded', when: "o.status = 'refunded'" },
+} as const;
+/** CH125 Compras de una comunidad: en qué va una compra, o me recuerdan la cuota que falta (a la empresa, si la paga ella). */
+export async function pushStore(p: { what: keyof typeof ABOUT_ORDER; orderId: string } | { what: 'remind'; itemId: string; keys: string[] }) {
+  const here = 'wm.workspace_id = x.community_id AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())';
+  const r = (await pool.query(
+    p.what !== 'remind'
+      ? `SELECT x.*, CASE WHEN $2 THEN ARRAY(SELECT wm.user_id FROM workspace_memberships wm WHERE ${here} AND wm.role IN ('lead','admin') AND wm.user_id <> x.user_id) ELSE ARRAY[x.user_id] END AS who
+           FROM (SELECT o.item_id, o.item_name AS name, o.total AS amount, o.currency, o.community_id, o.user_id, u.name AS by FROM store_orders o JOIN users u ON u.id = o.user_id WHERE o.id = $1 AND ${ABOUT_ORDER[p.what].when}) x`
+      : `SELECT x.id AS item_id, x.name, x.price AS amount, x.currency, x.community_id,
+                ARRAY(SELECT wm.user_id FROM workspace_memberships wm WHERE ${here} AND CASE WHEN x.per = 'person' THEN wm.user_id ELSE wm.org_id END = ANY($2)
+                         -- Ni a quien ya la pagó (o pagó una que llega más lejos) ni a quien espera que se la confirmen.
+                         AND NOT EXISTS (SELECT 1 FROM store_items f JOIN store_orders o ON o.item_id = f.id AND (o.status = 'paid' OR (o.status = 'pending' AND o.sent_at IS NOT NULL))
+                                          WHERE f.community_id = x.community_id AND f.kind = 'fee' AND f.per = x.per AND f.valid_until >= x.valid_until AND CASE WHEN x.per = 'person' THEN o.user_id = wm.user_id ELSE o.org_id = wm.org_id END)) AS who
+           FROM store_items x WHERE x.id = $1 AND x.archived_at IS NULL AND x.paused_at IS NULL`, p.what !== 'remind' ? [p.orderId, p.what === 'sent'] : [p.itemId, p.keys])).rows[0];
+  if (!r) return 0;
+  const com = (await pool.query('SELECT w.name, c.announcements_id FROM communities c JOIN workspaces w ON w.id = c.workspace_id AND w.archived_at IS NULL WHERE c.workspace_id = $1', [r.community_id])).rows[0];
+  if (!com) return 0;
+  const { rows: targets } = await pool.query<Target>(
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats FROM users u ${ACTIVE_SESSION} WHERE u.id = ANY($1) AND u.disabled_at IS NULL`, [r.who]);
+  const id = `store-${p.what}-${p.what === 'remind' ? r.item_id : p.orderId}`;
+  await deliver(targets, (t) => {
+    const en = t.lang === 'en';
+    const what = Number(r.amount) ? `${r.name} · ${moneyText(Number(r.amount), r.currency, t.lang)}` : r.name;
+    const says = p.what === 'remind' ? (en ? 'Still to pay' : 'Te falta') : p.what === 'sent' ? `${r.by} ${ABOUT_ORDER.sent[en ? 'en' : 'es']}` : ABOUT_ORDER[p.what][en ? 'en' : 'es'];
+    return {
+      title: com.name, body: `${says}: ${what}`,
+      threadId: com.announcements_id, category: 'TC_GENERAL', collapseId: id, data: { ...newKind(t.provider, 'store', id), conversationId: com.announcements_id, communityId: r.community_id, itemId: r.item_id },
+    };
+  });
+  return targets.length;
+}
+
+/** CH125 Alguien pide entrar a un grupo privado (a quienes lo administran), ya le dijeron que sí (a quien lo pidió), o quedó a cargo de la comunidad. */
+export async function pushGroupJoin(what: 'request' | 'accepted' | 'lead', conversationId: string, userId: string) {
+  const r = (await pool.query(
+    `SELECT u.name, u.avatar_file_id, o.name AS org_name, g.workspace_id, (SELECT w.name FROM workspaces w WHERE w.id = g.workspace_id) AS community,
+            CASE WHEN $3 = 'request' THEN ARRAY(SELECT cm.user_id FROM conversation_memberships cm WHERE cm.conversation_id = g.conversation_id AND cm.removed_at IS NULL AND cm.can_manage) ELSE ARRAY[u.id] END AS who
+       FROM community_groups g JOIN conversations c ON c.id = g.conversation_id AND c.archived_at IS NULL JOIN users u ON u.id = $2 LEFT JOIN organizations o ON o.id = u.primary_org_id AND NOT o.solo
+      WHERE g.conversation_id = $1 AND (CASE $3 WHEN 'accepted' THEN true WHEN 'lead' THEN EXISTS (SELECT 1 FROM workspace_memberships wm WHERE wm.workspace_id = g.workspace_id AND wm.user_id = $2 AND wm.role = 'lead' AND wm.revoked_at IS NULL) ELSE EXISTS (SELECT 1 FROM community_join_requests q WHERE q.conversation_id = $1 AND q.user_id = $2 AND q.declined_at IS NULL) END)`, [conversationId, userId, what])).rows[0];
+  // La canceló, o alguien más del grupo ya contestó.
+  if (!r) return 0;
+  const { rows: targets } = await pool.query<Target>(
+    `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats FROM users u ${ACTIVE_SESSION} WHERE u.id = ANY($1) AND u.disabled_at IS NULL`, [r.who]);
+  const labels = await groupLabels(conversationId, r.who);
+  const by = [r.name, r.org_name].filter(Boolean).join(' · ');
+  await deliver(targets, (t) => {
+    const en = t.lang === 'en';
+    return {
+      title: what === 'lead' ? r.community : labels.get(t.user_id) ?? '', body: what === 'lead' ? (en ? 'You now run this community: the person who did is no longer here' : 'Ahora llevas esta comunidad: quien la llevaba ya no está') : what === 'request' ? (en ? `${by} asks to join the group` : `${by} pide entrar al grupo`) : (en ? 'You are in: your request was accepted' : 'Ya estás adentro: aceptaron tu solicitud'),
+      threadId: conversationId, category: 'TC_GENERAL', collapseId: `join-${what}-${conversationId}`,
+      data: { ...newKind(t.provider, 'group_join', `join-${what}-${conversationId}-${userId}`), conversationId, communityId: r.workspace_id, ...(what === 'request' ? { authorId: userId, authorName: r.name, authorAvatarUrl: r.avatar_file_id ? `/api/v1/avatars/${r.avatar_file_id}` : '' } : {}) },
+    };
+  });
   return targets.length;
 }
 
@@ -512,6 +615,9 @@ export async function pushReaction(messageId: string) {
   return targets.length;
 }
 
+/** El título de una tarea solo le llega a quien la ve en este momento: pudo quedar asignada a alguien que ya no está en el chat. */
+const seesIssue = async (userId: string, issueId: string) => !!(await pool.query(`SELECT 1 FROM issues i ${VISIBLE} AND i.id = $2`, [userId, issueId])).rowCount;
+
 /** «Te asignaron una tarea»: al responsable nuevo (no a quien asignó), respetando No molestar y las noches. */
 /** reason (llamada con Lorena 7-oct): «assigned» te asignaron, «review» te piden revisarla, «reviewed» revisaron la que pediste. */
 export async function pushIssueAssigned(issueId: string, ownerId: string, actorId: string, reason: 'assigned' | 'review' | 'reviewed' | 'ticket' = 'assigned') {
@@ -525,6 +631,7 @@ export async function pushIssueAssigned(issueId: string, ownerId: string, actorI
   if (!r) return 0;
   const assigned = r.owner_id === ownerId || (r.assignee_ids ?? []).includes(ownerId);
   if (r.status === 'done' || r.status === 'cancelled' ? reason !== 'reviewed' : reason !== 'reviewed' && reason !== 'ticket' && !assigned) return 0;
+  if (!(await seesIssue(ownerId, issueId))) return 0;
   const { rows: targets } = await pool.query<Target>(
     `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,
@@ -558,6 +665,7 @@ export async function pushIssueOverdue(issueId: string, ownerId: string, dueDate
   );
   const r = rows[0];
   if (!r || (r.owner_id !== ownerId && !(r.assignee_ids ?? []).includes(ownerId)) || r.status === 'done' || r.status === 'cancelled' || r.due !== dueDate) return 0;
+  if (!(await seesIssue(ownerId, issueId))) return 0;
   const { rows: targets } = await pool.query<Target>(
     `SELECT u.id AS user_id, ps.id AS sub_id, ps.provider, ps.token, ps.environment, ps.lang, ps.badge_chats
        FROM users u ${ACTIVE_SESSION} WHERE u.id = $1 AND u.disabled_at IS NULL`,

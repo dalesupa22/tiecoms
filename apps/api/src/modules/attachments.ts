@@ -13,7 +13,7 @@ import { conversationAccess } from '../access.ts';
 import { loadVisible } from './issues.ts';
 import { pool, type Db, type Tx } from '../db.ts';
 import { consumeHistoricalRecord, importHistoricalAttachment, importHistoricalSideAttachment, type HistoricalRecordContext } from './recovery-record-context.ts';
-import { ApiError, badRequest, forbidden, notFound, viewOnceConflict } from '../errors.ts';
+import { ApiError, badRequest, forbidden, notFoundBecause, notFound, viewOnceConflict } from '../errors.ts';
 import { deleteObject, getObject, objectKey, presignDownload, putObject, putObjectStream } from '../storage.ts';
 
 export const MAX_THUMB_BYTES = 512 * 1024;
@@ -145,7 +145,7 @@ export async function upload(userId: string, conversationId: string, input: {
 }, historical?: { tx: Tx; context: HistoricalRecordContext; issueId: string }) {
   if (historical) {
     const r = await historical.tx.query('SELECT parent_conversation_id FROM conversations WHERE id=$1 AND side_issue_id=$2', [conversationId, historical.issueId]);
-    if (!r.rowCount) throw notFound('Conversación no encontrada');
+    if (!r.rowCount) throw notFoundBecause('Conversación no encontrada');
     const signed = consumeHistoricalRecord(historical.context, historical.tx, userId, 'side_attachment', r.rows[0].parent_conversation_id, historical.issueId);
     if (input.body.length || Object.keys(input).some(k => k !== 'body') || signed.m.record.conversation_id !== conversationId) throw new Error('historical_context_mismatch');
     await importHistoricalSideAttachment(historical.tx, signed);
@@ -165,7 +165,7 @@ export async function upload(userId: string, conversationId: string, input: {
 export async function uploadForIssue(userId: string, issueId: string, input: { body: Buffer; name?: string; type?: string }, historical?: { tx: Tx; context: HistoricalRecordContext }) {
   if (historical) {
     const r = await historical.tx.query('SELECT conversation_id FROM issues WHERE id=$1', [issueId]);
-    if (!r.rowCount) throw notFound('Tarea no encontrada');
+    if (!r.rowCount) throw notFoundBecause('Tarea no encontrada');
     const signed = consumeHistoricalRecord(historical.context, historical.tx, userId, 'attachment', r.rows[0].conversation_id, issueId);
     if (input.body.length || input.name !== undefined || input.type !== undefined) throw new Error('historical_context_mismatch');
     await importHistoricalAttachment(historical.tx, signed);

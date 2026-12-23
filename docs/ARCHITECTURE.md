@@ -40,7 +40,7 @@ Cola local: el mensaje se guarda en IndexedDB antes de enviarse; sale por socket
 - Grupos con membresía explícita; no hay herencia implícita del espacio. Los grupos fuera de alcance no revelan su nombre (ni en `/bootstrap`, ni en eventos, ni en sockets).
 - Terceros (`guest`): solo grupos concretos, directorio limitado a sus grupos, no suman su empresa, no crean grupos ni invitan, vencen por `expires_at` (comprobado en cada consulta; el worker además los saca de las salas cada minuto).
 - Historial: por defecto se ve desde la llegada (`history_from_seq`); ver el historial es una concesión explícita. Reingresar no restaura concesiones antiguas.
-- Sesiones por dispositivo, revocables; revocar desconecta los sockets de esa sesión al instante. Refresh tokens rotativos con detección de reuso (ventana de gracia de 30 s para reintentos de red).
+- Sesiones por dispositivo, revocables; revocar desconecta los sockets de esa sesión al instante. Refresh tokens rotativos con detección de reuso: hay 2 minutos de gracia para reintentos de red; después, presentar uno ya cambiado cierra la sesión y queda en la auditoría (`auth.refresh_reuse`).
 - Auditoría en `audit_events` para altas, invitaciones, cambios de miembros y sesiones.
 
 ## Escalar

@@ -40,11 +40,90 @@ Web de escritorio: la barra lateral muestra las mismas secciones del árbol y de
   Los sidechats ya no cuelgan bajo los grupos del árbol.
 - Botón «Mensaje nuevo» arriba: el diálogo de nuevo chat que ya existe (1 persona → directo, 2+ → chat grupal).
 
+## Grupos por empresa (CH125, 22-dic-2026)
+
+La web reemplaza Lista | Árbol por esta pantalla. Reglas puras en `apps/web/src/groups-home.ts` (probadas en `groups-home.test.ts`), pantalla en `screens/GroupsHome.tsx`. El iPhone lleva las mismas reglas en `Core/GroupsHome.swift`. Android sigue con el [árbol](#árbol-de-grupos-regla-exacta).
+
+**Cada grupo tiene un solo lugar**, según quién está adentro de verdad (`companiesIn`), no según el nombre ni el espacio donde se creó:
+
+| Quiénes hay, además de mi empresa | Dónde va |
+| --- | --- |
+| Es de una comunidad | La tarjeta de esa comunidad |
+| Nadie | «Tu empresa» |
+| Una empresa | La tarjeta de esa empresa |
+| Dos o más | **«Entre varias empresas»** |
+
+- **Tripartitos:** no cuelgan de ninguna. Van en su tarjeta con los logos y nombres de las otras empresas («Los Andes + Rosario»; con tres o más, «Los Andes + 2»). También se llega a ellos desde cada empresa: la última fila de su tarjeta dice «2 más con otras empresas», y están en su perfil.
+- **Una comunidad va aparte**, con su nombre y su cara, aunque tenga gente de muchas empresas: no cuenta como grupo entre varias.
+- Un grupo de mi casa con alguien de fuera sigue en «Tu empresa», y su fila muestra el logo de esa empresa.
+- Una empresa con la que solo coincido en grupos de varias no tiene tarjeta: se llega tocando su nombre.
+
+Cómo se ve:
+
+- **«Recientes» | «Por empresa».** Recientes: una sola lista, por actividad. Por empresa: una tarjeta por cada una, con orden fijo (fijadas, luego con más grupos, luego por nombre) para que no salten de lugar. La mía va primero, con la marca «Tu empresa»; si no tiene grupos, al final.
+- La tarjeta de una comunidad suma lo que haya: personas que piden entrar, grupos anónimos, tableros, tienda (solo si hay algo a la venta o un pago pendiente) y «Explorar N grupos más».
+- El menú de una tarjeta trae solo lo que es de esa empresa. «Plegar todo» y «Marcar todo como leído» están arriba, una vez para toda la pantalla.
+- No hay una fila de logos fija arriba: parecía de estados y gastaba espacio.
+- Se recuerda por dispositivo con las mismas claves de antes (`chaggu:groupsView`: `list` = Recientes, `tree` = Por empresa).
+
+### El perfil de una empresa
+
+Tocar una empresa abre su **perfil**, una ficha como la de las personas (`openCompany(key, from?)`, `screens/Company.tsx`). Trae lo que tengo con ella: grupos, los que comparte con otras, los que solo ve mi gente, personas, reuniones, tareas, comunidades en común y lo que la empresa cuenta de sí misma. Desde ahí se crea un grupo, se invita, se agenda y se dejan tareas. Mi empresa y las que aún no entran tienen la misma ficha.
+
+- **Dónde se toca:** su nombre en la lista, el encabezado del chat, el nombre junto a cada mensaje, la info del grupo, la ficha de una persona, el directorio, los espacios, las comunidades y el buscador. También está en el menú de cada chat y de cada persona. En el buscador, Enter abre un chat; el perfil solo si no hay nada más.
+- **Lo que se ve de ella** (`GET /organizations/:id/profile`, `company-profile.ts`): solo si ya sale en el arranque (mi empresa, las de mis espacios y las de la gente de mi directorio). De las demás, 404. Lo escribe quien la administra en «Administrar empresa».
+- **Quien está a su nombre no es una empresa** (`OrganizationDTO.personId`, ver [REGISTRO.md](REGISTRO.md)): entró invitado con un correo personal, o su empresa ya existe y no lo han sumado. No sale con logo ni perfil de empresa en ninguna parte; tocarla abre la ficha de esa persona.
+
+#### La vitrina: con qué se presenta
+
+Una empresa y una comunidad se presentan igual. El código es uno solo (`packages/contracts/src/showcase.ts`, `apps/api/src/modules/showcase.ts`, migración 141; en la web `showcase-ui.tsx`, `screens/ShowForm.tsx` y `screens/PhotoCrop.tsx`).
+
+| Qué | Empresa | Comunidad |
+| --- | --- | --- |
+| Portada (3:1, se encuadra al subirla), página web y hasta 8 redes | Sí | Sí |
+| Lo que ofrece: hasta 12 tarjetas con ícono o foto, frase, etiqueta y enlace | Sí | Sí |
+| Hasta 12 fotos con su pie | Sí | Sí |
+| «¿A quién le escribo?»: hasta 6 personas de la empresa por tema | Sí | No |
+| Papeles para contratar: RUT, cámara de comercio, certificación bancaria, portafolio | Sí | No |
+
+- **Todo es opcional y nada queda en blanco:** lo que falta no se muestra. Solo a quien administra le sale cuánto lleva («Tu perfil va en 6 de 7») y qué le falta.
+- **«Me interesa»** en una tarjeta abre el chat con esa empresa y deja un mensaje escrito, sin enviar.
+- **A quién escribirle:** la empresa puso a esa persona para eso, así que quien ve el perfil le puede escribir aunque no compartan un grupo (`isContactFor`).
+- **Quién ve los papeles:** los de la propia empresa y quienes trabajan directo con ella: hace falta un grupo activo donde sigan, a la vez, alguien que administra la empresa dueña y quien quiere verlos. Al salir del grupo se cierran. Coincidir en una comunidad o estar de invitado no alcanza. Si la empresa se queda sin nadie, se borran. El portafolio lo ve cualquiera que vea el perfil. Se abren con un enlace que dura 5 minutos y queda en la auditoría quién abrió cuál. Del RUT, la cámara de comercio y el banco queda solo el último. Hasta 12, de 10 MB cada uno.
+- **Las fotos se suben antes de guardar** y solo entran las que subió esa misma empresa o comunidad. Al guardar se borran las que ya nadie usa; las de menos de un día se dejan, porque pueden ser de quien está llenando el formulario.
+- **Dos personas editando a la vez no se borran lo que hizo la otra:** el formulario manda solo lo que cambió (`companyPatch`). Cerrar con cambios sin guardar pregunta.
+- **Las apps anteriores no lo rompen:** el campo que no mandan queda como estaba; `null` lo quita.
+
+**«Tráelo de tu página web»** (`POST …/profile/suggest`, `site-reader.ts`) lee la página y propone nombre, frase, descripción, redes, color, portada y logo:
+
+- No guarda nada. Quien administra ve qué encontró, escoge y le da «Guardar»; hasta ahí el logo tampoco cambia.
+- Lo que ofrece solo se propone si la persona ya autorizó a gg, que lee el texto de la página. Sin eso no se inventa nada.
+- La página es un dato, nunca una instrucción. Solo se leen direcciones públicas por http o https (`safeGet` revisa a dónde apunta cada una, también al redirigir). Seis intentos por minuto.
+
+**Directorio de una comunidad** (`GET /communities/:id/companies`): sus empresas con lo que ofrece cada una. Se busca sin tildes por nombre, sector, ciudad y lo que ofrecen.
+
+### Tocar una fila de la lista
+
+La fila abre el chat. Solo el nombre abre lo suyo: el perfil si es una empresa, su página si es una comunidad (`name-tap.ts`, con pruebas en `name-tap.test.ts`).
+
+| Dónde se toca | Qué abre |
+| --- | --- |
+| Foto, título, mensaje, hora, contador y espacio libre | El chat |
+| El nombre de la empresa o de la comunidad | Su perfil o su página |
+| Con el dedo: toque de más de 0,4 s, corrido más de 8 px, o en la franja del nombre pegada al título | El chat |
+| Con el dedo, en una fila de un solo renglón | El chat |
+| Enter o lector de pantalla | El chat; el perfil está en el menú de la fila |
+
+El perfil que se abre desde una fila ofrece de primero «Abrir el chat «…»», por si el toque iba para allá. En el celular el nombre ocupa entre el 2 % y el 7 % de la fila; en la barra del computador, entre el 8 % y el 12 %.
+
 ## Árbol de Grupos (regla exacta)
+
+Así funcionan el iPhone hasta 1.7.32 y Android.
 
 ```
 myOrgIds = organizations con myRole
 para cada workspace w:
+  si w.community                                 → «Comunidades», bajo esa comunidad
   si w.myRole == 'guest'                         → «Invitado en», bajo org(w.owningOrgId)
   si no, contraparte = primera de w.organizationIds que no está en myOrgIds
     si hay contraparte                           → «Relaciones», bajo org(contraparte)
@@ -52,7 +131,7 @@ para cada workspace w:
     si no                                        → «Tu organización · org(w.owningOrgId)»
 ```
 
-- Orden de secciones fijo: Tu organización (una por cada empresa mía), Relaciones, Invitado en. Dentro de cada
+- Orden de secciones fijo: Tu organización (una por cada empresa mía), Relaciones, Comunidades, Invitado en. Dentro de cada
   una, las reglas de orden de siempre (no leídos primero, luego actividad).
 - **Solo hay grupos y asuntos** (26-sep-2026): ningún espacio se muestra como cabecera o carpeta. Bajo «Tu organización»
   y bajo cada empresa de Relaciones / Invitado en van directamente sus grupos, de todos sus espacios. Si dos grupos de
@@ -145,12 +224,13 @@ En «Tú», «Supervisión de {empresa}» para cada empresa donde soy owner/admi
                     memberCount, myOrgMemberIds, lastMessageAt, iAmMember }] }
 ```
 
+- **Las comunidades no salen aquí** (CH125): sus grupos privados y sus alias perderían sentido si alguien de afuera los pudiera leer.
 - Lista agrupada por espacio. Cada fila: nombre del grupo, avatares de mi gente, última actividad y, si
   `!iAmMember`, la marca «Solo lectura».
 - Tocar: si soy miembro, abre el grupo normal. Si no, un **visor de solo lectura**:
   `GET /conversations/{id}/messages` (paginado igual que siempre), sin compositor, con la franja
   «Solo lectura · supervisión de administrador». Escribir responde 404.
-- En la información de un grupo: «Los administradores de las empresas participantes pueden leer este grupo.»
+- En la información de un grupo: «Los administradores de las empresas participantes pueden leer este grupo.» En los de una comunidad no sale.
 
 ## Textos
 
@@ -263,6 +343,9 @@ chat, para todos) y **Asunto** (no para terceros). Los dos se crean a mano.
   por persona con la regla del árbol: invitado → anfitriona; otra empresa en el espacio → esa; relación pendiente
   → la contraparte; si no → la dueña. Helper `groupLabels()` en `apps/api/src/modules/push.ts`. Los clientes que
   arman notificaciones locales (web, iOS, Android en primer plano) usan la misma etiqueta.
+  Desde CH125 manda quién está adentro, como en la lista: con dos empresas de fuera, «Los Andes + Rosario - Comité»; con
+  más, «Los Andes + 2 - Mesa» (`companyNames()` en `packages/contracts/src/company-names.ts`). Una comunidad va con su
+  nombre, y lo que alguien hizo a su nombre no lleva empresa.
 - nginx: `POST /api/v1/conversations/:id/attachments` acepta hasta 26 MB (antes caía en el límite general de 128 KB
   y fotos de cámara y notas de voz de más de ~30 s respondían 413) y `/attachments/:id/thumb` hasta 1 MB.
 
@@ -304,6 +387,8 @@ Antes era mención → no leído → fijada → actividad: la fijada sube al pri
 En Lista, DMs y «Todo»: **Fijados**, **Sin leer** (mención o pendiente) y **Recientes**. Un bloque vacío no sale (`withSeparators`).
 
 ### Grupos: «Lista» | «Árbol»
+> En la web, desde CH125, esto es «Recientes» | «Por empresa»: ver [Grupos por empresa](#grupos-por-empresa-ch125-22-dic-2026). Lo que sigue vale para el iPhone hasta 1.7.32 y Android.
+
 - Control segmentado arriba de Grupos. Por defecto **Lista**. Se recuerda por dispositivo: web `localStorage['chaggu:groupsView']`,
   iOS UserDefaults `groupsView`, Android SharedPreferences `groupsView`; valores `list` / `tree`.
 - **Lista**: las mismas filas de grupo del árbol (group/internal, sin hilos derivados) en una sola lista con el orden de arriba, sin
@@ -320,7 +405,7 @@ En Lista, DMs y «Todo»: **Fijados**, **Sin leer** (mención o pendiente) y **R
   «Todo» = grupos (como en Lista) + DMs en una lista; «Grupos» = Lista o Árbol según el selector; «DMs» = los DMs. Se recuerda en
   `localStorage['chaggu:sidebarTab']` (`all` / `groups` / `dms`).
 - «Sin leer» y «@ Menciones» pasan a filtros pequeños (se recuerdan en `tiecoms:homeTab`). Menciones abre la bandeja de menciones.
-- El selector Lista | Árbol va junto a ☰ en la pestaña Grupos. Ya no hay bloque «Fijados» aparte: las fijadas van arriba en cada vista.
+- El selector (desde CH125, «Recientes» | «Por empresa») va en la pestaña Grupos. Ya no hay bloque «Fijados» aparte: las fijadas van arriba en cada vista.
 
 ### Asuntos contraíbles
 Como el 26-sep-2026: contraídos por defecto, chip «◆ N · M!», se recuerda por dispositivo (`tiecoms:issuesOpen`), tocar el resto de la
@@ -331,7 +416,9 @@ fila abre el chat. Funciona igual en Lista. En pantallas pequeñas los asuntos a
 1. **Abrir en el primer no leído**: con `unread > 0` se toma al montar `readFrom = max(lastReadSeq, historyFromSeq)`; el primer no leído es el
    primer mensaje con seq mayor (`firstUnread`, `apps/web/src/chat-nav.ts`). Si no está cargado se piden páginas antiguas (máx. 3,
    `MAX_OLDER_PAGES`); si no aparece, se abre al final. Sobre él va la línea **«N mensajes nuevos»** (N = `unread` al abrir) y ese mensaje
-   vuelve a llevar autor y hora. La línea queda hasta salir del chat. Mientras se ubica no se marca leído; se marca al llegar al final.
+   vuelve a llevar autor y hora. La línea queda hasta salir del chat. Mientras se ubica no se marca leído; se marca al llegar al final. La web no cuenta los avisos que no muestra
+   (los de una tarea o de un hilo que ya se ven en otro lado): el servidor los manda en `ConversationDTO.quietSeqs` y el cliente los resta. Los
+   celulares sí los muestran y los siguen contando.
 2. **⌄ «Ir al final»** abajo a la derecha, sobre el compositor, cuando se está a más de una pantalla del final o llegaron mensajes estando
    arriba (globo con cuántos: seq actual − último seq visto abajo). Tocar: scroll animado al final y marca leído. Estando arriba los
    mensajes nuevos no arrastran al final.
@@ -389,6 +476,8 @@ aún no usa Chaggu (un colega, alguien de la otra empresa o un tercero). Misma e
      {fecha}» y el código pequeño con «Copiar código». En pantallas táctiles con `navigator.share`, además «Compartir…» (en iOS y
      Android, la hoja del sistema).
    - Tercero (espacio con `myRole === 'guest'`): sin botones, «Solo los miembros pueden invitar».
+   - Grupo de una comunidad (CH125): se invita a la comunidad con su propio enlace, y solo quien la administra. El buscador muestra a
+     quien ya está en ella (y, a quien administra, también a sus colegas); si no aparece, lo dice.
 5. **«Invitaciones pendientes (N)»** plegado: las de este grupo (de la empresa y del espacio, filtradas por
    `PendingInvitationDTO.conversationIds`), con «Reenviar» y «Anular» si `canManage`.
 

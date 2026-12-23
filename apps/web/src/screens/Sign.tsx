@@ -16,6 +16,8 @@ import { PDF_ZOOM_MIN, PDF_ZOOM_MAX, pdfFitZoom, pdfZoomStep } from '../pdf-view
 import workerSrc from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import SignaturePad from 'signature_pad';
 import { client, useClient } from '../app-client.ts';
+import { useLoose } from '../unsaved.ts';
+import { askYes, onYes } from '../asking.tsx';
 import { errorText, getLang, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { Modal } from '../ui.tsx';
@@ -118,9 +120,9 @@ export default function PdfSheet({ a, office, startSigning = false, onClose }: {
   }, [a.id, a.url, isOffice]);
 
   const dirty = marks.length > 0;
+  useLoose(dirty);
   const close = useCallback(() => {
-    if (dirty && !window.confirm(t('sign.discard'))) return;
-    onClose();
+    if (dirty) onYes(t('sign.discard'), t('sign.discardYes'), onClose); else onClose();
   }, [dirty, onClose]);
 
   // Teclado: Esc cierra (o suelta la selección), Supr borra la marca elegida.
@@ -519,7 +521,7 @@ function PickSignature({ kind, list, total, onClose, onPick, onNew, onDeleted }:
   onPick: (s: SignatureDTO) => void; onNew: () => void; onDeleted: (id: string) => void;
 }) {
   async function del(s: SignatureDTO) {
-    if (!window.confirm(t('sign.deleteConfirm'))) return;
+    if (!(await askYes(t('sign.deleteConfirm'), t('sign.delete')))) return;
     try { await client.deleteSignature(s.id); onDeleted(s.id); } catch (e) { toast(errorText(e)); }
   }
   return (

@@ -4,6 +4,7 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { publicOrigin } from '../app-links.ts';
 import type { AgentDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, getLang, locale } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
@@ -41,12 +42,12 @@ export function AgentsScreen() {
   const totals = (data?.agents ?? []).reduce((t, a) => ({ open: t.open + a.tasks.open, done: t.done + a.tasks.done }), { open: 0, done: 0 });
 
   const create = () => orgId && openDialog((close) => <NewAgentDialog orgId={orgId} onClose={close} onCreated={load} />);
-  const rotate = (a: AgentDTO) => {
-    if (!orgId || !confirm(L(`¿Generar un token nuevo para @${a.name}? El actual deja de funcionar al instante.`, `Generate a new token for @${a.name}? The current one stops working right away.`))) return;
+  const rotate = async (a: AgentDTO) => {
+    if (!orgId || !(await askYes(L(`¿Generar un token nuevo para @${a.name}? El actual deja de funcionar al instante.`, `Generate a new token for @${a.name}? The current one stops working right away.`), L('Generar token', 'Generate token')))) return;
     client.rotateOrgAgentToken(orgId, a.id).then((r) => { load(); openDialog((close) => <TokenDialog name={a.name} token={r.token} onClose={close} />); }).catch((e) => toast(errorText(e)));
   };
-  const disable = (a: AgentDTO) => {
-    if (!orgId || !confirm(L(`¿Apagar a @${a.name}? Se revocan sus tokens y sale de la empresa. Sus mensajes y tareas quedan como historia.`, `Turn off @${a.name}? Its tokens are revoked. Its messages and tasks stay as history.`))) return;
+  const disable = async (a: AgentDTO) => {
+    if (!orgId || !(await askYes(L(`¿Apagar a @${a.name}? Se revocan sus tokens y sale de la empresa. Sus mensajes y tareas quedan como historia.`, `Turn off @${a.name}? Its tokens are revoked. Its messages and tasks stay as history.`), L('Apagar', 'Turn off')))) return;
     client.disableOrgAgent(orgId, a.id).then(() => { toast(L(`@${a.name} apagado`, `@${a.name} turned off`)); load(); }).catch((e) => toast(errorText(e)));
   };
 

@@ -11,6 +11,8 @@ import { conversationAccess } from '../access.ts';
 import { enqueueOutbox, pool, tx, type Tx } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { appendEvent, toMessageDTO } from './messages.ts';
+import { doneBy, isReceiptEmoji } from './asks.ts';
+import { isAnnouncements } from './communities.ts';
 
 /** Espera del push de reacciones: junta las que llegan casi juntas en un solo aviso. */
 const PUSH_DELAY_S = 20;
@@ -69,7 +71,9 @@ export async function react(userId: string, messageId: string, rawEmoji: string,
     const { rows } = await c.query('SELECT id, conversation_id, seq, kind, body, author_id, deleted_at FROM messages WHERE id = $1', [messageId]);
     const m = rows[0];
     if (!m) throw notFound('Mensaje');
-    const a = await conversationAccess(c, userId, m.conversation_id, 'post', true);
+    // En los avisos de una comunidad solo escribe quien administra, pero reacciona cualquiera.
+    const a = await conversationAccess(c, userId, m.conversation_id, (await isAnnouncements(c, m.conversation_id)) ? 'read' : 'post', true);
+    if (a.oversight) throw forbidden('No puedes publicar en esta conversación');
     if (m.seq <= a.historyFromSeq || !(m.kind === 'text' || reactableCard(m.kind, m.body)) || m.deleted_at) throw badRequest('A ese mensaje no se le puede reaccionar');
     const cur = (await c.query('SELECT external_reactions FROM messages WHERE id = $1 FOR UPDATE', [messageId])).rows[0];
     const out: Omit<ReactResult, 'message'> = {};
@@ -112,6 +116,8 @@ export async function react(userId: string, messageId: string, rawEmoji: string,
         if (closed.rowCount) out.closedReminderIds = closed.rows.map((r) => r.id);
       }
     }
+    // Las versiones sin el botón «Recibido» confirman con 👍 o ✅.
+    if (on && isReceiptEmoji(emoji)) await doneBy(c, { userId, conversationId: m.conversation_id, messageId, how: 'reaction', quiet: true });
     if (out.reminder || out.closedReminderIds) {
       // Los otros dispositivos de la persona vuelven a pedir sus recordatorios.
       await enqueueOutbox(c, 'account.event', { userIds: [userId], event: { type: 'reminders.changed' } });

@@ -3,6 +3,7 @@ import type { BootstrapDTO, ConversationDTO, IssueDTO } from '@tiecoms/contracts
 import { conversationMenu, mutedText } from '../actions.tsx';
 import { apiUrl, useClient } from '../app-client.ts';
 import { convLink } from '../app-links.ts';
+import { owedOf } from '../asks.ts';
 import { useDraftOf } from '../drafts.ts';
 import { setDrag } from '../grid-actions.ts';
 import { activityOf, isMuted, pendingOf, waKey } from '../home-order.ts';
@@ -12,18 +13,22 @@ import { arrange, holdPhotos, isPending, levelOf, type InboxRow } from '../inbox
 import { isClosed, localIso } from '../issue-bits.tsx';
 import { newEvent } from '../later.tsx';
 import { menuProps, openMenuAt, type MenuItem } from '../menu.tsx';
-import { companyBeside, groupCards, type GroupCard } from '../places.ts';
+import { companiesIn, shortCompany } from '../companies.ts';
+import { GroupFace, InsideFace, RowGlyph, WhoText, openWho, whoItems } from '../companies-ui.tsx';
+import { nameUnder } from '../name-tap.ts';
+import { groupCards, withWho, type GroupCard, type WithWho } from '../places.ts';
 import { warmRows } from '../prefetch.ts';
-import { companyLine } from '../quick-search.ts';
 import { markAllRead, markRowsRead, openRow, rowSwipe } from '../read-actions.ts';
 import { DRAG_TYPE } from '../split.ts';
+import { navigate } from '../router.ts';
 import { sameDirectory } from '../steady.ts';
 import { trackSwipe } from '../swipe.ts';
-import { Avatar, SideIcon, conversationPreview, conversationTitle, directOtherId, isGgChat, isSelfChat, orgById, personById, timeLabel } from '../ui.tsx';
+import { Avatar, SideIcon, conversationPreview, conversationTitle, directOtherId, isGgChat, isSelfChat, oneLinePoll, orgById, personById, timeLabel } from '../ui.tsx';
 import { setInboxFilter, useInbox, useInboxFilter, type HomeTab } from '../use-inbox.ts';
 import { openWaMenuAt, useWaPrivacy, waMenuProps } from '../wa-privacy-ui.tsx';
 import { CallDot } from './Call.tsx';
-import { AssistantRows, IssueLines, groupMenuExtra, useIssuesOpen } from './Groups.tsx';
+import { useIssuesOpen } from '../groups-state.ts';
+import { AssistantRows, IssueLines, groupMenuExtra } from './Groups.tsx';
 import { MailPinRows } from './MailPins.tsx';
 import { openNewMessage } from './Quick.tsx';
 import { WaAvatar, waInboxMenu } from './WaInbox.tsx';
@@ -85,7 +90,7 @@ function useStill() {
 }
 
 /** Cuando el orden cambia, las filas se deslizan a su lugar nuevo en vez de aparecer allí de golpe. */
-function useGlide(host: RefObject<HTMLElement | null>, order: string, scope: string) {
+export function useGlide(host: RefObject<HTMLElement | null>, order: string, scope: string) {
   const last = useRef({ order: '', scope: '', tops: new Map<string, number>() });
   useLayoutEffect(() => {
     const el = host.current, was = last.current;
@@ -94,11 +99,14 @@ function useGlide(host: RefObject<HTMLElement | null>, order: string, scope: str
     const tops = new Map(rows.map((r) => [r.dataset.row!, r.offsetTop]));
     last.current = { order, scope, tops };
     if (was.scope !== scope || !was.tops.size || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
-    const view = el.closest<HTMLElement>('.side-scroll, .page') ?? el;
-    const from = view.scrollTop - 80, to = view.scrollTop + view.clientHeight + 80, far = view.clientHeight;
+    // Solo las que se ven, o se veían: el resto ya queda en su lugar.
+    const view = (el.closest<HTMLElement>('.side-scroll, .page') ?? el).getBoundingClientRect(), far = view.height;
+    const near = (y: number) => y > view.top - 80 && y < view.bottom + 80;
     for (const r of rows) {
       const now = tops.get(r.dataset.row!)!, before = was.tops.get(r.dataset.row!);
-      if (now === before || !((now > from && now < to) || (before !== undefined && before > from && before < to))) continue;
+      if (now === before) continue;
+      const y = r.getBoundingClientRect().top;
+      if (!near(y) && !(before !== undefined && near(y + before - now))) continue;
       const frames = before === undefined ? [{ opacity: 0 }, { opacity: 1 }]
         : [{ transform: `translateY(${Math.max(-far, Math.min(far, before - now))}px)` }, { transform: 'none' }];
       r.animate(frames, { duration: 260, easing: 'cubic-bezier(.2, .8, .2, 1)' });
@@ -107,23 +115,11 @@ function useGlide(host: RefObject<HTMLElement | null>, order: string, scope: str
 }
 
 // ---------- Partes de una fila ----------
-/** El logo de la empresa, o sus iniciales con sus colores. Es lo que dice de un vistazo con quién es el grupo. */
-function CompanyMark({ card, size, inside }: { card: GroupCard; size: number; inside: boolean }) {
-  const { org } = card, style = { width: size, height: size, fontSize: Math.round(size * .38) };
-  return (
-    <span className="row-av" style={{ width: size, height: size }} title={card.company}>
-      {org?.logoUrl ? <img className="row-logo" src={org.logoUrl.startsWith('/api/') ? apiUrl(org.logoUrl) : org.logoUrl} alt="" loading="lazy" draggable={false} style={style} />
-        : org ? <span className="row-logo" style={{ ...style, background: org.colorBg, color: org.colorFg }}>{org.mark}</span>
-        : <span className="row-logo is-pending" style={style}>{card.company.slice(0, 1).toUpperCase()}</span>}
-      {inside && <span className="row-av-badge" title={t('inbox.internal')}><Icon name="lock" size={11} /></span>}
-    </span>
-  );
-}
-
-export function RowAvatar({ c, dir, group, size }: { c: ConversationDTO; dir: BootstrapDTO; group?: GroupCard; size: number }) {
+export function RowAvatar({ c, dir, group, size, within, brief = false }: { c: ConversationDTO; dir: BootstrapDTO; group?: GroupCard; size: number; within?: string; brief?: boolean }) {
+  if (group && within !== undefined) return brief ? <RowGlyph c={c} card={group} size={size} within={within} /> : group.others.length > 1 ? <GroupFace c={c} card={group} size={size} /> : <InsideFace c={c} card={group} size={size} />;
+  if (group) return <GroupFace c={c} card={group} size={size} />;
   if (c.avatarUrl) return <img className="row-logo" src={apiUrl(c.avatarUrl)} alt="" loading="lazy" draggable={false} style={{ width: size, height: size, borderRadius: c.kind === 'multi' ? 99 : undefined }} />;
   if (c.deriveKind === 'side') return <SideIcon size={size} />;
-  if (group) return <CompanyMark card={group} size={size} inside={c.kind === 'internal'} />;
   const others = c.memberIds.filter((m) => m !== dir.me.id).map((m) => personById(dir, m)).filter((p) => !!p);
   if (c.kind === 'multi' && others.length > 1) {
     const each = Math.round(size * .66);
@@ -170,8 +166,15 @@ function Said({ row, dir, active }: { row: InboxRow; dir: BootstrapDTO; active: 
     const names = typing.map((id) => personById(dir, id)?.name.split(' ')[0]).filter(Boolean).join(', ');
     return <span className="row-said is-typing">{row.c.kind === 'direct' || !names ? t('row.typing') : t(typing.length > 1 ? 'chat.typingMany' : 'chat.typingOne', { names })}</span>;
   }
+  const owed = owedOf(row);
+  if (owed && !active) return <span className="row-said">{owed.c !== row.c && <span className="row-thread" title={t('row.inThread', { name: conversationTitle(dir, owed.c) })}><Icon name="thread" size={13} /></span>}<b className="row-owed">{t(owed.ask.poll ? 'ask.row.vote' : `ask.row.${owed.ask.kind}`)}</b> · {oneLinePoll(owed.ask.excerpt).replace(/^📊 /, '')}</span>;
   if (draft && !active) return <span className="row-said"><b className="row-draft">{t('row.draft')}</b> {draft}</span>;
   return <span className="row-said">{lead !== row.c && <span className="row-thread" title={t('row.inThread', { name: conversationTitle(dir, lead) })}><Icon name="thread" size={13} /></span>}{conversationPreview(dir, lead) ?? t('conv.noMessages')}</span>;
+}
+
+/** En una fila de una sola línea no cabe el borrador: se dice que está. */
+function DraftMark({ id, active }: { id: string; active: boolean }) {
+  return useDraftOf(id) && !active ? <b className="row-draft">{t('gh.draft')}</b> : null;
 }
 
 /** Con el mouse encima: leído y más opciones, sin abrir el chat. Se montan solo en la fila que estás mirando. */
@@ -188,12 +191,15 @@ function useHover() {
   return [over, { onPointerEnter: (e: RPointerEvent) => { if (e.pointerType === 'mouse') setOver(true); }, onPointerLeave: () => setOver(false) }] as const;
 }
 
-/** La empresa al lado del nombre, solo si aporta: la de la otra persona o grupo, no la mía. */
-function besideOf(dir: BootstrapDTO, c: ConversationDTO, title: string, group?: GroupCard): string | null {
-  if (group) return companyBeside(group);
-  if (c.deriveKind === 'side') { const from = dir.conversations.find((x) => x.id === c.parentId); return from ? t('row.sideOf', { name: conversationTitle(dir, from) }) : t('groups.sidechat'); }
-  const outside = c.memberIds.some((m) => m !== dir.me.id && !orgById(dir, personById(dir, m)?.orgId)?.myRole);
-  return outside ? companyLine(dir, c, title) : null;
+/** Con quién es, antes de lo último que dijeron: las empresas de fuera con su color, o de qué chat salió un sidechat. */
+function whoOf(dir: BootstrapDTO, c: ConversationDTO, title: string, group?: GroupCard, within?: string): WithWho | null {
+  if (c.deriveKind === 'side') {
+    const from = dir.conversations.find((x) => x.id === c.parentId), text = from ? t('row.sideOf', { name: conversationTitle(dir, from) }) : t('groups.sidechat');
+    return { text, title: text, parts: [], more: 0, inside: false };
+  }
+  // En su propia tarjeta ya se sabe de quién habla: lo que importa es que allá no lo ven.
+  if (within !== undefined && group?.inside) return { text: shortCompany(orgById(dir, c.internalOrgId)?.name ?? orgById(dir, dir.me.primaryOrgId)?.name ?? t('co.myTeam')), title: group.company, parts: [], more: 0, inside: true, only: true };
+  return withWho(group ? group.others : companiesIn(dir, c), title, group, within);
 }
 /** El título de un sidechat no repite «Sidechat»: ya lo dicen el ícono y el texto de al lado. */
 const bareTitle = (title: string) => title.replace(/^(Sidechat|Consulta)\s*·\s*/i, '');
@@ -203,17 +209,21 @@ export interface ChatRowProps {
   /** Para que la hora se rehaga al cambiar de día o de idioma. */
   day: string;
   issues?: IssueDTO[]; issuesOpen?: boolean; onIssues?: (id: string) => void;
-  /** Una sola línea (Árbol de grupos): el nombre y lo pendiente. */
-  slim?: boolean;
+  /** Va debajo del nombre de esa empresa o comunidad (su tarjeta o su perfil): no se repite, solo se dice quién más está. */
+  within?: string;
+  /** En una tarjeta de «Por empresa»: con algo nuevo, dos líneas; si no, una. */
+  brief?: boolean;
   /** Más aire y letra más grande: las pantallas del celular. */
   roomy?: boolean;
 }
-export const ChatRow = memo(function ChatRow({ row, dir, group, active = false, issues = NO_ISSUES, issuesOpen = false, onIssues, slim = false, roomy = false }: ChatRowProps) {
+export const ChatRow = memo(function ChatRow({ row, dir, group, active = false, issues = NO_ISSUES, issuesOpen = false, onIssues, within, brief = false, roomy = false }: ChatRowProps) {
   const { c, lead } = row, level = levelOf(row), muted = isMuted(c);
   const [over, hover] = useHover();
   const title = group?.label ?? bareTitle(conversationTitle(dir, c));
-  const beside = slim ? null : besideOf(dir, c, title, group);
-  const menu = (): MenuItem[] => [...conversationMenu(row.c, { onNewMeeting: () => newEvent({ conversationId: c.id }) }), ...(group ? groupMenuExtra(c, group.ws) : [])];
+  const who = useMemo(() => whoOf(dir, c, title, group, within), [dir, c.memberIds, c.parentId, c.kind, title, group, within, getLang()]);
+  const two = !brief || isPending(row) || !!owedOf(row);
+  const withThem = who && <span className={`row-with ${who.parts.length > 1 ? 'is-many' : who.inside ? 'is-inside' : ''}`} title={who.inside ? t('co.insideHint', { name: who.title }) : who.title}><WhoText who={who} tap /></span>;
+  const menu = (): MenuItem[] => [...conversationMenu(row.c, { who: whoItems(dir, c, group), onNewMeeting: () => newEvent({ conversationId: c.id }) }), ...(group ? groupMenuExtra(c, group.ws) : [])];
   const late = issues.length ? issues.filter((i) => i.dueDate && i.dueDate < localIso()).length : 0;
   const marks = <>
     {onIssues && issues.length > 0 && (
@@ -227,20 +237,20 @@ export const ChatRow = memo(function ChatRow({ row, dir, group, active = false, 
     <Count n={level === 'muted' ? c.unread : pendingOf(row.sum)} at={row.sum.unreadMentions ?? 0} muted={level === 'muted'} />
   </>;
   const pin = <><CallDot conversationId={c.id} />{c.pinnedAt && <span className="row-ico" title={t('side.pinned')} aria-label={t('side.pinned')} role="img"><Icon name="pin" size={13} /></span>}</>;
-  const name = <span className="row-who"><span className="row-name">{title}</span>{beside && <span className="row-co">{beside}</span>}</span>;
+  const name = <span className="row-who"><span className="row-name">{title}</span></span>, time = <span className="row-time">{timeLabel(activityOf(lead) || null)}</span>;
   return (
-    <div className={`inbox-row is-${level} ${active ? 'is-active' : ''} ${slim ? 'is-slim' : roomy ? 'is-roomy' : ''}`} data-row={c.id} data-chat={lead.id} {...hover}>
-      <button className="inbox-open" aria-current={active ? 'page' : undefined} onClick={() => openRow(row)}
+    <div className={`inbox-row is-${level} ${active ? 'is-active' : ''} ${roomy ? 'is-roomy' : ''} ${brief ? (two ? 'is-brief is-two' : 'is-brief') : ''}`} data-row={c.id} data-chat={lead.id} {...hover}>
+      <button className="inbox-open" aria-current={active ? 'page' : undefined}
+        // Toda la fila abre el chat. Solo el nombre de la empresa o de la comunidad abre lo suyo (name-tap.ts).
+        onClick={(e) => { const name = nameUnder(e, two ? 2 : 1); if (name) openWho(name, c.id); else openRow(row); }}
         // Se arrastra al área del chat para abrirla en paralelo (hasta 4, split.ts).
         draggable onDragStart={(e) => { e.dataTransfer.setData(DRAG_TYPE, c.id); e.dataTransfer.setData('text/uri-list', convLink(c.id)); e.dataTransfer.effectAllowed = 'copyMove'; }}
         {...menuProps(menu)}>
-        {slim && group && !c.avatarUrl ? <span className="row-hash" aria-hidden>{c.kind === 'internal' ? <Icon name="lock" size={14} /> : '#'}</span> : <RowAvatar c={c} dir={dir} group={group} size={slim ? 24 : roomy ? 46 : 38} />}
-        {slim ? <>{name}{pin}{lead !== c && <span className="row-ico" title={t('row.inThread', { name: conversationTitle(dir, lead) })}><Icon name="thread" size={14} /></span>}{marks}</> : (
-          <span className="row-text">
-            <span className="row-line">{name}{pin}<span className="row-time">{timeLabel(activityOf(lead) || null)}</span></span>
-            <span className="row-line"><Said row={row} dir={dir} active={active} />{marks}</span>
-          </span>
-        )}
+        <RowAvatar c={c} dir={dir} group={group} size={brief ? (roomy ? 26 : 22) : roomy ? 46 : 38} within={within} brief={brief} />
+        <span className="row-text">
+          {two ? <><span className="row-line">{name}{pin}{time}</span><span className="row-line">{withThem}<Said row={row} dir={dir} active={active} />{marks}</span></>
+            : <span className="row-line">{name}{withThem}{pin}<DraftMark id={row.id} active={active} />{marks}{time}</span>}
+        </span>
       </button>
       {over && <RowTools row={row} menu={(x, y) => openMenuAt(x, y, menu())} />}
       {onIssues && issuesOpen && issues.length > 0 && <IssueLines conv={c} issues={issues} />}
@@ -249,27 +259,26 @@ export const ChatRow = memo(function ChatRow({ row, dir, group, active = false, 
 });
 
 /** Un chat de WhatsApp movido a la bandeja: la misma fila, con su logo pequeño en la foto. */
-export const WaChatRow = memo(function WaChatRow({ row, active = false, slim = false, roomy = false }: { row: InboxRow; active?: boolean; day: string; slim?: boolean; roomy?: boolean }) {
+export const WaChatRow = memo(function WaChatRow({ row, active = false, brief = false, roomy = false }: { row: InboxRow; active?: boolean; day: string; brief?: boolean; roomy?: boolean }) {
   const w = row.wa!;
   const [over, hover] = useHover();
   if (!useWaPrivacy(() => {}, w)) return null;
   const off = !!w.accountStatus && w.accountStatus !== 'connected';
   const companies = (w as { companies?: { name: string }[] }).companies;
   const pin = w.inboxPinnedAt && <span className="row-ico" title={t('side.pinned')} aria-label={t('side.pinned')} role="img"><Icon name="pin" size={13} /></span>;
-  const name = <span className="row-who"><span className="row-name">{w.name}</span>{!slim && <span className="row-co">{companies?.length ? companies.map((x) => x.name).join(' · ') : w.accountLabel}</span>}</span>;
+  const name = <span className="row-who"><span className="row-name">{w.name}</span><span className="row-co">{companies?.length ? companies.map((x) => x.name).join(' · ') : w.accountLabel}</span></span>;
+  const two = !brief || isPending(row) || off, time = <span className="row-time">{timeLabel(w.lastMessageAt)}</span>;
   return (
-    <div className={`inbox-row is-${levelOf(row)} ${active ? 'is-active' : ''} ${slim ? 'is-slim' : roomy ? 'is-roomy' : ''} ${off ? 'is-off' : ''}`} data-row={row.id} {...hover}>
+    <div className={`inbox-row is-${levelOf(row)} ${active ? 'is-active' : ''} ${roomy ? 'is-roomy' : ''} ${brief ? (two ? 'is-brief is-two' : 'is-brief') : ''} ${off ? 'is-off' : ''}`} data-row={row.id} {...hover}>
       <button className="inbox-open" data-wa={waKey(w)} aria-current={active ? 'page' : undefined}
         onClick={() => openRow(row)}
         draggable onDragStart={(e) => setDrag(e, 'wa', { accountId: w.accountId, jid: w.jid, name: w.name, isGroup: w.isGroup }, w.name)}
         {...waMenuProps(w, () => waInboxMenu(w))}>
-        <WaAvatar w={w} size={slim ? 24 : roomy ? 46 : 38} />
-        {slim ? <>{name}{pin}<Count n={w.unread} /></> : (
-          <span className="row-text">
-            <span className="row-line">{name}{pin}<span className="row-time">{timeLabel(w.lastMessageAt)}</span></span>
-            <span className="row-line"><span className="row-said">{off ? <b className="row-draft">{t('wa.disconnected')}</b> : w.lastPreview ?? ''}</span><Count n={w.unread} /></span>
-          </span>
-        )}
+        <WaAvatar w={w} size={brief ? 26 : roomy ? 46 : 38} />
+        <span className="row-text">
+          <span className="row-line">{name}{pin}{time}</span>
+          {two && <span className="row-line"><span className="row-said">{off ? <b className="row-draft">{t('wa.disconnected')}</b> : w.lastPreview ?? ''}</span><Count n={w.unread} /></span>}
+        </span>
       </button>
       {over && <RowTools row={row} menu={(x, y) => openWaMenuAt(w, x, y, waInboxMenu(w))} />}
     </div>
@@ -342,6 +351,7 @@ export function InboxList({ place, tab = 'all', activeConv = null, roomy = false
         issues={issues.get(r.id)} issuesOpen={issuesOpen.open.has(r.id)} onIssues={issuesOpen.toggle} />);
   return (
     <div className="inbox" ref={host} {...surface}>
+      <OwedStrip />
       {place === 'dms' && !unreadOnly && <AssistantRows activeConv={activeConv} />}
       {place !== 'groups' && !unreadOnly && <MailPinRows where="main" />}
       {blocks.map((b) => (
@@ -354,6 +364,27 @@ export function InboxList({ place, tab = 'all', activeConv = null, roomy = false
         : place === 'dms' ? <button className="inbox-new" onClick={openNewMessage}><Icon name="plus" /> {t('dms.new')}</button>
         : <div className="hint inbox-empty">{t(place === 'groups' ? 'groups.emptyOrg' : 'inbox.nothing')}</div>)}
     </div>
+  );
+}
+
+/** Los chats donde me piden algo, antes que nada: sin contestar no se puede seguir escribiendo en ellos. */
+export function OwedStrip() {
+  const { rows } = useInbox();
+  const { dir } = useRowData();
+  const owed = useMemo(() => rows.flatMap((r) => owedOf(r) ?? []), [rows]);
+  if (!owed.length) return null;
+  const go = (o: (typeof owed)[number]) => navigate(`/c/${o.c.id}?m=${o.ask.seq}`);
+  const open = (el: HTMLElement) => {
+    if (owed.length === 1) return go(owed[0]!);
+    const r = el.getBoundingClientRect();
+    openMenuAt(r.left, r.bottom + 4, owed.map((o): MenuItem => ({ label: conversationTitle(dir, o.c), icon: o.ask.kind === 'answer' ? '↩' : '✔✔', hint: personById(dir, o.ask.authorId)?.name.split(' ')[0], onSelect: () => go(o) })));
+  };
+  return (
+    <button type="button" className="owed-strip" aria-haspopup={owed.length > 1 ? 'menu' : undefined} onClick={(e) => open(e.currentTarget)}>
+      <span className="owed-ico" aria-hidden><Icon name="reply" size={15} /></span>
+      <span className="grow">{owed.length === 1 ? t('ask.stripOne') : t('ask.strip', { n: owed.length })}</span>
+      <Icon name="next" size={16} />
+    </button>
   );
 }
 

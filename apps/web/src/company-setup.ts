@@ -29,7 +29,7 @@ export interface CompanySetup {
   doneCount: number;
 }
 
-const isRelation = (w: WorkspaceDTO) => !w.isOrgHome && w.myRole !== 'guest';
+const isRelation = (w: WorkspaceDTO) => !w.isOrgHome && !w.community && w.myRole !== 'guest';
 
 export function companySetups(d: BootstrapDTO): CompanySetup[] {
   const mine = new Set(d.organizations.filter((o) => o.myRole).map((o) => o.id));
@@ -41,6 +41,7 @@ export function companySetups(d: BootstrapDTO): CompanySetup[] {
     const orgId = myOrgIn(d, w);
     if (!orgId) continue;
     const org = d.organizations.find((o) => o.id === orgId);
+    if (org?.personId) continue; // Entró a su nombre: no hay empresa que configurar.
     const host = d.organizations.find((o) => o.id === w.owningOrgId);
     const orgOf = (id: string | undefined) => (id === d.me.id ? orgId : id ? peopleOrg.get(id) ?? null : null);
     // 1. Mi equipo: alguien más de mi empresa ya está en la relación.
@@ -49,7 +50,7 @@ export function companySetups(d: BootstrapDTO): CompanySetup[] {
     const convs = d.conversations.filter((c) => c.workspaceId === w.id && (c.kind === 'group' || c.kind === 'internal'));
     const group = convs.some((c) => orgOf(c.createdBy) === orgId);
     // 3. Otra empresa: mi empresa ya abrió una relación propia (con alguien más).
-    const company = d.workspaces.some((x) => x.owningOrgId === orgId && !x.isOrgHome
+    const company = d.workspaces.some((x) => x.owningOrgId === orgId && !x.isOrgHome && !x.community
       && (x.counterpartName || x.organizationIds.some((id) => id !== orgId)));
     const steps = [{ key: 'team' as const, done: team }, { key: 'group' as const, done: group }, { key: 'company' as const, done: company }];
     const doneCount = steps.filter((s) => s.done).length;

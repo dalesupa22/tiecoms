@@ -5,14 +5,20 @@ import {
   type AttachmentDTO, type MentionDTO, type MentionItemDTO, type CalendarEventDTO, type EventsPage, type ForwardedInfo, type InvitationPreviewDTO, type IssueDTO, type IssueVisibility, type IssueFieldValue, type TaskColumnDTO, type TicketIntakeDTO, type MeetingConnectionDTO, type MeetingDTO, type MeetingProvider, type IssueEventDTO, type MessageDTO, type OrgInvitationCreatedDTO, type OrgInvitationPreviewDTO, type PendingInvitationDTO, type Platform, type ReminderDTO, type Rsvp, type ScheduledMessageDTO, type SleepDTO,
   type CreateGroupRequest, type CreateGroupResultDTO, type InvitationCreatedDTO, type OversightDTO,
   type LinkItemDTO, type LinkPreviewMode, type LinkSummaryDTO, type LinksPageDTO, type ReactionDTO, type TopicColor, type TopicDTO, type UserDTO, normalizeEmoji,
-  type SoundChoice, type Ringtone, type CallDTO, type CallHistoryItemDTO, type CallJoinDTO, type CallLinkDTO, type SignupConfirmPreviewDTO, type CallKind, type CallTranscriptDTO, type CallTranscriptSegmentDTO, type CallTranscriptSegmentInput,
+  type SoundChoice, type Ringtone, type CallDTO, type CallHistoryItemDTO, type CallJoinDTO, type CallLinkDTO, type SignupConfirmPreviewDTO, type SignupOptionsDTO, type PasswordResetPreviewDTO, type CompanyMatchDTO, type CompanyMatchResultDTO, type CallKind, type CallTranscriptDTO, type CallTranscriptSegmentDTO, type CallTranscriptSegmentInput,
   type ActiveCallDTO, type MessageRefDTO, type ChatSearchPageDTO, type ViewOnceOpenDTO, type EventCommentDTO, type ViewOnceState,
   type SignatureDTO, type SignInfoDTO, type SignPdfInput, type SignPdfResult, type SigningHistoryPageDTO, type IntegrationDTO, type IntegrationSecretDTO,
   type AnnouncementDTO, type AnnouncementAdminDTO, type AnnouncementInput, type AnnouncementPlatform,
-  type StorageUsageDTO, type TaskInboxItemDTO, type IssueReview, type VideoPlayDTO, type RoomDTO, type BookingPageDTO, type BookingHostBookingDTO,
+  type StorageUsageDTO, type OrgProfileDTO, type OrgProfilePatch, type OrgDocumentDTO, type OrgDocumentInput, type ShowPhotoDTO, type ShowSuggestDTO, type CommunityShowPatch, type CommunityCompanyDTO, type TaskInboxItemDTO, type IssueReview, type VideoPlayDTO, type RoomDTO, type BookingPageDTO, type BookingHostBookingDTO,
+  type SavedFolderDTO, type SavedIndexDTO, type SavedKind, type SavedPageDTO, type PollInput, type PollDTO, type AskDTO, type AskInput, type AskKind, type AskProofDTO, type PendingAskDTO,
+  type CommunityDTO, type CommunityInfoDTO, type CommunityCardDTO, type CommunityAccess, type CreateCommunityInput, type AnonFeedDTO, type AnonThreadDTO, type AnonPostDTO, type AnonPostInput, type AnonCommentDTO, type AnonReportDTO, type AnonSort, type AnonTag,
+  type AnonMeDTO, type BoardDTO, type BoardCardDTO, type BoardCardDetailDTO, type BoardCardInput, type BoardCommentDTO, type CreateBoardInput, type UpdateBoardInput, type UpdateBoardCardInput,
+  type StoreDTO, type StorePeopleDTO, type OrderDTO, type CheckInDTO, type CheckInInput, type CreateOrderInput, type CreateStoreItemInput, type StoreSettingsInput, type UpdateStoreItemInput,
 } from '@tiecoms/contracts';
 import { ApiRequestError, parseError } from './api.ts';
 import type { KeyValueStorage, SecretStore } from './storage.ts';
+import { isQuietNotice, isQuietPreview } from './quiet.ts';
+import { PollTurns, cardMoved, pollAfterVote, withOwn } from './social.ts';
 import { matchesWaPrivacy, waPathScope, waRequestScopes, type WaPrivacyEvent, type WaPrivacyState } from './wa-privacy.ts';
 import {
   CACHE_VERSION, LAST_USER_KEY, PREFETCH_CONCURRENCY, bootKey, convIndexKey, convKey, conversationsToCache, prefetchCandidates, runLimited,
@@ -38,7 +44,12 @@ interface PendingRead {
   retries: number;
   timer?: ReturnType<typeof setTimeout>;
   sending?: boolean;
+  /** No corre prisa: sale en el próximo minuto, o al irse de la app. */
+  slow?: boolean;
 }
+
+/** De quién es una vitrina. */
+export interface ShowOwner { kind: 'company' | 'community'; id: string }
 
 export interface PendingMessage {
   clientMessageId: string;
@@ -56,6 +67,11 @@ export interface PendingMessage {
   refs?: Omit<MessageRefDTO, 'name'>[];
   /** Una sola vista (tanda 1.7). */
   viewOnce?: boolean;
+  /** Encuesta que sale con el mensaje, y si pide confirmar o contestar (CH125). */
+  poll?: PollInput;
+  ask?: AskInput;
+  /** No salió porque en este chat me piden contestar antes: sale si va como respuesta (retryAsAnswer). */
+  needsAnswer?: boolean;
   createdAt: string;
   attempts: number;
   status: 'pending' | 'sending' | 'failed';
@@ -107,6 +123,19 @@ export interface ClientState {
   dndLocalOnly?: boolean;
   /** Llamada activa por conversación (null = ninguna; ausente = no se ha preguntado). */
   calls: Record<string, CallDTO | null>;
+  /** Mis guardados: carpetas y qué mensajes tengo (para marcarlos en el chat). null = aún no se piden. */
+  saved: SavedIndexDTO | null;
+  /** El perfil público de las empresas que se han abierto, por id. */
+  companies: Record<string, OrgProfileDTO>;
+  /** Comunidades que se han abierto en este dispositivo, por su espacio. */
+  communities: Record<string, CommunityDTO>;
+  /** Sube cuando algo cambia en lo anónimo: por comunidad y por grupo (las listas) y por publicación (su conversación). */
+  anonRevision: Record<string, number>;
+  /** Con qué alias participo en los grupos que lo permiten. Solo en memoria: no se guarda en el dispositivo. */
+  anonMe: Record<string, AnonMeDTO>;
+  /** Tableros abiertos en este dispositivo, por id; y tiendas, por comunidad. */
+  boards: Record<string, BoardDTO>;
+  stores: Record<string, StoreDTO>;
 }
 
 /** Silencio «hasta que lo reactive»: más de un año (igual que el servidor, que ahí no deja pasar menciones). */
@@ -148,6 +177,10 @@ export type ClientNotice =
   | { kind: 'eventSoon'; event: CalendarEventDTO; minutes: number }
   /** El servidor descartó menciones de un mensaje propio (ids o 'all'). */
   | { kind: 'mentionsDropped'; conversationId: string; userIds: string[] }
+  /** Pedí confirmar o contestar y el mensaje salió sin eso: el servidor es uno anterior (durante un despliegue). */
+  | { kind: 'askDropped'; conversationId: string }
+  /** En otra pestaña de este navegador entró otra cuenta y esta se cierra. `unsent`: cuántos mensajes míos quedan guardados por enviar. */
+  | { kind: 'otherAccount'; name: string; unsent: number }
   /** Alguien reaccionó a un mensaje mío (conversación abierta en este dispositivo). */
   | { kind: 'reaction'; conversationId: string; message: MessageDTO; userId: string; emoji: string }
   /** Me están llamando en una conversación. */
@@ -184,6 +217,16 @@ export const isRefreshRejected = (status: number) => status === 400 || status ==
 /** El servidor ya limita «escribiendo» a uno cada 2 s; no tiene sentido emitirlo en cada tecla. */
 const TYPING_EMIT_MS = 1500;
 
+/**
+ * La cola del dispositivo es una sola para todas las pestañas: lo de esta, más lo que otra dejó por enviar (sin señal, y se
+ * cerró). `settled`: lo que aquí ya se entregó o se descartó no vuelve.
+ */
+const outboxKey = (userId: string) => `u:${userId}:outbox`;
+const joinOutbox = (disk: PendingMessage[] | undefined | null, mine: PendingMessage[], settled: ReadonlySet<string>) => {
+  const here = new Set(mine.map((p) => p.clientMessageId));
+  return [...(disk ?? []).filter((p) => !here.has(p.clientMessageId) && !settled.has(p.clientMessageId)), ...mine].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+};
+
 const uid = () => (globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36));
 const base64url = (b: Uint8Array) => btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 
@@ -202,12 +245,12 @@ export function humanPreviewOf(m: MessageDTO): NonNullable<ConversationDTO['last
   return {
     messageId: m.id, seq: m.seq, authorId: m.authorId, body: m.viewOnce ? '' : m.body, createdAt: m.createdAt,
     attachments: list.length ? { count: list.length, images, videos, files: rest.length - images - videos, firstName: list[0]?.name ?? null, voices: voice.length, voiceDurationMs: voice[0]?.durationMs ?? null } : null,
-    ...(m.viewOnce ? { viewOnce: true } : {}),
+    ...(m.viewOnce ? { viewOnce: true } : {}), ...(m.anon ? { anon: m.anon } : {}),
   };
 }
 
 export class TieComsClient {
-  private state: ClientState = { status: 'loading', connection: 'offline', data: null, conversations: {}, pending: [], typing: {}, issues: {}, taskInbox: [], pins: {}, topics: {}, reminders: [], scheduled: [], events: {}, mails: {}, waRevision: 0, driveRevision: 0, calls: {} };
+  private state: ClientState = { status: 'loading', connection: 'offline', data: null, conversations: {}, pending: [], typing: {}, issues: {}, taskInbox: [], pins: {}, topics: {}, reminders: [], scheduled: [], events: {}, mails: {}, waRevision: 0, driveRevision: 0, calls: {}, saved: null, companies: {}, communities: {}, anonRevision: {}, anonMe: {}, boards: {}, stores: {} };
   private listeners = new Set<() => void>();
   private accessToken: string | null = null;
   private accessExp = 0;
@@ -238,6 +281,8 @@ export class TieComsClient {
   private refreshMemo: string | null = null;
   /** Arrancó desde la caché sin red: al volver la conexión se completa el inicio de sesión. */
   private needsLogin = false;
+  /** El servidor ya dijo de quién es la sesión de esta pestaña (al abrir solo se pinta lo último que se vio en el dispositivo). */
+  private confirmed = false;
   private persistTimer: ReturnType<typeof setTimeout> | null = null;
   private bootDirty = false;
   private dirtyConvs = new Set<string>();
@@ -306,10 +351,21 @@ export class TieComsClient {
   }
   /** No leídos de un chat con su cursor, sin contar lo ya visto por delante de él. */
   private unreadAfter(id: string, lastMessageSeq: number, lastReadSeq: number, historyFromSeq: number) {
-    const from = Math.max(lastReadSeq, historyFromSeq);
-    let seen = 0;
-    for (const s of this.seenAheadByConv.get(`${this.state.data?.me.id ?? ''}:${id}`) ?? []) if (s > from && s <= lastMessageSeq) seen++;
-    return Math.max(0, lastMessageSeq - from - seen);
+    const from = Math.max(lastReadSeq, historyFromSeq), ahead = this.seenAheadByConv.get(`${this.state.data?.me.id ?? ''}:${id}`);
+    let skip = 0;
+    for (const s of ahead ?? []) if (s > from && s <= lastMessageSeq) skip++;
+    for (const s of this.quiet.get(id) ?? []) if (s > from && s <= lastMessageSeq && !ahead?.has(s)) skip++;
+    return Math.max(0, lastMessageSeq - from - skip);
+  }
+  /** Por chat, los avisos sin leer que no se ven en él (quiet.ts): llegan con la lista y en vivo. */
+  private quiet = new Map<string, Set<number>>();
+  private learnQuiet(list: readonly ConversationDTO[]) {
+    for (const c of list) {
+      const all = new Set(c.quietSeqs ?? []);
+      // Lo que llegó en vivo mientras se descargaba la lista, que aún no lo trae.
+      for (const s of this.quiet.get(c.id) ?? []) if (s > c.lastMessageSeq) all.add(s);
+      if (all.size) this.quiet.set(c.id, all); else this.quiet.delete(c.id);
+    }
   }
   /** Tras ver mensajes por delante del cursor: la lista, las pestañas y el título bajan ya. */
   refreshSeenAhead(id: string) {
@@ -409,16 +465,22 @@ export class TieComsClient {
   // ---------- HTTP ----------
   private url(path: string) { return `${this.opts.baseUrl}/api/v1${path}`; }
 
+  /** Envíos y subidas en camino: cerrar la app ahora los cortaría (la de computador lo mira antes de actualizarse). */
+  sending = 0;
   private async raw(path: string, init: RequestInit & { json?: unknown } = {}, auth = true): Promise<Response> {
     const headers: Record<string, string> = { 'x-tiecoms-client': this.opts.platform, 'x-tiecoms-contract': CONTRACT_VERSION };
     if (init.json !== undefined) headers['content-type'] = 'application/json';
     if (auth && this.accessToken) headers.authorization = `Bearer ${this.accessToken}`;
-    return fetch(this.url(path), {
-      ...init,
-      body: init.json !== undefined ? JSON.stringify(init.json) : init.body,
-      headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
-      credentials: 'include',
-    });
+    const writes = (init.method ?? 'GET') !== 'GET' ? 1 : 0;
+    this.sending += writes;
+    try {
+      return await fetch(this.url(path), {
+        ...init,
+        body: init.json !== undefined ? JSON.stringify(init.json) : init.body,
+        headers: { ...headers, ...(init.headers as Record<string, string> | undefined) },
+        credentials: 'include',
+      });
+    } finally { this.sending -= writes; }
   }
 
   private assertSession(generation: number) {
@@ -526,12 +588,13 @@ export class TieComsClient {
   /** Arranque: intenta reanudar la sesión guardada. */
   async start(): Promise<void> {
     this.set({ status: 'loading' });
+    this.watchWindow();
     const generation = this.sessionGeneration;
     // Pinta de inmediato con lo último que se vio en este dispositivo; el bootstrap real lo reemplaza enseguida.
     const cached = await this.readBootCache();
     if (generation !== this.sessionGeneration) return;
     const restoring = this.refresh();
-    if (cached) this.set({ status: 'ready', data: { ...cached.data, waInbox: [] } });
+    if (cached) { this.learnQuiet(cached.data.conversations); this.set({ status: 'ready', data: { ...cached.data, waInbox: [] } }); }
     const refreshed = await restoring;
     if (generation !== this.sessionGeneration) return;
     if (refreshed) {
@@ -552,18 +615,20 @@ export class TieComsClient {
       if (cached) await this.handleSignedOut();
       this.set({ status: 'anonymous' });
     }
-    if (typeof window !== 'undefined') {
-      window.addEventListener('online', () => this.resync());
-      document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState !== 'visible') { this.hiddenAt = Date.now(); this.flushReads(); this.flushPersist(); return; }
-        const away = this.hiddenAt ? Date.now() - this.hiddenAt : Infinity;
-        this.hiddenAt = 0;
-        // Con el socket conectado los eventos siguieron llegando: un cambio de pestaña corto no necesita el
-        // snapshot completo (era la causa de repintar toda la app y recargar WhatsApp en cada vuelta).
-        if (this.state.connection === 'online' && away < RESYNC_AFTER_HIDDEN_MS) { this.scheduleFlush(0); return; }
-        void this.resync();
-      });
-    }
+  }
+  /** Volver a la red o a la pestaña. Mientras no haya sesión no hace nada. */
+  private watchWindow() {
+    if (typeof window === 'undefined') return;
+    window.addEventListener('online', () => this.resync());
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState !== 'visible') { this.hiddenAt = Date.now(); this.flushReads(); this.flushPersist(); return; }
+      const away = this.hiddenAt ? Date.now() - this.hiddenAt : Infinity;
+      this.hiddenAt = 0;
+      // Con el socket conectado los eventos siguieron llegando: un cambio de pestaña corto no necesita el
+      // snapshot completo (era la causa de repintar toda la app y recargar WhatsApp en cada vuelta).
+      if (this.state.connection === 'online' && away < RESYNC_AFTER_HIDDEN_MS) { this.scheduleFlush(0); return; }
+      void this.resync();
+    });
   }
 
   async login(email: string, password: string) {
@@ -571,23 +636,46 @@ export class TieComsClient {
     this.refreshing = null;
     const res = await this.raw('/auth/login', { method: 'POST', json: { email, password, device: await this.device() } }, false);
     if (!res.ok) throw await parseError(res);
-    const auth = await res.json();
+    await this.enter(await res.json(), generation);
+  }
+
+  /**
+   * Entra con lo que contestó el servidor. El enlace de un correo también se abre donde ya hay una sesión: si era de otra persona se
+   * cierra entera; si era la misma, el servidor acaba de cortar esa conexión y no vuelve sola.
+   */
+  private async enter(auth: AuthResult, generation: number) {
     this.assertSession(generation);
+    const before = this.state.data?.me.id;
+    if (before && before !== auth.user.id) {
+      const closing = this.handleSignedOut();
+      generation = this.sessionGeneration;
+      await closing;
+      this.assertSession(generation);
+    } else if (this.socket) {
+      this.socket.removeAllListeners();
+      this.socket.disconnect();
+      this.socket = null;
+    }
     await this.applyAuth(auth);
     this.assertSession(generation);
     await this.afterLogin();
   }
 
-  async signup(input: { name: string; email: string; password: string; orgName?: string; orgInviteToken?: string; title?: string; next?: string }) {
+  /** `confirmKey`: algo al azar que guarda esta app; con eso, al confirmar el correo aquí mismo no hay que volver a escribir la contraseña. */
+  async signup(input: { name: string; email: string; password: string; orgName?: string; orgInviteToken?: string; title?: string; next?: string; confirmKey?: string }) {
     const generation = ++this.sessionGeneration;
     this.refreshing = null;
     const res = await this.raw('/auth/signup', { method: 'POST', json: { ...input, device: await this.device() } }, false);
     if (!res.ok) throw await parseError(res);
-    const auth = await res.json();
-    this.assertSession(generation);
-    await this.applyAuth(auth);
-    this.assertSession(generation);
-    await this.afterLogin();
+    await this.enter(await res.json(), generation);
+  }
+
+  /** Qué hace falta para abrir una cuenta (sin sesión). null: el servidor aún no lo dice. */
+  async signupOptions(): Promise<SignupOptionsDTO | null> {
+    const res = await this.raw('/auth/signup/options', {}, false);
+    if (res.status === 404) return null;
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as SignupOptionsDTO;
   }
 
   /** Registro con correo corporativo: a qué empresa entra quien abre el enlace del correo (docs/REGISTRO.md). */
@@ -597,19 +685,41 @@ export class TieComsClient {
     return (await res.json()) as SignupConfirmPreviewDTO;
   }
 
-  /** Confirma el correo: crea la cuenta (o la suma a la empresa del dominio) y deja la sesión iniciada. */
-  async confirmSignup(token: string) {
+  /**
+   * Confirma el correo: crea la cuenta y deja la sesión iniciada. `join`: entrar con la empresa por la que pregunta la vista previa; sin él, a su nombre
+   * o abre la suya. `key`: lo que guardó esta app al crear la cuenta; sin eso, `password`: con la que va a entrar.
+   */
+  async confirmSignup(token: string, { join, key, password }: { join?: boolean; key?: string; password?: string } = {}) {
     const generation = ++this.sessionGeneration;
     this.refreshing = null;
-    const res = await this.raw('/auth/signup/confirm', { method: 'POST', json: { token, device: await this.device() } }, false);
+    const res = await this.raw('/auth/signup/confirm', { method: 'POST', json: { token, device: await this.device(), ...(join ? { join } : {}), ...(password ? { password } : key ? { key } : {}) } }, false);
     if (!res.ok) throw await parseError(res);
-    const auth = await res.json();
-    this.assertSession(generation);
-    await this.applyAuth(auth);
-    this.assertSession(generation);
-    await this.afterLogin();
+    const auth: AuthResult = await res.json();
+    await this.enter(auth, generation);
     /** Si venía del enlace de un grupo, la ruta de ese grupo. */
-    return { next: typeof auth.next === 'string' ? (auth.next as string) : null };
+    return { next: auth.next ?? null };
+  }
+
+  /** Olvidé mi contraseña: pide el correo con el enlace. El servidor contesta igual haya o no una cuenta. */
+  async passwordForgot(email: string, lang: 'es' | 'en') {
+    const res = await this.raw('/auth/password/forgot', { method: 'POST', json: { email, lang } }, false);
+    if (!res.ok) throw await parseError(res);
+  }
+
+  /** De quién es ese enlace, a medio tapar. */
+  async previewPasswordReset(token: string) {
+    const res = await this.raw(`/auth/password/reset/${encodeURIComponent(token)}`, {}, false);
+    if (!res.ok) throw await parseError(res);
+    return (await res.json()) as PasswordResetPreviewDTO;
+  }
+
+  /** Cambia la contraseña con ese enlace y entra: las demás sesiones de la persona quedan cerradas. */
+  async resetPassword(token: string, password: string) {
+    const generation = ++this.sessionGeneration;
+    this.refreshing = null;
+    const res = await this.raw('/auth/password/reset', { method: 'POST', json: { token, password, device: await this.device() } }, false);
+    if (!res.ok) throw await parseError(res);
+    await this.enter(await res.json(), generation);
   }
 
   /**
@@ -638,11 +748,10 @@ export class TieComsClient {
     if (!codeVerifier) throw Object.assign(new Error('Vuelve a iniciar sesión desde esta app.'), { code: 'sso_state' });
     const res = await this.raw('/auth/sso/exchange', { method: 'POST', json: { code, codeVerifier, device: await this.device() } }, false);
     if (!res.ok) throw await parseError(res);
-    const auth = await res.json();
-    this.assertSession(generation);
-    await this.applyAuth(auth);
-    this.assertSession(generation);
-    await this.afterLogin();
+    const auth: AuthResult = await res.json();
+    await this.enter(auth, generation);
+    /** Algo que hay que decirle una vez a quien entró. */
+    return { notice: auth.notice ?? null };
   }
 
   /**
@@ -666,6 +775,8 @@ export class TieComsClient {
           if (generation !== this.sessionGeneration) return false;
           if (auth?.accessToken) {
             this.refreshNetworkError = false;
+            const mine = this.state.data?.me.id;
+            if (mine && auth.user?.id && auth.user.id !== mine) { await this.otherAccount(auth); return false; }
             await this.applyAuth(auth);
             return generation === this.sessionGeneration;
           }
@@ -712,6 +823,32 @@ export class TieComsClient {
 
   private async handleSignedOut() {
     const userId = this.state.data?.me.id;
+    this.forget('anonymous');
+    await this.opts.secrets?.set(null);
+    if (userId) await this.wipe(userId);
+  }
+
+  /**
+   * La cookie de la sesión es de todo el navegador. Si en otra pestaña salió esta persona y entró otra, lo que se escribiera aquí
+   * saldría firmado por la otra: esta pestaña se cierra y lo dice. Lo que no alcanzó a salir queda guardado para su dueño.
+   */
+  private async otherAccount(auth: AuthResult) {
+    const me = this.state.data!.me.id, mine = this.state.pending, settled = this.settled;
+    // Recién abierta solo mostraba lo último de este dispositivo: nadie la estaba usando, y sigue con la cuenta de ahora.
+    const opening = !this.confirmed && !this.needsLogin;
+    if (!opening) this.opts.onNotice?.({ kind: 'otherAccount', name: auth.user.name, unsent: mine.filter((p) => p.status !== 'failed').length });
+    this.forget(opening ? 'loading' : 'anonymous');
+    const generation = this.sessionGeneration;
+    const left = joinOutbox(await this.opts.storage.get<PendingMessage[]>(outboxKey(me)).catch(() => undefined), mine, settled);
+    await this.wipe(me);
+    if (left.length) await this.opts.storage.set(outboxKey(me), left);
+    if (!opening || generation !== this.sessionGeneration) return;
+    await this.applyAuth(auth);
+    void this.afterLogin().catch(() => { if (generation === this.sessionGeneration) void this.retryStart(generation); });
+  }
+
+  /** Lo de la cuenta sale de la memoria. */
+  private forget(status: 'anonymous' | 'loading') {
     ++this.sessionGeneration;
     this.refreshing = null;
     this.refreshMemo = null;
@@ -726,27 +863,27 @@ export class TieComsClient {
     this.bootstrapTimer = null; this.flushTimer = null;
     for (const id of this.pendingReads.keys()) this.cancelRead(id);
     this.unreadHolds.clear();
-    this.seenAheadByConv.clear();
+    this.seenAheadByConv.clear(); this.quiet.clear();
     if (this.persistTimer) clearTimeout(this.persistTimer);
-    this.persistTimer = null; this.bootDirty = false; this.dirtyConvs.clear(); this.sharedGets.clear(); this.needsLogin = false; this.lastBootstrapAt = 0;
-    this.state = { status: 'anonymous', connection: 'offline', data: null, conversations: {}, pending: [], typing: {}, issues: {}, taskInbox: [], pins: {}, topics: {}, reminders: [], scheduled: [], events: {}, mails: {}, waRevision: 0, driveRevision: 0, calls: {} };
+    this.persistTimer = null; this.bootDirty = false; this.dirtyConvs.clear(); this.sharedGets.clear(); this.needsLogin = false; this.confirmed = false; this.lastBootstrapAt = 0;
+    this.settled = new Set(); this.aliasDay.clear();
+    this.state = { status, connection: 'offline', data: null, conversations: {}, pending: [], typing: {}, issues: {}, taskInbox: [], pins: {}, topics: {}, reminders: [], scheduled: [], events: {}, mails: {}, waRevision: 0, driveRevision: 0, calls: {}, saved: null, companies: {}, communities: {}, anonRevision: {}, anonMe: {}, boards: {}, stores: {} };
     this.listeners.forEach((l) => l());
-    await this.opts.secrets?.set(null);
-    if (userId) {
-      await this.opts.storage.clearPrefix(`u:${userId}:`);
-      if ((await this.opts.storage.get<string>(LAST_USER_KEY).catch(() => undefined)) === userId) await this.opts.storage.del(LAST_USER_KEY);
-    }
+  }
+  /** Y del dispositivo. */
+  private async wipe(userId: string) {
+    await this.opts.storage.clearPrefix(`u:${userId}:`);
+    if ((await this.opts.storage.get<string>(LAST_USER_KEY).catch(() => undefined)) === userId) await this.opts.storage.del(LAST_USER_KEY);
   }
 
   private async afterLogin() {
     const generation = this.sessionGeneration;
     await this.loadBootstrap();
     this.assertSession(generation);
-    const me = this.state.data!.me.id;
-    const pending = (await this.opts.storage.get<PendingMessage[]>(`u:${me}:outbox`)) ?? [];
+    await this.takeOutbox(true);
     this.assertSession(generation);
-    this.set({ status: 'ready', pending: pending.map((p) => ({ ...p, status: p.status === 'sending' ? 'pending' : p.status })) });
-    this.needsLogin = false;
+    this.set({ status: 'ready' });
+    this.needsLogin = false; this.confirmed = true;
     await this.device(); // deviceKey de las llamadas (1.7.1) disponible de forma síncrona
     this.connect();
     this.scheduleFlush(0);
@@ -757,6 +894,7 @@ export class TieComsClient {
       void this.loadScheduled().catch(() => {});
       void this.loadIssues({ open: true }).catch(() => {});
       void this.loadTaskInbox().catch(() => {});
+      void this.loadSaved().catch(() => {});
       // Punto verde 📞 en la lista: qué conversaciones tienen una llamada en curso.
       if (this.state.data?.features?.calls) void this.loadActiveCalls().catch(() => {});
     });
@@ -775,6 +913,8 @@ export class TieComsClient {
       data.me.dndUntil = isActiveUntil(local) ? local : null;
     }
     this.assertSession(generation);
+    this.learnQuiet(data.conversations);
+    for (const c of data.conversations) if (c.quietSeqs?.length) c.unread = Math.max(0, c.unread - c.quietSeqs.length);
     // A socket update can arrive while the snapshot is in flight. Preserve its
     // newer cursor, including intentional unread, without retaining lost access.
     if (this.state.data?.me.id === data.me.id) {
@@ -850,15 +990,26 @@ export class TieComsClient {
     });
     this.socket = s;
     this.set({ connection: 'connecting' });
+    // Sin red, o si el servidor se reinicia, socket.io reintenta solo; si el servidor me sacó o no me dejó entrar, no. Se vuelve con espera creciente.
+    let cuts = 0;
+    const again = () => { setTimeout(() => { if (this.socket === s) s.connect(); }, Math.min(30_000, 1000 * 2 ** cuts++) * (0.5 + Math.random())); };
     s.on('ready', () => {
+      cuts = 0;
       this.set({ connection: 'online' });
       void this.resync();
     });
-    s.on('disconnect', () => this.set({ connection: 'offline' }));
+    s.on('disconnect', (why) => {
+      this.set({ connection: 'offline' });
+      // Corta cuando esta sesión se cerró: en otra pestaña salí, o entró otra cuenta. Al volver se sabe cuál de las dos fue.
+      if (why === 'io server disconnect') again();
+    });
     s.on('connect_error', async (err) => {
       this.set({ connection: 'offline' });
-      // Igual que en request(): un refresh que falló por red o 5xx no cierra la sesión; socket.io reintenta solo.
-      if (err.message === 'unauthorized' && !(await this.refresh()) && !this.refreshNetworkError) await this.handleSignedOut();
+      if (err.message !== 'unauthorized') return;
+      const renewed = await this.refresh();
+      if (this.socket !== s) return;
+      // Igual que en request(): un refresh que falló por red o 5xx no cierra la sesión.
+      if (renewed || this.refreshNetworkError) again(); else await this.handleSignedOut();
     });
     s.on('devices', (e: { desktop?: boolean; webFocused?: boolean }) => this.opts.onNotice?.({ kind: 'devices', desktop: !!e?.desktop, webFocused: !!e?.webFocused }));
     s.on(SOCKET_EVENTS.conversationEvent, (e: ConversationEvent) => this.onConversationEvent(e));
@@ -890,8 +1041,9 @@ export class TieComsClient {
     if (this.state.status !== 'ready') return;
     if (this.needsLogin) {
       // Se abrió sin red desde la caché: ahora sí se inicia la sesión.
+      const generation = this.sessionGeneration;
       if (await this.refresh()) await this.afterLogin().catch(() => {});
-      else if (!this.refreshNetworkError) await this.handleSignedOut();
+      else if (!this.refreshNetworkError && generation === this.sessionGeneration) await this.handleSignedOut();
       return;
     }
     // Lo que se pidió hace nada (p. ej. el bootstrap de afterLogin y el «ready» del socket) no se repite.
@@ -904,6 +1056,9 @@ export class TieComsClient {
         if (local?.loaded && c.lastEventSeq > local.lastEventSeq) void this.catchUp(c.id);
       }
     } catch {}
+    await this.takeOutbox().catch(() => {});
+    // Volvió la conexión: lo que esperaba su reintento sale ya.
+    if (this.state.pending.some((p) => p.status === 'pending' && p.nextAttemptAt)) this.set({ pending: this.state.pending.map((p) => (p.status === 'pending' ? { ...p, nextAttemptAt: 0 } : p)) });
     this.scheduleFlush(0);
   }
 
@@ -961,6 +1116,13 @@ export class TieComsClient {
       this.putEvents([e.event]);
       this.opts.onNotice?.({ kind: 'eventSoon', event: e.event, minutes: e.minutes });
     }
+    if (e.type === 'saved.updated') void this.loadSaved().catch(() => {});
+    if (e.type === 'ask.updated') this.applyAsks(e.conversationId, e.asks);
+    if (e.type === 'poll.voted') void this.votedElsewhere(e.conversationId, e.messageId, e.optionIds);
+    if (e.type === 'community.updated') this.communityChanged(e.communityId);
+    if (e.type === 'anon.updated') this.anonChanged(e);
+    if (e.type === 'board.updated') this.boardChanged(e);
+    if (e.type === 'store.updated') this.storeChanged(e.communityId, !!e.seats);
     if (e.type === 'read.updated') {
       if (e.readRevision === undefined) this.scheduleBootstrap();
       else {
@@ -981,18 +1143,21 @@ export class TieComsClient {
     // En vivo llega igual para todos: conservo mi respuesta programada (solo la ve quien la programó).
     if (e.type === 'mail.updated') this.putMail({ ...e.email, scheduledReply: e.email.status === 'scheduled' ? this.state.mails[e.email.id]?.scheduledReply ?? null : null, webLink: this.state.mails[e.email.id]?.webLink ?? null });
     if (e.type === 'call.updated') this.putCall(e.call);
-    if (e.type === 'message.created' && e.message.seq > Math.max(meta.lastReadSeq, meta.lastMessageSeq) && e.message.authorId !== this.state.data?.me.id && e.message.kind === 'text' && !dndActive(this.state)) {
+    if (e.type === 'message.created' && e.message.seq > Math.max(meta.lastReadSeq, meta.lastMessageSeq) && e.message.authorId !== this.state.data?.me.id && !this.fromMyAlias(e.message) && e.message.kind === 'text' && !dndActive(this.state)) {
       const muted = isActiveUntil(meta.mutedUntil);
       const mentioned = mentionsUser(e.message, this.state.data?.me.id);
-      if (!muted || (mentioned && !isMutedForever(meta.mutedUntil))) this.opts.onNotice?.({ kind: 'message', conversationId: e.conversationId, message: e.message, mentioned, muted });
+      const tell = () => this.opts.onNotice?.({ kind: 'message', conversationId: e.conversationId, message: e.message, mentioned, muted });
+      if (!muted || (mentioned && !isMutedForever(meta.mutedUntil))) { if (e.message.anon) void this.unlessMine(e.message, tell); else tell(); }
     }
     if (e.type === 'message.created' && e.message.seq > meta.lastMessageSeq) {
       this.bumpMeta(e.message, local?.loaded ? undefined : e.eventSeq);
+      if (this.fromMyAlias(e.message)) this.ownAnon(e.message);
       if (!local?.loaded) return;
     }
     if (!local?.loaded) {
-      // Sin abrir el chat también cambian quiénes están, quién lo administra y sus roles.
+      // Sin abrir el chat también cambian quiénes están, quién lo administra, sus roles y lo que dice la lista.
       if (e.eventSeq > meta.lastEventSeq) this.patchConversationMeta(e.conversationId, { lastEventSeq: e.eventSeq, ...(e.type === 'members.changed' ? membersPatch(e) : {}) });
+      if (e.type === 'message.updated') this.patchPreviewIfLast(e.message);
       return;
     }
     if (e.eventSeq <= local.lastEventSeq) return; // duplicado de transporte
@@ -1004,7 +1169,12 @@ export class TieComsClient {
     const c = this.state.data?.conversations.find((x) => x.id === m.conversationId);
     if (!c || m.seq <= c.lastMessageSeq) return;
     const mine = m.authorId === this.state.data?.me.id;
-    const lastReadSeq = mine && m.seq === c.lastMessageSeq + 1 && Math.max(c.lastReadSeq, c.historyFromSeq) >= c.lastMessageSeq ? m.seq : c.lastReadSeq;
+    // Lo que envío yo desde aquí deja leído el chat, menos si lo marqué «no leído» a mano (igual que en el servidor); lo que
+    // sale solo —programado, gg—, no.
+    const typed = mine && !this.isUnreadHeld(c.id) && this.state.pending.some((p) => p.clientMessageId === m.clientMessageId);
+    if (typed) this.cancelRead(c.id);
+    if (isQuietNotice(m)) this.quiet.set(c.id, (this.quiet.get(c.id) ?? new Set()).add(m.seq));
+    const lastReadSeq = typed || (mine && m.seq === c.lastMessageSeq + 1 && Math.max(c.lastReadSeq, c.historyFromSeq) >= c.lastMessageSeq) ? m.seq : c.lastReadSeq;
     const patch: Partial<ConversationDTO> = {
       ...(eventSeq !== undefined ? { lastEventSeq: Math.max(c.lastEventSeq, eventSeq) } : {}),
       lastMessageSeq: m.seq, lastMessageAt: m.createdAt, lastMessagePreview: m.viewOnce ? '①' : m.body.slice(0, 140), lastReadSeq,
@@ -1014,6 +1184,7 @@ export class TieComsClient {
       // La pestaña «Enlaces» suma los enlaces nuevos sin esperar otro bootstrap.
       ...(m.kind === 'text' && c.linkCount !== undefined ? { linkCount: c.linkCount + new Set(m.body.match(/\bhttps?:\/\/[^\s<>"'`]+/gi) ?? []).size } : {}),
       unread: this.unreadAfter(c.id, m.seq, lastReadSeq, c.historyFromSeq),
+      ...(typed ? { unreadMentions: 0 } : {}),
     };
     // Un solo cambio de estado: actualiza la fila y reordena para que la conversación con actividad suba.
     const d = this.state.data!;
@@ -1027,7 +1198,7 @@ export class TieComsClient {
     const local = this.state.conversations[e.conversationId]!;
     let messages = local.messages;
     if (e.type === 'message.updated') this.noticeReaction(local.messages.find((m) => m.id === e.message.id), e.message);
-    if (e.type === 'message.created' || e.type === 'message.updated') messages = upsertMessage(messages, e.message);
+    if (e.type === 'message.created' || e.type === 'message.updated') messages = this.withMessage(messages, e.message);
     if (e.type === 'members.changed') {
       this.patchConversationMeta(e.conversationId, membersPatch(e));
       // El snapshot solo hace falta si entró alguien que no está en mi directorio. Antes lo pedían todos los
@@ -1274,18 +1445,20 @@ export class TieComsClient {
     clearTimeout(this.pendingReads.get(id)?.timer);
     this.pendingReads.delete(id);
   }
-  markRead(id: string, visibleThrough: number) {
+  markRead(id: string, visibleThrough: number, wait = 400) {
     if (this.isUnreadHeld(id)) return;
     const c = this.state.data?.conversations.find((x) => x.id === id);
     const seq = Math.min(visibleThrough, c?.lastMessageSeq ?? 0);
     if (!c || seq <= c.lastReadSeq) return;
     // Agrupar sin reiniciar el plazo en cada fila. Solo un envío en vuelo por chat.
-    const pending = this.pendingReads.get(id);
-    if (pending) pending.seq = seq;
+    const pending = this.pendingReads.get(id), slow = wait > 400;
+    if (pending && (slow || !pending.slow || pending.sending)) pending.seq = seq;
     else {
-      const next: PendingRead = { generation: this.sessionGeneration, confirmed: c.lastReadSeq, seq, retries: 0 };
+      const next: PendingRead = pending ?? { generation: this.sessionGeneration, confirmed: c.lastReadSeq, seq, retries: 0 };
+      clearTimeout(next.timer);
+      Object.assign(next, { seq, slow });
       this.pendingReads.set(id, next);
-      next.timer = setTimeout(() => void this.sendRead(id, next), 400);
+      next.timer = setTimeout(() => void this.sendRead(id, next), wait);
     }
     this.patchConversationMeta(id, { lastReadSeq: seq, unread: this.unreadAfter(id, c.lastMessageSeq, seq, c.historyFromSeq), ...(seq >= c.lastMessageSeq ? { unreadMentions: 0 } : {}) });
   }
@@ -1334,14 +1507,21 @@ export class TieComsClient {
   }
 
   // ---------- Envío con cola persistente ----------
+  /** Devuelve con qué id quedó en la cola (undefined: no había qué enviar). Para saber si llegó, `sent`. */
   async send(conversationId: string, body: string, replyTo: string | null = null, forwarded: ForwardedInfo | null = null,
-    extra: { attachments?: AttachmentDTO[]; forwardAttachmentIds?: string[]; mentions?: MentionDTO[]; topicId?: string | null; refs?: Omit<MessageRefDTO, 'name'>[]; viewOnce?: boolean } = {}) {
+    extra: { attachments?: AttachmentDTO[]; forwardAttachmentIds?: string[]; mentions?: MentionDTO[]; topicId?: string | null; refs?: Omit<MessageRefDTO, 'name'>[]; viewOnce?: boolean; poll?: PollInput; /** Lo que pide este mensaje. `null`: nada, aunque en este chat pida siempre. */ ask?: AskInput | null } = {}) {
     const text = body.trim();
     // Las menciones (y los #grupos) se miden sobre el texto recortado (como lo guarda el servidor).
     const lead = body.length - body.trimStart().length;
     const mentions = (extra.mentions ?? []).map((m) => ({ ...m, start: m.start - lead })).filter((m) => m.start >= 0 && m.start + m.length <= text.length);
     const refs = (extra.refs ?? []).map((r) => ({ ...r, start: r.start - lead })).filter((r) => r.start >= 0 && r.start + r.length <= text.length);
-    if (!text && !extra.attachments?.length && !extra.forwardAttachmentIds?.length) return;
+    if (!text && !extra.attachments?.length && !extra.forwardAttachmentIds?.length && !extra.poll) return;
+    // «Pedir siempre» en este chat. Contestar lo que me piden no pide otra respuesta: no terminaría nunca.
+    const chat = this.state.data?.conversations.find((c) => c.id === conversationId);
+    const answers = !!replyTo && !!chat?.asks?.some((a) => a.messageId === replyTo);
+    const always = chat?.alwaysAsk && !answers ? { kind: chat.alwaysAsk, auto: true } : null;
+    // Lo de una sola vista se borra al verlo: no puede pedir ni servir de respuesta.
+    const ask = extra.viewOnce ? null : extra.ask !== undefined ? extra.ask : always;
     const p: PendingMessage = {
       clientMessageId: uid(), conversationId, body: text, replyTo, forwarded, createdAt: new Date().toISOString(),
       ...(extra.attachments?.length ? { attachments: extra.attachments } : {}),
@@ -1350,15 +1530,41 @@ export class TieComsClient {
       ...(extra.topicId ? { topicId: extra.topicId } : {}),
       ...(refs.length ? { refs } : {}),
       ...(extra.viewOnce ? { viewOnce: true } : {}),
+      ...(extra.poll ? { poll: extra.poll } : {}),
+      ...(ask ? { ask } : {}),
       attempts: 0, status: 'pending', nextAttemptAt: 0,
     };
     // Primero se guarda localmente: si la app se cierra, el mensaje sigue en la cola.
     await this.savePending([...this.state.pending, p]);
     this.scheduleFlush(0);
+    return p.clientMessageId;
+  }
+
+  /** Espera a que un envío salga de la cola: null si el servidor lo aceptó, o como quedó si no lo quiso. Sin conexión sigue esperando. */
+  async sent(clientMessageId: string): Promise<PendingMessage | null> {
+    const generation = this.sessionGeneration, at = () => this.state.pending.find((p) => p.clientMessageId === clientMessageId) ?? null;
+    await new Promise<void>((done) => {
+      const look = () => { if (generation === this.sessionGeneration && at() && at()!.status !== 'failed') return; stop(); done(); };
+      const stop = this.subscribe(look);
+      look();
+    });
+    this.assertSession(generation);
+    return at();
   }
 
   retry(clientMessageId: string) {
-    void this.savePending(this.state.pending.map((p) => (p.clientMessageId === clientMessageId ? { ...p, status: 'pending', nextAttemptAt: 0, error: undefined } : p)));
+    void this.savePending(this.state.pending.map((p) => (p.clientMessageId === clientMessageId ? { ...p, status: 'pending', nextAttemptAt: 0, error: undefined, needsAnswer: undefined } : p)));
+    this.scheduleFlush(0);
+  }
+
+  /** No salió porque me piden una respuesta: lo que escribí sale como esa respuesta (a lo más viejo que me piden). */
+  retryAsAnswer(clientMessageId: string) {
+    void this.savePending(this.state.pending.map((p) => {
+      if (p.clientMessageId !== clientMessageId) return p;
+      const first = this.state.data?.conversations.find((c) => c.id === p.conversationId)?.asks?.find((a) => a.kind === 'answer') ?? null;
+      const { ask, needsAnswer, error, ...rest } = p;
+      return { ...rest, replyTo: first?.messageId ?? p.replyTo, status: 'pending', nextAttemptAt: 0 };
+    }));
     this.scheduleFlush(0);
   }
 
@@ -1366,10 +1572,25 @@ export class TieComsClient {
     void this.savePending(this.state.pending.filter((p) => p.clientMessageId !== clientMessageId));
   }
 
+  /** Lo que esta pestaña ya entregó o descartó. */
+  private settled = new Set<string>();
   private async savePending(list: PendingMessage[]) {
+    const left = new Set(list.map((p) => p.clientMessageId));
+    for (const p of this.state.pending) if (!left.has(p.clientMessageId)) this.settled.add(p.clientMessageId);
     this.set({ pending: list });
+    const me = this.state.data?.me.id, store = this.opts.storage, key = me && outboxKey(me);
+    if (!key) return;
+    // Lo de ahora, no lo de cuando se pidió guardar: dos guardados seguidos terminan igual en cualquier orden.
+    const join = (disk: PendingMessage[] | undefined) => (this.state.data?.me.id === me ? joinOutbox(disk, this.state.pending, this.settled) : disk ?? []);
+    if (store.update) await store.update<PendingMessage[]>(key, join); else await store.set(key, join(await store.get<PendingMessage[]>(key)));
+  }
+  /** Trae a esta pestaña lo que quedó por enviar en el dispositivo: de la vez pasada o de otra pestaña que se cerró. Si las dos lo mandan, el servidor lo reconoce por su id. */
+  private async takeOutbox(opening = false) {
     const me = this.state.data?.me.id;
-    if (me) await this.opts.storage.set(`u:${me}:outbox`, list);
+    const disk = me ? await this.opts.storage.get<PendingMessage[]>(outboxKey(me)) : null;
+    if (this.state.data?.me.id !== me || !disk?.length) return;
+    const list = joinOutbox(opening ? disk : disk.filter((p) => p.status !== 'failed'), this.state.pending, this.settled);
+    if (opening || list.length > this.state.pending.length) this.set({ pending: list.map((p) => (p.status === 'sending' ? { ...p, status: 'pending' } : p)) });
   }
 
   private dropPending(m: MessageDTO) {
@@ -1384,34 +1605,55 @@ export class TieComsClient {
     this.flushTimer = setTimeout(() => { this.flushTimer = null; void this.flush(); }, ms);
   }
 
+  /** El que sigue. En orden dentro de cada chat: el que espera su reintento hace esperar a los que van detrás de él, no a los otros chats. */
+  private nextPending(): PendingMessage | null {
+    const chats = new Set<string>();
+    let next: PendingMessage | null = null;
+    for (const p of this.state.pending) {
+      if (p.status === 'failed' || chats.has(p.conversationId)) continue;
+      chats.add(p.conversationId);
+      if (!next || p.nextAttemptAt < next.nextAttemptAt) next = p;
+    }
+    return next;
+  }
+
   private flushing = false;
   private async flush() {
     if (this.flushing || this.state.status !== 'ready') return;
     this.flushing = true;
+    // Si a mitad de camino se cierra la sesión o entra otra cuenta, lo que falta no sale: iría firmado por ella.
+    const generation = this.sessionGeneration, same = () => generation === this.sessionGeneration;
     try {
-      // En orden: dentro de una conversación, los mensajes salen uno tras otro.
-      for (const p of [...this.state.pending]) {
-        if (p.status === 'failed' || p.nextAttemptAt > Date.now()) continue;
+      // La cola se mira en cada vuelta: lo que se escribió mientras salía el anterior también va.
+      for (let p = this.nextPending(); p && p.nextAttemptAt <= Date.now(); p = this.nextPending()) {
         this.updatePending(p.clientMessageId, { status: 'sending' });
         try {
           const message = await this.deliver(p);
+          if (!same()) break;
+          if (p.ask && !p.ask.auto && !message.ask && !message.deletedAt) this.opts.onNotice?.({ kind: 'askDropped', conversationId: p.conversationId });
           const local = this.state.conversations[p.conversationId];
-          if (local?.loaded) this.setConv(p.conversationId, { messages: upsertMessage(local.messages, message) });
+          if (local?.loaded) this.setConv(p.conversationId, { messages: this.withMessage(local.messages, message) });
           this.bumpMeta(message);
-          await this.savePending(this.state.pending.filter((x) => x.clientMessageId !== p.clientMessageId));
+          const done = p.clientMessageId;
+          await this.savePending(this.state.pending.filter((x) => x.clientMessageId !== done));
         } catch (e: any) {
+          if (!same()) break;
           const permanent = e instanceof ApiRequestError && e.permanent;
           const attempts = p.attempts + 1;
           const backoff = Math.min(30_000, 500 * 2 ** attempts) * (0.5 + Math.random());
+          const need = permanent && (e.details as { reason?: string; asks?: PendingAskDTO[] } | undefined)?.reason === 'answer_required' ? (e.details as { asks?: PendingAskDTO[] }).asks : undefined;
+          if (need) this.applyAsks(p.conversationId, need);
           this.updatePending(p.clientMessageId, permanent
-            ? { status: 'failed', attempts, error: e.message }
+            ? { status: 'failed', attempts, error: e.message, ...(need ? { needsAnswer: true } : {}) }
             : { status: 'pending', attempts, nextAttemptAt: Date.now() + backoff });
-          if (!permanent) { this.scheduleFlush(backoff); break; }
+          await this.savePending(this.state.pending).catch(() => {});
+          if (!same()) break;
         }
       }
     } finally {
       this.flushing = false;
-      await this.savePending(this.state.pending);
+      const next = this.nextPending();
+      if (next) this.scheduleFlush(Math.min(60_000, Math.max(0, next.nextAttemptAt - Date.now())));
     }
   }
 
@@ -1421,6 +1663,7 @@ export class TieComsClient {
 
   /** Socket con ACK si está conectado; HTTP como respaldo. Mismo clientMessageId = idempotente. */
   private async deliver(p: PendingMessage): Promise<MessageDTO> {
+    const generation = this.sessionGeneration;
     const files = {
       ...(p.attachments?.length ? { attachmentIds: p.attachments.map((a) => a.id) } : {}),
       ...(p.forwardAttachmentIds?.length ? { forwardAttachmentIds: p.forwardAttachmentIds } : {}),
@@ -1428,21 +1671,26 @@ export class TieComsClient {
       ...(p.topicId ? { topicId: p.topicId } : {}),
       ...(p.refs?.length ? { refs: p.refs } : {}),
       ...(p.viewOnce ? { viewOnce: true } : {}),
+      ...(p.poll ? { poll: p.poll } : {}),
+      ...(p.ask ? { ask: p.ask } : {}),
+      showsAsks: true,
     };
     const payload = { conversationId: p.conversationId, clientMessageId: p.clientMessageId, body: p.body, replyTo: p.replyTo, forwarded: p.forwarded ?? null, ...files };
     if (this.socket?.connected) {
       try {
         const r: any = await this.socket.timeout(8000).emitWithAck(SOCKET_EVENTS.send, payload);
         if (r?.ok) { this.noteDropped(p.conversationId, r.droppedMentions); return r.message; }
-        const status = r?.error?.code === 'forbidden' ? 403 : r?.error?.code === 'not_found' ? 404 : r?.error?.code === 'conflict' || r?.error?.code === 'view_once' ? 409 : r?.error?.code === 'bad_request' ? 400 : 503;
-        throw new ApiRequestError(status, r?.error?.code ?? 'error', r?.error?.message ?? 'No se pudo enviar');
+        const status = typeof r?.error?.status === 'number' ? r.error.status : r?.error?.code === 'forbidden' ? 403 : r?.error?.code === 'not_found' ? 404 : r?.error?.code === 'conflict' || r?.error?.code === 'view_once' ? 409 : r?.error?.code === 'bad_request' ? 400 : 503;
+        throw new ApiRequestError(status, r?.error?.code ?? 'error', r?.error?.message ?? 'No se pudo enviar', r?.error?.details);
       } catch (e) {
         if (e instanceof ApiRequestError) throw e;
-        // Timeout del socket: se reintenta por HTTP con el mismo identificador.
+        // Timeout del socket: se reintenta por HTTP con el mismo identificador, si la sesión sigue siendo la misma.
+        this.assertSession(generation);
       }
     }
+    // Con tope de espera: una conexión que se quedó muda no puede tener esperando a los que van detrás.
     const r = await this.request<{ message: MessageDTO; droppedMentions?: string[] }>(`/conversations/${p.conversationId}/messages`, {
-      method: 'POST', json: { clientMessageId: p.clientMessageId, body: p.body, replyTo: p.replyTo, forwarded: p.forwarded ?? null, ...files },
+      method: 'POST', json: { clientMessageId: p.clientMessageId, body: p.body, replyTo: p.replyTo, forwarded: p.forwarded ?? null, ...files }, signal: AbortSignal.timeout?.(30_000),
     });
     this.noteDropped(p.conversationId, r.droppedMentions);
     return r.message;
@@ -1570,11 +1818,12 @@ export class TieComsClient {
   }
 
   // ---------- Preferencias, fijados, no leído, edición ----------
-  async setConversationPrefs(id: string, prefs: { pinned?: boolean; mutedUntil?: string | null; sound?: SoundChoice | null }) {
+  async setConversationPrefs(id: string, prefs: { pinned?: boolean; mutedUntil?: string | null; sound?: SoundChoice | null; alwaysAsk?: AskKind | null }) {
     const patch: Partial<ConversationDTO> = {};
     if (prefs.pinned !== undefined) patch.pinnedAt = prefs.pinned ? new Date().toISOString() : null;
     if (prefs.mutedUntil !== undefined) patch.mutedUntil = prefs.mutedUntil;
     if (prefs.sound !== undefined) patch.sound = prefs.sound;
+    if (prefs.alwaysAsk !== undefined) patch.alwaysAsk = prefs.alwaysAsk ?? undefined;
     this.patchConversationMeta(id, patch); // optimista; el servidor confirma
     await this.request(`/conversations/${id}/prefs`, { method: 'PUT', json: prefs });
   }
@@ -1588,6 +1837,8 @@ export class TieComsClient {
     // Optimista: sube ya a «Sin leer» (la lista no espera la red). Lo visto por delante del cursor deja de contar
     // y una lectura pendiente del chat abierto no lo deshace.
     const c0 = this.state.data?.conversations.find((x) => x.id === conversationId);
+    // Desde la lista se marca lo último. Si eso es un aviso que no se ve en el chat, no contaría: se marca el último mensaje de alguien.
+    if (c0?.lastHumanPreview && seq >= c0.lastMessageSeq && isQuietPreview(c0.lastMessagePreview)) { seq = c0.lastHumanPreview.seq; this.scheduleBootstrap(); }
     if (c0) {
       const target = Math.max(c0.historyFromSeq, Math.min(seq, c0.lastMessageSeq) - 1);
       this.holdUnread(conversationId);
@@ -1663,11 +1914,23 @@ export class TieComsClient {
   }
   private patchPreviewIfLast(m: MessageDTO) {
     const c = this.state.data?.conversations.find((x) => x.id === m.conversationId);
-    if (c && c.lastMessageSeq === m.seq) this.patchConversationMeta(c.id, { lastMessagePreview: m.body.slice(0, 140) });
+    if (!c) return;
+    const last = c.lastMessageSeq === m.seq ? { lastMessagePreview: m.body.slice(0, 140) } : null;
+    // Lo que muestra la lista es el último mensaje de una persona: si lo editan o lo borran, cambia ya y no al recargar.
+    // Borrado, pasa al anterior que haya aquí (igual que el servidor, que no cuenta los borrados).
+    const shown = c.lastHumanPreview?.messageId === m.id;
+    const before = shown && m.deletedAt ? this.state.conversations[c.id]?.messages.findLast((x) => x.kind === 'text' && !x.deletedAt && x.seq < m.seq) : undefined;
+    const human = shown ? { lastHumanPreview: !m.deletedAt ? humanPreviewOf(m) : before ? humanPreviewOf(before) : null } : null;
+    if (last || human) this.patchConversationMeta(c.id, { ...last, ...human });
+  }
+  /** La lista con un mensaje que llega. Si es una encuesta y mi voto aún va en camino, manda lo que acabo de tocar. */
+  private withMessage(list: MessageDTO[], m: MessageDTO) {
+    const me = this.state.data?.me.id, out = upsertMessage(list, m, me);
+    return this.pollTurns.want(m.id) ? out.map((x) => (x.id === m.id && x.poll ? { ...x, poll: this.pollTurns.over(m.id, x.poll, me) } : x)) : out;
   }
   private upsertLocal(m: MessageDTO) {
     const local = this.state.conversations[m.conversationId];
-    if (local?.loaded) this.setConv(m.conversationId, { messages: upsertMessage(local.messages, m) });
+    if (local?.loaded) this.setConv(m.conversationId, { messages: this.withMessage(local.messages, m) });
     this.patchPreviewIfLast(m);
   }
   async editMessage(id: string, body: string, mentions?: MentionDTO[], refs?: Omit<MessageRefDTO, 'name'>[]) { const m = await this.request<MessageDTO>(`/messages/${id}`, { method: 'PATCH', json: { body, ...(mentions ? { mentions } : {}), ...(refs ? { refs } : {}) } }); this.upsertLocal(m); }
@@ -2033,7 +2296,7 @@ export class TieComsClient {
       return r.scheduled;
     } catch { return this.state.scheduled; } // servidor viejo sin /scheduled
   }
-  async scheduleMessage(conversationId: string, input: { body: string; sendAt: string; mentions?: { userId: string; start: number; length: number }[]; replyTo?: string | null }) {
+  async scheduleMessage(conversationId: string, input: { body: string; sendAt: string; mentions?: { userId: string; start: number; length: number }[]; replyTo?: string | null; /** Lo que pide cuando salga. */ ask?: AskInput | null }) {
     const x = await this.request<ScheduledMessageDTO>(`/conversations/${conversationId}/scheduled`, { method: 'POST', json: input });
     this.putScheduled(x);
     return x;
@@ -2167,8 +2430,12 @@ export class TieComsClient {
     });
     if (this.accessToken && Date.now() > this.accessExp - 60_000) await this.refresh();
     this.assertSession(generation);
-    let r = await once();
-    if (r.status === 401 && (await this.refresh())) { this.assertSession(generation); r = await once(); }
+    this.sending++;
+    let r;
+    try {
+      r = await once();
+      if (r.status === 401 && (await this.refresh())) { this.assertSession(generation); r = await once(); }
+    } finally { this.sending--; }
     this.assertSession(generation);
     if (r.status < 200 || r.status >= 300) throw await parseError(new Response(r.body || null, { status: r.status }));
     return JSON.parse(r.body) as AttachmentDTO;
@@ -2387,6 +2654,18 @@ export class TieComsClient {
   signOutMember(orgId: string, userId: string, reason?: string) {
     return this.request<{ sessions: number }>(`/organizations/${orgId}/members/${userId}/sign-out`, { method: 'POST', json: { reason: reason?.trim() || null } });
   }
+  /** «¿Es la tuya?»: otra empresa dice ser de mi dominio y yo estoy a mi nombre (docs/REGISTRO.md). */
+  async companyMatch(): Promise<CompanyMatchDTO | null> { return (await this.request<CompanyMatchResultDTO>('/me/company-match')).match; }
+  /** Es la mía (pide entrar, o entra) o no lo es (abre la mía, con ese dominio). `orgId`: por cuál contesta. */
+  async answerCompanyMatch(input: { mine: boolean; orgId: string; orgName?: string }) {
+    const r = await this.request<CompanyMatchResultDTO>('/me/company-match', { method: 'POST', json: input });
+    if (r.done === 'joined' || r.done === 'created') await this.loadBootstrap();
+    return r;
+  }
+  /** Quien administra contesta a quien pide entrar a la empresa. */
+  answerJoinRequest(orgId: string, userId: string, accept: boolean) {
+    return this.request<{ status: 'added' | 'declined' }>(`/organizations/${orgId}/requests/${userId}`, { method: 'POST', json: { accept } });
+  }
   /** Supervisión: grupos donde está la gente de mi empresa (solo owner/admin). */
   loadOversight(orgId: string) {
     return this.request<OversightDTO>(`/organizations/${orgId}/oversight`);
@@ -2419,7 +2698,7 @@ export class TieComsClient {
   }
   /** Reenvía el correo con un enlace nuevo (el anterior deja de servir). */
   resendInvitation(scope: 'organizations' | 'workspaces', id: string, invitationId: string) {
-    return this.request<{ token: string; emailSent: boolean; emailStatus: 'sent' | 'failed' | 'skipped' }>(`/${scope}/${id}/invitations/${invitationId}/resend`, { method: 'POST', json: {} });
+    return this.request<{ token: string; /** El enlace nuevo, por si el correo no sale. */ url?: string; emailSent: boolean; emailStatus: 'sent' | 'failed' | 'skipped' }>(`/${scope}/${id}/invitations/${invitationId}/resend`, { method: 'POST', json: {} });
   }
   revokeInvitation(scope: 'organizations' | 'workspaces', id: string, invitationId: string) {
     return this.request<{ ok: true }>(`/${scope}/${id}/invitations/${invitationId}`, { method: 'DELETE' });
@@ -2448,14 +2727,481 @@ export class TieComsClient {
   sendWaDraft(id: string, text?: string) { return this.request<{ status: string; error?: string }>(`/whatsapp/drafts/${id}/send`, { method: 'POST', json: text ? { text } : {} }); }
   discardWaDraft(id: string) { return this.request(`/whatsapp/drafts/${id}`, { method: 'DELETE' }); }
   revokeMcpToken(id: string) { return this.request(`/me/mcp-tokens/${id}`, { method: 'DELETE' }); }
+
+  // ---------- Guardados, encuestas, respuestas, comunidades y espacio anónimo (CH125) ----------
+  private patchMessage(conversationId: string, id: string, fn: (m: MessageDTO) => MessageDTO) {
+    const local = this.state.conversations[conversationId];
+    if (local?.messages.some((m) => m.id === id)) this.setConv(conversationId, { messages: local.messages.map((m) => (m.id === id ? fn(m) : m)) });
+  }
+
+  /** Qué tengo guardado. Un servidor anterior no lo conoce: queda en null y la app no lo ofrece. */
+  async loadSaved(): Promise<SavedIndexDTO> {
+    for (;;) {
+      await this.savedGoing;
+      const turn = this.savedTurn;
+      const saved = await this.request<SavedIndexDTO>('/saved/index');
+      if (turn === this.savedTurn) { this.set({ saved }); return saved; }
+      // Guardé o quité algo mientras venía: esta lista es de antes y desharía por un instante lo que acabo de tocar.
+    }
+  }
+  private savedTurn = 0;
+  private savedGoing: Promise<unknown> = Promise.resolve();
+  private patchSaved(id: string, folderId: string | null | undefined) {
+    const s = this.state.saved;
+    if (!s) return;
+    const messages = { ...s.messages };
+    if (folderId === undefined) delete messages[id]; else messages[id] = folderId;
+    const count = (f: string) => Object.values(messages).filter((x) => x === f).length;
+    this.set({ saved: { total: s.total + Number(id in messages) - Number(id in s.messages), messages, folders: s.folders.map((f) => ({ ...f, count: count(f.id) })) } });
+  }
+  /** Se pinta ya; si el servidor no lo acepta, solo ese mensaje vuelve a como estaba. */
+  private async changeSaved(id: string, folderId: string | null | undefined, sending: Promise<unknown>) {
+    const was = this.state.saved?.messages[id];
+    this.savedTurn++;
+    this.patchSaved(id, folderId);
+    this.savedGoing = Promise.allSettled([this.savedGoing, sending]);
+    try { await sending; } catch (e) { this.patchSaved(id, was); throw e; }
+  }
+  /** Guarda un mensaje, o lo mueve de carpeta (null = sin carpeta). */
+  saveMessage(id: string, folderId?: string | null) {
+    return this.changeSaved(id, folderId === undefined ? this.state.saved?.messages[id] ?? null : folderId,
+      this.request(`/saved/messages/${id}`, { method: 'PUT', json: folderId === undefined ? {} : { folderId } }));
+  }
+  unsaveMessage(id: string) { return this.changeSaved(id, undefined, this.request(`/saved/messages/${id}`, { method: 'DELETE' })); }
+  listSaved(q: { folder?: string; kind?: SavedKind; q?: string; before?: string; limit?: number } = {}, signal?: AbortSignal) {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '') p.set(k, String(v));
+    return this.request<SavedPageDTO>(`/saved?${p}`, { signal });
+  }
+  async createSavedFolder(name: string) { const f = await this.request<SavedFolderDTO>('/saved/folders', { method: 'POST', json: { name } }); await this.loadSaved(); return f; }
+  async renameSavedFolder(id: string, name: string) { await this.request(`/saved/folders/${id}`, { method: 'PATCH', json: { name } }); await this.loadSaved(); }
+  async deleteSavedFolder(id: string) { await this.request(`/saved/folders/${id}`, { method: 'DELETE' }); await this.loadSaved(); }
+
+  private pollTurns = new PollTurns();
+  /** Vota (o quita el voto con la lista vacía). Se pinta ya; el servidor confirma con los votos de todos. */
+  async votePoll(m: MessageDTO, optionIds: string[]) {
+    const me = this.state.data?.me.id, now = this.state.conversations[m.conversationId]?.messages.find((x) => x.id === m.id) ?? m;
+    const r = await this.pollTurns.vote(m.id, now.poll?.mine ?? [], optionIds,
+      (ids) => this.patchMessage(m.conversationId, m.id, (x) => (x.poll ? { ...x, poll: pollAfterVote(x.poll, ids, me) } : x)),
+      () => this.request<{ message: MessageDTO }>(`/messages/${m.id}/poll/vote`, { method: 'PUT', json: { optionIds }, signal: AbortSignal.timeout?.(15_000) }));
+    if (r) this.upsertLocal(r.message);
+  }
+  /** Voté desde otro de mis dispositivos, o es el eco de lo que acabo de tocar. De una encuesta secreta no llega qué elegí: se le pregunta al servidor. */
+  private async votedElsewhere(conversationId: string, messageId: string, optionIds?: string[]) {
+    if (this.pollTurns.want(messageId) || !this.state.conversations[conversationId]?.messages.some((m) => m.id === messageId && m.poll)) return;
+    const mine = optionIds ?? (await this.pollVotes(messageId).catch(() => null))?.mine;
+    if (mine && !this.pollTurns.want(messageId)) this.patchMessage(conversationId, messageId, (m) => (m.poll ? { ...m, poll: { ...m.poll, mine } } : m));
+  }
+  /** Con más de 60 votos el mensaje no trae quién votó qué: se pide al abrir la lista. */
+  pollVotes(messageId: string) { return this.request<{ poll: PollDTO }>(`/messages/${messageId}/poll`).then((r) => r.poll); }
+  async closePoll(m: MessageDTO) { this.upsertLocal((await this.request<{ message: MessageDTO }>(`/messages/${m.id}/poll/close`, { method: 'POST', json: {} })).message); }
+
+  /** Lo que me piden en un chat (lista completa, del más viejo al más nuevo). */
+  private applyAsks(conversationId: string, asks: PendingAskDTO[]) {
+    this.patchConversationMeta(conversationId, { asks: asks.length ? asks : undefined });
+    // En un grupo grande el mensaje no trae quién va en qué: si ya no está pendiente, cumplí (quizá desde otro dispositivo).
+    const local = this.state.conversations[conversationId];
+    const left = new Set(asks.map((a) => a.messageId));
+    if (local?.messages.some((m) => m.ask?.mine === 'pending' && !left.has(m.id))) {
+      this.setConv(conversationId, { messages: local.messages.map((m) => (m.ask?.mine === 'pending' && !left.has(m.id) ? { ...m, ask: { ...m.ask, mine: 'done' as const } } : m)) });
+    }
+  }
+  private async askAction(m: Pick<MessageDTO, 'id' | 'conversationId'>, action: 'confirm' | 'decline' | 'withdraw', json: object = {}) {
+    const r = await this.request<{ message: MessageDTO }>(`/messages/${m.id}/ask/${action}`, { method: 'POST', json });
+    this.upsertLocal(r.message);
+    if (action !== 'withdraw') this.applyAsks(m.conversationId, (this.state.data?.conversations.find((c) => c.id === m.conversationId)?.asks ?? []).filter((a) => a.messageId !== m.id));
+  }
+  confirmAsk(m: Pick<MessageDTO, 'id' | 'conversationId'>) { return this.askAction(m, 'confirm'); }
+  /** «No puedo responder ahora»: libera el chat y le avisa a quien preguntó. */
+  declineAsk(m: Pick<MessageDTO, 'id' | 'conversationId'>, note?: string) { return this.askAction(m, 'decline', note?.trim() ? { note: note.trim() } : {}); }
+  withdrawAsk(m: Pick<MessageDTO, 'id' | 'conversationId'>) { return this.askAction(m, 'withdraw'); }
+  /** Confirma de una vez todo lo que solo pide «Recibido» en un chat. */
+  async confirmAsks(conversationId: string) {
+    const r = await this.request<{ confirmed: number; asks: PendingAskDTO[] }>(`/conversations/${conversationId}/asks/confirm`, { method: 'POST', json: {} });
+    this.applyAsks(conversationId, r.asks);
+    return r.confirmed;
+  }
+  askDetail(messageId: string) { return this.request<{ ask: AskDTO }>(`/messages/${messageId}/ask`).then((r) => r.ask); }
+  askProof(messageId: string) { return this.request<AskProofDTO>(`/messages/${messageId}/ask/proof`); }
+
+  private communityTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Cambió una comunidad. Si no la tengo, me acaban de sumar. Se espacia: entran muchas personas seguidas y avisa a todas. */
+  private communityChanged(id: string) {
+    if (!this.state.data?.workspaces.some((w) => w.id === id)) return this.scheduleBootstrap();
+    if (this.communityTimers.has(id)) return;
+    this.communityTimers.set(id, setTimeout(() => { this.communityTimers.delete(id); void this.loadCommunity(id).catch(() => {}); }, 300 + Math.random() * 1200));
+  }
+  /** Lo que una empresa cuenta de sí misma: lema, descripción, productos… Un servidor anterior no lo tiene (404). */
+  async loadCompany(id: string, /** Para guardar encima hay que partir de lo que hay ahora, no de lo de hace unos segundos. */ now = false): Promise<OrgProfileDTO> {
+    const p = await this.sharedGet<OrgProfileDTO>(`/organizations/${id}/profile`, now ? 0 : undefined);
+    this.set({ companies: { ...this.state.companies, [id]: p } });
+    return p;
+  }
+  /** Lo que se guarda del perfil de una empresa queda a la vista de una, sin volver a pedirlo. */
+  private keepCompany(id: string, p: Partial<OrgProfileDTO>) {
+    // Lo pedido hace unos segundos ya no es lo que hay.
+    this.sharedGets.delete(`/organizations/${id}/profile`);
+    const was = this.state.companies[id];
+    if (was) this.set({ companies: { ...this.state.companies, [id]: { ...was, ...p } } });
+  }
+  async saveCompany(id: string, input: OrgProfilePatch): Promise<OrgProfileDTO> {
+    const p = await this.request<OrgProfileDTO>(`/organizations/${id}/profile`, { method: 'PUT', json: input });
+    this.keepCompany(id, p);
+    return p;
+  }
+  /** Una foto para la portada, lo que ofrece o la galería. Queda en el perfil cuando se guarda. */
+  addShowPhoto(owner: ShowOwner, image: Blob) { return this.request<ShowPhotoDTO>(`/${owner.kind === 'company' ? 'organizations' : 'communities'}/${owner.id}/photos`, { method: 'POST', body: image, headers: { 'content-type': image.type || 'image/jpeg' } }); }
+  /** Lee una página web y propone el perfil: no guarda nada. */
+  suggestShow(owner: ShowOwner, url: string, lang: 'es' | 'en') { return this.request<ShowSuggestDTO>(owner.kind === 'company' ? `/organizations/${owner.id}/profile/suggest` : `/communities/${owner.id}/suggest`, { method: 'POST', json: { url, lang } }); }
+  /** Los papeles para contratar: RUT, cámara de comercio, certificación bancaria, portafolio. */
+  async addCompanyDocument(id: string, file: Blob, about: OrgDocumentInput): Promise<OrgDocumentDTO[]> {
+    const q = new URLSearchParams({ kind: about.kind, name: about.name, ...(about.issuedOn ? { issuedOn: about.issuedOn } : {}) });
+    const { documents } = await this.request<{ documents: OrgDocumentDTO[] }>(`/organizations/${id}/documents?${q}`, { method: 'POST', body: file, headers: { 'content-type': 'application/octet-stream' } });
+    this.keepCompany(id, { documents });
+    return documents;
+  }
+  async removeCompanyDocument(id: string, documentId: string): Promise<OrgDocumentDTO[]> {
+    const { documents } = await this.request<{ documents: OrgDocumentDTO[] }>(`/organizations/${id}/documents/${documentId}`, { method: 'DELETE' });
+    this.keepCompany(id, { documents });
+    return documents;
+  }
+  /** Una dirección que dura cinco minutos. */
+  openCompanyDocument(id: string, documentId: string) { return this.request<{ url: string; name: string; type: string }>(`/organizations/${id}/documents/${documentId}`); }
+  /** Las empresas de una comunidad, con lo que ofrece cada una. */
+  communityCompanies(id: string) { return this.request<{ companies: CommunityCompanyDTO[] }>(`/communities/${id}/companies`).then((r) => r.companies); }
+  async loadCommunity(id: string): Promise<CommunityDTO> {
+    let c: CommunityDTO;
+    try { c = await this.request<CommunityDTO>(`/communities/${id}`); }
+    catch (e) {
+      // Me sacaron, me salí o la archivaron.
+      if (e instanceof ApiRequestError && e.status === 404) { const { [id]: _, ...communities } = this.state.communities; this.set({ communities }); this.scheduleBootstrap(); }
+      throw e;
+    }
+    this.putCommunity(c);
+    const known = new Set(this.state.data?.people.map((p) => p.id));
+    if (c.memberIds.some((p) => p !== this.state.data?.me.id && !known.has(p))) this.scheduleBootstrap();
+    return c;
+  }
+  private putCommunity(c: CommunityDTO) {
+    const { description, icon, color, photoUrl, coverUrl, announcementsId, joinPolicy, membersCreate, anon, requests, more, boards, store } = c;
+    this.set({ communities: { ...this.state.communities, [c.id]: c } });
+    this.patchCommunity(c.id, () => ({ description, icon, color, photoUrl, coverUrl, announcementsId, joinPolicy, membersCreate, anon, requests, more, boards, store }), { name: c.name, memberIds: c.memberIds });
+    this.bootDirty = true; this.schedulePersist();
+  }
+  /** Lo que se ve de la comunidad en la lista de chats (y en su página, si está abierta). */
+  private patchCommunity(id: string, fn: (c: CommunityInfoDTO) => Partial<CommunityInfoDTO>, space: { name?: string; memberIds?: string[] } = {}) {
+    const d = this.state.data, w = d?.workspaces.find((x) => x.id === id);
+    if (!d || !w?.community) return;
+    const patch = fn(w.community), open = this.state.communities[id];
+    this.set({
+      data: { ...d, workspaces: d.workspaces.map((x) => (x.id === id ? { ...x, ...space, community: { ...x.community!, ...patch } } : x)) },
+      ...(open ? { communities: { ...this.state.communities, [id]: { ...open, ...patch } } } : {}),
+    });
+  }
+  /** Tras un cambio mío: la comunidad y, si nació o murió un grupo, la lista de chats. */
+  private async afterCommunity<T>(id: string, work: Promise<T>, lists = false): Promise<T> {
+    const r = await work;
+    await Promise.all([this.loadCommunity(id).catch(() => {}), lists ? this.loadBootstrap().catch(() => {}) : null]);
+    return r;
+  }
+  discoverCommunities() { return this.request<{ communities: CommunityCardDTO[] }>('/communities/discover').then((r) => r.communities); }
+  async createCommunity(input: CreateCommunityInput) {
+    const r = await this.request<{ id: string; announcementsId: string; conversationIds: string[] }>('/communities', { method: 'POST', json: input });
+    await this.loadBootstrap();
+    return r;
+  }
+  updateCommunity(id: string, patch: { name?: string; description?: string; icon?: string | null; color?: string | null; joinPolicy?: 'invite' | 'org'; membersCreate?: boolean; anonWords?: string[]; show?: CommunityShowPatch }) {
+    return this.afterCommunity(id, this.request(`/communities/${id}`, { method: 'PATCH', json: patch }));
+  }
+  setCommunityPhoto(id: string, blob: Blob) { return this.afterCommunity(id, this.request(`/communities/${id}/avatar`, { method: 'PUT', body: blob, headers: { 'content-type': blob.type || 'image/jpeg' } })); }
+  removeCommunityPhoto(id: string) { return this.afterCommunity(id, this.request(`/communities/${id}/avatar`, { method: 'DELETE' })); }
+  joinCommunity(id: string) { return this.afterCommunity(id, this.request(`/communities/${id}/join`, { method: 'POST', json: {} }), true); }
+  /** Enlace para entrar: vale para cualquier empresa. */
+  communityInvite(id: string) { return this.request<{ url: string; expiresAt: string | null }>(`/communities/${id}/invite`, { method: 'POST', json: {} }); }
+  /** `force`: ya se le avisó que hay compras pagadas (conflict, reason «store_paid»). */
+  async archiveCommunity(id: string, force = false) { await this.request(`/communities/${id}${force ? '?force=true' : ''}`, { method: 'DELETE' }); await this.loadBootstrap(); }
+  createCommunityGroup(id: string, input: { name: string; description?: string; access?: Exclude<CommunityAccess, 'announcements'>; anon?: boolean; memberIds?: string[] }) {
+    return this.afterCommunity(id, this.request<{ conversationId: string }>(`/communities/${id}/groups`, { method: 'POST', json: input }), true);
+  }
+  updateCommunityGroup(id: string, conversationId: string, patch: { description?: string; access?: Exclude<CommunityAccess, 'announcements'>; anon?: boolean }) {
+    return this.afterCommunity(id, this.request(`/communities/${id}/groups/${conversationId}`, { method: 'PATCH', json: patch }), patch.anon !== undefined);
+  }
+  joinCommunityGroup(id: string, conversationId: string) {
+    return this.afterCommunity(id, this.request<{ conversationId: string; joined: boolean }>(`/communities/${id}/groups/${conversationId}/join`, { method: 'POST', json: {} }), true);
+  }
+  /** Pedir entrar a un grupo privado. Si mientras tanto se abrió, entro de una vez. */
+  async requestCommunityGroup(id: string, conversationId: string) {
+    const r = await this.request<{ conversationId: string; joined: boolean; requested: boolean }>(`/communities/${id}/groups/${conversationId}/request`, { method: 'POST', json: {} });
+    return this.afterCommunity(id, Promise.resolve(r), r.joined);
+  }
+  cancelCommunityRequest(id: string, conversationId: string) { return this.afterCommunity(id, this.request(`/communities/${id}/groups/${conversationId}/request`, { method: 'DELETE' })); }
+  answerCommunityRequest(id: string, conversationId: string, userId: string, accept: boolean | null) {
+    return this.afterCommunity(id, this.request(`/communities/${id}/groups/${conversationId}/requests/${userId}`, { method: 'POST', json: { accept } }));
+  }
+  addCommunityMembers(id: string, userIds: string[]) { return this.afterCommunity(id, this.request<{ added: string[] }>(`/communities/${id}/members`, { method: 'POST', json: { userIds } })); }
+  /** Salir, o sacar a alguien. `force`: aunque tenga una entrada pagada o un pago por confirmar (conflict, reason «has_purchases»). */
+  async removeCommunityMember(id: string, userId: string, force = false) {
+    const work = this.request(`/communities/${id}/members/${userId}${force ? '?force=true' : ''}`, { method: 'DELETE' });
+    if (userId !== this.state.data?.me.id) return void (await this.afterCommunity(id, work));
+    await work;
+    const { [id]: _, ...communities } = this.state.communities;
+    this.set({ communities });
+    await this.loadBootstrap();
+  }
+  setCommunityAdmin(id: string, userId: string, admin: boolean) { return this.afterCommunity(id, this.request(`/communities/${id}/members/${userId}/admin`, { method: 'PUT', json: { admin } })); }
+
+  /** Lo que publiqué desde aquí, para no contarlo como nuevo; y los avisos que llegaron mientras se publicaba. */
+  private anonOwn = new Set<string>();
+  private anonPosting = 0;
+  private anonHeld: Extract<AccountEvent, { type: 'anon.updated' }>[] = [];
+  private anonChanged(e: Extract<AccountEvent, { type: 'anon.updated' }>) {
+    if (e.what === 'post' && this.anonPosting) { this.anonHeld.push(e); return; }
+    const r = this.state.anonRevision, next = { ...r };
+    for (const k of [e.communityId, e.roomId, e.postId]) next[k] = (r[k] ?? 0) + 1;
+    this.set({ anonRevision: next });
+    if (e.what === 'post' && !this.anonOwn.has(e.postId)) this.patchAnonUnread(e.communityId, e.roomId, (n) => n + 1);
+  }
+  /** Lo nuevo de un grupo anónimo, o de todos. El total es la suma. */
+  private patchAnonUnread(id: string, roomId: string | null, fn: (n: number) => number) {
+    this.patchCommunity(id, (c) => {
+      if (!c.anon) return {};
+      const rooms = c.anon.rooms.map((x) => (!roomId || x.id === roomId ? { ...x, unread: Math.max(0, fn(x.unread)) } : x));
+      return { anon: { rooms, unread: rooms.reduce((n, x) => n + x.unread, 0) } };
+    });
+  }
+  createAnonRoom(communityId: string, input: { name: string; icon?: string | null; description?: string }) {
+    return this.afterCommunity(communityId, this.request<{ roomId: string }>(`/communities/${communityId}/rooms`, { method: 'POST', json: input }));
+  }
+  updateAnonRoom(communityId: string, roomId: string, patch: { name?: string; icon?: string | null; description?: string; archived?: boolean }) {
+    return this.afterCommunity(communityId, this.request(`/communities/${communityId}/rooms/${roomId}`, { method: 'PATCH', json: patch }));
+  }
+  /** Lo de un grupo anónimo; sin `room`, lo de todos los de la comunidad. */
+  anonFeed(communityId: string, q: { room?: string; sort?: AnonSort; tag?: AnonTag; q?: string; mine?: boolean; offset?: number; limit?: number } = {}, signal?: AbortSignal) {
+    const p = new URLSearchParams();
+    for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '' && v !== false) p.set(k, v === true ? '1' : String(v));
+    return this.request<AnonFeedDTO>(`/communities/${communityId}/anon?${p}`, { signal });
+  }
+  async anonSeen(communityId: string, roomId?: string) {
+    this.patchAnonUnread(communityId, roomId ?? null, () => 0);
+    await this.request(`/communities/${communityId}/anon/seen`, { method: 'POST', json: roomId ? { roomId } : {} });
+  }
+  anonThread(postId: string, signal?: AbortSignal) { return this.request<AnonThreadDTO>(`/anon/posts/${postId}`, { signal }); }
+  async anonPost(communityId: string, input: AnonPostInput) {
+    this.anonPosting++;
+    try {
+      const { post } = await this.request<{ post: AnonPostDTO }>(`/communities/${communityId}/anon/posts`, { method: 'POST', json: input, signal: AbortSignal.timeout?.(30_000) });
+      this.anonOwn.add(post.id);
+      return post;
+    } finally {
+      if (!--this.anonPosting) for (const e of this.anonHeld.splice(0)) this.anonChanged(e);
+    }
+  }
+  anonEditPost(id: string, body: string) { return this.request<{ post: AnonPostDTO }>(`/anon/posts/${id}`, { method: 'PATCH', json: { body } }).then((r) => r.post); }
+  anonDeletePost(id: string) { return this.request(`/anon/posts/${id}`, { method: 'DELETE' }); }
+  /** `clientId`: uno por borrador, para que reintentar no lo publique dos veces. */
+  anonComment(postId: string, body: string, parentId?: string | null, clientId?: string) { return this.request<{ comment: AnonCommentDTO }>(`/anon/posts/${postId}/comments`, { method: 'POST', json: { body, ...(parentId ? { parentId } : {}), ...(clientId ? { clientId } : {}) }, signal: AbortSignal.timeout?.(30_000) }).then((r) => r.comment); }
+  anonEditComment(id: string, body: string) { return this.request<{ comment: AnonCommentDTO }>(`/anon/comments/${id}`, { method: 'PATCH', json: { body } }).then((r) => r.comment); }
+  anonDeleteComment(id: string) { return this.request(`/anon/comments/${id}`, { method: 'DELETE' }); }
+  anonVote(target: 'posts' | 'comments', id: string, value: -1 | 0 | 1) { return this.request<{ score: number; myVote: -1 | 0 | 1 }>(`/anon/${target}/${id}/vote`, { method: 'PUT', json: { value } }); }
+  anonVotePoll(postId: string, optionIds: string[]) { return this.request<{ post: AnonPostDTO }>(`/anon/posts/${postId}/poll`, { method: 'PUT', json: { optionIds }, signal: AbortSignal.timeout?.(15_000) }).then((r) => r.post); }
+  anonReport(target: 'posts' | 'comments', id: string, reason: string) { return this.request(`/anon/${target}/${id}/report`, { method: 'POST', json: { reason } }); }
+  anonReports(communityId: string) { return this.request<{ reports: AnonReportDTO[] }>(`/communities/${communityId}/anon/reports`).then((r) => r.reports); }
+  anonModerate(target: 'posts' | 'comments', id: string, action: 'remove' | 'restore' | 'lock' | 'unlock' | 'pin' | 'unpin' | 'mute' | 'unmute' | 'dismiss', days?: number) {
+    return this.request<{ post?: AnonPostDTO; comment?: AnonCommentDTO | null }>(`/anon/${target}/${id}/moderate`, { method: 'POST', json: { action, ...(days ? { days } : {}) } });
+  }
+
+  // ---------- Participar con un alias en un grupo ----------
+  /** Lo escribí yo en anónimo, hoy u otro de estos días: no me lo aviso a mí. */
+  private fromMyAlias(m: MessageDTO) {
+    const me = m.anon && this.state.anonMe[m.conversationId];
+    return !!me && (me.alias.key === m.anon!.key || me.mine.includes(m.anon!.key));
+  }
+  /**
+   * Mi propio mensaje anónimo no es nuevo para mí, aunque salga del chat enseguida. El servidor no mueve mi lectura al escribirlo
+   * (la hora diría quién fue), así que se la cuento yo un rato después, y solo si no tenía nada más por leer.
+   */
+  private ownAnon(m: MessageDTO) {
+    const c = this.state.data?.conversations.find((x) => x.id === m.conversationId);
+    if (!c || m.seq <= c.lastReadSeq) return;
+    this.seenAhead(c.id).add(m.seq);
+    if (this.unreadAfter(c.id, m.seq, c.lastReadSeq, c.historyFromSeq)) this.refreshSeenAhead(c.id);
+    else this.markRead(c.id, m.seq, 20_000 + Math.random() * 40_000);
+  }
+  /** De qué día es el alias que conozco en cada chat. Cambia a las 4 de la mañana (hora de Bogotá), igual que en el servidor. */
+  private aliasDay = new Map<string, string>();
+  private aliasToday = () => new Date(Date.now() - 9 * 3_600_000).toISOString().slice(0, 10);
+  /**
+   * Avisa de un mensaje anónimo, menos si es mío: pude escribirlo en otra pestaña o en otro equipo. Si aquí aún no sé cuál es mi
+   * alias de hoy, lo pregunto una vez; con un respiro, para que no pregunten a la vez todos los que están en el grupo.
+   */
+  private async unlessMine(m: MessageDTO, tell: () => void) {
+    const id = m.conversationId, generation = this.sessionGeneration;
+    if (this.aliasDay.get(id) !== this.aliasToday()) {
+      await new Promise((r) => setTimeout(r, Math.random() * 1200));
+      if (generation !== this.sessionGeneration) return;
+      if (this.aliasDay.get(id) !== this.aliasToday()) await this.sharedGet<AnonMeDTO>(`/anon/conversations/${id}/me`).then((me) => this.putAnonMe(id, me)).catch(() => {});
+      if (generation !== this.sessionGeneration) return;
+    }
+    if (this.fromMyAlias(m)) this.ownAnon(m); else tell();
+  }
+  /** Permitir, o quitar, escribir en anónimo en un grupo que no es de una comunidad. */
+  async letAnon(conversationId: string, on: boolean) {
+    await this.request(`/anon/conversations/${conversationId}`, { method: 'PUT', json: { on } });
+    await this.loadBootstrap();
+  }
+  async loadAnonMe(conversationId: string) {
+    const me = await this.request<AnonMeDTO>(`/anon/conversations/${conversationId}/me`);
+    this.putAnonMe(conversationId, me);
+    return me;
+  }
+  private putAnonMe(conversationId: string, me: AnonMeDTO) {
+    this.aliasDay.set(conversationId, this.aliasToday());
+    this.set({ anonMe: { ...this.state.anonMe, [conversationId]: me } });
+  }
+  /**
+   * Va por su propio camino, no por la cola de envíos: lo pendiente se guarda en el dispositivo y diría que es mío. Con tope de
+   * espera (igual que publicar y comentar): mientras tanto la caja no deja seguir, y reintentar con el mismo id no lo repite.
+   */
+  async sendAnon(conversationId: string, body: string, replyTo?: string | null, clientMessageId: string = uid(), topicId?: string | null) {
+    const r = await this.request<{ message: MessageDTO }>(`/anon/conversations/${conversationId}/messages`, { method: 'POST', json: { clientMessageId, body, ...(replyTo ? { replyTo } : {}), ...(topicId ? { topicId } : {}) }, signal: AbortSignal.timeout?.(30_000) });
+    // El alias queda asignado al escribir por primera vez en el día: si alguien tomó antes el que me mostraba, o ya es otro día, el mío es este.
+    const me = this.state.anonMe[conversationId], alias = r.message.anon;
+    if (me && alias) this.set({ anonMe: { ...this.state.anonMe, [conversationId]: { ...me, alias, mine: me.mine.includes(alias.key) ? me.mine : [...me.mine, alias.key] } } });
+    this.upsertLocal(r.message);
+    this.bumpMeta(r.message);
+    this.ownAnon(r.message);
+    return r.message;
+  }
+  async editAnon(id: string, body: string) { this.upsertLocal((await this.request<{ message: MessageDTO }>(`/anon/messages/${id}`, { method: 'PATCH', json: { body } })).message); }
+  async removeAnon(id: string) { this.upsertLocal((await this.request<{ message: MessageDTO }>(`/anon/messages/${id}`, { method: 'DELETE' })).message); }
+  moderateAnon(id: string, action: 'remove' | 'mute' | 'unmute', days?: number) { return this.request(`/anon/messages/${id}/moderate`, { method: 'POST', json: { action, ...(days ? { days } : {}) } }); }
+
+  // ---------- Tableros ----------
+  private boardTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** Cada petición de un tablero: solo cuenta la última, y ninguna pisa un cambio mío que va en camino. */
+  private boardAsk = new Map<string, number>();
+  private boardBusy = new Map<string, number>();
+  private boardChanged(e: Extract<AccountEvent, { type: 'board.updated' }>) {
+    if (this.state.boards[e.boardId]) this.reloadBoard(e.boardId);
+    // Los números de la lista (cuántas hay, cuántas nuevas).
+    if (e.what !== 'comment') this.communityChanged(e.communityId);
+  }
+  private reloadBoard(id: string) {
+    if (this.boardTimers.has(id)) return;
+    this.boardTimers.set(id, setTimeout(() => {
+      this.boardTimers.delete(id);
+      if (this.boardBusy.get(id)) return this.reloadBoard(id);
+      void this.loadBoard(id).catch(() => {});
+    }, 200 + Math.random() * 400));
+  }
+  async loadBoard(id: string): Promise<BoardDTO> {
+    const n = (this.boardAsk.get(id) ?? 0) + 1;
+    this.boardAsk.set(id, n);
+    let b: BoardDTO;
+    try { b = await this.request<BoardDTO>(`/boards/${id}`); }
+    catch (e) {
+      if (e instanceof ApiRequestError && e.status === 404) { const { [id]: _, ...boards } = this.state.boards; this.set({ boards }); }
+      throw e;
+    }
+    if (this.boardAsk.get(id) === n && !this.boardBusy.get(id)) this.set({ boards: { ...this.state.boards, [id]: b } });
+    return b;
+  }
+  private patchBoard(id: string, fn: (b: BoardDTO) => Partial<BoardDTO>) {
+    const b = this.state.boards[id];
+    if (b) this.set({ boards: { ...this.state.boards, [id]: { ...b, ...fn(b) } } });
+  }
+  private putCard(card: BoardCardDTO) {
+    this.patchBoard(card.boardId, (b) => ({ cards: b.cards.some((c) => c.id === card.id) ? b.cards.map((c) => (c.id === card.id ? card : c)) : [card, ...b.cards] }));
+  }
+  /** Un cambio que se pinta ya. Si el servidor no lo acepta, vuelve a como está allá. */
+  private async boardWork<T>(boardId: string, paint: (b: BoardDTO) => Partial<BoardDTO>, work: () => Promise<T>): Promise<T> {
+    this.patchBoard(boardId, paint);
+    this.boardBusy.set(boardId, (this.boardBusy.get(boardId) ?? 0) + 1);
+    let failed = true;
+    try { const r = await work(); failed = false; return r; }
+    finally {
+      this.boardBusy.set(boardId, this.boardBusy.get(boardId)! - 1);
+      if (failed) void this.loadBoard(boardId).catch(() => {});
+    }
+  }
+  async createBoard(communityId: string, input: CreateBoardInput) { return this.afterCommunity(communityId, this.request<{ boardId: string }>(`/communities/${communityId}/boards`, { method: 'POST', json: input })); }
+  async updateBoard(id: string, communityId: string, patch: UpdateBoardInput) {
+    await this.afterCommunity(communityId, this.request(`/boards/${id}`, { method: 'PATCH', json: patch }));
+    if (patch.archived) { const { [id]: _, ...boards } = this.state.boards; this.set({ boards }); } else await this.loadBoard(id);
+  }
+  async boardSeen(id: string, communityId: string) {
+    this.patchCommunity(communityId, (c) => (c.boards ? { boards: c.boards.map((b) => (b.id === id ? { ...b, fresh: 0 } : b)) } : {}));
+    await this.request(`/boards/${id}/seen`, { method: 'POST', json: {} });
+  }
+  async createCard(boardId: string, input: BoardCardInput) { const { card } = await this.request<{ card: BoardCardDTO }>(`/boards/${boardId}/cards`, { method: 'POST', json: input }); this.putCard(card); return card; }
+  async updateCard(id: string, patch: UpdateBoardCardInput) { const { card } = await this.request<{ card: BoardCardDTO }>(`/cards/${id}`, { method: 'PATCH', json: patch }); this.putCard(card); return card; }
+  moveCard(card: BoardCardDTO, columnId: string, beforeId: string | null = null) {
+    return this.boardWork(card.boardId, (b) => ({ cards: cardMoved(b, card.id, columnId, beforeId) }), async () => {
+      this.putCard((await this.request<{ card: BoardCardDTO }>(`/cards/${card.id}/move`, { method: 'POST', json: { columnId, beforeId } })).card);
+    });
+  }
+  removeCard(card: BoardCardDTO) { return this.boardWork(card.boardId, (b) => ({ cards: b.cards.filter((c) => c.id !== card.id) }), () => this.request(`/cards/${card.id}`, { method: 'DELETE' })); }
+  async restoreCard(card: BoardCardDTO) { await this.request(`/cards/${card.id}/restore`, { method: 'POST', json: {} }); await this.loadBoard(card.boardId); }
+  cardDetail(id: string, signal?: AbortSignal) { return this.request<BoardCardDetailDTO>(`/cards/${id}`, { signal }); }
+  cardInterest(card: BoardCardDTO, on: boolean) {
+    return this.boardWork(card.boardId, (b) => ({ cards: b.cards.map((c) => (c.id === card.id && c.iAmIn !== on ? { ...c, iAmIn: on, interested: Math.max(0, c.interested + (on ? 1 : -1)) } : c)) }),
+      async () => { this.putCard((await this.request<{ card: BoardCardDTO }>(`/cards/${card.id}/interest`, on ? { method: 'PUT', json: {} } : { method: 'DELETE' })).card); });
+  }
+  async commentCard(card: BoardCardDTO, body: string) {
+    const { comment } = await this.request<{ comment: BoardCommentDTO }>(`/cards/${card.id}/comments`, { method: 'POST', json: { body } });
+    this.patchBoard(card.boardId, (b) => ({ cards: b.cards.map((c) => (c.id === card.id ? { ...c, comments: c.comments + 1 } : c)) }));
+    return comment;
+  }
+  removeCardComment(id: string) { return this.request(`/board-comments/${id}`, { method: 'DELETE' }); }
+
+  // ---------- Compras ----------
+  private storeTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  /** `seats`: solo cambió cuántos cupos quedan por la compra de alguien. Eso no cambia lo que debo ni lo que hay a la venta. */
+  private storeChanged(communityId: string, seats: boolean) {
+    if (!seats) this.communityChanged(communityId);
+    if (!this.state.stores[communityId] || this.storeTimers.has(communityId)) return;
+    this.storeTimers.set(communityId, setTimeout(() => { this.storeTimers.delete(communityId); void this.loadStore(communityId).catch(() => {}); }, 200 + Math.random() * 600));
+  }
+  private storeAsk = new Map<string, number>();
+  async loadStore(communityId: string): Promise<StoreDTO> {
+    const n = (this.storeAsk.get(communityId) ?? 0) + 1;
+    this.storeAsk.set(communityId, n);
+    const st = await this.request<StoreDTO>(`/communities/${communityId}/store`);
+    if (this.storeAsk.get(communityId) === n) this.set({ stores: { ...this.state.stores, [communityId]: st } });
+    return st;
+  }
+  /** Tras una compra o un cambio en la tienda: la tienda y lo que se debe. */
+  private async afterStore<T>(communityId: string, work: Promise<T>): Promise<T> {
+    const r = await work;
+    await Promise.all([this.loadStore(communityId).catch(() => {}), this.loadCommunity(communityId).catch(() => {})]);
+    return r;
+  }
+  createStoreItem(communityId: string, input: CreateStoreItemInput, lang: 'es' | 'en' = 'es') { return this.afterStore(communityId, this.request<{ itemId: string }>(`/communities/${communityId}/store/items`, { method: 'POST', json: { ...input, lang } })); }
+  updateStoreItem(communityId: string, itemId: string, patch: UpdateStoreItemInput) { return this.afterStore(communityId, this.request(`/store/items/${itemId}`, { method: 'PATCH', json: patch })); }
+  saveStore(communityId: string, x: StoreSettingsInput) { return this.afterStore(communityId, this.request(`/communities/${communityId}/store/settings`, { method: 'PUT', json: x })); }
+  buy(communityId: string, itemId: string, input: CreateOrderInput = {}) { return this.afterStore(communityId, this.request<{ order: OrderDTO }>(`/store/items/${itemId}/orders`, { method: 'POST', json: input })).then((r) => r.order); }
+  payTest(communityId: string, orderId: string, approve: boolean) { return this.afterStore(communityId, this.request<{ order: OrderDTO; declined: boolean }>(`/store/orders/${orderId}/pay-test`, { method: 'POST', json: { approve } })); }
+  /** «Ya pagué» (por fuera), o que todavía no. */
+  markSent(communityId: string, orderId: string, sent: boolean) { return this.afterStore(communityId, this.request<{ order: OrderDTO }>(`/store/orders/${orderId}/sent`, { method: 'POST', json: { sent } })).then((r) => r.order); }
+  cancelOrder(communityId: string, orderId: string) { return this.afterStore(communityId, this.request(`/store/orders/${orderId}/cancel`, { method: 'POST', json: {} })); }
+  storePeople(itemId: string, signal?: AbortSignal) { return this.request<StorePeopleDTO>(`/store/items/${itemId}/people`, { signal }); }
+  /** `force`: aunque ya tenga la suya o no queden cupos (conflict con `details.canForce`). */
+  confirmOrder(communityId: string, orderId: string, input: { note?: string; force?: boolean } = {}) { return this.afterStore(communityId, this.request<{ order: OrderDTO }>(`/store/orders/${orderId}/confirm`, { method: 'POST', json: input })).then((r) => r.order); }
+  registerPayment(communityId: string, itemId: string, input: { userId: string; qty?: number; note?: string; force?: boolean }) { return this.afterStore(communityId, this.request<{ order: OrderDTO }>(`/store/items/${itemId}/payments`, { method: 'POST', json: input })).then((r) => r.order); }
+  refundOrder(communityId: string, orderId: string, note = '') { return this.afterStore(communityId, this.request<{ order: OrderDTO }>(`/store/orders/${orderId}/refund`, { method: 'POST', json: { note } })).then((r) => r.order); }
+  markInvoiceSent(orderId: string, sent: boolean) { return this.request<{ order: OrderDTO }>(`/store/orders/${orderId}/invoice`, { method: 'POST', json: { sent } }).then((r) => r.order); }
+  remindFee(itemId: string, keys?: string[]) { return this.request<{ reminded: string[] }>(`/store/items/${itemId}/remind`, { method: 'POST', json: keys ? { keys } : {} }).then((r) => r.reminded); }
+  /** Se marcó por error: `entered` personas de esa entrada vuelven a quedar por entrar. */
+  undoCheckIn(orderId: string, entered: number) { return this.request<{ order: OrderDTO }>(`/store/orders/${orderId}/undo-check-in`, { method: 'POST', json: { entered } }); }
+  checkIn(communityId: string, input: CheckInInput) { return this.request<CheckInDTO>(`/communities/${communityId}/store/check-in`, { method: 'POST', json: input }); }
 }
 
-function upsertMessage(list: MessageDTO[], m: MessageDTO): MessageDTO[] {
+function upsertMessage(list: MessageDTO[], m: MessageDTO, meId: string | undefined): MessageDTO[] {
   // Las secuencias son inmutables. Para el caso habitual no recorrer el historial buscando duplicados.
-  if (!list.length || list[list.length - 1]!.seq < m.seq) return [...list, m];
+  if (!list.length || list[list.length - 1]!.seq < m.seq) return [...list, withOwn(m, undefined, meId)];
   const i = list.findIndex((x) => x.id === m.id);
-  if (i >= 0) { const copy = list.slice(); copy[i] = m; return copy; }
-  return [...list, m].sort((a, b) => a.seq - b.seq);
+  if (i >= 0) { const copy = list.slice(); copy[i] = withOwn(m, list[i], meId); return copy; }
+  return [...list, withOwn(m, undefined, meId)].sort((a, b) => a.seq - b.seq);
 }
 
 /** Token del conector MCP como lo ve su dueño (Tú › Conector para IAs). */

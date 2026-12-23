@@ -27,12 +27,13 @@ Microsoft viven solo en el servidor; los clientes nunca los ven.
 
    | Plataforma | Éxito | Error |
    |---|---|---|
-   | web | `{origen}/auth/sso?code=…[&next=…]` | `{origen}/auth/sso?error=…&message=…` |
-   | ios, android, macos, windows | `chaggu://auth/callback?code=…[&next=…]` con `redirect_scheme=chaggu` en `/start` (apps com.chaggu.app); sin él, `tiecoms://…` (apps anteriores) | igual, con `?error=…&message=…` |
+   | web | `{origen}/auth/sso?code=…[&next=…]` | `{origen}/auth/sso?error=…[&reason=…]&message=…` |
+   | ios, android, macos, windows | `chaggu://auth/callback?code=…[&next=…]` con `redirect_scheme=chaggu` en `/start` (apps com.chaggu.app); sin él, `tiecoms://…` (apps anteriores) | igual, con `?error=…[&reason=…]&message=…` |
 
-   `message` viene en español y se puede mostrar tal cual. Códigos de error:
-   `sso_expired`, `sso_state`, `sso_cancelled`, `sso_failed`, `sso_unavailable`,
-   `sso_personal_account`, `sso_email_unverified`, `domain_claimed`, `account_disabled`.
+   `message` viene en español, para las apps. La web no lo muestra: esa dirección la puede escribir cualquiera, y arma
+   el texto con `error` y `reason`. Códigos: `sso_expired`, `sso_state`, `sso_cancelled`, `sso_failed`, `sso_unavailable`,
+   `sso_personal_account`, `account_disabled`, `rate_limited` (más de 60 por minuto desde una conexión) y los del registro
+   ([REGISTRO.md](REGISTRO.md)).
 
 3. **El cliente canjea el código** (60 s, un solo uso; se quema al primer intento aunque falle):
 
@@ -51,18 +52,16 @@ Microsoft viven solo en el servidor; los clientes nunca los ven.
 - Microsoft: solo cuentas de trabajo o escuela (`/organizations`); sujeto `tid:oid`. El correo
   solo vale si viene con `xms_edov=true` (evita el ataque «nOAuth»). Sin eso no se crea ni
   se vincula ninguna cuenta.
-- Si ya existe una cuenta con ese correo y el proveedor lo garantiza, se vincula.
+- Si ya existe una cuenta con ese correo, se vincula solo si el proveedor manda sobre él: el Workspace o el Entra de la
+  empresa, o Gmail. Con Google y otro correo responde `sso_link_unproven` (o `sso_link_password` si es un correo personal, que a
+  Microsoft tampoco entra): entra con su contraseña.
+- Si nadie había confirmado el correo de esa cuenta, al vincularla se borran su contraseña, sus sesiones y lo que tuviera vinculado.
 
 ## Empresas y dominios
 
-- Persona nueva sin invitación con correo corporativo:
-  - dominio libre → se crea la empresa; el dominio queda `idp` (confirmado por el proveedor)
-    o `pending` (falta el TXT);
-  - dominio ya confirmado por otra empresa → `domain_claimed`, salvo que esa empresa tenga
-    `join_policy = 'auto'`, en cuyo caso entra como miembro.
-- Correos públicos (gmail.com, outlook.com…) nunca reclaman dominio.
+- A qué empresa entra una persona nueva, y cuándo un dominio queda comprobado: [REGISTRO.md](REGISTRO.md).
 - Verificación por DNS (la más fuerte, exclusiva): `POST /api/v1/organizations/:id/domains
-  {domain}` devuelve el TXT `tiecoms-verification=…`; luego
+  {domain}` devuelve el TXT `chaggu-verification=…` (también se acepta el de antes, `tiecoms-verification=…`); luego
   `POST /api/v1/organizations/:id/domains/:domain/verify`.
 - `OrganizationDTO.verification`: `none` | `idp` | `dns`, con `verifiedDomain`.
 

@@ -11,10 +11,11 @@ import type {
   AttachmentDTO, WaSharedItemDTO,
 } from '@tiecoms/contracts';
 import { WA_SHARE_MAX_FILES } from '@tiecoms/contracts';
-import { conversationAccess } from '../access.ts';
+import { conversationAccess, ifAllowed } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
-import { safeHtml } from './mail-html.ts';
+import { flat, htmlToText, parseAddress, safeHtml } from './mail-html.ts';
+export { htmlToText, parseAddress };
 import { safeGet, sniffImage } from './link-preview.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
 import { getObject } from '../storage.ts';
@@ -104,30 +105,7 @@ function open(b: Buffer | null): string | null {
 }
 
 // ---------- Texto ----------
-const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", '#39': "'" };
-export function htmlToText(html: string): string {
-  return html
-    .replace(/<(script|style|head)[\s\S]*?<\/\1>/gi, '')
-    .replace(/<br\s*\/?>/gi, '\n')
-    .replace(/<\/(p|div|tr|li|h[1-6]|blockquote)>/gi, '\n')
-    .replace(/<li[^>]*>/gi, '• ')
-    .replace(/<[^>]+>/g, '')
-    .replace(/&(#\d+|#x[0-9a-f]+|[a-z]+|#39);/gi, (m, e: string) => {
-      if (e[0] === '#') { const n = e[1] === 'x' || e[1] === 'X' ? parseInt(e.slice(2), 16) : parseInt(e.slice(1), 10); return Number.isFinite(n) ? String.fromCodePoint(n) : m; }
-      return ENTITIES[e.toLowerCase()] ?? m;
-    })
-    .replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
-}
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
-const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
-/** «Jorge Ramírez <jorge@x.co>» → { name, email }. */
-export function parseAddress(raw: string | null | undefined): MailAddressDTO | null {
-  if (!raw) return null;
-  const m = raw.match(/^\s*"?([^"<]*?)"?\s*<([^>]+)>\s*$/);
-  if (m) return { name: m[1]!.trim() || null, email: m[2]!.trim().toLowerCase() };
-  const e = raw.trim().toLowerCase();
-  return e.includes('@') ? { name: null, email: e } : null;
-}
 /** Lista separada por comas, sin partir comas dentro de comillas. */
 export function parseAddressList(raw: string | null | undefined): MailAddressDTO[] {
   if (!raw) return [];
@@ -952,6 +930,8 @@ async function sendReply(replyId: string) {
     });
   };
   if (!e) return fail('El correo ya no está', false);
+  // Lo programado se revisa al salir, como los mensajes programados: no sale nada de quien ya no está en el chat.
+  if (!(await ifAllowed(conversationAccess(pool, claimed.user_id, e.conversation_id, 'post')))) return fail('Quien la programó ya no está en este chat', false);
   try {
     const files: ReplyOut['files'] = [];
     for (const aid of claimed.attachment_ids as string[]) {

@@ -17,6 +17,10 @@ export const config = {
   databaseCaPath: process.env.DATABASE_CA_PATH,
   dbPoolMax: Number(process.env.DB_POOL_MAX ?? 10),
   jwtSecret: required('JWT_SECRET'),
+  /** Clave de las huellas del voto secreto y del espacio anónimo (src/fingerprint.ts). Se crea una vez y no se cambia. */
+  anonKey: process.env.ANON_KEY ?? '',
+  /** Pagos de prueba en las compras de una comunidad (store.ts): cualquiera se los aprueba sin pagar, así que solo en local. */
+  testPayments: process.env.TEST_PAYMENTS === 'true',
   accessTtlSeconds: 15 * 60,
   refreshTtlDays: 60,
   publicOrigin: process.env.PUBLIC_ORIGIN ?? 'http://localhost:5173',
@@ -46,6 +50,9 @@ export const config = {
   platformAdminEmails: (process.env.PLATFORM_ADMIN_EMAILS ?? '').split(',').map((s) => s.trim().toLowerCase()).filter(Boolean),
 };
 
+/** Los botones de Google y Microsoft que este servidor tiene, unidos con `or` («Google o Microsoft»); vacío si no hay ninguno. Así ningún mensaje ofrece uno que no existe. */
+export const ssoNames = (or = 'o') => [config.google.clientId && 'Google', config.microsoft.clientId && 'Microsoft'].filter(Boolean).join(` ${or} `);
+
 let databaseContext: SecureContext | undefined;
 
 /**
@@ -62,4 +69,21 @@ export function pgSsl() {
   return { rejectUnauthorized: false };
 }
 
+if (config.testPayments && !['development', 'test'].includes(config.env)) throw new Error('TEST_PAYMENTS solo se prende en desarrollo: aprobaría compras sin plata');
 if (config.jwtSecret.length < 32) throw new Error('JWT_SECRET debe tener al menos 32 caracteres');
+if (process.env.SIGNUP_MODE && !/^(?:open|corporate|invite)$/i.test(process.env.SIGNUP_MODE.trim())) throw new Error('SIGNUP_MODE debe ser corporate, invite u open (docs/REGISTRO.md)');
+/**
+ * Quién puede abrir una cuenta por su lado (docs/REGISTRO.md):
+ *  - `corporate` (para producción): cualquiera con el correo de su empresa, si queda probado que es suyo. Con uno personal se entra por invitación.
+ *  - `invite`: pausa. Solo nace una cuenta si alguien la invitó.
+ *  - `open`: desarrollo y pruebas.
+ * Las cuentas que ya existen entran siempre. `SIGNUP_MODE` escrito manda; sin él, el interruptor de antes, `SIGNUP_INVITE_ONLY=true`, es la pausa:
+ * producción deja los dos, y la versión anterior del API, que solo conoce el segundo, queda cerrada si hay que volver a ella.
+ */
+export function signupMode(): 'open' | 'corporate' | 'invite' {
+  const set = (process.env.SIGNUP_MODE ?? '').trim().toLowerCase();
+  if (set === 'open' || set === 'invite' || set === 'corporate') return set;
+  if (/^(1|true|yes)$/i.test((process.env.SIGNUP_INVITE_ONLY ?? '').trim())) return 'invite';
+  return ['development', 'test'].includes(config.env) ? 'open' : 'corporate';
+}
+if (config.anonKey && config.anonKey.length < 32) throw new Error('ANON_KEY debe tener al menos 32 caracteres');

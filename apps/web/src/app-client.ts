@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react';
 import type { Platform } from '@tiecoms/contracts';
+import { anonModeOf } from './anon-mode.ts';
+import { draftsOf } from './drafts.ts';
 import { clearForeignMeetingAttempts } from './meeting-attempt.ts';
 import { clearForeignMeetingProof } from './meeting-oauth.ts';
 import { browserLang } from './i18n.ts';
@@ -64,11 +66,20 @@ export const client = new TieComsClient({
   secrets: platform === 'web' ? undefined : nativeSecrets,
 });
 
+/**
+ * Lo que una pantalla recuerda mientras la app está abierta (un borrador, una lista ya cargada) es de una sola cuenta. Al
+ * cerrar la sesión, y otra vez antes de pintar la de quien entre después, se olvida (CH125).
+ */
+const forgetters: (() => void)[] = [];
+export const onOtherAccount = (forget: () => void) => { forgetters.push(forget); };
+let account: string | null = null;
+
 // Keep a proof only while the same signed-in identity owns this tab. Initial loading on
 // the provider return must preserve it until bootstrap identifies the account.
 client.subscribe(() => {
-  const state = client.getState();
-  if (state.status === 'anonymous' || state.data?.me.id) {
+  const state = client.getState(), me = state.data?.me.id ?? null;
+  if (state.status === 'anonymous' || me) {
+    if (me !== account) { account = me; draftsOf(me); anonModeOf(me); forgetters.forEach((f) => f()); }
     try { clearForeignMeetingProof(sessionStorage, state.data?.me.id ?? null); clearForeignMeetingAttempts(localStorage, state.data?.me.id ?? null); } catch {}
   }
 });

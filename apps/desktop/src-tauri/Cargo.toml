@@ -16,6 +16,8 @@ tauri-plugin-deep-link = "2.5.0"
 tauri-plugin-notification = "2.5.0"
 tauri-plugin-opener = "2.6.0"
 tauri-plugin-single-instance = { version = "2.5.0", features = ["deep-link"] }
+# Fijado a 2.14: actualizar.rs ajusta el cliente de red (`configure_client`), que puede cambiar entre versiones menores.
+tauri-plugin-updater = "~2.14.1"
 tauri-plugin-window-state = "2.5.0"
 
 # CH093: permiso real de notificaciones del sistema (src/os_alerts.rs). Mismas versiones que ya trae el Cargo.lock.

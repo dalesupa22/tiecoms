@@ -169,7 +169,7 @@ export function DragTray({ gridVisible }: { gridVisible: boolean }) {
     e.preventDefault(); e.stopPropagation(); setOver(null);
     const p = take(dragKindOf(e.dataTransfer.types), e.dataTransfer); if (!p) return;
     const c = d.conversations.find((x) => x.id === cid);
-    void shareToChat(p, cid, c ? conversationTitle(d, c) : '');
+    shareToChat(p, cid, c ? conversationTitle(d, c) : '');
   };
   const dropSlot = (i: number, e: DragEvent) => {
     e.preventDefault(); e.stopPropagation(); setOver(null);

@@ -3,19 +3,21 @@
  *  - CompanyWelcomeCard: cuando llega la primera persona de otra empresa al grupo («member.joined» con `company`).
  *  - GroupWelcomeCard: el grupo recién creado con otra empresa («group.created» con `with`).
  *  - CompanySetupCard: «Configura tu empresa» para la empresa invitada (invitar a su equipo, más grupos, otra empresa).
+ *  - CompanyMatchCard: «¿Es tu empresa?», en el inicio de quien entró a su nombre (docs/REGISTRO.md).
  * Los avisos son compatibles hacia atrás: los clientes viejos muestran la línea de siempre.
  */
-import { useState, type FormEvent } from 'react';
-import type { MessageDTO } from '@tiecoms/contracts';
+import { useEffect, useState, type FormEvent } from 'react';
+import type { CompanyMatchDTO, MessageDTO } from '@tiecoms/contracts';
 import { openDialog } from '../actions.tsx';
-import { client, useClient } from '../app-client.ts';
+import { client, onOtherAccount, useClient } from '../app-client.ts';
 import { myOrgIn } from '../add-invite.ts';
 import { hideSetup, hiddenSetups, setupFor, type CompanySetup } from '../company-setup.ts';
 import { errorText, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { OrgMark, orgById, personById } from '../ui.tsx';
 import { AddMembersDialog } from '../later.tsx';
-import { InviteToGroupDialog, openCreateGroup } from './Groups.tsx';
+import { asMyself } from './AnonMode.tsx';
+import { InviteToGroupDialog, openCreateGroup, OrgProof } from './Groups.tsx';
 
 const myOrgIds = (orgs: { id: string; myRole?: string }[]) => new Set(orgs.filter((o) => o.myRole).map((o) => o.id));
 
@@ -35,10 +37,10 @@ export function CompanyWelcomeCard({ m, p, canPost }: { m: MessageDTO; p: { name
   // Si abajo ya sale «Configura tu empresa», sus botones no se repiten aquí.
   const guided = !!ws && !!setupFor(d, ws.id) && !hiddenSetups().has(ws.id);
   const first = (newcomer?.name ?? p.name ?? '').split(' ')[0] ?? '';
-  const wave = () => {
+  const wave = () => asMyself(m.conversationId, 'do', () => {
     setWaved(true);
     client.send(m.conversationId, t('welcome.waveText', { name: first, company: companyName })).catch((e) => { setWaved(false); toast(errorText(e)); });
-  };
+  });
   return (
     <div id={`msg-${m.conversationId}-${m.seq}`} className="msg-card-row">
       <div className="welcome-card" role="group" aria-label={t('welcome.title', { company: companyName })}>
@@ -176,5 +178,86 @@ export function CompanySetupCard({ setup, onHide }: { setup: CompanySetup; onHid
         ))}
       </ol>
     </section>
+  );
+}
+
+// ---------- «¿Es tu empresa?» ----------
+/** La última respuesta, para que al volver al inicio no aparezca de golpe. Es de una sola cuenta. */
+let lastMatch: CompanyMatchDTO | null = null;
+onOtherAccount(() => { lastMatch = null; });
+
+/** Entré a mi nombre y probé un correo de un dominio que otra empresa dice tener. Hasta que no toque «Es la mía», allá no saben de mí. */
+export function CompanyMatchCard() {
+  const own = useClient((s) => !!s.data?.organizations.some((o) => o.id === s.data!.me.primaryOrgId && o.personId));
+  const typed = useClient((s) => s.data?.me.company ?? '');
+  // Con cada cambio en mis empresas (me agregaron, me contestaron que no) se vuelve a preguntar.
+  const orgs = useClient((s) => s.data?.organizations);
+  const [match, setMatch] = useState(lastMatch);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const put = (m: CompanyMatchDTO | null) => { lastMatch = m; setMatch(m); };
+  useEffect(() => {
+    if (!own) {
+      // Le contestaron que sí: se le dice, que era lo que esperaba.
+      const yes = lastMatch?.asked && orgs?.find((o) => o.id === lastMatch!.orgId && o.myRole);
+      if (yes) toast(t('match.joined', { org: yes.name }));
+      put(null);
+      return;
+    }
+    let here = true;
+    client.companyMatch().then((m) => { if (here) put(m); }).catch(() => {});
+    return () => { here = false; };
+  }, [own, orgs]);
+  if (!own || !match) return null;
+  const answer = (mine: boolean, orgName?: string) => {
+    setBusy(true); setError(null);
+    client.answerCompanyMatch({ mine, orgId: match.orgId, ...(orgName ? { orgName } : {}) }).then((r) => {
+      put(r.match);
+      if (r.done === 'joined') toast(t('match.joined', { org: match.orgName }));
+      if (!mine && !r.done && !r.match) toast(t('match.later', { org: match.orgName }));
+      if (r.done === 'created') { const d = client.getState().data; toast(t('match.created', { org: (d && orgById(d, r.orgId ?? null)?.name) ?? orgName ?? '' })); }
+    }).catch((e) => {
+      const changed = ['match_gone', 'domain_taken'].includes(e?.details?.reason);
+      if (!changed) { setError(errorText(e)); return; }
+      // La pregunta puede ser ahora por otra empresa, o ya no haber: se vuelve a mirar, y lo que pasó no se queda pegado a ella.
+      toast(errorText(e)); client.companyMatch().then(put).catch(() => {});
+    }).finally(() => setBusy(false));
+  };
+  return <MatchView key={match.orgId} match={match} typed={typed} busy={busy} error={error} answer={answer} />;
+}
+
+interface MatchProps { match: CompanyMatchDTO; typed: string; busy: boolean; error: string | null; answer: (mine: boolean, orgName?: string) => void }
+export function MatchView({ match: m, typed, busy, error, answer }: MatchProps) {
+  const [naming, setNaming] = useState(false), org = m.orgName, domain = m.domain;
+  // Lo pidió y entretanto le abrieron la puerta: ya no hay a quién esperar.
+  const waits = m.asked && !m.enters;
+  // Si con su dominio no puede abrir otra (ya es de esa empresa, o es una universidad), decir que no solo quita la pregunta.
+  const no = () => (m.opens ? setNaming(true) : answer(false));
+  return (
+    <section className="setup-card match-card" aria-label={t('match.title')}>
+      <div className="setup-title">{t('match.title')}</div>
+      {!(m.declined && error) && <p>{waits ? t('match.asked', { org }) : m.declined && !m.enters ? t('match.declined', { org }) : m.invited ? t('confirm.team', { org }) : t(m.proven ? 'match.proven' : 'match.says', { org, domain })}</p>}
+      {m.invited && <><OrgProof org={org} domain={m.proven ? domain : null} />{!m.proven && <p className="small muted">{t('confirm.teamHint')}</p>}</>}
+      {error && <div className="error" role="alert">{error}</div>}
+      {naming && m.opens ? <NameMine match={m} typed={typed} busy={busy} open={(name) => answer(false, name)} back={() => setNaming(false)} /> : <>
+        <div className="match-acts">
+          {!waits && <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t(m.enters ? 'match.mine' : m.declined ? 'match.again' : 'match.mineAsk')}</button>}
+          <button className="btn" disabled={busy} onClick={no}>{t(m.opens ? 'match.open' : 'match.notMine')}</button>
+        </div>
+        {!m.asked && !m.declined && !m.invited && <p className="small muted">{t('match.quiet', { org })}</p>}
+      </>}
+    </section>
+  );
+}
+
+/** Cómo se llama la suya. En blanco, la que escribió al registrarse o su dominio. */
+export function NameMine({ match: m, typed, busy, open, back }: { match: CompanyMatchDTO; typed: string; busy: boolean; open: (name: string) => void; back: () => void }) {
+  const [name, setName] = useState(typed);
+  return (
+    <form onSubmit={(e) => { e.preventDefault(); open(name.trim()); }}>
+      <label className="field"><span>{t('match.name')}</span><input className="input" autoFocus autoComplete="organization" minLength={2} maxLength={120} value={name} onChange={(e) => setName(e.target.value)} placeholder={t('auth.companyPh')} />
+        <small className="hint">{t('match.nameHint', { domain: m.domain, org: m.orgName })}</small></label>
+      <div className="match-acts"><button className="btn primary" disabled={busy}>{t(busy ? 'common.wait' : 'match.openIt')}</button><button type="button" className="btn ghost" disabled={busy} onClick={back}>{t('common.cancel')}</button></div>
+    </form>
   );
 }

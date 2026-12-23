@@ -1,13 +1,16 @@
-import { historicalPerson } from '../historical-author.ts';
 import { HistoricalAuthorBadge } from '../historical-author-badge.tsx';
-import { useEffect, useState, useSyncExternalStore } from 'react';
+import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import type { BootstrapDTO, ConversationDTO, LinkItemDTO, LinkKind, LinkPreviewDTO, LinkPreviewMode, LinkProvider, MessageDTO } from '@tiecoms/contracts';
 import { apiUrl, client, useClient } from '../app-client.ts';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { repairLegacyLink } from '../app-links.ts';
 import { followSharedLink, navigate } from '../router.ts';
-import { Avatar, Modal, conversationTitle, orgById, personById, timeLabel } from '../ui.tsx';
+import { Avatar, Modal, authorOf, authorShort, clockLabel, conversationTitle, orgById, personById, personInk, timeLabel } from '../ui.tsx';
+import { inkOfAlias } from '../alias-ui.tsx';
+import { AuthorFrom } from '../author-ui.tsx';
+import { sendAll, takeBack, useHere, waitsInChat, whyNot } from '../sent.ts';
+import { NamedHere } from './AnonMode.tsx';
 
 /**
  * Enlaces (docs/REACCIONES_ENLACES.md): tarjetas por plataforma, grupo compacto cuando alguien comparte varios
@@ -158,9 +161,9 @@ export function isLinkOnly(m: MessageDTO) {
 
 /** Varios enlaces seguidos de la misma persona en una sola tarjeta. `menuFor` da el menú de cada mensaje
  * (Reenviar, Responder, Tarea…): clic derecho en una tarjeta abre el de su mensaje; en el resto, uno por enlace. */
-export function LinkGroup({ d, msgs, role, onExpand, menuFor }: { d: BootstrapDTO; msgs: MessageDTO[]; role?: string; onExpand: () => void; menuFor?: (m: MessageDTO) => MenuItem[] }) {
-  const history = (msgs[0] as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
-  const author = historicalPerson(history, msgs[0]!.authorId) ?? personById(d, msgs[0]!.authorId);
+export function LinkGroup({ d, msgs, role, direct, onExpand, menuFor }: { d: BootstrapDTO; msgs: MessageDTO[]; role?: string; direct?: boolean; onExpand: () => void; menuFor?: (m: MessageDTO) => MenuItem[] }) {
+  const anon = msgs[0]!.anon ?? null, history = anon ? undefined : (msgs[0] as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
+  const author = authorOf(d, msgs[0]!);
   const org = orgById(d, author?.orgId);
   const previews = msgs.flatMap((m) => {
     const ps = m.linkPreviews?.length ? m.linkPreviews : m.linkPreview ? [m.linkPreview] : [];
@@ -173,14 +176,13 @@ export function LinkGroup({ d, msgs, role, onExpand, menuFor }: { d: BootstrapDT
       <div><Avatar person={author} org={org} size={34} /></div>
       <div style={{ minWidth: 0 }}>
         <div className="msg-meta">
-          <span className="msg-author">{author?.name ?? t('chat.formerParticipant')}</span>
-          {role && <span className="role-chip">{role}</span>}
+          <span className={`msg-author ${anon ? 'co-ink' : ''}`} style={anon ? inkOfAlias(anon) : author && !direct ? { color: personInk(author.id) } : undefined}>{author?.name ?? t('chat.formerParticipant')}</span>
+          {anon && <span className="role-chip">{t('am.tag')}</span>}
           <HistoricalAuthorBadge value={history} authorId={msgs[0]!.authorId} language={locale()} />
-          <span className={`msg-org ${role ? 'has-role' : ''}`}>{org?.name ?? ''}</span>
-          <span className="msg-time">{new Date(msgs[0]!.createdAt).toLocaleTimeString(locale(), { hour: '2-digit', minute: '2-digit' })}</span>
+          <AuthorFrom org={org} guest={!!author?.guest} role={anon || history ? null : role}><span className="msg-time">{clockLabel(msgs[0]!.createdAt)}</span></AuthorFrom>
         </div>
         <div className="link-group-head">
-          <span>🔗 {t('link.groupShared', { name: author?.name.split(' ')[0] ?? '', n: previews.length })}</span>
+          <span>🔗 {t('link.groupShared', { name: authorShort(d, msgs[0]!), n: previews.length })}</span>
           <button className="link-btn small" onClick={onExpand}>{t('link.groupExpand')}</button>
           {menuFor && <button className="icon-btn small link-group-more" aria-label={t('menu.open')} title={t('menu.open')} onClick={(e) => { const r = (e.currentTarget as HTMLElement).getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, groupMenu()); }}>⋯</button>}
         </div>
@@ -252,20 +254,30 @@ export function LinksPane({ conv, onJump, onClose }: { conv: ConversationDTO; on
   };
   useEffect(() => { const h = setTimeout(() => load(), q ? 250 : 0); return () => clearTimeout(h); }, [conv.id, kind, q]);
   const mode = conv.linkPreviews ?? 'large';
+  /** Compartir lo que pegué: '' mientras sale; si no salió, por qué. El enlace sigue en su casilla hasta que el servidor lo reciba. */
+  const [trip, setTrip] = useState<string | null>(null), here = useHere(), went = useRef(new Map<string, string>());
+  const share = async (url: string) => {
+    if (trip === '') return;
+    setTrip('');
+    try {
+      const [stuck] = await sendAll([{ key: url, send: () => client.send(conv.id, url) }], went.current);
+      if (!stuck) { toast(t('link.shared')); if (here.current) onClose(); } else if (here.current) { takeBack([stuck]); setTrip(whyNot(stuck)); } else waitsInChat(stuck);
+    } catch (e) { if (here.current) { setTrip(null); toast(errorText(e)); } }
+  };
   return (
     <Modal title={t('bar.linksTitle')} onClose={onClose}>
-      <input className="input" placeholder={t('link.searchPh')} value={q} onChange={(e) => setQ(e.target.value)} />
+      <input className="input" placeholder={t('link.searchPh')} value={q} disabled={trip === ''} onChange={(e) => { setQ(e.target.value); setTrip(null); }} />
       <div className="seg link-filters" role="tablist">
         {FILTERS.map((f) => <button key={f} role="tab" aria-selected={kind === f} className={kind === f ? 'on' : ''} onClick={() => setKind(f)}>{t(`link.filter.${f}` as any)}</button>)}
       </div>
       {page === null && <div className="muted">{t('common.loading')}</div>}
       {page?.links.length === 0 && <div className="hint">{q || kind !== 'all' ? t('link.noMatch') : t('link.empty')}</div>}
       {/* Si pegan un enlace que aún no está en el chat, se ofrece compartirlo (es lo que casi siempre buscan). */}
-      {page?.links.length === 0 && /^https?:\/\/\S+$/i.test(q.trim()) && conv.canPost && (
-        <button className="btn primary" onClick={() => {
-          void Promise.resolve(client.send(conv.id, q.trim())).then(() => { toast(t('link.shared')); onClose(); }).catch((e) => toast(errorText(e)));
-        }}>↗ {t('link.shareHere')}</button>
-      )}
+      {page?.links.length === 0 && /^https?:\/\/\S+$/i.test(q.trim()) && conv.canPost && <>
+        <NamedHere id={conv.id} />
+        {trip && <div className="error" role="alert">{trip}</div>}
+        <button className="btn primary" disabled={trip === ''} onClick={() => void share(q.trim())}>{trip === '' ? t('chat.sending') : <>↗ {t('link.shareHere')}</>}</button>
+      </>}
       <div className="list" style={{ gap: 6 }}>
         {page?.links.map((l) => <LinkRow key={l.id} d={d} l={l} onJump={() => { onClose(); onJump(l.messageSeq); }} />)}
       </div>
@@ -292,8 +304,8 @@ export function previewModeMenu(conv: ConversationDTO): MenuItem {
   };
 }
 
-// ---------- Pantalla «Ver después» ----------
-export function SavedLinksScreen() {
+// ---------- Guardados › Enlaces para después ----------
+export function SavedLinks() {
   const d = useClient((s) => s.data)!;
   const [state, setState] = useState<'pending' | 'seen'>('pending');
   const [page, setPage] = useState<{ links: LinkItemDTO[]; hasMore: boolean } | null>(null);
@@ -308,8 +320,7 @@ export function SavedLinksScreen() {
   useEffect(() => { setPage(null); load(); }, [state]);
   const drop = (l: LinkItemDTO) => setPage((p) => (p ? { ...p, links: p.links.filter((x) => x.id !== l.id) } : p));
   return (
-    <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
-      <h1>🔖 {t('nav.saved')}</h1>
+    <>
       <p className="muted">{t('link.savedIntro')}</p>
       <ReadingPanel onChanged={() => { setPage(null); load(); }} />
       <div className="seg" style={{ margin: '12px 0', maxWidth: 360 }}>
@@ -325,7 +336,7 @@ export function SavedLinksScreen() {
         ))}
       </div>
       {page?.hasMore && <button className="btn ghost" onClick={() => load(true)}>{t('link.more')}</button>}
-    </div></div>
+    </>
   );
 }
 

@@ -15,6 +15,7 @@ import { openDialog, quickTimes } from '../actions.tsx';
 import { mailParts, mailSnippet } from '../mail-text.ts';
 import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../meeting-oauth.ts';
 import { setDrag, type DragPayload } from '../grid-actions.ts';
+import { NamedHere } from './AnonMode.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
 import { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared } from '../mail-bits.tsx';
 export { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared };
@@ -360,7 +361,7 @@ function WhoSees({ picked }: { picked: string[] }) {
   const convs = picked.map((id) => d.conversations.find((c) => c.id === id)).filter(Boolean) as typeof d.conversations;
   if (!convs.length) return null;
   const people = new Set(convs.flatMap((c) => c.memberIds));
-  return <div className="warn-box">{convs.length === 1 ? t('mail.whoSees', { n: convs[0]!.memberIds.length, name: conversationTitle(d, convs[0]!) }) : t('mail.whoSeesMany', { n: people.size, chats: convs.length })}</div>;
+  return <><NamedHere id={picked} /><div className="warn-box">{convs.length === 1 ? t('mail.whoSees', { n: convs[0]!.memberIds.length, name: conversationTitle(d, convs[0]!) }) : t('mail.whoSeesMany', { n: people.size, chats: convs.length })}</div></>;
 }
 const shareLabel = (d: NonNullable<ReturnType<typeof client.getState>['data']>, picked: string[]) => {
   if (picked.length === 1) { const c = d.conversations.find((x) => x.id === picked[0]); return c ? t('mail.shareIn', { name: conversationTitle(d, c) }) : t('mail.share'); }
@@ -479,6 +480,7 @@ function CardComments({ email, canPost }: { email: SharedMailDTO; canPost: boole
           {email.commentCount > last.length && <button className="link-btn small" onClick={() => openMailDrawer(email.id, 'comments')}>{t('task.cardAll', { n: email.commentCount })}</button>}
         </div>
       )}
+      {canPost && !!text && <NamedHere id={email.conversationId} />}
       {canPost && (
         <div className="task-card-reply">
           <input className="input" value={text} placeholder={email.provider === 'whatsapp' ? t('mail.commentWaPh') : t('mail.commentCardPh')} onChange={(e) => setText(e.target.value)}
@@ -796,6 +798,7 @@ function MailDrawer({ id, mode, onClose }: { id: string; mode: DrawerMode; onClo
         {!email && <div className="hint" style={{ padding: 16 }}>{missing ? t('mail.unavailable') : t('common.loading')}</div>}
         {email && (
           <div className="mail-drawer-b">
+            <NamedHere id={email.conversationId} />
             <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}><MailStatus email={email} />{email.issueId && <span className="pill-state muted">◆ {t('mail.hasTask')}</span>}
               {email.scheduledReply && <button className="btn small ghost" onClick={() => void client.cancelMailReply(email.id).then(() => toast(t('mail.scheduleCancelled'))).catch((e) => toast(errorText(e)))}>{t('mail.cancelSchedule')}</button>}</div>
             <MailMeta from={email.from} to={email.to} cc={email.cc} date={email.sentAt} provider={email.provider} />
@@ -923,7 +926,7 @@ function ReplyBox({ email, onSent }: { email: SharedMailDTO; onSent: () => void 
       <div className="small muted">{t('mail.meta.to')}: {to.map(who).join(', ')} · {t('mail.from')}: {email.accountEmail}</div>
       <label className="mail-cc small">CC <input className="input" value={cc} onChange={(e) => setCc(e.target.value)} placeholder={t('mail.ccPh')} /></label>
       {badCc && <div className="error small">{t('mail.badCc')}</div>}
-      <textarea className="input mail-reply-text" rows={6} value={body} maxLength={20000} autoFocus placeholder={t('mail.replyPh')} onChange={(e) => setBody(e.target.value)} />
+      <textarea data-kept="" className="input mail-reply-text" rows={6} value={body} maxLength={20000} autoFocus placeholder={t('mail.replyPh')} onChange={(e) => setBody(e.target.value)} />
       <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <button className="btn small" disabled={!!busy} onClick={() => void gg()}>{busy === 'draft' ? t('mail.ggWorking') : `✨ ${t('mail.gg')}`}</button>
         <span className="small muted">{email.commentCount ? t('mail.ggHint', { n: email.commentCount }) : t('mail.ggHintNone')}</span>
@@ -972,6 +975,7 @@ function MailTaskDialog({ email, onClose }: { email: SharedMailDTO; onClose: () 
   };
   return (
     <Modal title={t('mail.taskTitle')} onClose={onClose}>
+      <NamedHere id={email.conversationId} />
       <label className="field"><span>{t('mail.taskName')}</span><input className="input" value={title} maxLength={200} onChange={(e) => setTitle(e.target.value)} autoFocus /></label>
       <label className="field"><span>{t('mail.taskOwner')}</span>
         <select className="input" value={owner} onChange={(e) => setOwner(e.target.value)}>

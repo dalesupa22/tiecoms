@@ -1,0 +1,49 @@
+/* Guardados (CH125): se lee como una lista de recortes, con el mensaje completo y su origen a un toque. */
+.page-narrow.saved { max-width: 720px; }
+.saved-head { margin-bottom: 18px; }
+.saved-head p { margin: 0 0 14px; }
+.saved-head .seg { display: inline-flex; max-width: 100%; }
+.saved-head .seg button { flex: none; width: auto; padding-inline: 16px; white-space: nowrap; }
+.saved-find { position: relative; margin-bottom: 12px; }
+.saved-find > svg { position: absolute; left: 14px; top: 50%; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+.saved-find .input { width: 100%; padding-left: 40px; border-radius: 99px; }
+.saved-folders, .saved-kinds { display: flex; gap: 6px; margin: 0 -4px; padding: 4px; overflow-x: auto; scrollbar-width: none; }
+.saved-folders::-webkit-scrollbar, .saved-kinds::-webkit-scrollbar { display: none; }
+.saved-folder { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 6px 13px; border: 0; border-radius: 99px; background: var(--card); box-shadow: inset 0 0 0 1px var(--line); font: 600 13.5px/1.2 var(--sans); }
+.saved-folder span { font-weight: 500; color: var(--muted); font-variant-numeric: tabular-nums; }
+.saved-folder:hover { box-shadow: inset 0 0 0 1px var(--line-strong); }
+.saved-folder.on { background: var(--ink); color: var(--paper); box-shadow: none; } .saved-folder.on span { color: var(--on-ink-muted); }
+.saved-folder.is-new { background: none; color: var(--ink-2); box-shadow: inset 0 0 0 1px var(--line); }
+.saved-folders .icon-btn { flex: none; border-radius: 99px; }
+.saved-kinds { margin-bottom: 14px; }
+.saved-kinds button { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 11px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 550 13px/1.2 var(--sans); }
+.saved-kinds button:hover { background: rgb(var(--ink-rgb) / .06); }
+.saved-kinds button.on { background: rgb(var(--ink-rgb) / .09); color: var(--ink); font-weight: 650; }
+
+.saved-list { display: grid; gap: 12px; transition: opacity .15s; }
+.saved-list.is-stale { opacity: .55; }
+.saved-card { min-width: 0; padding: 14px 16px 8px; border-radius: 20px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+.saved-card > header { display: flex; align-items: flex-start; gap: 11px; }
+.saved-card > header > .grow { min-width: 0; }
+.saved-who { display: flex; align-items: baseline; gap: 8px; font-size: 14px; line-height: 1.35; }
+.saved-who time { flex: none; font-size: 12px; color: var(--muted); }
+.saved-where { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 0; border: 0; background: none; color: var(--muted); font: 500 12.5px/1.45 var(--sans); }
+.saved-where:hover { color: var(--accent-ink); }
+.saved-off { margin: -5px -6px 0 0; border-radius: 99px; color: var(--accent-ink); }
+.saved-off svg path { fill: currentColor; }
+.saved-text { margin-top: 10px; font-size: 15px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: hidden; }
+.saved-text.is-all { max-height: none; }
+.saved-toggle { margin-top: 4px; }
+.saved-card .poll { margin-top: 12px; background: var(--surface); }
+.saved-card > footer { display: flex; flex-wrap: wrap; gap: 2px; margin: 8px -8px 0; padding-top: 4px; border-top: 1px solid rgb(var(--ink-rgb) / .06); }
+.saved-card > footer .btn { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; border-radius: 99px; color: var(--ink-2); }
+.saved-card > footer .btn .ellipsis { max-width: 160px; }
+.saved-empty { display: grid; justify-items: center; gap: 6px; max-width: 380px; margin: 12vh auto 0; text-align: center; }
+.saved-empty > span { display: grid; place-items: center; width: 72px; height: 72px; margin-bottom: 8px; border-radius: 24px; background: var(--accent-soft); color: var(--accent-ink); }
+.saved-empty b { font-size: 17px; } .saved-empty p { margin: 0; color: var(--muted); line-height: 1.5; }
+
+/* En el mensaje */
+.msg-actions .is-saved, .msg-saved { color: var(--accent-ink) !important; }
+.msg-actions .is-saved svg path, .msg-saved svg path { fill: currentColor; }
+.msg-saved { display: inline-grid; vertical-align: -2px; }
+@media (max-width: 860px) { .saved-card { padding: 14px 14px 6px; } .saved-text { font-size: 16px; } .saved-head h1 { font-size: 36px; } }

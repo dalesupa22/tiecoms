@@ -1,7 +1,6 @@
 import type { BootstrapDTO, MessageDTO } from '@tiecoms/contracts';
-import { historicalPerson } from './historical-author.ts';
 import { locale, t } from './i18n.ts';
-import { orgById, personById } from './ui.tsx';
+import { authorOf, orgById } from './ui.tsx';
 
 type Entry = { message: MessageDTO; text?: string };
 
@@ -22,8 +21,7 @@ export function conversationText(d: BootstrapDTO, title: string, entries: Entry[
     if (!copyable(m)) continue;
     const body = text ?? fullMessageText(m);
     if (!body) continue;
-    const historical = (m as MessageDTO & { historicalAuthor?: unknown }).historicalAuthor;
-    const author = historicalPerson(historical, m.authorId) ?? personById(d, m.authorId);
+    const author = authorOf(d, m);
     const name = author?.name || (m.authorId === d.me.id ? d.me.name || t('common.youShort') : t('chat.formerParticipant'));
     const company = orgById(d, author?.orgId)?.name ?? (author?.guest ? t('common.guest') : '');
     const who = [name, company].filter(Boolean).join(' · ');

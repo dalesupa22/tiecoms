@@ -306,7 +306,7 @@ const isoDTO = () => ({
   agents: ((ISO_CO as any).agents as any[]).map((a) => ({ ...a, joined: false })), waitlist: 7,
 });
 const am = (userId: string, name: string, email: string, title: string | null, role: 'owner' | 'admin' | 'member', min: number | null, status: 'active' | 'suspended' = 'active') =>
-  ({ userId, name, email, title, avatarUrl: null, role, status, joinedAt: iso(200 * D), lastActiveAt: min == null ? null : iso(min * 60_000) });
+  ({ userId, name, email, title, avatarUrl: null, role, status, joinedAt: iso(200 * D), lastActiveAt: null, lastActiveDay: min == null ? null : new Date(Date.now() - min * 60_000).toLocaleDateString('sv') });
 const adminMembers = [
   am('danny', 'Danny Suárez', 'danny@xertify.co', 'Dreamer', 'owner', 0), am('cesar', 'César Rincón', 'cesar@xertify.co', 'Gerente general', 'owner', 95),
   am('josue', 'Josué Salamanca', 'josue@xertify.co', 'Seguridad de la información', 'admin', 12), am('liliana', 'Liliana García', 'liliana@xertify.co', 'Coordinadora comercial', 'admin', 240),

@@ -1,22 +1,24 @@
 import { useEffect, useRef, useState, type ReactNode, type CSSProperties } from 'react';
 import type { BootstrapDTO } from '@tiecoms/contracts';
 import { client, platform, useClient } from '../app-client.ts';
-import { navigate, type Route } from '../router.ts';
+import { navigate, usePath, type Route } from '../router.ts';
 import { DRAG_TYPE, useGridSide, useWide } from '../split.ts';
 import { GridArea } from './Split.tsx';
 import { Avatar, counterpartOrg, orgById, personById } from '../ui.tsx';
 import { MentionsInbox } from './Mentions.tsx';
 import { t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
-import { GroupsBody, GroupsViewButton } from './Groups.tsx';
+import { GroupsBody, GroupsTools } from './GroupsHome.tsx';
 import { InboxFilters, InboxList, MarkAllButton } from './InboxList.tsx';
 import { useInbox, useInboxFilter } from '../use-inbox.ts';
 import { goNextUnread } from '../read-actions.ts';
+import { isEmptyResults } from '../quick-search.ts';
 import { QuickSearchField, QuickSearchSections, isMac, openCreateMenu, openNewMessage, quickKey, MessageSearchSection, useQuickResults } from './Quick.tsx';
 import { DndStrip, MeAvatar } from './Silence.tsx';
 import { AssistantBubble } from './Assistant.tsx';
 import { Rail, useSideMode, setSideMode } from './Rail.tsx';
 import { NotifyAsk, OsAlertsBlocked } from '../bubbles.tsx';
+import { Contain, Failed } from '../contain.tsx';
 import type { PaneFrame } from './Panes.tsx';
 import { InboxPane, WaListPane, warmUp } from '../later.tsx';
 import { useSleepTzSync } from './Sleep.tsx';
@@ -25,6 +27,7 @@ import { SidebarResize } from './SidebarResize.tsx';
 export function groupWorkspaces(d: BootstrapDTO) {
   const groups = new Map<string, { org: ReturnType<typeof orgById>; workspaces: BootstrapDTO['workspaces'] }>();
   for (const w of d.workspaces) {
+    if (w.community) continue; // tienen su propia pantalla
     const org = counterpartOrg(d, w.id);
     const key = org?.id ?? 'none';
     if (!groups.has(key)) groups.set(key, { org, workspaces: [] });
@@ -77,7 +80,7 @@ function Sidebar({ route }: { route: Route }) {
   const [sq, setSq] = useState('');
   const sideSearching = !!sq.trim();
   const quickR = useQuickResults(sq);
-  const quickHas = !!(quickR.people.length || quickR.groups.length || quickR.chats.length);
+  const quickHas = !isEmptyResults(quickR);
   const routeKey = route.name === 'conversation' ? route.id : route.name;
   useEffect(() => { setSq(''); }, [routeKey]);
   const place = sideTab === 'groups' || sideTab === 'dms' ? sideTab : 'all';
@@ -90,11 +93,9 @@ function Sidebar({ route }: { route: Route }) {
       {platform !== 'web' && <NotifyAsk />}
       <OsAlertsBlocked />
       {!sideSearching && <div className="side-tools">
-        <InboxFilters place={place} slim />
+        {place === 'groups' ? <GroupsTools compact /> : <InboxFilters place={place} slim />}
         <span className="grow" />
         <MarkAllButton place={place} />
-        {/* Lista | Árbol y plegar van en un solo botón de vista (solo en Grupos). */}
-        {place === 'groups' && filter !== 'mentions' && <GroupsViewButton tab={filter} withView />}
       </div>}
       <div className="side-scroll">
         {sideSearching ? <><QuickSearchSections query={sq} order={['chats', 'groups', 'people']} withMessages /><MessageSearchSection query={sq} hasQuick={quickHas} /></>
@@ -151,9 +152,21 @@ function MobileTabs({ route }: { route: Route }) {
   );
 }
 
+/** «Sin conexión», solo si dura: al abrir la app y en un corte de un instante, el aviso empujaba la pantalla y la devolvía. */
+function ConnBar() {
+  const connection = useClient((s) => s.connection), off = connection !== 'online', [late, setLate] = useState(false);
+  useEffect(() => {
+    if (!off) { setLate(false); return; }
+    // Si el equipo mismo dice que se quedó sin red, no hay nada que esperar.
+    const now = () => setLate(true), timer = setTimeout(now, navigator.onLine ? 2500 : 0);
+    addEventListener('offline', now);
+    return () => { clearTimeout(timer); removeEventListener('offline', now); };
+  }, [off]);
+  return off && late ? <div className="conn" role="status">{connection === 'connecting' ? t('conn.connecting') : t('conn.offline')}</div> : null;
+}
+
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
   useSleepTzSync();
-  const connection = useClient((s) => s.connection);
   // Con la lista y el chat ya en pantalla, lo demás se va trayendo en los ratos libres.
   useEffect(warmUp, []);
   // ⌘K / Ctrl+K: mensaje nuevo desde cualquier pantalla.
@@ -190,7 +203,7 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
   const mode = useSideMode();
   const provider = mode === 'whatsapp' || mode === 'mail' ? mode : null;
   useFindKeys(inConv, mode);
-  const shellRef = useRef<HTMLDivElement>(null);
+  const shellRef = useRef<HTMLDivElement>(null), path = usePath();
   const [visited, setVisited] = useState<Set<string>>(() => new Set(provider ? [provider] : []));
   const [expandedProvider, setExpandedProvider] = useState<string | null>(() => new URLSearchParams(location.search).get('provider'));
   useEffect(() => { if (provider) setVisited((v) => v.has(provider) ? v : new Set([...v, provider])); }, [provider]);
@@ -219,8 +232,8 @@ export function Shell({ route, children }: { route: Route; children: ReactNode }
       {/* Fuera de un chat, soltar una conversación arrastrada la abre (dentro, Split.tsx la pone al lado). */}
       <main className={`main ${sideGrid ? 'has-grid-side' : ''}`} onDragOver={inConv ? undefined : (e) => { if (Array.from(e.dataTransfer.types).includes(DRAG_TYPE)) e.preventDefault(); }}
         onDrop={inConv ? undefined : (e) => { const id = e.dataTransfer.getData(DRAG_TYPE); if (id) { e.preventDefault(); navigate(`/c/${id}`); } }}>
-        {connection !== 'online' && <div className="conn" role="status">{connection === 'connecting' ? t('conn.connecting') : t('conn.offline')}</div>}
-        {children}
+        <ConnBar />
+        <Contain at={path} fallback={(again) => <Failed onAgain={again} />}>{children}</Contain>
         {sideGrid && <aside className="grid-side" aria-label={t('nav.grid')}><GridArea id={null} side /></aside>}
       </main>
       <MobileTabs route={route} />

@@ -64,10 +64,10 @@ export function meetingsWith(events: CalendarEventDTO[], me: string, other: stri
   const both = events.filter((e) => !e.cancelledAt && [me, other].every((id) => e.organizerId === id || e.invitees.some((i) => i.userId === id && (i.rsvp !== 'no' || end(e) > now))));
   return { next: both.filter((e) => end(e) > now).sort(byStart), past: both.filter((e) => end(e) <= now).sort((a, b) => byStart(b, a)) };
 }
+const due = (a: IssueDTO, b: IssueDTO) => (a.dueDate ?? '9').localeCompare(b.dueDate ?? '9') || b.updatedAt.localeCompare(a.updatedAt);
 /** Tareas abiertas entre los dos: lo que tiene la persona, y lo que me toca a mí y me lo pidió o lo creó ella. */
 export function tasksWith(issues: IssueDTO[], me: string, other: string) {
   const open = issues.filter((i) => isOpen(i) && i.conversationId);
-  const due = (a: IssueDTO, b: IssueDTO) => (a.dueDate ?? '9').localeCompare(b.dueDate ?? '9') || b.updatedAt.localeCompare(a.updatedAt);
   return {
     theirs: open.filter((i) => assignees(i).includes(other)).sort(due),
     mine: open.filter((i) => assignees(i).includes(me) && !assignees(i).includes(other) && (i.createdBy === other || i.requestedBy === other)).sort(due),
@@ -77,6 +77,23 @@ export function tasksWith(issues: IssueDTO[], me: string, other: string) {
 export const groupsWith = (d: BootstrapDTO, other: string): ConversationDTO[] =>
   d.conversations.filter((c) => c.kind !== 'direct' && !c.parentId && c.memberIds.includes(other) && c.memberIds.includes(d.me.id))
     .sort((a, b) => (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? ''));
+
+// ---------- En común con una empresa ----------
+/** Su gente y los grupos que son de ella. En uno de varias empresas cuenta solo aquello donde está su gente. */
+export interface Reach { people: ReadonlySet<string>; groups: ReadonlySet<string> }
+/** Reuniones con una empresa: las de sus grupos y las que organiza o a las que va alguien de allá. Las que vienen y las que ya pasaron. */
+export function meetingsAt(events: CalendarEventDTO[], { people, groups }: Reach, now: number) {
+  const list = events.filter((e) => !e.cancelledAt && (groups.has(e.conversationId) || people.has(e.organizerId) || e.invitees.some((i) => i.rsvp !== 'no' && people.has(i.userId))));
+  return { next: list.filter((e) => end(e) > now).sort(byStart), past: list.filter((e) => end(e) <= now).sort((a, b) => byStart(b, a)) };
+}
+/** Tareas abiertas con una empresa: lo que me toca, lo que le toca a su gente y lo demás. Una subtarea sale solo si la principal no está. */
+export function tasksAt(issues: IssueDTO[], me: string, { people, groups }: Reach) {
+  const open = issues.filter((i) => isOpen(i) && i.conversationId && (groups.has(i.conversationId) || [...assignees(i), i.createdBy, i.requestedBy].some((id) => !!id && people.has(id))));
+  const here = new Set(open.map((i) => i.id)), list = open.filter((i) => !i.parentIssueId || !here.has(i.parentIssueId)).sort(due);
+  const whose = (i: IssueDTO) => (assignees(i).includes(me) ? 'mine' : assignees(i).some((id) => people.has(id)) ? 'theirs' : 'rest');
+  const of = (k: ReturnType<typeof whose>) => list.filter((i) => whose(i) === k);
+  return { mine: of('mine'), theirs: of('theirs'), rest: of('rest') };
+}
 
 // ---------- Al agendar ----------
 /** Quiénes de los invitados ya tienen algo a esa hora (de lo que yo alcanzo a ver), sin contar lo que rechazaron ni lo de todo el día. */

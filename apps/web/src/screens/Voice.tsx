@@ -1,12 +1,14 @@
 import { Icon } from '../icons.tsx';
-import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
-import type { AttachmentDTO } from '@tiecoms/contracts';
+import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
+import type { AskInput, AttachmentDTO } from '@tiecoms/contracts';
 import { MAX_VOICE_MS } from '@tiecoms/contracts';
 import { client } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, t, voiceDuration } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { acquireBlob } from './Attachments.tsx';
 import { Modal } from '../ui.tsx';
+import { useLoose } from '../unsaved.ts';
 
 function VoicePreview({ blob }: { blob: Blob }) {
   const [url, setUrl] = useState<string | null>(null);
@@ -38,7 +40,12 @@ interface Rec { recorder: MediaRecorder; stream: MediaStream; ctx: AudioContext;
  * Micrófono del compositor: mantener pulsado graba, soltar envía, deslizar a la izquierda cancela y
  * deslizar arriba bloquea (manos libres con Enviar / Descartar). Onda en vivo y contador; máximo 15 min.
  */
-export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversationId: string; onSent?: () => void; /** Una sola vista (tanda 1.7). */ viewOnce?: boolean }) {
+export function VoiceRecorder({ conversationId, onSent, onBusy, viewOnce, replyTo, ask, held: owes, answers = null, owed = null }: {
+  conversationId: string; onSent?: () => void; /** Hay una nota grabándose, esperando o saliendo: la caja no la puede quitar. */ onBusy?: (on: boolean) => void; /** Una sola vista (tanda 1.7). */ viewOnce?: boolean;
+  /** A qué mensaje contesta la nota (antes se perdía la cita). */ replyTo?: string | null; ask?: AskInput | null;
+  /** Hay algo que hacer antes de enviar (tocar «Recibido»): avisa qué es. */ held?: () => void;
+  /** De qué petición sale como respuesta. */ answers?: { id: string; name: string } | null; /** Lo que debo en este chat. */ owed?: ReactNode;
+}) {
   const rec = useRef<Rec | null>(null);
   const origin = useRef({ x: 0, y: 0 });
   const [state, setState] = useState<'idle' | 'starting' | 'holding' | 'locked' | 'sending'>('idle');
@@ -46,13 +53,19 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
   const [live, setLive] = useState<number[]>([]);
   const [cancelHint, setCancelHint] = useState(false);
   const [pending, setPending] = useState<{ blob: Blob; durationMs: number; waveform: number[] } | null>(null);
+  const busy = state !== 'idle' || !!pending;
+  useLoose(busy);
+  useEffect(() => { onBusy?.(busy); return () => onBusy?.(false); }, [busy]);
 
+  // La pidieron mientras grababa: la nota no se empezó como respuesta, así que antes de enviarla se dice.
+  const began = useRef<string | null>(null), surprise = answers && answers.id !== began.current ? answers.name : null;
   const gesture = useRef(0);
   const held = useRef(false);
   const currentState = useRef(state); currentState.current = state;
   useEffect(() => { const abort = () => { if (document.hidden) void cancel(); }; document.addEventListener('visibilitychange', abort); return () => { gesture.current++; held.current = false; void stop(true); document.removeEventListener('visibilitychange', abort); }; }, []);
 
   async function start(generation: number) {
+    began.current = answers?.id ?? null;
     if (typeof MediaRecorder === 'undefined' || !navigator.mediaDevices?.getUserMedia) { toast(t('voice.micUnavailable')); return false; }
     let stream: MediaStream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } }); }
@@ -115,13 +128,13 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
 
   async function sendPending(aiConsent: boolean) {
     const out = pending;
-    if (!out || state === 'sending') return;
+    if (!out || owes || state === 'sending') return;
     setPending(null);
     setState('sending');
     try {
       const ext = out.blob.type.includes('mp4') ? 'm4a' : out.blob.type.includes('ogg') ? 'ogg' : 'webm';
       const att = await client.uploadAttachment(conversationId, out.blob, `nota-de-voz.${ext}`, { durationMs: out.durationMs, waveform: out.waveform, aiConsent });
-      await client.send(conversationId, '', null, null, { attachments: [att], ...(viewOnce ? { viewOnce: true } : {}) });
+      await client.send(conversationId, '', replyTo ?? null, null, { attachments: [att], ask, ...(viewOnce ? { viewOnce: true } : {}) });
       onSent?.();
     } catch (e) { setPending(out); toast(errorText(e)); } finally { setState('idle'); }
   }
@@ -138,6 +151,7 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
 
   const onDown = async (e: RPointerEvent) => {
     if (currentState.current !== 'idle' || held.current || (e.pointerType === 'mouse' && e.button !== 0)) return;
+    if (owes) { owes(); return; }
     e.preventDefault(); held.current = true; const generation = ++gesture.current;
     e.currentTarget.setPointerCapture(e.pointerId);
     origin.current = { x: e.clientX, y: e.clientY }; setState('starting'); currentState.current = 'starting';
@@ -160,12 +174,14 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
   if (pending) return (
     <Modal title={t('ai.voiceTitle')} onClose={() => setPending(null)}>
       <VoicePreview blob={pending.blob} />
+      {owed}
+      {surprise && <p role="alert"><b>{t('ask.isItVoice', { name: surprise })}</b></p>}
       <p>{t('ai.voiceDisclosure')}</p>
       <p className="small muted">{t('ai.voiceChoice')}</p>
       <div className="modal-actions">
         <button className="btn ghost" onClick={() => setPending(null)}>{t('voice.discard')}</button>
-        <button className="btn" onClick={() => void sendPending(false)}>{t('ai.sendWithout')}</button>
-        <button className="btn primary" onClick={() => void sendPending(true)}>{t('ai.allowSend')}</button>
+        <button className="btn" disabled={!!owes} onClick={() => void sendPending(false)}>{t('ai.sendWithout')}</button>
+        <button className="btn primary" disabled={!!owes} onClick={() => void sendPending(true)}>{t('ai.allowSend')}</button>
       </div>
     </Modal>
   );
@@ -180,7 +196,7 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
       </div>
       <button className={`send mic ${recording ? 'is-rec' : ''}`} disabled={state === 'sending' || state === 'locked'}
         style={{ touchAction: 'none', userSelect: 'none' }} title={t('voice.hold')} aria-label={recording ? t('voice.recording') : t('voice.hold')}
-        onClick={(e) => { if (e.detail !== 0 || currentState.current !== 'idle') return; held.current = true; const generation=++gesture.current; setState('starting'); currentState.current='starting'; void start(generation).then((ok)=>{ if(generation===gesture.current) { held.current=false; setState(ok ? 'locked' : 'idle'); } }).catch((error)=>{ void stop(true); held.current=false; setState('idle'); toast(errorText(error)); }); }}
+        onClick={(e) => { if (e.detail !== 0 || currentState.current !== 'idle') return; if (owes) { owes(); return; } held.current = true; const generation=++gesture.current; setState('starting'); currentState.current='starting'; void start(generation).then((ok)=>{ if(generation===gesture.current) { held.current=false; setState(ok ? 'locked' : 'idle'); } }).catch((error)=>{ void stop(true); held.current=false; setState('idle'); toast(errorText(error)); }); }}
         onPointerDown={onDown} onPointerMove={onMove} onPointerUp={onUp} onPointerCancel={() => void cancel()}
         onLostPointerCapture={() => { if (held.current && currentState.current !== 'locked') void cancel(); }}
         onContextMenu={(e) => e.preventDefault()}>{state === 'sending' || state === 'starting' ? '…' : <Icon name="mic" size={20} />}</button>
@@ -269,7 +285,7 @@ export function VoiceNote({ a, onCreateIssue }: { a: AttachmentDTO; onCreateIssu
   const nextSpeed = () => { const s = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length]!; setSpeed(s); if (audio.current) audio.current.playbackRate = s; };
   const progress = dur ? Math.min(1, pos / dur) : 0;
   async function retry() {
-    if (!window.confirm(t('ai.voiceDisclosure') + '\n\n' + t('ai.retryChoice'))) return;
+    if (!(await askYes(`${t('ai.voiceDisclosure')}\n\n${t('ai.retryChoice')}`, t('voice.retry'), true))) return;
     setBusy(true);
     try { await client.retryTranscription(a.id, true); } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   }

@@ -33,6 +33,10 @@ APNs (tema `com.tiecoms.app`, `apns-push-type: alert`, prioridad 10, `apns-colla
 - `badge` = no leídos de la persona en conversaciones no silenciadas.
 - `authorAvatarUrl` es una ruta relativa (como en los DTO) o vacía: la app antepone su URL base.
 - Recordatorio: `type: "reminder"`, `category: "TC_REMINDER"`, `reminderId` (+ `messageId`). Reunión: `type: "event"`, `category: "TC_EVENT"`, `eventId`.
+- CH125, en una comunidad (`category: "TC_GENERAL"`, sin `messageId`):
+  - `type: "group_join"`: alguien pide entrar a un grupo privado (a quienes lo llevan, con `authorId`…), ya lo aceptaron (a quien lo pidió), o ahora llevas la comunidad porque quien la llevaba ya no está. `conversationId` = el grupo, más `communityId`.
+  - `type: "store"`: alguien dijo que pagó (a quien administra); pago confirmado, no llegó o devuelto (a quien compró); recordatorio de una cuota. `conversationId` = el grupo de Avisos, más `communityId` e `itemId`.
+  - **Android hasta 1.7.32 descarta los tipos que no conoce** (`PushPayload.TYPES`). Por eso por FCM van como `type: "reminder"` con `reminderId`, que esa versión sí muestra y abre el chat, y `what` dice qué son (`group_join` o `store`). El iPhone los recibe con su tipo: el de hoy ya los muestra y abre ese chat.
 - Reacción a mi mensaje: `type: "reaction"`, `category: "TC_MESSAGE"`, `apns-collapse-id` = `react-<messageId>`, `conversationId` + `messageId` (un aviso agrupado cada 2 min; ver docs/REACCIONES_ENLACES.md).
 
 FCM: **mensaje de datos** (sin `notification`), `android.priority: high`, sin `collapse_key` (CH034: con él FCM guardaba solo el último aviso de cada chat y a lo sumo 4 chats para un teléfono sin red). `data` (todo texto):

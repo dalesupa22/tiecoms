@@ -8,6 +8,7 @@ import type { LinkItemDTO, LinkKind, LinkPreviewDTO, LinkProvider, LinkSummaryDT
 import { conversationAccess } from '../access.ts';
 import { pool, tx, type Tx } from '../db.ts';
 import { ApiError, notFound } from '../errors.ts';
+import { insideOf, textOf } from '../page-html.ts';
 import { getSummarizer } from './voice-providers.ts';
 
 const URL_RE_G = /\bhttps?:\/\/[^\s<>"'`]+/gi;
@@ -176,13 +177,10 @@ export async function listSaved(userId: string, q: { state: 'pending' | 'seen' |
 // ---------- Resumen con IA ----------
 const ARTICLE_MIN = 600;
 
+const NOT_READ = ['script', 'style', 'noscript', 'svg', 'nav', 'header', 'footer', 'aside', 'form', 'iframe'];
 /** Texto legible de una página: <article> o <main> si hay, sin scripts, estilos ni navegación. */
 export function readableText(html: string): string {
-  const body = html.match(/<article\b[\s\S]*?<\/article>/i)?.[0] ?? html.match(/<main\b[\s\S]*?<\/main>/i)?.[0] ?? html;
-  return body
-    .replace(/<(script|style|noscript|svg|nav|header|footer|aside|form|iframe)\b[\s\S]*?<\/\1>/gi, ' ')
-    .replace(/<\/(p|div|h[1-6]|li|br|tr)>/gi, '\n')
-    .replace(/<[^>]+>/g, ' ')
+  return textOf(insideOf(html, 'article') ?? insideOf(html, 'main') ?? html, NOT_READ, true)
     .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&#39;|&apos;/g, "'").replace(/&lt;/g, '<').replace(/&gt;/g, '>')
     .replace(/[ \t\f\v]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim();
 }

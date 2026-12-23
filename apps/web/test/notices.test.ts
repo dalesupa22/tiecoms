@@ -4,12 +4,14 @@ import type { ClientNotice } from '@tiecoms/client-core';
 const fx = vi.hoisted(() => ({
   platform: 'web',
   me: { id: 'yo', dndUntil: null as string | null },
-  sound: vi.fn(), bubble: vi.fn(), dismiss: vi.fn(), navigate: vi.fn(), nudge: vi.fn(),
+  sound: vi.fn(), bubble: vi.fn(), dismiss: vi.fn(), navigate: vi.fn(), nudge: vi.fn(), toast: vi.fn(), drop: vi.fn(),
+  signedIn: true, account: [] as (() => void)[],
 }));
 vi.mock('../src/app-client.ts', () => ({
   get platform() { return fx.platform; },
+  onOtherAccount: (f: () => void) => { fx.account.push(f); },
   client: {
-    getState: () => ({ data: { me: fx.me, conversations: [{ id: 'chat', kind: 'direct' }] } }),
+    getState: () => ({ data: fx.signedIn ? { me: fx.me, conversations: [{ id: 'chat', kind: 'direct' }] } : null }),
     setAlerts: vi.fn(),
   },
 }));
@@ -18,11 +20,11 @@ vi.mock('../src/bubbles.tsx', () => ({ showMessageBubble: fx.bubble }));
 vi.mock('../src/screens/Call.tsx', () => ({ showIncomingCall: vi.fn(), dismissIncomingCall: fx.dismiss }));
 vi.mock('../src/router.ts', () => ({ BASE: '', navigate: fx.navigate }));
 vi.mock('../src/split.ts', () => ({ isOpenInPanes: () => false }));
-vi.mock('../src/ui.tsx', () => ({ personById: () => ({ name: 'Ana' }), conversationTitle: () => 'Ana' }));
-vi.mock('../src/i18n.ts', () => ({ t: (key: string) => key }));
+vi.mock('../src/ui.tsx', () => ({ authorOf: () => ({ name: 'Ana' }), personById: () => ({ name: 'Ana' }), conversationTitle: () => 'Ana' }));
+vi.mock('../src/i18n.ts', () => ({ t: (key: string, v?: { name?: string }) => (v?.name ? `${key} ${v.name}` : key) }));
 vi.mock('../src/desktop.ts', () => ({ nudge: fx.nudge }));
 vi.mock('../src/screens/Groups.tsx', () => ({}));
-vi.mock('../src/menu.tsx', () => ({}));
+vi.mock('../src/menu.tsx', () => ({ toast: fx.toast, dropToast: fx.drop }));
 vi.mock('../src/call.ts', () => ({}));
 
 function message(seq: number, viewOnce = false): ClientNotice {
@@ -158,5 +160,31 @@ describe('avisos de chaggu en segundo plano', () => {
     handleNotice(message(2, true));
     expect(notify).toHaveBeenLastCalledWith('Ana', expect.objectContaining({ body: 'once.message' }));
     expect(fx.bubble).toHaveBeenLastCalledWith(expect.objectContaining({ body: 'once.message' }));
+  });
+});
+
+describe('avisos de la cuenta y de lo que se envió', () => {
+  it('entró otra cuenta en otra pestaña: se guarda lo que se escribía, se dice y se ofrece seguir con ella', async () => {
+    const { handleNotice, win } = await setup('web'), saved = vi.fn(), go = vi.fn();
+    vi.stubGlobal('location', { pathname: '/c/otro', assign: go });
+    win.addEventListener('pagehide', saved);
+    handleNotice({ kind: 'otherAccount', name: 'Caro', unsent: 0 });
+    // Antes del aviso: la pantalla se cierra apenas vuelve de aquí.
+    expect(saved).toHaveBeenCalledOnce();
+    expect(fx.toast.mock.calls[0]![0]).toBe('tab.other Caro');
+    fx.toast.mock.calls[0]![1].run();
+    expect(go).toHaveBeenCalledWith('/');
+    handleNotice({ kind: 'otherAccount', name: 'Caro', unsent: 2 });
+    expect(fx.toast.mock.calls[1]![0]).toBe('tab.other Caro tab.otherKept');
+    // Sigue ahí en la pantalla de entrar, y se va cuando alguien entra.
+    fx.signedIn = false; fx.account.at(-1)!();
+    expect(fx.drop).not.toHaveBeenCalled();
+    fx.signedIn = true; fx.account.at(-1)!();
+    expect(fx.drop).toHaveBeenCalledWith('other-account');
+  });
+  it('el servidor no conocía la petición de respuesta: se dice que salió sin ella', async () => {
+    const { handleNotice } = await setup('web');
+    handleNotice({ kind: 'askDropped', conversationId: 'chat' });
+    expect(fx.toast.mock.calls[0]![0]).toBe('ask.dropped');
   });
 });

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
 import type { CreateDriveDocumentInput, DriveFileDTO, DriveFolderDTO, DriveTreeDTO, DriveVisibility } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { askText, askYes } from '../asking.tsx';
 import { errorText, locale, t } from '../i18n.ts';
 import { menuProps, toast, type MenuItem } from '../menu.tsx';
 import { Modal, conversationTitle, personById } from '../ui.tsx';
@@ -114,7 +115,7 @@ export function FilesScreen({ initialConversationId }: { initialConversationId?:
   function toggle(id: string) { setExpanded((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; }); }
 
   async function newFolder() {
-    const name = prompt(t('files.folderName'))?.trim();
+    const name = await askText(t('files.folderName'), t('quick.create'));
     if (!name) return;
     try { const f = await api.mkdir(scope, folderId, name); await load(scope); open(scope, f.id); } catch (e) { toast(errorText(e)); }
   }
@@ -145,13 +146,13 @@ export function FilesScreen({ initialConversationId }: { initialConversationId?:
     return [
       { label: t('files.open'), icon: '📂', onSelect: () => open(scope, f.id) },
       { label: t('files.rename'), icon: '✎', disabled: !canEdit(f.createdBy), onSelect: async () => {
-        const name = prompt(t('files.newName'), f.name)?.trim();
+        const name = await askText(t('files.newName'), t('files.rename'), f.name);
         if (name && name !== f.name) try { await api.patchFolder(f.id, { name }); void load(scope); } catch (e) { toast(errorText(e)); }
       } },
       { label: t('files.move'), icon: '↦', disabled: !canEdit(f.createdBy), onSelect: () => setMoving({ kind: 'folder', item: f }) },
       { divider: true },
       { label: t('files.delete'), icon: '🗑', danger: true, disabled: !canEdit(f.createdBy), onSelect: async () => {
-        if (!confirm(t('files.deleteFolderConfirm', { name: f.name }))) return;
+        if (!(await askYes(t('files.deleteFolderConfirm', { name: f.name }), t('files.delete')))) return;
         try { await api.rmFolder(f.id); void load(scope); } catch (e) { toast(errorText(e)); }
       } },
     ];
@@ -160,7 +161,7 @@ export function FilesScreen({ initialConversationId }: { initialConversationId?:
     return [
       { label: t('files.download'), icon: '⤓', onSelect: () => void download(f) },
       { label: t('files.rename'), icon: '✎', disabled: !canEdit(f.createdBy), onSelect: async () => {
-        const name = prompt(t('files.newName'), f.name)?.trim();
+        const name = await askText(t('files.newName'), t('files.rename'), f.name);
         if (name && name !== f.name) try { await api.patchFile(f.id, { name }); void load(scope); } catch (e) { toast(errorText(e)); }
       } },
       { label: t('files.move'), icon: '↦', disabled: !canEdit(f.createdBy), onSelect: () => setMoving({ kind: 'file', item: f }) },
@@ -169,7 +170,7 @@ export function FilesScreen({ initialConversationId }: { initialConversationId?:
       } }] : []),
       { divider: true },
       { label: t('files.delete'), icon: '🗑', danger: true, disabled: !canEdit(f.createdBy), onSelect: async () => {
-        if (!confirm(t('files.deleteFileConfirm', { name: f.name }))) return;
+        if (!(await askYes(t('files.deleteFileConfirm', { name: f.name }), t('files.delete')))) return;
         try { await api.rmFile(f.id); void load(scope); } catch (e) { toast(errorText(e)); }
       } },
     ];

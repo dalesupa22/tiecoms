@@ -1,14 +1,18 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
-import { client, useClient } from '../app-client.ts';
+import { emailDomain, isPersonalDomain } from '@tiecoms/contracts';
+import { client, onOtherAccount, useClient } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { appLink } from '../app-links.ts';
 import { navigate } from '../router.ts';
 import { Avatar, Modal, conversationTitle, orgById } from '../ui.tsx';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
-import { addCandidates, cachedLink, filterPeople, inviteCall, inviteOptions, isEmail, linkKey, pendingForGroup, rememberLink, type CachedLink, type InviteKind } from '../add-invite.ts';
+import { addCandidates, cachedLink, filterPeople, forgetLinks, inviteCall, inviteOptions, isEmail, kindForEmail, linkKey, pendingForGroup, rememberLink, type CachedLink, type InviteKind } from '../add-invite.ts';
 import { canTag } from '../member-tags.ts';
-import { openRole } from '../later.tsx';
-import { InviteResult, PendingInvitations } from './Invitations.tsx';
+import { openCommunityInvite, openRole } from '../later.tsx';
+import { InviteResult, OwnNameNote, PendingInvitations } from './Invitations.tsx';
+
+onOtherAccount(forgetLinks);
 
 function useSubmit() {
   const [busy, setBusy] = useState(false);
@@ -135,6 +139,7 @@ export function InviteDialog({ workspaceId, onClose }: { workspaceId: string; on
           <button type="button" className={role === 'guest' ? 'on' : ''} onClick={() => setRole('guest')}>{t('dlg.thirdParty')}</button>
         </div>
         <div className="hint">{role === 'member' ? t('dlg.memberHint') : t('dlg.guestHint')}</div>
+        <OwnNameNote />
         <label className="field"><span>{t('dlg.emailReq')}</span><input className="input" type="email" required autoFocus value={email} onChange={(e) => setEmail(e.target.value)} placeholder={t('dlg.emailPh')} /></label>
         {role === 'guest' && <label className="field"><span>{t('dlg.leaveDate')}</span><input className="input" type="date" required value={until} onChange={(e) => setUntil(e.target.value)} min={new Date().toISOString().slice(0, 10)} /></label>}
         <div className="eyebrow">{t('dlg.groupsJoin')}</div>
@@ -179,10 +184,15 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
   const candidates = filterPeople(all, query, orgName);
   const q = query.trim().toLowerCase();
   const emailRow = isEmail(q) && candidates.length === 0;
-  const kind = opts.kinds.find((k) => k.key === kindKey) ?? null;
+  // El correo ya dice de dónde es: con el de una empresa del grupo, de esa; con uno personal, a su nombre. Lo que se elija a mano manda.
+  const [chosen, setChosen] = useState<{ email: string; key: string } | null>(null);
+  const guess = emailRow ? (chosen?.email === q ? chosen.key : kindForEmail(d, opts.kinds, q)) : null;
+  const kind = opts.kinds.find((k) => k.key === (guess ?? kindKey)) ?? null;
   const toggle = (id: string) => setPicked((x) => (x.includes(id) ? x.filter((y) => y !== id) : [...x, id]));
   const kindLabel = (k: InviteKind) => (k.key === 'guest' ? t('add.guest') : t('add.from', { name: (k as { name: string }).name }));
-  const kindHint = (k: InviteKind) => (k.key === 'mine' ? t('add.hintMine', { org: (k as { name: string }).name })
+  /** Con el correo de otra empresa no entra como persona de la elegida, sino con la suya: el grupo queda con una empresa más. */
+  const elsewhere = (k: InviteKind) => { const its = 'kind' in k && k.orgId ? orgById(d, k.orgId)?.mailDomain : null, at = emailRow ? emailDomain(q) : ''; return !!its && !!at && at !== its && !isPersonalDomain(at); };
+  const kindHint = (k: InviteKind) => (elsewhere(k) ? t('add.hintOwn') : k.key === 'mine' ? t('add.hintMine', { org: (k as { name: string }).name })
     : k.key === 'guest' ? t('add.hintGuest') : t('add.hintOther', { org: (k as { name: string }).name }));
   const groupName = conversationTitle(d, conv);
   const date = (iso: string) => new Date(iso).toLocaleDateString(locale(), { day: 'numeric', month: 'long' });
@@ -213,7 +223,7 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
     <Modal title={t('dlg.addToGroup')} onClose={onClose}>
       <div className="search-field" style={{ marginTop: 0 }}>
         <input ref={search} className="grow" type="search" autoFocus value={query} onChange={(e) => { setQuery(e.target.value); setLink(null); }}
-          placeholder={emailHint ? t('add.searchEmail') : t('add.search')} aria-label={t('add.search')} />
+          placeholder={opts.community ? t('cm.addSearch') : emailHint ? t('add.searchEmail') : t('add.search')} aria-label={opts.community ? t('cm.addSearch') : t('add.search')} />
         {query && <button className="search-clear" aria-label={t('common.close')} onClick={() => { setQuery(''); search.current?.focus(); }}>×</button>}
       </div>
       {emailRow && opts.canInvite && kind && (
@@ -225,15 +235,18 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
           </div>
           {!sent[q] && (
             <label className="field" style={{ gap: 4 }}><span className="small muted">{t('add.type')}</span>
-              <select className="input" value={kind.key} onChange={(e) => setKindKey(e.target.value)}>
+              <select className="input" value={kind.key} onChange={(e) => setChosen({ email: q, key: e.target.value })}>
                 {opts.kinds.map((k) => <option key={k.key} value={k.key}>{kindLabel(k)}</option>)}
               </select>
+              <span className="hint">{kind.key === 'mine' && isPersonalDomain(emailDomain(q)) ? t('add.mineOdd', { org: kind.name }) : kindHint(kind)}</span>
             </label>
           )}
-          {sent[q] && (sent[q].ok ? <div className="small"><b>{t('add.sent', { email: q })}</b></div> : <div className="error">{t('dlg.emailFailed', { email: q })}</div>)}
+          {sent[q] && (sent[q].ok ? <div className="small"><b>{t('add.sent', { email: q })}</b></div> : <InviteResult email={q} emailSent={false} link={sent[q].link} />)}
         </div>
       )}
-      {!emailRow && query.trim() && candidates.length === 0 && all.length > 0 && <div className="hint">{t('add.noMatch')}</div>}
+      {opts.community
+        ? !candidates.length && <div className="hint">{t(!query.trim() ? 'cm.allInside' : opts.canInvite ? 'cm.notInside' : 'cm.notInsideAsk')}</div>
+        : !emailRow && query.trim() && candidates.length === 0 && all.length > 0 && <div className="hint">{t('add.noMatch')}</div>}
       {candidates.length > 0 && (
         <div className="list" style={{ maxHeight: 260, overflow: 'auto' }}>
           {candidates.map((p) => (
@@ -245,10 +258,11 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
           ))}
         </div>
       )}
-      <div className="seg" style={{ display: 'flex' }}>
+      {/* En una comunidad el enlace no pregunta esto: solo vale para quien se agrega aquí mismo. */}
+      {(!opts.community || all.length > 0) && <div className="seg" style={{ display: 'flex' }}>
         <button className={history === 'now' ? 'on' : ''} onClick={() => { setHistory('now'); setLink(null); }}>{t('dlg.seeNewPl')}</button>
         <button className={history === 'all' ? 'on' : ''} onClick={() => { setHistory('all'); setLink(null); }}>{t('dlg.seeHistoryPl')}</button>
-      </div>
+      </div>}
       {s.error && <div className="error">{s.error}</div>}
       {all.length > 0 && (
         <div className="modal-actions" style={{ marginTop: 0 }}>
@@ -266,16 +280,18 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
       {conv.kind !== 'multi' && (
         <section className="add-invite">
           <div className="eyebrow">{t('add.newTitle')}</div>
-          {!opts.canInvite && <div className="hint">{t('add.onlyMembers')}</div>}
-          {opts.canInvite && (
+          {!opts.canInvite && <div className="hint">{t(opts.community ? 'cm.askAdmin' : 'add.onlyMembers')}</div>}
+          {opts.canInvite && opts.community && <button className="btn" onClick={() => { onClose(); openCommunityInvite(opts.community!); }}>🔗 {t('cm.inviteTitle', { name: opts.community.name })}</button>}
+          {opts.canInvite && !opts.community && (
             <>
               <div className="kind-chips" role="radiogroup" aria-label={t('add.type')}>
                 {opts.kinds.map((k) => (
-                  <button key={k.key} role="radio" aria-checked={k.key === kindKey} className={`kind-chip${k.key === kindKey ? ' on' : ''}`}
-                    onClick={() => { setKindKey(k.key); setLink(null); }}>{kindLabel(k)}</button>
+                  <button key={k.key} role="radio" aria-checked={k === kind} className={`kind-chip${k === kind ? ' on' : ''}`}
+                    onClick={() => { setKindKey(k.key); if (emailRow) setChosen({ email: q, key: k.key }); setLink(null); }}>{kindLabel(k)}</button>
                 ))}
               </div>
               {kind && <span className="hint">{kindHint(kind)}</span>}
+              <OwnNameNote />
               <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
                 <button className="btn" onClick={() => { setEmailHint(true); search.current?.focus(); }}>✉ {t('add.byEmail')}</button>
                 <button className="btn" disabled={inv.busy || !kind} onClick={copyLink}>🔗 {t('add.copyLink')}</button>
@@ -305,7 +321,7 @@ export function AddMembersDialog({ conversationId, onClose, initialKind }: { con
 function GroupPendingInvites({ conversationId, workspaceId, orgId, reload }: { conversationId: string; workspaceId: string; orgId: string | null; reload: number }) {
   const [items, setItems] = useState<ReturnType<typeof pendingForGroup>>([]);
   const [busy, setBusy] = useState<string | null>(null);
-  const [note, setNote] = useState<{ id: string; text: string; bad?: boolean } | null>(null);
+  const [note, setNote] = useState<{ id: string; text: string; bad?: boolean; url?: string } | null>(null);
   const load = async () => {
     const lists = await Promise.all([
       client.listInvitations('workspaces', workspaceId).then((items) => ({ scope: 'workspaces' as const, id: workspaceId, items })).catch(() => null),
@@ -316,12 +332,12 @@ function GroupPendingInvites({ conversationId, workspaceId, orgId, reload }: { c
   useEffect(() => { void load(); }, [conversationId, workspaceId, orgId, reload]);
   if (!items.length) return null;
   const act = async (inv: (typeof items)[number], what: 'resend' | 'revoke') => {
-    if (what === 'revoke' && !confirm(t('inv.revokeConfirm', { email: inv.email }))) return;
+    if (what === 'revoke' && !(await askYes(t('inv.revokeConfirm', { email: inv.email }), t('inv.revoke')))) return;
     setBusy(inv.id); setNote(null);
     try {
       if (what === 'resend') {
         const r = await client.resendInvitation(inv.scope, inv.scopeId, inv.id);
-        setNote(r.emailSent ? { id: inv.id, text: t('inv.resent') } : { id: inv.id, text: t('dlg.emailFailed', { email: inv.email }), bad: true });
+        setNote(r.emailSent ? { id: inv.id, text: t('inv.resent') } : { id: inv.id, text: '', bad: true, url: r.url ?? appLink(`/invite/${encodeURIComponent(r.token)}`) });
       } else await client.revokeInvitation(inv.scope, inv.scopeId, inv.id);
       await load();
     } catch (e) { setNote({ id: inv.id, text: errorText(e), bad: true }); } finally { setBusy(null); }
@@ -343,7 +359,7 @@ function GroupPendingInvites({ conversationId, workspaceId, orgId, reload }: { c
                 </>
               )}
             </div>
-            {note?.id === inv.id && <div className={note.bad ? 'error' : 'small'}>{note.text}</div>}
+            {note?.id === inv.id && (note.url ? <InviteResult email={inv.email} emailSent={false} link={note.url} /> : <div className={note.bad ? 'error' : 'small'}>{note.text}</div>)}
           </div>
         ))}
       </div>

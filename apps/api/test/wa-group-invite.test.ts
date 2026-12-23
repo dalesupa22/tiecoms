@@ -1,7 +1,8 @@
 /**
  * CH102e/f «Invitar este grupo a chaggu»: un solo enlace desde el grupo de WhatsApp. El grupo de chaggu cuelga de la
- * relación con la empresa detectada (y reutiliza el suyo si ya existe); quien entra con correo personal queda como invitado. Quien se registra con ese enlace y el correo de su empresa entra a su empresa —aunque esa empresa pida
- * invitación— y al confirmar el correo queda dentro del grupo. Necesita API_URL, DATABASE_URL y el Brevo falso (BREVO_FAKE).
+ * relación con la empresa detectada (y reutiliza el suyo si ya existe); quien entra con correo personal queda como invitado. Quien se registra con ese
+ * enlace y el correo de su empresa queda dentro del grupo al confirmar el correo; en su empresa también, menos si pide invitación: el enlace de otra no
+ * lo es. Necesita API_URL, DATABASE_URL y el Brevo falso (BREVO_FAKE).
  */
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -34,7 +35,8 @@ async function linkFor(email: string) {
   }
   throw new Error(`no llegó el correo a ${email}`);
 }
-const confirm = async (email: string) => call('/auth/signup/confirm', { body: { token: await linkFor(email), device: device() } });
+/** Con la contraseña con la que quiere entrar. `join`: dice que sí es de la empresa que ya tiene su dominio. */
+const confirm = async (email: string, join?: boolean) => call('/auth/signup/confirm', { body: { token: await linkFor(email), device: device(), password: 'clave-segura-123', ...(join ? { join } : {}) } });
 
 describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
   let host: { token: string; id: string };
@@ -70,7 +72,7 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect((await call(`/whatsapp/chats/${account}/${encodeURIComponent(jid)}/invite-link`, { token: other.json.accessToken, body: {} })).status).toBe(404);
   });
 
-  it('la empresa del dominio pide invitación: sin enlace no entra, con el enlace del grupo sí (y queda en el grupo)', async () => {
+  it('con el enlace del grupo entra al grupo; a la empresa de su dominio, solo si esa empresa no pide invitación', async () => {
     // La primera persona de KG crea su empresa (confirmando el correo) y la deja «solo con invitación».
     expect((await signup(`ana@${domain}`, 'Ana')).json.error.code).toBe('email_confirm_sent');
     const ana = await confirm(`ana@${domain}`);
@@ -82,17 +84,21 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
     expect(blocked.status).toBe(409);
     expect(blocked.json.error.code).toBe('domain_claimed');
 
-    const viaLink = await signup(`beto@${domain}`, 'Beto', { next: `/invite/${encodeURIComponent(inviteToken)}` });
-    expect(viaLink.json.error.code).toBe('email_confirm_sent');
-    const beto = await confirm(`beto@${domain}`);
-    expect(beto.status).toBe(200);
-    expect(beto.json.user.primaryOrgId).toBe(kgOrg);
-    expect(beto.json.next).toBe(`/c/${conv}`);
-    const inGroup = await pool.query('SELECT 1 FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [conv, beto.json.user.id]);
-    expect(inGroup.rowCount).toBe(1);
-    // Correo de empresa: entra con su empresa (no como invitado).
-    const wm = await pool.query('SELECT w.role FROM workspace_memberships w JOIN conversations c ON c.workspace_id = w.workspace_id WHERE c.id = $1 AND w.user_id = $2', [conv, beto.json.user.id]);
-    expect(wm.rows[0].role).not.toBe('guest');
+    const viaLink = async (who: string) => {
+      expect((await signup(`${who}@${domain}`, who, { next: `/invite/${encodeURIComponent(inviteToken)}` })).json.error.code).toBe('email_confirm_sent');
+      const r = await confirm(`${who}@${domain}`, true);
+      expect([r.status, r.json.next]).toEqual([200, `/c/${conv}`]);
+      const { rows: [at] } = await pool.query(
+        `SELECT w.role, o.solo, o.id FROM conversation_memberships m JOIN conversations c ON c.id = m.conversation_id JOIN workspace_memberships w ON w.workspace_id = c.workspace_id AND w.user_id = m.user_id
+           JOIN users u ON u.id = m.user_id JOIN organizations o ON o.id = u.primary_org_id WHERE m.conversation_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL`, [conv, r.json.user.id]);
+      return at;
+    };
+    // Ese enlace lo hizo Dora, de otra empresa: a la de Beto no lo mete. Entra al grupo a su nombre, como invitado.
+    expect(await viaLink('beto')).toEqual({ role: 'guest', solo: true, id: expect.not.stringContaining(kgOrg) });
+    // Con la entrada abierta, dice que es la suya: entra a su empresa, y con ella al grupo.
+    expect((await call(`/organizations/${kgOrg}/join-policy`, { method: 'PUT', token: ana.json.accessToken, body: { joinPolicy: 'auto' } })).status).toBe(200);
+    expect(await viaLink('caro')).toEqual({ role: expect.stringMatching(/^(admin|member)$/), solo: false, id: kgOrg });
+    expect((await call(`/organizations/${kgOrg}/join-policy`, { method: 'PUT', token: ana.json.accessToken, body: { joinPolicy: 'invite' } })).status).toBe(200);
   });
 
   it('el mismo enlace: con un correo personal entra como invitado', async () => {
@@ -144,7 +150,7 @@ describe('invitar un grupo de WhatsApp a chaggu con un enlace', () => {
   });
 
   it('un enlace inventado no abre la puerta', async () => {
-    const r = await signup(`caro@${domain}`, 'Caro', { next: '/invite/no-existe-este-enlace' });
+    const r = await signup(`dani@${domain}`, 'Dani', { next: '/invite/no-existe-este-enlace' });
     expect(r.status).toBe(409);
     expect(r.json.error.code).toBe('domain_claimed');
   });

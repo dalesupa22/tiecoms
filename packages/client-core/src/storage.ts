@@ -8,6 +8,8 @@ export interface KeyValueStorage {
   set<T>(key: string, value: T): Promise<void>;
   del(key: string): Promise<void>;
   clearPrefix(prefix: string): Promise<void>;
+  /** Leer y guardar de una sola vez. Sin esto, dos pestañas que guardan al tiempo se pisan. */
+  update?<T>(key: string, fn: (now: T | undefined) => T): Promise<void>;
 }
 
 /** Guarda el refresh token en clientes nativos (Keychain/Keystore). La web usa cookie httpOnly. */
@@ -22,6 +24,7 @@ export class MemoryStorage implements KeyValueStorage {
   async set<T>(k: string, v: T) { this.m.set(k, v); }
   async del(k: string) { this.m.delete(k); }
   async clearPrefix(p: string) { for (const k of [...this.m.keys()]) if (k.startsWith(p)) this.m.delete(k); }
+  async update<T>(k: string, fn: (now: T | undefined) => T) { this.m.set(k, fn(this.m.get(k) as T | undefined)); }
 }
 
 export class IndexedDbStorage implements KeyValueStorage {
@@ -46,6 +49,9 @@ export class IndexedDbStorage implements KeyValueStorage {
   get<T>(k: string) { return this.run<T>('readonly', (s) => s.get(k) as IDBRequest<T>); }
   async set<T>(k: string, v: T) { await this.run('readwrite', (s) => { s.put(v, k); }); }
   async del(k: string) { await this.run('readwrite', (s) => { s.delete(k); }); }
+  async update<T>(k: string, fn: (now: T | undefined) => T) {
+    await this.run('readwrite', (s) => { const r = s.get(k); r.onsuccess = () => { s.put(fn(r.result as T | undefined), k); }; });
+  }
   async clearPrefix(p: string) {
     await this.run('readwrite', (s) => { s.delete(IDBKeyRange.bound(p, p + '￿')); });
   }

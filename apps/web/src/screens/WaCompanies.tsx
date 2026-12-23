@@ -10,18 +10,22 @@
  */
 import { createContext, useContext, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { client, useClient } from '../app-client.ts';
+import { askText } from '../asking.tsx';
 import { AttachmentsView } from './Attachments.tsx';
 import { EventRow, newEvent } from './Calendar.tsx';
 import type { AttachmentDTO, OrgProfileDTO, WaGroupCompaniesDTO } from '@tiecoms/contracts';
-import { errorText, locale } from '../i18n.ts';
+import { errorText, locale, t } from '../i18n.ts';
+import { myCompany } from '../companies.ts';
 import { copyText, toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { CompanyLogo } from '../company-logo.tsx';
+import { sizeText } from '../showcase.ts';
+import { asMyself } from './AnonMode.tsx';
 export { CompanyLogo };
 
 export interface WaOffer { icon: string; name: string; desc: string; tag?: string }
 export interface WaCompany {
-  id: string; name: string; logoUrl: string | null; color: string; domain?: string; mine?: boolean; onChaggu?: boolean;
+  id: string; name: string; mark?: string; logoUrl: string | null; color: string; domain?: string; mine?: boolean; onChaggu?: boolean;
   /** Perfil público de la empresa en chaggu (lo llena la empresa en «Configura tu empresa»). */
   tagline?: string; website?: string; description?: string; industry?: string; city?: string; size?: string; founded?: number;
   offers?: WaOffer[]; groupsInCommon?: number; commonGroups?: { name: string; kind: 'wa' | 'chaggu'; members: number; lastAt?: string; people: number; accountId?: string; jid?: string; conversationId?: string; iAmMember?: boolean }[]; verified?: boolean; socials?: { kind: 'linkedin' | 'instagram' | 'x'; url: string }[];
@@ -46,7 +50,7 @@ const tx = (es: string, e: string) => (en() ? e : es);
 
 /** El perfil público que da el API, en la forma que pinta la UI (color de marca o el del monograma). */
 export const asCompany = (o: OrgProfileDTO & { mine?: boolean; onChaggu?: boolean; groupsInCommon?: number; commonGroups?: { name: string; kind: 'wa' | 'chaggu'; members: number; lastAt: string | null; people: number; accountId?: string; jid?: string; conversationId?: string; iAmMember?: boolean }[] }): WaCompany => ({
-  id: o.id, name: o.name, logoUrl: o.logoUrl, color: o.color ?? o.colorBg, tagline: o.tagline ?? undefined, website: o.website ?? undefined,
+  id: o.id, name: o.name, mark: o.mark, logoUrl: o.logoUrl, color: o.color ?? o.colorBg, tagline: o.tagline ?? undefined, website: o.website ?? undefined,
   description: o.description ?? undefined, industry: o.industry ?? undefined, city: o.city ?? undefined, size: o.size ?? undefined, founded: o.founded ?? undefined,
   offers: o.offers.map((x) => ({ icon: x.icon, name: x.name, desc: x.desc, ...(x.tag ? { tag: x.tag } : {}) })), verified: o.verified, domain: o.domain ?? undefined,
   ...(o.mine !== undefined ? { mine: o.mine } : {}), ...(o.onChaggu !== undefined ? { onChaggu: o.onChaggu } : {}), ...(o.groupsInCommon !== undefined ? { groupsInCommon: o.groupsInCommon } : {}), ...(o.commonGroups ? { commonGroups: o.commonGroups.map((g) => ({ ...g, lastAt: g.lastAt ?? undefined })) } : {}),
@@ -186,9 +190,8 @@ async function savePerson(ctx: Ctx, p: WaPerson, patch: { role?: string | null; 
     ctx.reload(); toast(msg);
   } catch (e) { toast(errorText(e)); }
 }
-async function toggleTask(ctx: Ctx, id: string | undefined, done: boolean) {
-  if (!id) return;
-  try { await client.updateIssue(id, { status: done ? 'open' : 'done' }); ctx.reload(); } catch (e) { toast(errorText(e)); }
+function toggleTask(ctx: Ctx, id: string | undefined, done: boolean) {
+  if (id) asMyself(client.getState().issues[id]?.conversationId ?? null, 'do', () => void client.updateIssue(id, { status: done ? 'open' : 'done' }).then(() => ctx.reload()).catch((e) => toast(errorText(e))));
 }
 async function messageOnChaggu(userId: string) {
   try { const c = await client.openDirect(userId); navigate(`/c/${(c as { id: string }).id}`); } catch (e) { toast(errorText(e)); }
@@ -260,7 +263,7 @@ function PersonCard({ p, ctx }: { p: WaPerson; ctx: Ctx }) {
         <div className="co-pick co-role-pick">
           <span className="small muted">{tx('Rol en «este grupo» (no cambia su cargo ni su rol en la empresa):', 'Role in this group (doesn’t change their title or company role):')}</span>
           {(ctx.d.roles ?? []).map((r) => <button key={r} className={r === p.groupRole ? 'on' : ''} onClick={() => { setRoleOpen(false); void savePerson(ctx, p, { role: r }, tx(`${p.name}: ${r} en este grupo`, `${p.name}: ${r} in this group`)); }}>{r}</button>)}
-          <button onClick={() => { const r = prompt(tx(`Rol de ${p.name} en este grupo`, `${p.name}'s role in this group`), p.groupRole ?? '')?.trim(); if (r) { setRoleOpen(false); void savePerson(ctx, p, { role: r.slice(0, 40) }, tx(`${p.name}: ${r} en este grupo`, `${p.name}: ${r} in this group`)); } }}>＋ {tx('Otro rol…', 'Other role…')}</button>
+          <button onClick={async () => { const r = await askText(tx(`Rol de ${p.name} en este grupo`, `${p.name}'s role in this group`), tx('Guardar', 'Save'), p.groupRole ?? '', 40); if (r) { setRoleOpen(false); void savePerson(ctx, p, { role: r }, tx(`${p.name}: ${r} en este grupo`, `${p.name}: ${r} in this group`)); } }}>＋ {tx('Otro rol…', 'Other role…')}</button>
           {p.groupRole && <button onClick={() => { setRoleOpen(false); void savePerson(ctx, p, { role: null }, tx('Rol quitado', 'Role removed')); }}>✕ {tx('Quitar rol', 'Remove role')}</button>}
         </div>
       )}
@@ -269,7 +272,7 @@ function PersonCard({ p, ctx }: { p: WaPerson; ctx: Ctx }) {
           {p.commonTasks?.length ? <section>
             <div className="co-common-head"><span>✓ {tx('Tareas en común', 'Tasks in common')}</span><span className="muted">{p.commonTasks.filter((t) => t.status !== 'done').length} {tx('abiertas', 'open')}</span></div>
             {p.commonTasks.map((t, i) => <TaskRow key={t.id ?? i} title={t.title} status={t.status} due={t.due}
-              onToggle={() => void toggleTask(ctx, t.id, t.status === 'done')}
+              onToggle={() => toggleTask(ctx, t.id, t.status === 'done')}
               right={<span className={`co-who is-${t.who}`}>{t.who === 'me' ? tx('Tuya', 'Yours') : t.who === 'both' ? tx('De ambos', 'Both') : tx('Suya', 'Theirs')}</span>} />)}
           </section> : null}
           {p.commonGroups?.length ? <section>
@@ -310,7 +313,7 @@ function PersonCard({ p, ctx }: { p: WaPerson; ctx: Ctx }) {
       {picking && (
         <div className="co-pick">
           {ctx.d.companies.map((x) => <button key={x.id} className={x.id === p.companyId ? 'on' : ''} onClick={() => { setPicking(false); void savePerson(ctx, p, x.id.startsWith('name:') ? { companyName: x.name } : { companyId: x.id }, tx(`${p.name} ahora es de ${x.name}`, `${p.name} is now with ${x.name}`)); }}><CompanyLogo c={x} size={16} />{x.name}</button>)}
-          <button onClick={() => { const n = prompt(tx(`¿De qué empresa es ${p.name}?`, `Which company is ${p.name} with?`))?.trim(); if (n && n.length >= 2) { setPicking(false); void savePerson(ctx, p, { companyName: n.slice(0, 80) }, tx(`${p.name} ahora es de ${n}`, `${p.name} is now with ${n}`)); } }}>＋ {tx('Otra empresa…', 'Another company…')}</button>
+          <button onClick={async () => { const n = await askText(tx(`¿De qué empresa es ${p.name}?`, `Which company is ${p.name} with?`), tx('Guardar', 'Save'), '', 80); if (n && n.length >= 2) { setPicking(false); void savePerson(ctx, p, { companyName: n }, tx(`${p.name} ahora es de ${n}`, `${p.name} is now with ${n}`)); } }}>＋ {tx('Otra empresa…', 'Another company…')}</button>
           {p.companyId && <button onClick={() => { setPicking(false); void savePerson(ctx, p, { companyId: null }, tx('Empresa quitada', 'Company removed')); }}>✕ {tx('Quitar empresa', 'Remove company')}</button>}
         </div>
       )}
@@ -410,10 +413,12 @@ export function CompanyPanel({ onClose }: { onClose: () => void }) {
 }
 
 /** CH102e Invitar a todo el grupo de WhatsApp a su grupo en chaggu con un solo enlace. */
-function GroupInvite() {
+export function GroupInvite() {
   const ctx = useContext(WaCompaniesContext)!;
   const [link, setLink] = useState<GroupLink | null>(null);
   const [busy, setBusy] = useState(false);
+  // Quien está a su nombre no le abre cuenta a un correo personal (docs/REGISTRO.md).
+  const ownName = useClient((s) => !!s.data && !myCompany(s.data));
   const missing = ctx.d.people.filter((p) => !p.me && !p.onChaggu).length;
   const others = ctx.d.people.filter((p) => !p.me).length;
   const make = async () => {
@@ -439,8 +444,8 @@ function GroupInvite() {
             <button className="btn primary" onClick={() => openUrl(`https://wa.me/?text=${encodeURIComponent(groupInviteText(link.url))}`)}>{tx('Enviar al grupo por WhatsApp', 'Send to the group on WhatsApp')}</button>
             <button className="btn" onClick={() => void copy()}>{tx('Copiar mensaje', 'Copy message')}</button>
           </div>
-          <p className="small muted" style={{ margin: 0 }}>{tx('Un solo enlace para todos, 14 días. chaggu reconoce a cada quien por su correo: con el de su empresa entra con su empresa; con uno personal (gmail, hotmail…) entra como invitado.',
-            'One link for everyone, 14 days. chaggu recognizes each person by their email: work email joins with their company; personal email (gmail, hotmail…) joins as a guest.')}</p>
+          <p className="small muted" style={{ margin: 0 }}>{tx('Un solo enlace para todos, 14 días.', 'One link for everyone, 14 days.')} {ownName ? t('share.workOnly') : tx('chaggu reconoce a cada quien por su correo: con el de su empresa entra con su empresa; con uno personal (gmail, hotmail…) entra como invitado.',
+            'chaggu recognizes each person by their email: work email joins with their company; personal email (gmail, hotmail…) joins as a guest.')}</p>
         </>}
     </section>
   );
@@ -474,7 +479,7 @@ function GroupTasks() {
               const p = d.people.find((x) => (t.ownerPhone && x.phone === t.ownerPhone) || x.name === t.owner);
               const c = companyOf(d, p);
               return <TaskRow key={t.id} title={t.title} status={t.status} due={t.due}
-                onToggle={() => void toggleTask(ctx, t.id, t.status === 'done')}
+                onToggle={() => toggleTask(ctx, t.id, t.status === 'done')}
                 right={<button className="co-task-owner" title={t.owner} onClick={() => p && ctx.openPerson(p.name)}>
                   {t.fromMsg && <span title={tx('Salió de un mensaje del grupo', 'Came from a group message')}>💬</span>}
                   {p ? <Avatar p={p} c={c} size={22} /> : t.owner ? <span className="co-avatar" style={{ background: '#9aa3ad', width: 22, height: 22, fontSize: 8 }}>{initials(t.owner)}</span> : null}
@@ -678,7 +683,7 @@ function CompanyProfile({ c, ctx, onClose }: { c: WaCompany; ctx: Ctx; onClose: 
         <div className="co-prof-meta">
           {c.industry && <span>🏷️ {c.industry}</span>}
           {c.city && <span>📍 {c.city}</span>}
-          {c.size && <span>👥 {c.size}</span>}
+          {c.size && <span>👥 {sizeText(c.size, locale())}</span>}
           {c.founded && <span>📅 {tx('Desde', 'Since')} {c.founded}</span>}
         </div>
         <div className="co-prof-cta">

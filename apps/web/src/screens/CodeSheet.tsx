@@ -16,9 +16,11 @@ import { highlightSelectionMatches, openSearchPanel, search, searchKeymap } from
 import { languages } from '@codemirror/language-data';
 import { classHighlighter } from '@lezer/highlight';
 import { client } from '../app-client.ts';
+import { discard, useLoose } from '../unsaved.ts';
 import { errorText, getLang } from '../i18n.ts';
-import { copyText, toast } from '../menu.tsx';
+import { copyText, dropToast, toast } from '../menu.tsx';
 import { MAX_TEXT_BYTES, looksBinary } from '../text-files.ts';
+import { asMyself } from './AnonMode.tsx';
 import { fileSize } from './Attachments.tsx';
 import './CodeSheet.css';
 
@@ -51,6 +53,7 @@ export default function CodeSheet({ a, conversationId, onClose }: { a: Attachmen
   const [wrapped, setWrapped] = useState(() => /\.(md|markdown|txt|text|log|csv|tsv|rst)$/i.test(a.name));
   const [dirty, setDirty] = useState(false);
   const [sending, setSending] = useState(false);
+  useLoose(dirty);
   const html = isHtmlFile(a);
   // En HTML se abre en «Vista»; preview guarda el texto que se está mostrando (el editado, si lo hay).
   const [preview, setPreview] = useState<string | null>(null);
@@ -109,10 +112,9 @@ export default function CodeSheet({ a, conversationId, onClose }: { a: Attachmen
   useEffect(() => { view.current?.dispatch({ effects: wrap.current.reconfigure(wrapped ? EditorView.lineWrapping : []) }); }, [wrapped]);
 
   const close = () => {
-    if (dirty && !confirm(en ? 'Discard your changes?' : '¿Descartar los cambios?')) return;
-    onClose();
+    if (dirty) discard(onClose); else onClose();
   };
-  useEffect(() => () => { if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }); }, []);
+  useEffect(() => () => { dropToast('anon-named'); if (trigger.current?.isConnected) trigger.current.focus({ preventScroll: true }); }, []);
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       // Escape cierra, salvo que esté abierto el buscador de CodeMirror (ahí Escape cierra el buscador).
@@ -163,7 +165,7 @@ export default function CodeSheet({ a, conversationId, onClose }: { a: Attachmen
           <button type="button" className={`btn small ${editing ? 'primary' : 'ghost'}`} aria-pressed={editing} onClick={() => setEditing((x) => !x)}>✎ {editing ? (en ? 'Editing' : 'Editando') : (en ? 'Edit' : 'Editar')}</button>
           <button type="button" className="btn small ghost" onClick={() => void copy()}>⧉ {en ? 'Copy' : 'Copiar'}</button>
         </>}
-        {ok && dirty && conversationId && <button type="button" className="btn small primary" disabled={sending} onClick={() => void sendToChat()}>{sending ? '…' : '↑'} {en ? 'Send to chat' : 'Enviar al chat'}</button>}
+        {ok && dirty && conversationId && <button type="button" className="btn small primary" disabled={sending} onClick={() => asMyself(conversationId, 'do', () => void sendToChat())}>{sending ? '…' : '↑'} {en ? 'Send to chat' : 'Enviar al chat'}</button>}
         <button type="button" className="btn small ghost" onClick={ok ? download : () => void import('./Attachments.tsx').then((m) => m.downloadAttachment(a))} title={dirty ? (en ? 'Download with your changes' : 'Descargar con tus cambios') : (en ? 'Download' : 'Descargar')}>⤓ {en ? 'Download' : 'Descargar'}</button>
         <button type="button" className="icon-btn code-sheet-close" aria-label={en ? 'Close' : 'Cerrar'} onClick={close}>×</button>
       </div>

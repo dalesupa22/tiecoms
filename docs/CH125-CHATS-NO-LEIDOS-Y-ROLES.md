@@ -9,6 +9,7 @@ La regla vive en un solo sitio, `apps/web/src/inbox.ts` (`buildRows` y `countUnr
 - Un hilo cuenta por su grupo; un sidechat es un chat aparte.
 - Lo silenciado cuenta solo si me mencionan. Lo que archivé no cuenta.
 - Suman los chats de WhatsApp que puse en la bandeja.
+- Escribir en un chat deja leído lo anterior, menos cuando lo marqué «no leído» a mano (`read_cursors.kept_unread`): esa marca solo se quita al leer.
 
 Si lo único pendiente de un grupo está en un hilo, la fila muestra ese mensaje y tocarla abre el hilo (`lead` en `inbox.ts`; primero las menciones y luego lo más nuevo). Al grupo se entra desde el menú de la fila o desde «N sin leer en…», arriba del chat. Funciona igual en la web, en iOS (`InboxChat.lead`) y en Android (`ReadTree.lead`).
 
@@ -22,6 +23,9 @@ El servidor calcula lo mismo para el globo del ícono en `badges()` (`apps/api/s
 - Hasta 40 letras, una línea, sin marcas invisibles (`cleanMemberTag` en `packages/contracts`). Vacío lo quita.
 - No da permisos ni deja aviso en el chat. A los demás les llega con el evento `members.changed` (`memberTags`), y va en `bootstrap`.
 - Se borra al salir del grupo: quien vuelve entra sin rol.
+- **Dónde se ve.** Encima de cada mensaje van siempre el nombre, la institución y el rol, en ese orden: ninguno reemplaza a otro. En la 1.7.32 y en la web que está publicada hoy, en pantallas angostas el rol tapaba la institución. Si no caben en un renglón, la institución y el rol bajan juntos (con el nombre corto, «U. de los Andes»); un rol muy largo se corta. Los participantes van agrupados por institución, con su rol debajo del nombre, y en la lista de «@» salen los dos.
+- **Quien no ha escogido rol**: si en el grupo hay gente de varias empresas se muestra su cargo, que sale de su perfil; entre colegas no, porque ya se conocen. En los directos, en los bots y en los mensajes con alias no va nada. La misma regla en web (`tagsShown`), iPhone y Android (`MemberTags.shown`).
+- **En un hilo del grupo** cada quien conserva el rol que escogió en el grupo, mientras no ponga otro ahí (`activeMemberTags` en `workspaces.ts` y `member_tags` en `bootstrap.ts`). Si lo cambia en el grupo, el hilo lo muestra al volver a cargar. En una consulta aparte o en una decisión de la dirección no se trae: ahí puede haber gente que no está en el grupo.
 
 ## Foto del grupo
 
@@ -74,10 +78,10 @@ Se corrigieron en la web y en las dos apps tres fallas: mostraba borradores viej
 | API y worker | `chaggu-api:ch125-45b5e5ab`, migración 136 | Producción |
 | Web | `f4237436`, compilación `20261222054434-dd2b5y` | Producción |
 | Escritorio | 0.3.32 (`579403e4`), Windows y Mac | Publicado |
-| iPhone | 1.7.32 (73), `5d35f191` en `ch121/ios` | TestFlight, grupo interno |
-| Android | 1.7.32 (73), `f1f3c3fb` en `ch121/android` | Pruebas internas de Google Play |
+| iPhone | 1.7.32 (73), `5d35f191` en `ch121/ios` | TestFlight; en revisión de App Store desde las 7:43, sale sola al aprobarse |
+| Android | 1.7.32 (73), `f1f3c3fb` en `ch121/android` | Google Play, para todos desde las 7:41 |
 
-La App Store y Google Play siguen con la 1.7.28 (69) para el público. Las dos versiones móviles incluyen además lo de CH121 que no se había repartido: abrir los PDF dentro de Android y reducirlos en iPhone.
+Las dos versiones móviles incluyen además lo de CH121 que no se había repartido: abrir los PDF dentro de Android y alejar o acercar la página en iPhone (50 % a 400 %; el archivo no cambia de tamaño).
 
 ## Memoria del API y del worker
 

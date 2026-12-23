@@ -33,11 +33,15 @@ export function messageNumber(value: string | null) {
 
 // Solo destinos compartibles. Nunca pasar por el protocolo del escritorio códigos de acceso,
 // tokens de invitados, retornos de OAuth ni parámetros arbitrarios de un enlace pegado.
+const COMMUNITY = /^\/comunidad\/[\w-]+(?:\/personas|\/empresas|\/(?:tablero|tienda)(?:\/[\w-]+)?|\/anonimo(?:\/[\w-]+){0,2})?$/;
 export function sharedPath(path: string, search: string): string | null {
   const params = new URLSearchParams(search);
-  const chat = /^\/c\/[\w-]+$/.test(path);
-  if (!params.size && (chat || /^\/w\/[\w-]+$/.test(path))) return path;
+  const chat = /^\/c\/[\w-]+$/.test(path), community = COMMUNITY.test(path);
+  if (!params.size && (chat || community || /^\/w\/[\w-]+$/.test(path))) return path;
   if (params.size !== 1) return null;
+  // Un comentario dentro de una publicación, o una tarjeta de un tablero.
+  const inner = params.get('c');
+  if (community && inner && /^[\w-]+$/.test(inner)) return `${path}?c=${inner}`;
   const seq = messageNumber(params.get('m'));
   if (chat && seq) return `${path}?m=${seq}`;
   const issue = params.get('issue');
@@ -46,13 +50,17 @@ export function sharedPath(path: string, search: string): string | null {
 }
 
 const LEGACY = /^(?:tauri:\/\/localhost|https?:\/\/tauri\.localhost)\//i;
+/** Solo al desarrollar: los enlaces que arma el servidor local también son de esta app. */
+const LOCAL = import.meta.env.DEV && import.meta.env.MODE !== 'test';
+const isLocal = (url: URL) => /(?:^|\.)localhost$/.test(url.hostname) && url.port === location.port;
 
 /** Los links históricos solo se recuperan en los orígenes exactos de Tauri. */
 export function internalPath(href: string, base = BASE): string | null {
   let url: URL;
   try { url = new URL(href); } catch { return null; }
-  if (url.username || url.password || url.port || url.hash || href.includes('\\')) return null;
-  if (!LEGACY.test(href) && !(url.protocol === 'https:' && APP_HOSTS.test(url.hostname))) return null;
+  const local = LOCAL && isLocal(url);
+  if (url.username || url.password || (url.port && !local) || url.hash || href.includes('\\')) return null;
+  if (!local && !LEGACY.test(href) && !(url.protocol === 'https:' && APP_HOSTS.test(url.hostname))) return null;
   const path = base && url.pathname.startsWith(base + '/') ? url.pathname.slice(base.length) : url.pathname;
   return sharedPath(path, url.search);
 }
@@ -69,5 +77,6 @@ export function desktopTarget(url: URL, userAgent: string, touchPoints: number, 
   if (!/Windows NT|Macintosh/.test(userAgent) || /Android|Mobile|iPhone|iPad/.test(userAgent) ||
       (userAgent.includes('Macintosh') && touchPoints > 1)) return null;
   const path = internalPath(url.href);
-  return path ? `chaggu://${path.slice(1)}` : null;
+  // Las comunidades se quedan en la web: un escritorio instalado antes no conoce esas pantallas.
+  return path && !COMMUNITY.test(path.split('?')[0]!) ? `chaggu://${path.slice(1)}` : null;
 }

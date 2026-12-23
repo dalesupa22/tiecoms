@@ -5,6 +5,7 @@
 import { useEffect, useState } from 'react';
 import { ChristmasParams, type AnnouncementAdminDTO, type AnnouncementDTO, type AnnouncementInput, type AnnouncementPlatform } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { onYes } from '../asking.tsx';
 import { errorText, getLang } from '../i18n.ts';
 import { toast } from '../menu.tsx';
 import { AnnouncementView } from '../seasonal.tsx';
@@ -86,7 +87,7 @@ export function AnnouncementsAdmin() {
   const toggle = (a: AnnouncementAdminDTO) => client.saveAnnouncement(a.id, { ...fromDTO(a), enabled: !a.enabled })
     .then(() => { toast(!a.enabled ? tr('Prendido: lo verán al abrir chaggu', 'On: people will see it when they open chaggu') : tr('Apagado', 'Off')); void load(); })
     .catch((e) => toast(errorText(e)));
-  const remove = (a: AnnouncementAdminDTO) => { if (!confirm(tr(`¿Borrar «${a.name}»?`, `Delete "${a.name}"?`))) return; client.deleteAnnouncement(a.id).then(load).catch((e) => toast(errorText(e))); };
+  const remove = (a: AnnouncementAdminDTO) => onYes(tr(`¿Borrar «${a.name}»?`, `Delete “${a.name}”?`), tr('Borrar', 'Delete'), () => client.deleteAnnouncement(a.id).then(load).catch((e) => toast(errorText(e))));
 
   return <div className="page"><div className="page-narrow ann-admin" style={{ maxWidth: 980 }}>
     <div className="row"><h1 className="grow">📣 {tr('Comunicados', 'Announcements')}</h1>

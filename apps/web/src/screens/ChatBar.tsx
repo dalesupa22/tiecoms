@@ -4,7 +4,7 @@ import { stripChatFormat, type BootstrapDTO, type ConversationDTO, type IssueDTO
 import { client, useClient } from '../app-client.ts';
 import { getLang, locale, t } from '../i18n.ts';
 import { Glyph } from '../icons.tsx';
-import { Avatar, Modal, childrenByParent, conversationTitle, personById, timeLabel } from '../ui.tsx';
+import { Avatar, Modal, authorShort, childrenByParent, conversationTitle, personById, timeLabel } from '../ui.tsx';
 import { ConversationIssues, EventRow, newEvent } from '../later.tsx';
 import { isClosed, localIso } from '../issue-bits.tsx';
 import { updatePersonalChat, usePersonalPreferences } from '../personal-prefs.ts';
@@ -166,7 +166,7 @@ export function ThreadChip({ d, threads, onOpen }: { d: BootstrapDTO; threads: C
       {threads.map((c) => {
         const n = Math.max(0, c.lastMessageSeq - 1);
         const last = c.lastHumanPreview;
-        const who = last ? (last.authorId === d.me.id ? t('common.youShort') : personById(d, last.authorId)?.name.split(' ')[0]) : null;
+        const who = last ? (last.authorId === d.me.id ? t('common.youShort') : authorShort(d, last)) : null;
         const people = c.memberIds.filter((m) => m !== d.me.id).slice(0, 3);
         return (
           <button key={c.id} className={`side-thread is-public ${c.unread ? 'unread' : ''} ${c.returnedAt ? 'is-returned' : ''}`} onClick={() => onOpen(c.id)}>

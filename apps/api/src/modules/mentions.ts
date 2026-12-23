@@ -61,7 +61,8 @@ export async function saveMentions(c: Tx, messageId: string, conversationId: str
 
 /** Al leer una conversación hasta seq, sus menciones quedan leídas. */
 export async function markMentionsRead(c: Tx, userId: string, conversationId: string, seq: number) {
-  await c.query('UPDATE message_mentions SET read_at = now() WHERE user_id = $1 AND conversation_id = $2 AND seq <= $3 AND read_at IS NULL', [userId, conversationId, seq]);
+  // Solo se mira si está leída. Donde se escribe en anónimo queda el día y no la hora, que diría quién andaba por ahí.
+  await c.query('UPDATE message_mentions SET read_at = CASE WHEN EXISTS (SELECT 1 FROM anon_rooms ar WHERE ar.conversation_id = $2) THEN date_trunc(\'day\', now()) ELSE now() END WHERE user_id = $1 AND conversation_id = $2 AND seq <= $3 AND read_at IS NULL', [userId, conversationId, seq]);
 }
 
 /** Menciones mías aún sin leer en una conversación (después del cursor; sin mensajes borrados). */

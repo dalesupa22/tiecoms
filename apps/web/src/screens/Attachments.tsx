@@ -14,6 +14,7 @@ import { setFileDrag } from '../file-links.ts';
 import { MAX_TEXT_BYTES, fileExt, isTextFile } from '../text-files.ts';
 import { openCodeViewer } from '../code-viewer.tsx';
 import { InOverlayHost } from '../overlay-host.tsx';
+import { useLoose } from '../unsaved.ts';
 
 /** Un adjunto de chaggu se puede arrastrar a un chat de WhatsApp (se manda un enlace para verlo). Los de WhatsApp no. */
 const fileDragProps = (a: AttachmentDTO) => waPathScope(a.url) ? {} : { draggable: true, onDragStart: (e: React.DragEvent) => { e.stopPropagation(); setFileDrag(e, { attachmentId: a.id, name: a.name }); } };
@@ -452,6 +453,7 @@ async function makeThumb(file: File): Promise<Blob | null> {
 /** Sube en cuanto se eligen; al enviar se usan los ids. */
 export function useDrafts(conversationId: string) {
   const [drafts, setDrafts] = useState<Draft[]>([]);
+  useLoose(drafts.length > 0);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const patch = (key: string, p: Partial<Draft>) => { if (alive.current) setDrafts((ds) => ds.map((d) => (d.key === key ? { ...d, ...p } : d))); };

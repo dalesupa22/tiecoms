@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BootstrapDTO, CalendarEventDTO, IssueDTO, Rsvp } from '@tiecoms/contracts';
-import { attendance, byDay, canJoin, clashes, countdown, groupsWith, meetingsWith, momentOf, nextUp, tasksWith, unanswered } from '../src/agenda.ts';
+import { attendance, byDay, canJoin, clashes, countdown, groupsWith, meetingsAt, meetingsWith, momentOf, nextUp, tasksAt, tasksWith, unanswered } from '../src/agenda.ts';
 
 // Lunes 21-dic-2026, 9:00 de la noche, hora local.
 const NOW = new Date(2026, 11, 21, 21, 0).getTime(), MIN = 60_000, HOUR = 60 * MIN;
@@ -96,4 +96,26 @@ it('avisa de cruces al agendar, sin contar la misma reunión, lo rechazado, lo d
   const r = clashes(list, ['lore', 'ana'], NOW + 90 * MIN, NOW + 120 * MIN, 'esta');
   expect(r.map((x) => [x.event.id, x.who])).toEqual([['cruza', ['lore']]]);
   expect(clashes(list, ['lore'], NOW + 2 * HOUR, NOW + 2.5 * HOUR).map((x) => x.event.id)).toEqual(['pegada']);
+});
+
+describe('lo que tengo en común con una empresa', () => {
+  const reach = { people: new Set(['james', 'vale']), groups: new Set(['finanzas']) };
+  it('las reuniones de sus grupos y las que tienen a alguien de allá, salvo quien dijo que no', () => {
+    const list = [
+      ev('en su grupo', 60, 30, { yo: 'yes' }, { conversationId: 'finanzas' }), ev('va James', 30, 30, { yo: 'yes', james: 'pending' }), ev('James no va', 40, 30, { yo: 'yes', james: 'no' }),
+      ev('la organiza Vale', 90, 30, { yo: 'yes' }, { organizerId: 'vale' }), ev('de otra', 20), ev('cancelada', 25, 30, { james: 'yes' }, { cancelledAt: new Date(NOW).toISOString() }),
+      ev('ayer', -1440, 30, { yo: 'yes', vale: 'yes' }), ev('hace dos días', -2880, 30, { yo: 'yes' }, { conversationId: 'finanzas' }),
+    ];
+    const { next, past } = meetingsAt(list, reach, NOW);
+    expect([ids(next), ids(past)]).toEqual([['va James', 'en su grupo', 'la organiza Vale'], ['ayer', 'hace dos días']]);
+  });
+  it('sus tareas abiertas: lo mío, lo de su gente y lo demás, con lo que vence antes de primero', () => {
+    const task = (id: string, x: Partial<IssueDTO> = {}) => ({ id, title: id, status: 'open', conversationId: 'finanzas', assigneeIds: [], ownerId: null, createdBy: 'yo', requestedBy: null, dueDate: null, parentIssueId: null, updatedAt: '2026-12-01T00:00:00Z', ...x }) as unknown as IssueDTO;
+    const x = tasksAt([
+      task('mía', { assigneeIds: ['yo'] }), task('mía y vence', { assigneeIds: ['yo', 'james'], dueDate: '2026-12-23' }), task('de Vale', { assigneeIds: ['vale'], conversationId: 'otro' }), task('de nadie'),
+      task('hecha', { status: 'done', assigneeIds: ['james'] }), task('la pidió James en otro grupo', { conversationId: 'otro', requestedBy: 'james', assigneeIds: ['ana'] }), task('ajena', { conversationId: 'otro' }),
+      task('subtarea', { parentIssueId: 'de nadie' }), task('subtarea suelta', { parentIssueId: 'ajena' }),
+    ], 'yo', reach);
+    expect([ids(x.mine), ids(x.theirs), ids(x.rest)]).toEqual([['mía y vence', 'mía'], ['de Vale'], ['de nadie', 'la pidió James en otro grupo', 'subtarea suelta']]);
+  });
 });

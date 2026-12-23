@@ -1,5 +1,6 @@
 import { useSyncExternalStore, type MouseEvent } from 'react';
 import { BASE, internalPath, sharedPath } from './app-links.ts';
+import { unsaved } from './leaving.ts';
 export { BASE };
 export const asset = (p: string) => `${BASE}${p}`;
 
@@ -15,7 +16,7 @@ export function navigate(path: string, replace = false) {
     return;
   }
   // Desde una ficha abierta en el celular (actions.tsx), la pantalla nueva ocupa su paso: «atrás» vuelve al chat.
-  if (replace || history.state?.card) history.replaceState(null, '', to); else history.pushState(null, '', to);
+  if (replace || (history.state?.card && !unsaved())) history.replaceState(null, '', to); else history.pushState(null, '', to);
   if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
   window.dispatchEvent(new Event('chaggu:navigate'));
   notify();
@@ -26,16 +27,20 @@ export function usePath() {
 }
 
 export type Route =
-  | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community' } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
+  | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved'; tab: 'messages' | 'links' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community'; id: string | null; tab: CommunityTab; item: string | null; post: string | null } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
   | { name: 'oversight'; id: string } | { name: 'readonly'; id: string } | { name: 'companyAdmin'; id: string }
   | { name: 'conversation'; id: string } | { name: 'workspace'; id: string } | { name: 'waChat'; accountId: string; jid: string }
-  | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string };
+  | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string } | { name: 'password'; token: string | null };
 
 /** cita.chaggu.com (o book.): la ruta es directa, /<nombre> abre la página de citas y /r/<clave> administra una cita. */
 const vanityHost = typeof location !== 'undefined' && /^(calendar|cita|book)\./.test(location.hostname);
 
+/** Lo que hay dentro de una comunidad. `item`: el grupo anónimo, el tablero o el producto. */
+export type CommunityTab = 'groups' | 'anon' | 'board' | 'store' | 'firms' | 'people';
+const COMMUNITY_TABS: Record<string, CommunityTab> = { anonimo: 'anon', tablero: 'board', tienda: 'store', empresas: 'firms', personas: 'people' };
+
 export function parse(path: string): Route {
-  const [, a, b, c] = path.split('/');
+  const [, a, b, c, d, e] = path.split('/');
   if (vanityHost) {
     if (a === 'r' && b) return { name: 'bookingManage', token: decodeURIComponent(b) };
     if (a && a !== 'r') return { name: 'booking', slug: decodeURIComponent(a) };
@@ -50,6 +55,8 @@ export function parse(path: string): Route {
   if (a === 'llamada' && b) return { name: 'guestCall', token: decodeURIComponent(b) };
   if (a === 'archivo' && b) return { name: 'fileLink', token: decodeURIComponent(b) };
   if (a === 'confirmar' && b) return { name: 'confirmSignup', token: decodeURIComponent(b) };
+  // Contraseña olvidada: /clave la pide y /clave/:token pone la nueva.
+  if (a === 'clave') return { name: 'password', token: b || null };
   if (a === 'auth' && b === 'sso') return { name: 'sso' };
   if (a === 'autorizar-ia') return { name: 'mcpAuthorize' };
   if (a === 'login') return { name: 'login' };
@@ -71,14 +78,17 @@ export function parse(path: string): Route {
   if (a === 'whatsapp' && b && c) return { name: 'waChat', accountId: b, jid: decodeURIComponent(c) };
   if (a === 'whatsapp') return { name: 'whatsapp' };
   if (a === 'archivos') return { name: 'files' };
-  if (a === 'ver-despues') return { name: 'saved' };
+  // Los enlaces «para después» siguen en su dirección de siempre: son la segunda pestaña de Guardados.
+  if (a === 'guardados') return { name: 'saved', tab: 'messages' };
+  if (a === 'ver-despues') return { name: 'saved', tab: 'links' };
   if (a === 'programados') return { name: 'scheduled' };
   if (a === 'firmas') return { name: 'signed' };
   if (a === 'llamadas') return { name: 'calls' };
   if (a === 'correo') return { name: 'mail' };
   if (a === 'notas') return { name: 'notes' };
   if (a === 'alertas') return { name: 'alerts' };
-  if (a === 'comunidad') return { name: 'community' };
+  // /comunidad (todas), /comunidad/:id (inicio), …/empresas y …/personas (el directorio), …/anonimo[/:grupo[/:publicación]], …/tablero/:id y …/tienda[/:producto].
+  if (a === 'comunidad' || a === 'comunidades') { const tab = COMMUNITY_TABS[c ?? ''] ?? 'groups', inner = tab !== 'groups' && tab !== 'people' && tab !== 'firms'; return { name: 'community', id: b || null, tab, item: (inner && d) || null, post: (tab === 'anon' && e) || null }; }
   if (a === 'comunicados') return { name: 'announcements' };
   if (a === 'organizar') return { name: 'organize' };
   if (a === 'agentes' || a === 'agents') return { name: 'agents' };

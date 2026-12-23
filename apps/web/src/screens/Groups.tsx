@@ -1,158 +1,31 @@
-import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import type { BootstrapDTO, ConversationDTO, CreateGroupRequest, InvitationPreviewDTO, IssueDTO, MessageDTO, OversightDTO, WorkspaceDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { onYes } from '../asking.tsx';
 import { errorText, getLang, locale, t, tn } from '../i18n.ts';
 import { navigate, queryParam } from '../router.ts';
-import { Avatar, Modal, OrgMark, conversationTitle, orgById, personById, timeLabel, isGgChat, isSelfChat } from '../ui.tsx';
+import { Avatar, Modal, authorOf, conversationTitle, orgById, personById, timeLabel, isGgChat, isSelfChat } from '../ui.tsx';
 import { openGgChat, openSelfChat } from './Assistant.tsx';
 import { asset } from '../router.ts';
 import { openDialog } from '../actions.tsx';
 import { DndStrip } from './Silence.tsx';
 import { copyText, menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
-import { InviteDialog, NewIssueDialog } from '../later.tsx';
+import { NewIssueDialog, openCommunityInvite } from '../later.tsx';
+import { runsCommunity } from '../add-invite.ts';
 import { IssueCheck, issueQuickMenu, localIso } from '../issue-bits.tsx';
 import { MentionsInbox, MessageText } from './Mentions.tsx';
 import { QuickActions, QuickSearchField, QuickSearchSections } from './Quick.tsx';
-import { inboxNow, useInbox, useInboxFilter, type HomeTab } from '../use-inbox.ts';
-import { arrange, isPending, type InboxRow } from '../inbox.ts';
-import { groupTree, type TreeCompany, type TreeSection } from '../group-tree.ts';
+import { useInboxFilter } from '../use-inbox.ts';
 import { placeWorkspace } from '../places.ts';
-import { ChatRow, Count, InboxFilters, InboxList, MarkAllButton, WaChatRow, openIssuesBy, useListSurface, useRowData, useSteadyPhotos } from './InboxList.tsx';
+import { myCompany } from '../companies.ts';
+import { Count, InboxFilters, InboxList, MarkAllButton } from './InboxList.tsx';
+import { GroupsBody, GroupsTools } from './GroupsHome.tsx';
 import { companySetups } from '../company-setup.ts';
+import { CommunityFace } from '../companies-ui.tsx';
 import { Icon } from '../icons.tsx';
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
 import { CompanySetupList } from './Welcome.tsx';
-
-// ---------- Plegado (por dispositivo) ----------
-// Un solo estado para la barra lateral, la pantalla Grupos y su botón de vista (se guardan en este dispositivo).
-function persisted(key: string) {
-  let value: Set<string> = (() => { try { return new Set<string>(JSON.parse(localStorage.getItem(key) ?? '[]')); } catch { return new Set<string>(); } })();
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    set: (next: Set<string>) => { value = next; try { localStorage.setItem(key, JSON.stringify([...next])); } catch {} listeners.forEach((l) => l()); },
-    subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
-  };
-}
-const foldStore = persisted('tiecoms:folded');
-// Asuntos bajo cada grupo: contraídos por defecto; se recuerdan los que la persona abre (por dispositivo).
-const issuesStore = persisted('tiecoms:issuesOpen');
-const useStore = (st: ReturnType<typeof persisted>) => useSyncExternalStore(st.subscribe, st.get);
-
-function useFolded() {
-  const folded = useStore(foldStore);
-  return {
-    folded,
-    toggle: (k: string) => { const n = new Set(folded); if (n.has(k)) n.delete(k); else n.add(k); foldStore.set(n); },
-  };
-}
-const toggleIssues = (id: string) => { const n = new Set(issuesStore.get()); if (n.has(id)) n.delete(id); else n.add(id); issuesStore.set(n); };
-/** Los chats con sus tareas a la vista. `toggle` es siempre la misma función: las filas no se vuelven a pintar por ella. */
-export const useIssuesOpen = () => ({ open: useStore(issuesStore), toggle: toggleIssues });
-
-/** Plegar y desplegar todo el árbol (botón de vista, cabeceras de sección y empresas). */
-function treeControls(sections: TreeSection[]): TreeMenu {
-  const companies = sections.flatMap((x) => x.companies);
-  const withIssues = () => { const by = openIssuesBy(client.getState().issues); return companies.flatMap((c) => c.rows.map((r) => r.id)).filter((id) => by.has(id)); };
-  return {
-    // Contraer todo deja visibles las secciones (solo pliega empresas).
-    foldAll: () => { foldStore.set(new Set([...foldStore.get(), ...companies.map((c) => c.key)])); issuesStore.set(new Set()); },
-    unfoldAll: () => { foldStore.set(new Set()); issuesStore.set(new Set(withIssues())); },
-    showIssues: () => issuesStore.set(new Set(withIssues())),
-    hideIssues: () => issuesStore.set(new Set()),
-  };
-}
-
-/** Botón de vista (plegar y desplegar), aparte de ✎ y «＋», que son para escribir y crear. */
-export function GroupsViewButton({ tab = 'all', withView = false }: { tab?: HomeTab; withView?: boolean }) {
-  const label = withView ? t('inbox.view') : t('grp.foldMenu');
-  return (
-    <button className="icon-btn view-btn" title={label} aria-label={label} aria-haspopup="menu"
-      onClick={(e) => {
-        const s = client.getState();
-        const r = e.currentTarget.getBoundingClientRect();
-        const tree = viewStore.get() === 'tree';
-        // En la barra de la web: Lista | Árbol arriba y, en Árbol, plegar y desplegar debajo.
-        const view: MenuItem[] = withView ? [
-          ...(['list', 'tree'] as const).map((v) => ({ label: t(v === 'list' ? 'inbox.list' : 'inbox.tree'), icon: viewStore.get() === v ? '✓' : '', onSelect: () => viewStore.set(v) })),
-          ...(tree ? [{ divider: true } as MenuItem] : []),
-        ] : [];
-        openMenuAt(r.left, r.bottom + 4, [...view, ...(tree || !withView ? treeMenuItems(treeControls(groupTree(s.data!, inboxNow().rows, undefined, tab === 'unread'))) : [])]);
-      }}>☰</button>
-  );
-}
-
-// ---------- Vista del árbol ----------
-export function GroupsTree({ tab = 'all', activeConv = null }: { tab?: HomeTab; activeConv?: string | null }) {
-  const d = useClient((s) => s.data)!;
-  const { rows } = useInbox();
-  const { dir, groups, day, issues } = useRowData();
-  const { folded, toggle } = useFolded();
-  const issuesOpen = useIssuesOpen();
-  const { still, surface } = useListSurface();
-  const photos = useSteadyPhotos(rows, activeConv, still);
-  const unreadOnly = tab === 'unread';
-  const sections = useMemo(() => groupTree(d, rows, (r) => photos.get(r.id) ?? r.sum, unreadOnly), [d, rows, photos, unreadOnly]);
-  // Los chats de WhatsApp movidos a Grupos van en su propio bloque arriba (no son de ninguna empresa).
-  const wa = useMemo(() => arrange(rows.filter((r) => r.wa), photos, { place: 'groups', unreadOnly }).flatMap((b) => b.rows), [rows, photos, unreadOnly]);
-  const treeMenu = treeControls(sections);
-  const row = (r: InboxRow) => (
-    <ChatRow key={r.id} slim row={r} dir={dir} group={groups.get(r.id)} day={day} active={activeConv === r.id || (!!activeConv && r.kids.some((k) => k.id === activeConv))}
-      issues={issues.get(r.id)} issuesOpen={issuesOpen.open.has(r.id)} onIssues={issuesOpen.toggle} />
-  );
-
-  return (
-    <div className="groups-tree inbox" {...surface}>
-      {wa.length > 0 && (
-        <section className="groups-section">
-          <div className="row groups-section-head"><span className="eyebrow grow">WhatsApp</span></div>
-          {wa.map((r) => <WaChatRow key={r.id} slim row={r} day={day} active={activeConv === r.id} />)}
-        </section>
-      )}
-      {sections.map((s) => {
-        const title = s.kind === 'org' ? t('groups.yourOrg', { org: s.org?.name ?? '' }) : s.kind === 'relations' ? t('groups.relations') : t('groups.guestIn');
-        const plus = s.kind === 'org' ? () => openCreateGroup({ kind: 'org', orgId: s.org?.id }) : s.kind === 'relations' ? () => openCreateGroup({ kind: 'company' }) : null;
-        const empty = s.companies.every((c) => !c.rows.length);
-        const sKey = `sec:${s.key}`;
-        const sFold = folded.has(sKey);
-        return (
-          <section key={s.key} className="groups-section">
-            <div className="row groups-section-head">
-              <button className="groups-section-toggle grow" aria-expanded={!sFold} onClick={() => toggle(sKey)} {...menuProps(() => treeMenuItems(treeMenu))}>
-                <span className="eyebrow">{title}</span>
-                <span className="muted small" aria-hidden>{sFold ? '›' : '⌄'}</span>
-                {sFold && <ChatsPending rows={s.companies.flatMap((c) => c.rows)} />}
-              </button>
-              {plus && <button className="btn ghost small" onClick={plus} title={t('groups.new')} aria-label={`${t('groups.new')} · ${title}`}>＋</button>}
-            </div>
-            {!sFold && empty && tab === 'all' && <div className="hint" style={{ padding: '2px 10px 8px' }}>{s.kind === 'org' ? t('groups.emptyOrg') : t('groups.emptyRelations')}</div>}
-            {!sFold && s.companies.map((c) => {
-              // Tu organización: los grupos van directo, sin cabecera de empresa.
-              if (s.kind === 'org') return <div key={c.key}>{c.rows.map(row)}</div>;
-              const fold = folded.has(c.key);
-              return (
-                <div key={c.key} className="groups-company">
-                  <button className="side-org groups-company-head" aria-expanded={!fold} onClick={() => toggle(c.key)}
-                    {...menuProps(() => companyMenu(c, treeMenu))}>
-                    <OrgMark org={c.org} /><span className="grow ellipsis">{c.name}</span>
-                    {c.pending && <span className="tag">{t('groups.pending')}</span>}
-                    {fold && <ChatsPending rows={c.rows} />}
-                    <span className="muted small" aria-hidden>{fold ? '›' : '⌄'}</span>
-                  </button>
-                  {!fold && <div className="side-ws">{c.rows.map(row)}</div>}
-                </div>
-              );
-            })}
-          </section>
-        );
-      })}
-    </div>
-  );
-}
-/** En una cabecera plegada: cuántos chats hay por leer adentro (la misma cuenta del riel y de los filtros). */
-function ChatsPending({ rows }: { rows: InboxRow[] }) {
-  return <Count chats n={rows.filter(isPending).length} at={rows.reduce((n, r) => n + (r.sum.unreadMentions ?? 0), 0)} />;
-}
+import { OwnNameNote, UnsentInvites } from './Invitations.tsx';
 
 /**
  * Asuntos activos bajo el grupo, cuando la persona los abre con el chip ◆ de la fila: hasta 3 y «+N asuntos».
@@ -184,32 +57,10 @@ export function groupMenuExtra(c: ConversationDTO, ws: WorkspaceDTO): MenuItem[]
   return [
     { divider: true },
     ...(ws.myRole !== 'guest' && c.canPost ? [{ label: t('issue.new'), icon: '◆', onSelect: () => openDialog((close) => <NewIssueDialog conversationId={c.id} onClose={close} onCreated={(i) => navigate(`/c/${c.id}?issue=${i.id}`)} />) }] : []),
-    ...(ws.myRole !== 'guest' && c.kind === 'group' ? [{ label: t('groups.inviteToGroup'), icon: '＋', onSelect: () => openDialog((close) => <InviteToGroupDialog conversationId={c.id} onClose={close} />) }] : []),
-    ...(c.canManage ? [{ divider: true }, { label: t('groups.archive'), icon: '🗄', danger: true, onSelect: () => {
-      if (!confirm(t('groups.archiveConfirm', { name: conversationTitle(client.getState().data!, c) }))) return;
-      client.archiveGroup(c.id).then(() => toast(t('groups.archived'))).catch((e) => toast(errorText(e)));
-    } }] : []),
-  ];
-}
-
-interface TreeMenu { foldAll: () => void; unfoldAll: () => void; showIssues: () => void; hideIssues: () => void }
-function treeMenuItems(m: TreeMenu): MenuItem[] {
-  return [
-    { label: t('groups.showAllIssues'), icon: '◆', onSelect: m.showIssues },
-    { label: t('groups.hideAllIssues'), icon: '◇', onSelect: m.hideIssues },
-    { divider: true },
-    { label: t('groups.foldAll'), icon: '⌃', onSelect: m.foldAll },
-    { label: t('groups.unfoldAll'), icon: '⌄', onSelect: m.unfoldAll },
-  ];
-}
-
-function companyMenu(c: TreeCompany, m: TreeMenu): MenuItem[] {
-  const { first } = c, canCreate = first.myRole !== 'guest';
-  return [
-    ...(canCreate ? [{ label: t('groups.newWith', { name: c.name }), icon: '#', onSelect: () => openCreateGroup({ kind: 'workspace', workspaceId: first.id }) }] : []),
-    ...(canCreate ? [{ label: t('groups.inviteCompany', { name: c.name }), icon: '＋', onSelect: () => openDialog((close) => <InviteDialog workspaceId={first.id} onClose={close} />) }] : []),
-    { divider: true },
-    ...treeMenuItems(m),
+    ...(ws.community ? (runsCommunity(ws) ? [{ label: t('cm.inviteTitle', { name: ws.name }), icon: '＋', onSelect: () => openCommunityInvite(ws) }] : [])
+      : ws.myRole !== 'guest' && c.kind === 'group' ? [{ label: t('groups.inviteToGroup'), icon: '＋', onSelect: () => openDialog((close) => <InviteToGroupDialog conversationId={c.id} onClose={close} />) }] : []),
+    ...(c.canManage ? [{ divider: true }, { label: t('groups.archive'), icon: '🗄', danger: true, onSelect: () => onYes(t('groups.archiveConfirm', { name: conversationTitle(client.getState().data!, c) }), t('groups.archive'),
+      () => client.archiveGroup(c.id).then(() => toast(t('groups.archived'))).catch((e) => toast(errorText(e)))) }] : []),
   ];
 }
 
@@ -234,41 +85,19 @@ export function AssistantRows({ activeConv = null }: { activeConv?: string | nul
   );
 }
 
-// ---------- Selector de vista «Lista | Árbol» (por dispositivo) ----------
-export type GroupsView = 'list' | 'tree';
-const VIEW_KEY = 'chaggu:groupsView';
-const viewStore = (() => {
-  let value: GroupsView = (() => { try { return localStorage.getItem(VIEW_KEY) === 'tree' ? 'tree' : 'list'; } catch { return 'list'; } })();
-  const listeners = new Set<() => void>();
-  return {
-    get: () => value,
-    set: (v: GroupsView) => { value = v; try { localStorage.setItem(VIEW_KEY, v); } catch {} listeners.forEach((l) => l()); },
-    subscribe: (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; },
-  };
-})();
-export const useGroupsView = () => useSyncExternalStore(viewStore.subscribe, viewStore.get);
-
-/** Grupos en la vista elegida. */
-export function GroupsBody({ tab = 'all', activeConv = null, roomy }: { tab?: HomeTab; activeConv?: string | null; roomy?: boolean }) {
-  const view = useGroupsView();
-  return view === 'tree' ? <GroupsTree tab={tab} activeConv={activeConv} /> : <InboxList place="groups" tab={tab} activeConv={activeConv} roomy={roomy} />;
-}
-
 // ---------- Pantallas Grupos y DMs (pestañas en móvil) ----------
 // Arriba siempre ✎ Mensaje nuevo y «＋ Crear»; al buscar también salen personas, grupos y chats (docs/GRUPOS.md).
 export function GroupsScreen() {
   const [q, setQ] = useState('');
-  const filter = useInboxFilter();
-  const searching = !!q.trim();
+  const filter = useInboxFilter(), searching = !!q.trim();
   const d = useClient((s) => s.data);
   const setups = useMemo(() => (d ? companySetups(d) : []), [d]);
   return (
-    <div className="page"><div className="page-narrow" style={{ maxWidth: 760 }}>
-      <div className="row page-head"><h1 className="grow">{t('nav.groups')}</h1><MarkAllButton place="groups" /><GroupsViewButton tab={filter} withView /><QuickActions /></div>
+    <div className="page gh-page"><div className="page-narrow">
+      <div className="row page-head"><h1 className="grow">{t('nav.groups')}</h1><MarkAllButton place="groups" /><QuickActions /></div>
       <DndStrip />
       <QuickSearchField value={q} onChange={setQ} placeholder={t('grp.search')} order={['groups', 'people', 'chats']} />
-      {!searching && <CompanySetupList setups={setups} />}
-      {!searching && <InboxFilters place="groups" />}
+      {!searching && <><GroupsTools /><CompanySetupList setups={setups} /></>}
       <div className="inbox-page">
         {searching ? <QuickSearchSections query={q} order={['groups', 'people', 'chats']} /> : filter === 'mentions' ? <MentionsInbox /> : <GroupsBody tab={filter} roomy />}
       </div>
@@ -293,7 +122,7 @@ export function DmsScreen() {
 }
 
 // ---------- Nuevo grupo ----------
-type Preset = { kind: 'org'; orgId?: string } | { kind: 'company' } | { kind: 'workspace'; workspaceId: string };
+type Preset = { kind: 'org'; orgId?: string } | { kind: 'company'; name?: string } | { kind: 'workspace'; workspaceId: string };
 export function openCreateGroup(preset?: Preset) { openDialog((close) => <CreateGroupDialog preset={preset} onClose={close} />); }
 
 /** Relaciones donde puedo crear grupos: espacios que no son casa, donde no soy tercero. */
@@ -314,7 +143,7 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
   const [forWhom, setForWhom] = useState<'org' | 'other'>(preset && preset.kind !== 'org' ? 'other' : 'org');
   const [orgId, setOrgId] = useState((preset?.kind === 'org' && preset.orgId) || d.me.primaryOrgId || myOrgs[0]?.id || '');
   const [relation, setRelation] = useState<string>(preset?.kind === 'workspace' ? preset.workspaceId : preset?.kind === 'company' || !relations[0] ? 'new' : relations[0].id);
-  const [company, setCompany] = useState('');
+  const [company, setCompany] = useState((preset?.kind === 'company' && preset.name) || '');
   const [name, setName] = useState('');
   const [picked, setPicked] = useState<string[]>([]);
   const [emails, setEmails] = useState('');
@@ -328,9 +157,10 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
   useEffect(() => () => { if (photo) URL.revokeObjectURL(photo.url); }, [photo]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState<{ conversationId: string; url: string; code: string | null } | null>(null);
+  const [done, setDone] = useState<{ conversationId: string; url: string | null; code: string | null; unsent: { email: string; url: string }[] } | null>(null);
 
-  const orgName = orgById(d, orgId)?.name ?? '';
+  // Quien entró a su nombre no tiene «mi empresa»: el grupo es suyo, e invita a quien quiera.
+  const orgName = orgById(d, orgId)?.name ?? '', solo = !!orgById(d, orgId)?.personId;
   const target: CreateGroupRequest['target'] = forWhom === 'org' ? { kind: 'org', orgId }
     : relation === 'new' ? { kind: 'company', companyName: company.trim(), orgId } : { kind: 'workspace', workspaceId: relation };
   const internal = forWhom === 'other' && ownOnly;
@@ -356,7 +186,7 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
       .then(async (r) => {
         // El grupo ya quedó: si la foto no sube, se avisa y se puede poner desde su info.
         if (photo) await client.setConversationAvatar(r.conversationId, photo.image).catch(() => toast(t('group.photoLater')));
-        if (r.inviteUrl) setDone({ conversationId: r.conversationId, url: r.inviteUrl, code: r.inviteCode ?? null }); else { onClose(); navigate(`/c/${r.conversationId}`); }
+        if (r.inviteUrl || r.unsent?.length) setDone({ conversationId: r.conversationId, url: r.inviteUrl ?? null, code: r.inviteCode ?? null, unsent: r.unsent ?? [] }); else { onClose(); navigate(`/c/${r.conversationId}`); }
       })
       .catch((err) => setError(errorText(err)))
       .finally(() => setBusy(false));
@@ -365,7 +195,9 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
   if (done) {
     return (
       <Modal title={t('share.inviteTitle', { name: name.trim() })} onClose={() => { onClose(); navigate(`/c/${done.conversationId}`); }}>
-        <ShareInvite url={done.url} code={done.code} groupName={name.trim()} />
+        <UnsentInvites list={done.unsent} />
+        {done.url && <ShareInvite url={done.url} code={done.code} groupName={name.trim()} />}
+        {done.url && <OwnNameNote />}
         <div className="modal-actions"><button className="btn primary" onClick={() => { onClose(); navigate(`/c/${done.conversationId}`); }}>{t('share.openGroup')}</button></div>
       </Modal>
     );
@@ -376,10 +208,10 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="field"><span>{t('groups.forWhom')}</span>
           <div className="seg">
-            <button type="button" className={forWhom === 'org' ? 'on' : ''} onClick={() => { setForWhom('org'); setShare(false); }}>{t('groups.onlyOrg', { org: orgName })}</button>
+            <button type="button" className={forWhom === 'org' ? 'on' : ''} onClick={() => { setForWhom('org'); setShare(false); }}>{solo ? t('groups.mine') : t('groups.onlyOrg', { org: orgName })}</button>
             <button type="button" className={forWhom === 'other' ? 'on' : ''} onClick={() => { setForWhom('other'); setShare(true); }}>{t('groups.withCompany')}</button>
           </div>
-          <span className="hint">{forWhom === 'org' ? t('groups.onlyOrgHint') : t('groups.withCompanyHint')}</span>
+          <span className="hint">{forWhom === 'org' ? t(solo ? 'groups.mineHint' : 'groups.onlyOrgHint') : t('groups.withCompanyHint')}</span>
         </div>
         {myOrgs.length > 1 && (
           <label className="field"><span>{t('groups.asOrg')}</span>
@@ -401,7 +233,7 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
             )}
           </>
         )}
-        {forWhom === 'other' && (
+        {forWhom === 'other' && !solo && (
           <label className="check"><input type="checkbox" checked={ownOnly} onChange={(e) => setOwnOnly(e.target.checked)} />
             <span className="grow">{t('groups.ownOnly', { org: orgName })}<span className="small muted" style={{ display: 'block' }}>{t('groups.ownOnlyHint')}</span></span>
           </label>
@@ -414,7 +246,7 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
             <input className="input grow" required minLength={2} autoFocus value={name} aria-label={t('groups.name')} onChange={(e) => setName(e.target.value)} placeholder={t('groups.namePh')} />
           </div>
         </div>
-        <div className="field"><span>{target.kind === 'workspace' ? t('groups.peopleHere') : t('groups.peopleOf', { org: orgName })}</span>
+        {(!solo || candidates.length > 0) && <div className="field"><span>{target.kind === 'workspace' ? t('groups.peopleHere') : t('groups.peopleOf', { org: orgName })}</span>
           {candidates.length === 0 && <span className="hint">{t('dlg.noCandidates')}</span>}
           <div className="list" style={{ maxHeight: 200, overflow: 'auto' }}>
             {candidates.map((p) => (
@@ -425,12 +257,13 @@ export function CreateGroupDialog({ preset, onClose }: { preset?: Preset; onClos
               </label>
             ))}
           </div>
-        </div>
+        </div>}
         {!internal && <>
         <label className="field"><span>{t('groups.inviteOutside')}</span>
           <textarea className="input" rows={2} value={emails} onChange={(e) => setEmails(e.target.value)} placeholder={t('groups.emailsPh')} />
           {bad.length > 0 && <span className="error">{t('groups.badEmails', { list: bad.join(', ') })}</span>}
         </label>
+        {(list.length > 0 || share) && <OwnNameNote />}
         {forWhom === 'other'
           ? <RolePicker role={role} setRole={setRole} company={relation === 'new' ? company.trim() : relations.find((r) => r.id === relation)?.label ?? ''} />
           : <span className="hint">{t('groups.guestOnlyHint')}</span>}
@@ -469,7 +302,7 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [link, setLink] = useState<{ url: string; code: string | null; expiresAt: string } | null>(null);
-  const [sent, setSent] = useState<number | null>(null);
+  const [sent, setSent] = useState<{ n: number; unsent: { email: string; url: string }[] } | null>(null);
   if (!conv || !ws) return null;
   const groupName = conversationTitle(d, conv);
   const company = placeWorkspace(d, ws).name;
@@ -487,16 +320,20 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
     setLink({ url: r.url, code: r.code, expiresAt: r.expiresAt });
   });
   const sendEmails = () => run(async () => {
-    let n = 0;
-    for (const email of list) { await client.createInvitation(ws.id, { ...base, email }); n++; }
-    setSent(n);
+    const now = { n: 0, unsent: [] as { email: string; url: string }[] };
+    for (const email of list) {
+      const r = await client.createInvitation(ws.id, { ...base, email });
+      if (r.emailSent) now.n++; else now.unsent.push({ email, url: r.url });
+      setSent({ ...now });
+    }
   });
 
   return (
     <Modal title={t('groups.inviteTo', { name: groupName })} onClose={onClose}>
       {home ? <span className="hint">{t('groups.guestOnlyHint')}</span>
         : mode === 'email' ? <RolePicker role={role} setRole={(r) => { setRole(r); setLink(null); }} company={company} />
-        : <span className="hint">{t('invite.autoHint', { name: company })}</span>}
+        : myCompany(d) && <span className="hint">{t('invite.autoHint', { name: company })}</span>}
+      <OwnNameNote />
       <div className="seg">
         <button type="button" className={mode === 'link' ? 'on' : ''} onClick={() => setMode('link')}>{t('invite.byLink')}</button>
         <button type="button" className={mode === 'email' ? 'on' : ''} onClick={() => setMode('email')}>{t('invite.byEmail')}</button>
@@ -510,7 +347,8 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
             <textarea className="input" rows={3} value={emails} onChange={(e) => { setEmails(e.target.value); setSent(null); }} placeholder={t('groups.emailsPh')} />
             {bad.length > 0 && <span className="error">{t('groups.badEmails', { list: bad.join(', ') })}</span>}
           </label>
-          {sent !== null && <div className="hint">{t('invite.sentN', { n: sent })}</div>}
+          {!!sent?.n && <div className="hint">{t('invite.sentN', { n: sent.n })}</div>}
+          {sent && <UnsentInvites list={sent.unsent} />}
           <button className="btn primary" disabled={busy || !list.length || bad.length > 0} onClick={sendEmails}>{busy ? t('common.wait') : t('dlg.sendInvite')}</button>
         </>
       )}
@@ -519,6 +357,11 @@ export function InviteToGroupDialog({ conversationId, onClose }: { conversationI
     </Modal>
   );
 }
+
+/** A dónde llega quien acepta: a la comunidad, al grupo o al espacio. */
+export const whereInvited = (r: { workspaceId: string | null; conversationIds: string[] }) =>
+  (client.getState().data?.workspaces.some((w) => w.id === r.workspaceId && w.community) ? `/comunidad/${r.workspaceId}`
+    : r.conversationIds[0] ? `/c/${r.conversationIds[0]}` : r.workspaceId ? `/w/${r.workspaceId}` : '/');
 
 /** El código en grande, el enlace y compartir. */
 export function ShareInvite({ url, code, groupName, expiresAt }: { url: string; code: string | null; groupName: string; expiresAt?: string }) {
@@ -551,7 +394,7 @@ export function JoinWithCodeDialog({ onClose }: { onClose: () => void }) {
   const look = (e: FormEvent) => { e.preventDefault(); setBusy(true); setError(null); client.previewInvitation(clean).then(setInv).catch((err) => setError(errorText(err))).finally(() => setBusy(false)); };
   const accept = () => {
     setBusy(true); setError(null);
-    client.acceptInvitation(clean).then((r) => { onClose(); navigate(r.conversationIds[0] ? `/c/${r.conversationIds[0]}` : r.workspaceId ? `/w/${r.workspaceId}` : '/'); })
+    client.acceptInvitation(clean).then((r) => { onClose(); navigate(whereInvited(r)); })
       .catch((err) => setError(errorText(err))).finally(() => setBusy(false));
   };
   return (
@@ -581,17 +424,35 @@ export function JoinWithCodeDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** Debajo de quien invita: si su empresa comprobó su dominio. Como frase aparte: el nombre es lo que alguien escribió, y podría traer un «@banco.com». */
+export function OrgProof({ org, domain }: { org: string; domain: string | null | undefined }) {
+  if (!org || domain === undefined) return null;
+  return <span className={`small org-proof${domain ? '' : ' is-unproven'}`}><Icon name={domain ? 'check' : 'info'} size={14} /><span>{domain ? t('org.proven', { org, domain }) : t('org.unproven', { org })}</span></span>;
+}
+
 /** «Ana de Xertify te invita a Pagos en Nestlé» (también en /invite/:token). */
 export function InvitePreviewText({ inv }: { inv: InvitationPreviewDTO }) {
+  const cm = inv.community, proof = <OrgProof org={inv.orgName ?? inv.invitedByOrg} domain={inv.invitedByDomain} />;
+  if (cm) return (
+    <div className="cm-invited">
+      <CommunityFace id={cm.id} name={inv.workspaceName} info={cm} size={68} />
+      <div className="serif">{inv.workspaceName}</div>
+      {cm.description && <div>{cm.description}</div>}
+      <div className="muted small">{t('cm.invitedBy', { name: inv.invitedByName, org: inv.invitedByOrg ? ` · ${inv.invitedByOrg}` : '' })} · {tn(cm.memberCount, 'cm.person', 'cm.persons')}</div>
+      {proof}
+    </div>
+  );
   const groups = inv.groupNames?.length ? inv.groupNames.join(', ') : null;
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div className="serif" style={{ fontSize: 26, lineHeight: 1.15 }}>{groups ?? inv.workspaceName}</div>
       <div className="muted">{inv.kind === 'org'
         ? t('join.org', { name: inv.invitedByName, org: inv.orgName ?? inv.invitedByOrg })
-        : groups
+        // Lo de alguien a su nombre se llama como él: «Eli te invita en Eli» no dice nada.
+        : groups && inv.workspaceName !== inv.invitedByName
         ? t('join.byGroups', { name: inv.invitedByName, org: inv.invitedByOrg ? ` · ${inv.invitedByOrg}` : '', where: inv.workspaceName })
         : t('invite.by', { name: inv.invitedByName, org: inv.invitedByOrg ? ` · ${inv.invitedByOrg}` : '', role: t(`role.${inv.role}` as 'role.member') })}</div>
+      {proof}
       {inv.role === 'guest' && <span className="tag" style={{ alignSelf: 'flex-start' }}>{t('join.asGuest')}</span>}
       {inv.multiUse && <span className="hint">{t('join.multi')}</span>}
     </div>
@@ -659,7 +520,7 @@ export function ReadOnlyConversationScreen({ id }: { id: string }) {
       {hasMore && <button className="btn small" onClick={() => load(msgs[0]?.seq)}>{t('over.older')}</button>}
       <div className="list" style={{ gap: 8, marginTop: 10 }}>
         {msgs.map((m) => {
-          const p = personById(d, m.authorId);
+          const p = authorOf(d, m);
           if (m.kind === 'system') return null;
           return (
             <div key={m.id} className="card" style={{ padding: '8px 12px' }}>

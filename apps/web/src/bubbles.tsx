@@ -1,20 +1,20 @@
 import { useEffect, useState, useSyncExternalStore } from 'react';
-import { platform } from './app-client.ts';
+import { onOtherAccount, platform } from './app-client.ts';
 import { useInbox } from './use-inbox.ts';
 import { badgeWriter } from './badge.ts';
 import { t } from './i18n.ts';
 import { navigate } from './router.ts';
-import { Avatar } from './ui.tsx';
+import { Avatar, type Author } from './ui.tsx';
 import { ensureWebPush, onOsAlerts, osAlerts } from './webpush.ts';
-import type { PersonDTO } from '@tiecoms/contracts';
 
 // ---------- Burbuja de mensaje nuevo (con la pestaña a la vista y en otro chat) ----------
-type Bubble = { id: number; conversationId: string; seq: number; person: PersonDTO | null; title: string; place: string | null; body: string; mentioned: boolean };
+type Bubble = { id: number; conversationId: string; seq: number; person: Author | null; title: string; place: string | null; body: string; mentioned: boolean };
 let bubbles: Bubble[] = [];
 let nextBubble = 1;
 const listeners = new Set<() => void>();
 const emit = () => listeners.forEach((l) => l());
 const drop = (id: number) => { bubbles = bubbles.filter((x) => x.id !== id); emit(); };
+onOtherAccount(() => { bubbles = []; emit(); });
 
 /** Una burbuja por chat: un mensaje nuevo del mismo chat reemplaza la anterior. Máximo 3 a la vez. */
 export function showMessageBubble(b: Omit<Bubble, 'id'>) {

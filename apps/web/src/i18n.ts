@@ -1,4 +1,8 @@
 import { useSyncExternalStore } from 'react';
+import { ANON_NOTICE } from '@tiecoms/contracts';
+import { social } from './i18n-social.ts';
+import { groupsHome } from './i18n-groups.ts';
+import { show } from './i18n-show.ts';
 
 export type Lang = 'es' | 'en';
 
@@ -25,43 +29,92 @@ const es = {
   'contact.copyFailed': 'No se pudo copiar',
   'common.cancel': 'Cancelar', 'common.close': 'Cerrar', 'common.done': 'Listo', 'common.copy': 'Copiar', 'common.copied': 'Copiado',
   'common.loading': 'Cargando…', 'common.wait': 'Un momento…', 'common.back': 'Volver', 'common.message': 'Mensaje', 'common.directMessage': 'Mensaje directo',
-  'common.you': '(tú)', 'common.participant': 'Participante', 'common.noCompany': 'Sin empresa', 'common.guest': 'Tercero invitado', 'common.guests': 'Terceros invitados',
+  'common.you': '(tú)', 'common.participant': 'Participante', 'common.noCompany': 'Sin empresa', 'common.ownName': 'A su nombre, sin empresa', 'common.myOwnName': 'A tu nombre, sin empresa', 'common.guest': 'Tercero invitado', 'common.guests': 'Terceros invitados',
   'common.agents': 'Agentes', 'common.error': 'No se pudo completar',
   // Autenticación
-  'auth.name': 'Tu nombre', 'auth.company': 'Tu empresa', 'auth.companyPh': 'Nombre de la empresa', 'auth.companyHint': 'Si tu empresa ya está en chaggu, te sumamos con tu correo corporativo.', 'auth.title': 'Tu cargo (opcional)',
-  'auth.email': 'Correo de trabajo', 'auth.password': 'Contraseña', 'auth.passwordHint': 'Mínimo 10 caracteres.',
+  'auth.name': 'Tu nombre', 'auth.companyPh': 'Nombre de la empresa', 'auth.title': 'Tu cargo (opcional)',
+  'auth.email': 'Correo', 'auth.password': 'Contraseña', 'auth.passwordHint': 'Mínimo 10 caracteres.',
   'auth.login': 'Entrar', 'auth.signup': 'Crear cuenta', 'auth.signupJoin': 'Crear cuenta y unirme',
-  'auth.noAccount': '¿Tu empresa aún no está en chaggu?', 'auth.createAccount': 'Crear cuenta', 'auth.haveAccount': '¿Ya tienes cuenta?',
+  'auth.noAccount': '¿No tienes cuenta?', 'auth.createAccount': 'Crear cuenta', 'auth.haveAccount': '¿Ya tienes cuenta?',
   'auth.withGoogle': 'Continuar con Google', 'auth.withMicrosoft': 'Continuar con Microsoft', 'auth.orEmail': 'o con tu correo', 'auth.ssoInBrowser': 'Seguimos en tu navegador: al terminar, chaggu se abre solo.',
   'confirm.checkTitle': 'Revisa tu correo', 'confirm.checkJoin': 'Te enviamos un enlace a {email}. Ábrelo y toca «Confirmar» para unirte a {org}.',
-  'confirm.checkCreate': 'Te enviamos un enlace a {email}. Ábrelo y toca «Confirmar» para crear tu empresa en chaggu.',
+  'confirm.checkCreate': 'Te enviamos un enlace a {email}. Ábrelo y toca «Confirmar» para crear tu cuenta.',
+  'confirm.checkChoose': 'Te enviamos un enlace a {email}. Ábrelo: ahí escoges si entras con {org} o a tu nombre.',
   'confirm.checkSpam': 'Si no llega en un minuto, revisa el spam. El enlace vence en 48 horas.', 'confirm.changeEmail': 'Usar otro correo',
-  'confirm.hi': 'Hola, {name}', 'confirm.join': '{org} ya está en chaggu. Confirma y entras con tu equipo.', 'confirm.create': 'Confirma para crear {org} en chaggu. Tus colegas con el correo de la empresa se sumarán después.',
-  'confirm.button': 'Confirmar y entrar',
+  'confirm.hi': 'Hola, {name}', 'confirm.join': '{org} ya está en chaggu. Confirma y entras con tu equipo.', 'confirm.create': 'Confirma para abrir {org} en chaggu. Después puedes invitar a tu equipo.',
+  'confirm.button': 'Confirmar y entrar', 'confirm.account': 'Confirma y queda lista tu cuenta, a tu nombre.',
+  // Ya hay una empresa con su dominio, pero solo lo probó con un correo: escoge.
+  'confirm.choose': 'Ya hay una empresa en chaggu con correos @{domain}: {org}.', 'confirm.chooseHint': 'Alguien de esa empresa comprobó un correo de ese dominio. El nombre lo escribieron ellos: entra solo si la conoces.',
+  'confirm.team': '{org} te invitó a su equipo en chaggu.', 'confirm.teamHint': 'Entra con ella solo si es tu empresa: quien la administra podrá desactivar tu cuenta.', 'confirm.joinTeam': '{org} te invitó a su equipo en chaggu. Confirma y entras.',
+  'confirm.joinIt': 'Entrar con {org}', 'confirm.notMine': 'No es mi empresa: entrar a mi nombre',
+  'confirm.openMine': 'No es mi empresa: abrir la mía', 'confirm.openName': 'La tuya se abre como {org}. Después le puedes cambiar el nombre.', 'confirm.group': 'También entras a {group}, con el enlace de {name}.',
+  // La cuenta la pudo pedir cualquiera con ese correo: donde no se pidió, la contraseña la pone quien abre el enlace.
+  'confirm.elsewhere': 'La cuenta se pidió en otro navegador o en la app. Escribe la contraseña con la que vas a entrar; puede ser la misma.',
+  'confirm.notYou': '¿No pediste tú esta cuenta? Cierra esta página: si no confirmas, no se crea nada.',
+  // Contraseña olvidada: /clave y /clave/:token
+  'auth.forgot': '¿Olvidaste tu contraseña?', 'pw.title': 'Cambia tu contraseña', 'pw.lead': 'Escribe el correo de tu cuenta: ahí te llega un enlace para poner una nueva.', 'pw.send': 'Mandarme el enlace',
+  'pw.sent': 'Si hay una cuenta con {email}, te mandamos un enlace para cambiar la contraseña. Dura una hora.', 'pw.sentSpam': 'Si no llega en un minuto, revisa el spam. Mandamos hasta tres por hora.',
+  'pw.noMail': 'Por ahora chaggu no puede mandarte el enlace para cambiarla.', 'pw.noMailSso': 'Si el correo de tu cuenta es de {how}, entra con ese botón: no necesitas la contraseña.', 'pw.or': 'Google o de Microsoft',
+  'pw.noMailElse': 'Con otro correo no hay otra forma por ahora: inténtalo más adelante.', 'pw.noMailLater': 'Inténtalo más adelante.',
+  'pw.newTitle': 'Pon una contraseña nueva', 'pw.for': 'Para la cuenta de {email}.', 'pw.new': 'Contraseña nueva', 'pw.closes': 'Al cambiarla se cierran las demás sesiones.',
+  'pw.change': 'Cambiar y entrar', 'pw.again': 'Pedir otro enlace',
+  // Al volver de Google o Microsoft: se borró una contraseña puesta antes de comprobar el correo. Se dice una vez.
+  'sso.clearedTitle': 'Comprobamos que este correo es tuyo', 'sso.cleared': 'La contraseña que tenía la cuenta ya no sirve y cerramos sus sesiones abiertas: la pudo haber puesto otra persona.',
+  'sso.clearedNew': 'Si quieres una nueva, toca «¿Olvidaste tu contraseña?» al entrar.', 'sso.clearedGo': 'Seguir',
+  // Qué tan cierto es el nombre de una empresa: lo que comprobó, o que nadie lo ha hecho.
+  // «¿Es la tuya?»: otra empresa dice ser de mi dominio (docs/REGISTRO.md)
+  'match.title': '¿Es tu empresa?', 'match.says': '{org} dice ser de @{domain}, pero no lo ha comprobado. Tú sí: ese correo es tuyo.', 'match.proven': '{org} usa correos @{domain}, como el tuyo.',
+  'match.quiet': 'Si no tocas «Es la mía», no le decimos a {org} quién eres.',
+  'match.asked': 'Le pedimos a quien administra {org} que te sume. Cuando conteste, lo ves aquí.', 'match.declined': '{org} contestó que no. Si crees que es un error, habla con quien la administra.',
+  'match.mine': 'Es la mía', 'match.mineAsk': 'Es la mía: pedir que me sumen', 'match.again': 'Volver a pedirlo', 'match.notMine': 'No es la mía', 'match.open': 'No es la mía: abrir mi empresa',
+  'match.name': '¿Cómo se llama tu empresa?', 'match.nameHint': 'Queda abierta con @{domain}, y {org} deja de decir que ese dominio es suyo.', 'match.openIt': 'Abrir mi empresa',
+  'match.joined': 'Ya estás en {org}', 'match.created': 'Tu empresa quedó abierta: {org}', 'match.later': 'Listo. Si cambias de idea, pide a alguien de {org} que te invite.',
+  'org.proven': '{org} comprobó que usa correos @{domain}.', 'org.unproven': '{org} está sin comprobar: ese nombre es lo que escribieron.',
+  'signup.title': 'Crea tu cuenta', 'signup.any': 'Si tu empresa ya está en chaggu, te sumamos con tu correo.',
+  'signup.alone': 'Usa el correo de tu empresa. Si ya está en chaggu, te decimos cómo entrar con tu equipo; si no, la abres tú.',
+  'signup.aloneSso': 'Entra con la cuenta de {how} de tu empresa. Así se confirma que ese correo es tuyo.',
+  'signup.closedTitle': 'Se entra con invitación', 'signup.closed': 'Pide el enlace a alguien que ya esté en chaggu. Si te dieron un código, escríbelo aquí.',
+  'signup.dead': 'Esa invitación ya no sirve. Pide otra a quien te la mandó.',
+  'signup.invitedBy': '{name}{org} te está invitando. Crea tu cuenta y entras.',
+  'signup.anyMail': 'Sirve el de tu trabajo o uno personal, como Gmail o Hotmail.', 'signup.forEmail': 'La invitación es para este correo.',
+  'signup.otherEmail': 'La invitación es para {email}.', 'signup.forEmailConfirm': 'La invitación es para este correo. Te mandamos un enlace para confirmar que es tuyo.',
+  // Invitación de alguien a su nombre: no le abre cuenta a un correo personal.
+  'signup.workLink': 'Con este enlace se crea la cuenta con el correo de tu empresa.', 'signup.workOnly': 'Este enlace no abre cuentas con un correo personal: usa el de tu empresa. Si ya tienes cuenta, entra con ella.',
+  'signup.accountOnly': '{name} te invita a su nombre, no de parte de una empresa. Con un correo personal, esa invitación solo sirve si ya tienes cuenta.',
+  'signup.accountNow': '{name} te invita a su nombre, no de parte de una empresa. Por ahora esa invitación solo sirve si ya tienes cuenta.',
+  'signup.workEmail': 'Correo de tu empresa', 'signup.company': 'Nombre de tu empresa (opcional)', 'signup.companyHint': 'Solo si eres la primera persona de tu empresa.',
+  'signup.willConfirm': 'Te mandamos un enlace a ese correo para confirmar que es tuyo.',
+  'signup.ownName': 'Entras a tu nombre, solo a donde te invitaron.',
+  'signup.useSso': 'Con el correo de tu empresa, entra con tu cuenta de {how}. Aquí usa uno personal.', 'signup.usePersonal': 'Por ahora con el correo de tu empresa no se puede. Usa uno personal.',
+  'signup.personal': 'Es un correo personal: con ese se entra por invitación. Abre el enlace que te mandaron o usa el de tu empresa.',
+  'signup.personalMaybe': 'Es un correo personal: con ese se entra por invitación. Si te invitaron a este correo, sigue; si no, usa el de tu empresa.',
+  'signup.terms': 'Al crear tu cuenta aceptas los {terms} y la {privacy}.', 'signup.termsLink': 'Términos', 'signup.privacyLink': 'Política de privacidad',
+  'signup.haveCode': '¿Te dieron un código de invitación?',
   'err.confirm_used': 'Este enlace ya se usó. Entra con tu correo y contraseña.', 'err.confirm_expired': 'El enlace venció. Vuelve a crear la cuenta para recibir uno nuevo.',
-  'auth.ssoNeedsCompany': 'Escribe el nombre de tu empresa antes de continuar.', 'auth.backToLogin': 'Volver a entrar',
+  'auth.backToLogin': 'Volver a entrar',
   'auth.joining': 'Te unes a {org}', 'auth.joiningBy': '{name} te invitó a su empresa.', 'auth.inviteInvalid': 'La invitación a la empresa ya no es válida.',
   // Invitación a espacio
   'invite.title': 'Invitación', 'invite.by': '{name}{org} te invita como {role}.', 'invite.forEmail': 'Esta invitación es para {email}.',
-  'invite.invalid': 'La invitación ya fue usada, se revocó o venció.',
+  'invite.invalid': 'La invitación ya fue usada, se revocó o venció. Pide otra a quien te la mandó.',
   'invite.as': 'Entrarás como {name}. Tu empresa conserva su identidad: nadie es "invitado" en la casa de otro.',
-  'invite.accept': 'Aceptar y entrar', 'invite.accepting': 'Uniéndote…', 'invite.have': 'Ya tengo cuenta',
+  'invite.accept': 'Aceptar y entrar', 'invite.accepting': 'Uniéndote…', 'invite.have': 'Ya tengo cuenta', 'invite.anyMail': 'Para crear tu cuenta sirve tu correo de trabajo o uno personal, como Gmail o Hotmail.',
+  'invite.workOnly': 'Para crear tu cuenta con este enlace usa el correo de tu empresa. Si ya tienes cuenta, entra con ella.',
+  'invite.accountOnly': 'Con un correo personal, esta invitación solo sirve si ya tienes cuenta. Para abrir una nueva te tiene que invitar una empresa.',
   'role.member': 'participante', 'role.admin': 'administración', 'role.guest': 'tercero invitado', 'role.lead': 'líder',
   'role.Lead': 'Lidera', 'role.Admin': 'Administra', 'role.Member': 'Participa', 'role.Guest': 'Tercero',
   // Navegación
   // Barra del chat e hilos (docs/GRUPOS.md)
   'menu.hintDm': 'Por DM a {name}', 'menu.hintThread': 'Con los del chat', 'menu.hintSide': 'Solo con quien elijas',
   'groups.ownOnly': 'Solo {org}: nuestro propio canal en esta relación', 'groups.ownOnlyHint': 'La otra empresa no lo ve. Sirve para coordinarse por dentro.',
-  'org.autoJoin': 'Entrada automática con @{domain}', 'org.autoJoinHint': 'Quien inicie sesión con Google o Microsoft con un correo de ese dominio entra a {org} sin invitación.',
+  'org.autoJoin': 'Entrada automática con @{domain}', 'org.autoJoinHint': 'Quien compruebe que tiene un correo de ese dominio puede entrar a {org} sin invitación.',
   'groups.archive': 'Archivar grupo', 'groups.archiveConfirm': '¿Archivar «{name}»? Sale de la lista de todos sus participantes.', 'groups.archived': 'Grupo archivado',
   // Reacciones y enlaces (docs/REACCIONES_ENLACES.md)
   'common.and': 'y',
-  'nav.notes': 'Notas', 'nav.alerts': 'Alertas', 'nav.community': 'Comunidad', 'nav.organize': 'Organizar chats', 'nav.directory': 'Directorio', 'nav.agents': 'Agentes',
-  'nav.saved': 'Ver después',
+  'nav.notes': 'Notas', 'nav.alerts': 'Alertas', 'nav.community': 'Comunidades', 'nav.organize': 'Organizar chats', 'nav.directory': 'Directorio', 'nav.agents': 'Agentes',
   'sleep.title': 'Todas las noches', 'sleep.switch': 'No molestar todas las noches', 'sleep.summary': 'De {from} a {to}', 'sleep.off': 'Apagado',
   'sleep.explain': 'Es «No molestar» automático: en tu horario de descanso no te suena nada y lo lees al despertar. Quien te escriba verá que te llega sin sonar.',
   'sleep.from': 'Desde', 'sleep.to': 'Hasta', 'sleep.tz': 'Hora de este dispositivo: {tz}', 'sleep.saved': 'No molestar todas las noches de {from} a {to}', 'sleep.savedOff': 'No molestar nocturno apagado',
-  'sleep.noticeOne': '{name} está descansando: le llega sin sonar. Lo verá {when}.', 'sleep.noticeMany': '{n} persona(s) del chat están descansando: les llega sin sonar.', 'sleep.scheduleWake': 'Enviar a las {time}',
+  'sleep.noticeOne': '{name} está descansando: le llega sin sonar. Lo verá {when}.', 'sleep.noticeMany': '{n} personas del chat están descansando: les llega sin sonar.', 'sleep.scheduleWake': 'Enviar a las {time}',
   'text.title': 'Tamaño del texto', 'text.small': 'Pequeño', 'text.default': 'Normal', 'text.large': 'Grande', 'text.larger': 'Más grande', 'text.largest': 'Máximo',
   'task.add': '＋ Subtarea', 'task.short': 'Subtarea', 'task.addHere': 'Subtarea de la tarea', 'task.section': 'Subtareas', 'task.title': 'Subtarea', 'task.ph': 'Añadir subtarea… (Enter)',
   'task.hint': 'Divide la tarea en subtareas para cada persona. Puedes hacer que solo tu empresa las vea.', 'task.dialogTitle': 'Subtareas de «{title}»',
@@ -161,7 +214,7 @@ const es = {
   'react.lookDone': '👀 Te lo recuerdo el {time}', 'react.doneReminders': '✅ Recordatorio cerrado',
   'react.closeIssue': '¿Cerrar también la tarea «{title}»?', 'react.closeIssueBtn': 'Cerrar tarea', 'react.issueClosed': 'Tarea cerrada',
   'react.notice': '{name} reaccionó {emoji} a «{excerpt}»',
-  'react.actionsSetting': 'Reacciones con acción en {org}', 'react.actionsSettingHint': '👀 crea un recordatorio personal («lo reviso») y ✅ lo cierra («hecho»). Aplica a la gente de tu empresa.',
+  'react.actionsSetting': 'Reacciones con acción en {org}', 'react.actionsMine': 'Reacciones con acción', 'react.actionsHow': '👀 crea un recordatorio personal («lo reviso») y ✅ lo cierra («hecho»).', 'react.actionsWho': 'Aplica a la gente de tu empresa.',
   'link.kind.video': 'Video', 'link.kind.short': 'Short', 'link.kind.post': 'Publicación', 'link.kind.article': 'Artículo', 'link.kind.audio': 'Audio',
   'link.kind.image': 'Imagen', 'link.kind.doc': 'Documento', 'link.kind.code': 'Código', 'link.kind.link': 'Enlace',
   'link.save': 'Ver después', 'link.unsave': 'Quitar de «Ver después»', 'link.savedShort': 'Guardado', 'link.seen': 'Visto', 'link.markSeen': 'Ya lo vi',
@@ -180,6 +233,11 @@ const es = {
   'cal.card': 'Evento de {name}', 'cal.cardGoing': '{n} de {total} asistirán', 
   'update.web': 'Hay una versión nueva de chaggu.', 'update.reload': 'Recargar',
   'update.desktop': 'Actualización disponible · chaggu {v} para escritorio.', 'update.download': 'Descargar',
+  'update.now': 'Actualizar', 'update.getting': 'Bajando chaggu {v}…', 'update.installing': 'Actualizando… chaggu se cierra y vuelve a abrir.',
+  'update.ready': 'chaggu {v} está lista. Se cierra y vuelve a abrir en unos segundos.', 'update.inCall': 'Termina la llamada y vuelve a tocar «Actualizar».',
+  'update.loose': '¿Actualizar ahora? Se pierde lo que tienes sin guardar o sin enviar.', 'update.wait': 'Todavía no',
+  'update.offline': 'Sin conexión. Vuelve a tocar «Actualizar» cuando regrese.', 'update.gone': 'Ya tienes la última versión.',
+  'update.failed': 'No se pudo actualizar sola. Descarga chaggu {v} e instálala.',
   // Temas (docs/TEMAS.md)
   'topic.unreadN': '{n} sin leer', 'topic.nextPending': '✓ Al día aquí · Siguiente: {name} ({n}) →', 'topic.all': 'Todo', 'topic.general': 'General', 'topic.generalHint': 'Solo los mensajes sin tema', 'topic.allHint': 'Todos los mensajes, con y sin tema', 'topic.new': 'Nuevo', 'topic.newFree': 'Nuevo · {n} libre', 'topic.newFreeN': 'Nuevo · {n} libres', 'topic.archivedN': 'Archivados {n}',
   'topic.bar': 'Temas del chat', 'topic.newTitle': 'Nuevo tema', 'topic.namePh': 'Finanzas', 'topic.left': 'Quedan {n} de {max}.', 'topic.create': 'Crear',
@@ -220,12 +278,12 @@ const es = {
   'nav.dms': 'DMs',
   'nav.calendar': 'Calendario', 'nav.calls': 'Llamadas',
   'nav.you': 'Tú',
-  'groups.yourOrg': 'Tu organización · {org}',
-  'groups.relations': 'Relaciones',
-  'groups.guestIn': 'Invitado en',
+ 
+ 
+ 
   'groups.new': 'Nuevo grupo',
   'groups.emptyOrg': 'Aún no hay grupos internos. Crea uno con ＋.',
-  'groups.emptyRelations': 'Aún no tienes relaciones con otras empresas. Crea un grupo con una empresa con ＋.',
+ 
   'groups.pending': 'Invitación pendiente',
   'groups.moreIssues': '+{n} tareas',
   'groups.inviteToGroup': 'Invitar a este grupo',
@@ -236,7 +294,6 @@ const es = {
   'groups.unfoldAll': 'Expandir todo',
   'groups.issuesCount': '{n} tareas', 'groups.issuesCountOne': '1 tarea', 'groups.issuesOverdue': '{n} vencidos',
   'groups.showIssues': 'Mostrar tareas', 'groups.hideIssues': 'Ocultar tareas',
-  'groups.showAllIssues': 'Mostrar todas las tareas', 'groups.hideAllIssues': 'Contraer todas las tareas',
   'issue.complete': 'Completar', 'issue.markInProgress': 'Marcar en curso', 'issue.markWaiting': 'Marcar en espera', 'issue.open': 'Abrir',
   'issue.completed': 'Tarea completada', 'issue.undo': 'Deshacer',
   'issue.reopen': 'Reabrir', 'issue.reopenedToast': 'Tarea reabierta', 'issue.markOpen': 'Marcar abierto', 'issue.noOwner': 'Sin responsable', 'issue.me': 'Yo',
@@ -251,7 +308,7 @@ const es = {
 
   'groups.sidechat': 'Sidechat',
   'groups.forWhom': '¿Para quién es?',
-  'groups.onlyOrg': 'Solo {org}',
+  'groups.onlyOrg': 'Solo {org}', 'groups.mine': 'A mi nombre', 'groups.mineHint': 'El grupo es tuyo, no de una empresa.',
   'groups.withCompany': 'Con otra empresa',
   'groups.onlyOrgHint': 'Equipo interno: nadie de fuera lo ve, salvo quien invites como tercero.',
   'groups.withCompanyHint': 'Cliente, proveedor, aliado o programa: cada empresa conserva su identidad.',
@@ -294,6 +351,7 @@ const es = {
   'share.textNoCode': 'Te invito a {name} en chaggu: {url}',
   'share.expires': 'Vence el {date}. Sirve para varias personas.',
   'share.expires14': 'Vence en 14 días. Sirve para varias personas.',
+  'share.workOnly': 'Invitas a tu nombre: puede entrar quien ya tenga cuenta o abra una con el correo de su empresa. A un Gmail o Hotmail sin cuenta solo lo puede invitar una empresa.',
   'join.title': 'Unirme con código',
   'join.label': 'Código de invitación',
   'join.hint': 'Escribe el código que te compartieron, por ejemplo K7QM-4XPA.',
@@ -338,7 +396,7 @@ const es = {
   'conv.defaultInternal': 'Equipo interno',
   // Participantes
   'people.subtitle': 'Personas con las que compartes espacios y colegas de tu empresa. Solo ves a quien está dentro de tu alcance.',
-  'people.search': 'Buscar por nombre, cargo o empresa', 'people.empty': 'Aún no compartes espacios con otras personas.', 'people.until': 'hasta {date}',
+  'people.search': 'Buscar por nombre, cargo o empresa', 'people.seeProfile': 'Ver el perfil de {name}', 'people.empty': 'Aún no compartes espacios con otras personas.', 'people.until': 'hasta {date}',
   // Ajustes
   'settings.title': 'Tu cuenta', 'settings.logout': 'Cerrar sesión', 'settings.devices': 'Dispositivos con sesión abierta', 'settings.lastSeen': 'Última actividad {date}',
   'mcpAuth.title': '{name} quiere conectarse a tu chaggu', 'mcpAuth.titleGeneric': 'Conectar una IA a chaggu', 'mcpAuth.invalid': 'El enlace de autorización está incompleto. Vuelve a conectar desde tu IA.',
@@ -349,7 +407,7 @@ const es = {
   'mcpPerms.waShared': 'los números compartidos con integraciones', 'mcpPerms.waNone': 'ningún número', 'mcpPerms.allScopes': 'Todos los permisos', 'mcpPerms.changeNumbers': 'Números…', 'mcpPerms.webhook': 'avisos', 'mcpPerms.expired': 'vencido', 'mcpPerms.until': 'vence el {date}',
   'mcpPerms.expires': 'Vencimiento', 'mcpPerms.never': 'No vence', 'mcpPerms.days': '{n} días', 'mcpPerms.today': 'Hoy', 'mcpPerms.todayRead': 'leyó {n}', 'mcpPerms.todaySent': 'envió {n}', 'mcpPerms.todayDrafts': 'dejó {n} por aprobar',
   'mcpPerms.showActivity': 'Ver bitácora', 'mcpPerms.hideActivity': 'Ocultar bitácora', 'mcpPerms.noActivity': 'Ninguna IA ha usado chaggu todavía.',
-  'wa.intOpt': 'Compartir con integraciones', 'wa.intHint': 'Claude, ChatGPT, Semillero u otra IA conectada pueden ver (y, si lo permites, responder) los chats de este número. Apagado: no ven nada, salvo un chat que compartas suelto.', 'wa.intConfirm': '¿Compartir «{name}» con tus integraciones? Solo las que tengan permiso de WhatsApp verán sus chats.', 'wa.intOnToast': 'Número compartido con integraciones', 'wa.intOffToast': 'Las integraciones ya no ven este número',
+  'wa.intOpt': 'Compartir con integraciones', 'wa.intHint': 'Claude, ChatGPT, Semillero u otra IA conectada pueden ver (y, si lo permites, responder) los chats de este número. Apagado: no ven nada, salvo un chat que compartas suelto.', 'wa.intConfirm': '¿Compartir «{name}» con tus integraciones? Solo las que tengan permiso de WhatsApp verán sus chats.', 'wa.intYes': 'Compartir', 'wa.intOnToast': 'Número compartido con integraciones', 'wa.intOffToast': 'Las integraciones ya no ven este número',
   'wa.shareChat': '🤖 Compartir con integraciones', 'wa.unshareChat': '🤖 Dejar de compartir', 'wa.shareChatHint': 'Las IA conectadas podrán leer este chat aunque su número no esté compartido',
   'wa.drafts': 'Por enviar ({n})', 'wa.draftsHint': 'Mensajes que preparó una IA o el CRM. No sale nada hasta que toques Enviar.', 'wa.draftFrom': 'de {app}', 'wa.draftSend': 'Enviar', 'wa.draftDiscard': 'Descartar', 'wa.draftDiscardAll': 'Descartar todos', 'wa.draftsDiscardAll': '¿Descartar todos los mensajes por enviar?', 'wa.draftSent': 'Enviado', 'wa.draftDiscarded': 'Descartado',
   'reading.title': 'Para leer de WhatsApp', 'reading.digest': 'Resúmeme todo', 'reading.working': 'Leyendo y resumiendo…', 'reading.markAll': 'Marcar todo leído', 'reading.markOne': 'Marcar leído',
@@ -374,6 +432,7 @@ const es = {
   'dlg.emailReq': 'Correo de la persona', 'dlg.sendInvite': 'Enviar invitación', 'dlg.inviteSent': 'Invitación enviada', 'dlg.inviteAnother': 'Invitar a otra persona',
   'dlg.emailFailed': 'No pudimos enviar el correo a {email}. Comparte el enlace por otro canal o reenvíala en un momento.', 'dlg.linkBackup': 'También puedes copiar el enlace y compartirlo por otro canal:',
   'dlg.linkShare': 'Enlace de un solo uso para compartir:',
+  'inv.unsent': 'Estos correos no salieron. Pásale a cada persona su enlace:', 'inv.copyLink': 'Copiar enlace',
   'inv.pending': 'Invitaciones pendientes', 'inv.sentAt': 'Correo enviado {date}', 'inv.notSent': 'El correo no se ha enviado', 'inv.expired': 'Vencida: reenvíala para renovarla',
   'inv.by': 'la envió {name}', 'inv.times': '{n} envíos', 'inv.resend': 'Reenviar', 'inv.resent': 'Listo, la reenviamos con un enlace nuevo.', 'inv.revoke': 'Revocar',
   'inv.revokeConfirm': '¿Revocar la invitación a {email}? El enlace dejará de funcionar.', 'dlg.fromCompany': 'Persona de otra empresa', 'dlg.thirdParty': 'Tercero con fecha de salida',
@@ -404,15 +463,16 @@ const es = {
   'integ.saved': 'Ya lo guardé', 'integ.copy': 'Copiar', 'integ.copied': 'Copiado', 'integ.copyUrl': 'Copiar URL', 'integ.edit': 'Editar', 'integ.rotate': 'Rotar token', 'integ.revoke': 'Desconectar',
   'integ.rotateConfirm': '¿Rotar el token de «{name}»? El anterior deja de funcionar de inmediato.', 'integ.revokeConfirm': '¿Desconectar «{name}»? El bot sale del grupo; sus mensajes y tareas se quedan.',
   'integ.lastUsed': 'Último uso: {when}', 'integ.never': 'nunca', 'integ.failing': '{n} avisos de salida sin entregar (se siguen reintentando)',
+  'integ.needsKey': 'Necesita una clave nueva', 'integ.needsKeyWhy': 'Quien tenía la clave ya no está en el grupo y dejó de funcionar. Hay que sacar una nueva y ponerla en el otro sistema.', 'integ.newKey': 'Sacar clave nueva',
 'chat.remove': 'Quitar del grupo', 'chat.removeConfirm': '¿Quitar a {name} de este grupo?', 'chat.leave': 'Salir del grupo', 'chat.leaveConfirm': '¿Salir de este grupo?',
   'chat.guestUntil': 'Tercero hasta {date}', 'chat.notSent': 'No se envió', 'chat.retrying': 'Reintentando…', 'chat.sending': 'Enviando…', 'chat.retry': 'Reintentar', 'chat.discard': 'Descartar',
   'chat.aDirect': 'Directo', 'chat.aConversation': 'Conversación',
   // Mensajes de sistema
   'sys.workspace.created': 'Espacio «{name}» creado.', 'sys.group.created': 'Grupo «{name}» creado.', 'sys.group.renamed': 'El grupo ahora se llama «{name}».',
   'group.rename': 'Cambiar nombre', 'group.renamed': 'Nombre del grupo actualizado', 'group.nameLabel': 'Nombre del grupo',
-  'person.view': 'Ver ficha', 'person.message': 'Enviar mensaje', 'person.call': 'Llamar', 'person.email': 'Correo', 'person.inGroups': 'Grupos en común', 'person.since': 'En el grupo desde', 'person.local': 'Hora local', 'person.copyEmail': 'Copiar correo', 'person.emailCopied': 'Correo copiado', 'person.noProfile': 'Aún no ha completado su perfil.', 'person.admin': 'Admin del grupo', 'person.guest': 'Invitado externo', 'person.org': 'Empresa', 'person.security': 'Seguridad', 'person.signOut': 'Cerrar su sesión en todos sus dispositivos', 'person.signOutHint': 'Sale de chaggu en celular, web y escritorio de inmediato. Podrá volver a entrar con su cuenta; si ya no debe tener acceso, sácalo de la empresa.', 'person.signOutReason': 'Motivo (queda en la auditoría)', 'person.signOutReasonPh': 'Ej.: incumplimiento de políticas, equipo perdido…', 'person.signOutConfirm': 'Cerrar sesión ahora', 'person.signedOut': 'Listo: sesión cerrada en {n} dispositivo(s)',
+  'person.view': 'Ver ficha', 'person.message': 'Enviar mensaje', 'person.call': 'Llamar', 'person.email': 'Correo', 'person.inGroups': 'Grupos en común', 'person.since': 'En el grupo desde', 'person.local': 'Hora local', 'person.copyEmail': 'Copiar correo', 'person.emailCopied': 'Correo copiado', 'person.noProfile': 'Aún no ha completado su perfil.', 'person.admin': 'Admin del grupo', 'person.saysFrom': 'Dice ser de {company}', 'person.guest': 'Invitado externo', 'person.org': 'Empresa', 'person.security': 'Seguridad', 'person.signOut': 'Cerrar su sesión en todos sus dispositivos', 'person.signOutHint': 'Sale de chaggu en celular, web y escritorio de inmediato. Podrá volver a entrar con su cuenta; si ya no debe tener acceso, sácalo de la empresa.', 'person.signOutReason': 'Motivo (queda en la auditoría)', 'person.signOutReasonPh': 'Ej.: incumplimiento de políticas, equipo perdido…', 'person.signOutConfirm': 'Cerrar sesión ahora', 'person.signedOut': 'Listo: sesión cerrada en {n} dispositivo(s)',
   'sys.members.added': 'Se unió: {names}.', 'sys.members.added.all': 'Se unió: {names}, con acceso al historial.',
-  'sys.member.left': '{name} salió del grupo.', 'sys.member.removed': '{name} ya no participa en este grupo.', 'sys.member.joined': '{name} se unió por invitación.',
+  'sys.member.left': '{name} salió del grupo.', 'sys.member.removed': '{name} ya no participa en este grupo.', 'sys.member.joined': '{name} se unió por invitación.', 'sys.member.entered': '{name} entró al grupo.',
   // Navegación nueva
   'nav.issues': 'Tareas', 'nav.trazo': 'Trazo',
   // Asuntos
@@ -430,8 +490,9 @@ const es = {
   // Bifurcaciones
 'derive.title': 'Responder en un hilo', 'derive.body': 'Sigue la conversación aparte, colgando de este mensaje, sin llenar el chat. Cuando se resuelva, deja el resultado aquí.',
   'derive.same': 'Todos los del chat', 'derive.sameNote': 'Las mismas personas y empresas de este chat',
-  'derive.internal': 'Solo mi equipo · {org}', 'derive.internalNote': 'La otra empresa no lo ve',
+  'derive.internal': 'Solo mi equipo · {org}', 'derive.internalNote': 'La otra empresa no lo ve', 'derive.internalNoteMany': 'Las otras empresas no lo ven',
   'derive.directive': 'Con quien dirige', 'derive.directiveNote': 'Quien lidera el espacio, tú y quien escribió el mensaje',
+  'derive.admins': 'Con quien administra', 'derive.adminsNote': 'Quien administra la comunidad, tú y quien escribió el mensaje', 'derive.adminsAlias': 'Quien administra la comunidad y tú. A quien lo escribió no se le suma: se sabría quién es.',
   'derive.name': 'Nombre del hilo', 'derive.reason': '¿De qué se trata? (opcional)', 'derive.create': 'Abrir hilo',
   'derive.prefix.same': 'Hilo', 'derive.prefix.internal': 'Interno', 'derive.prefix.directive': 'Decisión',
   'lin.label': 'Hilo', 'lin.from': 'Hilo de', 'lin.fromHidden': 'Hilo de una conversación fuera de tu alcance', 'lin.kids': 'Hilos',
@@ -469,7 +530,7 @@ const es = {
   'menu.meeting': 'Agendar reunión', 'menu.forward': 'Reenviar', 'menu.edit': 'Editar', 'menu.delete': 'Eliminar mensaje', 'menu.deleteConfirm': '¿Eliminar este mensaje? Se verá como «Mensaje eliminado».',
   'menu.open': 'Abrir', 'menu.openTab': 'Abrir en una pestaña nueva', 'menu.pinTop': 'Fijar arriba', 'menu.unpinTop': 'Desfijar', 'menu.markRead': 'Marcar como leído',
   'menu.markUnreadConv': 'Marcar como no leído', 'menu.mute': 'Silenciar', 'menu.unmute': 'Reactivar notificaciones', 'menu.leave': 'Salir del grupo',
-  'menu.newGroup': 'Nuevo grupo', 'menu.invite': 'Invitar', 'menu.openSpace': 'Abrir espacio', 'menu.dm': 'Mensaje directo', 'menu.viewIssues': 'Ver tareas',
+  'menu.dm': 'Mensaje directo',
   'when.20m': 'En 20 minutos', 'when.1h': 'En 1 hora', 'when.3h': 'En 3 horas', 'when.tomorrow': 'Mañana a las 9:00', 'when.monday': 'El lunes a las 9:00', 'when.custom': 'Elegir fecha y hora…',
   'mute.1h': 'Por 1 hora', 'mute.8h': 'Por 8 horas', 'mute.week': 'Por 1 semana', 'mute.forever': 'Hasta que lo reactive',
   'mute.until': 'Silenciado hasta las {time}', 'mute.untilDay': 'Silenciado hasta el {time}', 'mute.on': 'Silenciado', 'mute.switch': 'Silenciar', 'mute.switchHint': 'Sin notificaciones ni sonido, salvo cuando te mencionan',
@@ -518,10 +579,40 @@ const es = {
   'err.not_found': 'No encontrado o fuera de tu alcance', 'err.rate_limited': 'Demasiados intentos. Espera un momento.', 'err.bad_request': 'Revisa los datos',
   'err.internal': 'Error interno. Intenta de nuevo.', 'err.storage_unavailable': 'Subir archivos aún no está habilitado en el servidor.', 'err.network': 'Sin conexión con el servidor',
   'err.domain_claimed': 'Tu empresa ya está en chaggu. Pide a su administrador que te invite.',
+  'err.signup_paused': 'Por ahora se entra con invitación. Pide a alguien que ya esté en chaggu que te invite.',
+  'err.work_email_needed': 'Para abrir tu cuenta usa el correo de tu empresa. Con uno personal se entra por invitación.',
+  'err.work_email_unproven': 'Esa cuenta no confirma que el correo sea de tu empresa. Crea tu cuenta con tu correo y una contraseña.',
+  'err.work_email_or_personal': 'No se pudo confirmar que ese correo sea de tu empresa. Con este enlace también puedes crear tu cuenta con uno personal.',
+  'err.work_email_ask': 'No se pudo confirmar que ese correo sea de tu empresa. Pide a alguien que ya esté en chaggu que te invite.',
+  'err.work_email_sso': 'Para entrar con el correo de tu empresa usa «Continuar con Google» o «Continuar con Microsoft». Si tu empresa no usa ninguno, pide a alguien que ya esté en chaggu que te invite.',
+  'err.work_email_open_link': 'Abre el enlace que te mandaron y crea tu cuenta con este mismo correo: con ese entras sin confirmar.',
+  'err.invite_other_email': 'Esta invitación es para otro correo. Crea tu cuenta con ese o pide que te inviten a este.', 'err.why.other_email': 'Esta invitación es para {email}. Usa ese correo o pide que te inviten a este.',
+  'err.invite_needs_work_email': 'Este enlace lo hizo alguien a su nombre: para crear tu cuenta con él usa el correo de tu empresa. Con uno personal te tiene que invitar una empresa. Si ya tienes cuenta, entra con ella.',
+  'err.why.open_in_browser': 'Para crear tu cuenta, copia el enlace que te mandaron y ábrelo en el navegador del celular; después entras a la app con ese mismo correo. ¿No tienes enlace? Pide a alguien que ya esté en chaggu que te invite.',
+  'err.invite_limit': 'Se pueden mandar {limit} invitaciones por correo al día, y ya no alcanza. Comparte un enlace o sigue mañana.',
+  'err.sso_link_unproven': 'Ya hay una cuenta con ese correo y Google no puede confirmar que hoy sea tuyo. Entra con tu contraseña o con Microsoft.', 'err.sso_link_password': 'Ya hay una cuenta con ese correo y Google no puede confirmar que hoy sea tuyo. Entra con tu contraseña.',
+  'err.sso_unverified_ask': 'Tu proveedor no ha verificado este correo. Pide a alguien que ya esté en chaggu que te invite.', 'err.why.wrong_login': 'Correo o contraseña incorrectos. Si entraste con {how}, usa ese botón.',
+  'err.why.sso_paused': 'Tu proveedor no ha verificado este correo, y por ahora se entra con invitación. Si ya tienes cuenta, entra con tu correo y tu contraseña; si te invitaron, abre el enlace que te mandaron.',
+  'err.why.sso_one': 'Para entrar con el correo de tu empresa usa «Continuar con {how}». Si tu empresa no usa {how}, pide a alguien que ya esté en chaggu que te invite.',
+  'err.sso_no_email': 'Microsoft no entregó un correo para esta cuenta.', 'err.sso_restricted': 'Este inicio de sesión no está habilitado para esta cuenta.',
+  'err.resend_too_soon': 'Acabamos de enviarla; espera un minuto antes de reenviar.',
+  'err.password_needed': 'Escribe la contraseña con la que vas a entrar.', 'err.confirm_choose': 'Alguien acaba de abrir una empresa en chaggu con ese mismo dominio: escoge si es la tuya.',
+  'err.why.confirm_cut': 'Este enlace está incompleto. Cópialo otra vez del correo que te mandamos.', 'err.why.confirm_gone': 'Este enlace ya no sirve. Si ya tienes cuenta, entra con tu correo; si no, créala otra vez para recibir uno nuevo.',
+  'err.signup_limit': 'Van muchas cuentas nuevas desde esta conexión. Espera una hora y vuelve a intentarlo.', 'err.domain_limit': 'Tu empresa ya tiene {limit} dominios sin comprobar. Comprueba uno antes de agregar otro.',
+  'err.reset_unavailable': 'Por ahora chaggu no puede mandarte el enlace para cambiarla. Inténtalo más adelante.',
+  'err.reset_used': 'Este enlace ya no sirve: se usó, o cambiaste la contraseña con otro. Si no puedes entrar, pide uno nuevo.', 'err.reset_expired': 'El enlace venció: dura una hora. Pide otro.',
+  'err.reset_limit': 'Van muchos pedidos desde esta conexión. Espera una hora y vuelve a intentarlo.', 'err.reset_sso_only': 'A tu empresa solo se entra con Google o Microsoft: usa ese botón.',
+  'err.why.link_missing': 'Este enlace no existe. Revisa que lo copiaste completo o pide otro.', 'err.why.match_gone': 'Esto ya cambió: vuelve a cargar chaggu',
+  'err.why.match_declined': '{orgName} contestó que no. Si crees que es un error, habla con quien la administra; mañana puedes volver a pedirlo.',
+  'err.why.domain_taken': 'Otra empresa acaba de comprobar ese dominio: vuelve a cargar chaggu', 'err.why.request_gone': 'Esa persona ya no está esperando respuesta',
+  'err.why.solo_team': 'Tu cuenta está a tu nombre, no de una empresa: invita a las personas a tus grupos.',
+  'err.why.email_taken': 'Ya existe una cuenta con ese correo', 'err.too_many_requests': 'Ya te enviamos varios correos. Revisa tu bandeja (y el spam) o inténtalo en una hora.',
+  'err.mail_failed': 'No pudimos enviar el correo. Inténtalo de nuevo en un momento.', 'err.already_member': 'Esa persona ya está adentro.',
+  'err.why.solo': 'Tu cuenta está a tu nombre. Para usar el nombre y el logo de una empresa, comprueba primero su dominio.',
   'err.sso_expired': 'El inicio de sesión venció. Inténtalo de nuevo.', 'err.sso_state': 'No pudimos confirmar el inicio de sesión en este navegador. Inténtalo de nuevo.',
   'err.sso_cancelled': 'Cancelaste el inicio de sesión.', 'err.sso_failed': 'No pudimos completar el inicio de sesión.',
   'err.sso_unavailable': 'Este inicio de sesión aún no está disponible.', 'err.sso_personal_account': 'Usa tu cuenta de Microsoft de trabajo; las cuentas personales no están habilitadas.',
-  'err.sso_email_unverified': 'Tu proveedor no ha verificado este correo. Entra con tu correo y contraseña.', 'err.account_disabled': 'Esta cuenta está desactivada.',
+  'err.sso_email_unverified': 'Tu proveedor no ha verificado este correo. Entra, o crea tu cuenta, con tu correo y una contraseña.', 'err.account_disabled': 'Esta cuenta está desactivada.',
   // Conectar WhatsApp
   'nav.whatsapp': 'WhatsApp', 'wa.title': 'WhatsApp', 'wa.connect': '＋ Conectar WhatsApp', 'wa.someone': 'Participante',
   'wa.intro': 'Conecta tu WhatsApp personal y tu WhatsApp Business. chaggu lee tus grupos y chats como un dispositivo vinculado y los organiza por tema; nada cambia en tu teléfono.',
@@ -594,7 +685,7 @@ const es = {
   'sel.menuForward': 'Reenviar los {n} seleccionados', 'sel.menuCopy': 'Copiar los {n} seleccionados', 'sel.menuDelete': 'Eliminar los míos ({n})',
   // ---------- Ronda de feedback de TestFlight (web, iOS y Android comparten estos textos) ----------
   'common.saving': 'Guardando…', 'common.saved': 'Guardado', 'common.search': 'Buscar', 'common.all': 'Todos',
-  'common.unsaved': 'Tienes cambios sin guardar', 'common.discardChanges': '¿Descartar los cambios?',
+  'common.unsaved': 'Tienes cambios sin guardar', 'common.discardChanges': '¿Descartar los cambios?', 'common.discard': 'Descartar', 'common.keepEditing': 'Seguir editando',
   // Conversaciones laterales
   'side.ask': 'Sidechat privado', 'side.title': 'Sidechat', 'side.kind': 'Sidechat',
   'side.body': 'Pregunta en privado sobre este mensaje. En este chat no se publica nada y nadie más sabrá que existe.',
@@ -622,7 +713,7 @@ const es = {
   'group.photoShort': 'Foto', 'group.photoLater': 'El grupo quedó creado, pero la foto no subió. Ponla desde la info del grupo.',
   'group.photoOnlyAdmins': 'Solo quien administra el grupo puede cambiar su foto.',
   'sys.group.photo_changed': 'Cambió la foto del grupo.', 'sys.group.photo_removed': 'Quitó la foto del grupo.',
-  'photo.cropTitle': 'Ajusta tu foto', 'photo.cropGroupTitle': 'Ajusta la foto del grupo', 'photo.cropHint': 'Arrastra para mover y usa el zoom para encuadrar.',
+  'photo.cropTitle': 'Ajusta tu foto', 'photo.cropGroupTitle': 'Ajusta la foto del grupo', 'photo.cropHint': 'Arrastra para mover y usa el zoom para encuadrar.', 'photo.cropFace': 'El logo tapa esa esquina.',
   'photo.zoom': 'Zoom', 'photo.preview': 'Vista previa', 'photo.save': 'Guardar', 'photo.cancel': 'Cancelar', 'photo.saving': 'Subiendo foto…', 'photo.saved': 'Foto actualizada',
   'photo.choose': 'Elegir foto', 'photo.fromGallery': 'Elegir de la galería', 'photo.fromCamera': 'Tomar foto', 'photo.fromFiles': 'Elegir archivo',
   'photo.remove': 'Quitar foto', 'photo.removeConfirm': '¿Quitar tu foto de perfil?', 'photo.removed': 'Foto quitada',
@@ -691,7 +782,7 @@ const es = {
   'side.placeholderMany': 'Responde en privado…', 'side.quick.check': 'Déjame reviso', 'side.quick.ask': 'No sé, pregúntale a…',
   'side.quick.later': 'Te respondo en un rato', 'side.emptyChat': 'Pregunta sin que el grupo lo vea', 'side.seeInChat': 'Ver en el chat',
   'side.publish': 'Publicar en el hilo', 'side.previewInGroup': 'Así se verá en el grupo', 'side.suggested': 'Resumen sugerido',
-  'side.suggestedFallback': 'Últimas respuestas', 'side.suggesting': 'Preparando un resumen…', 'side.addPerson': 'Añadir persona',
+  'side.suggestedFallback': 'Últimas respuestas', 'side.nothingToSuggest': 'Todavía no hay respuestas para proponer. Escribe tú el resumen.', 'side.suggesting': 'Preparando un resumen…', 'side.addPerson': 'Añadir persona',
   'side.leave': 'Salir del sidechat', 'side.minimize': 'Minimizar', 'side.pickPeople': 'Con quién', 'side.suggestions': 'Sugerencias',
   'side.enterSends': 'Enter envía', 'side.defaultName': 'Sidechat · {excerpt}', 'side.returnEdit': 'Puedes editarlo antes de publicarlo.',
   // ---------- SPEC v4 H: menciones con @ ----------
@@ -710,20 +801,21 @@ const es = {
   // Barra de arriba: ✎ Mensaje nuevo · ＋ Crear, y búsqueda de personas, grupos y chats (docs/GRUPOS.md)
   'quick.create': 'Crear', 'issue.where': 'Grupo o chat', 'compose.multi': 'Chat con varias personas', 'compose.tip': 'Toca una o varias personas. El 💬 abre su chat directo.', 'compose.addMore': 'Agregar a alguien más…', 'compose.tipSearch': 'Toca o pulsa Enter para marcar y sigue buscando. El 💬 abre su chat directo.', 'compose.openWith': 'Abrir chat con {name}',
   'compose.multiHint': 'Elige a 2 o más personas. Pueden ser de tu equipo o de otras empresas.', 'compose.recent': 'Recientes',
-  'compose.search': 'Buscar persona, chat, grupo o empresa', 'search.people': 'Personas', 'search.groups': 'Grupos', 'search.chats': 'Chats',
-  'search.opensChat': 'Abre el chat', 'search.none': 'Nada coincide con «{q}».', 'common.clear': 'Borrar', 'grp.foldMenu': 'Plegar y desplegar',
+  'compose.search': 'Buscar persona, chat, grupo o empresa', 'search.companies': 'Empresas', 'search.people': 'Personas', 'search.groups': 'Grupos', 'search.chats': 'Chats',
+  'search.opensChat': 'Abre el chat', 'search.none': 'Nada coincide con «{q}».', 'common.clear': 'Borrar',
   'dm.search': 'Buscar personas, grupos o chats', 'grp.search': 'Buscar grupos, empresas o personas',
   // Bandeja ordenada, Lista/Árbol y chats largos (docs/GRUPOS.md, 27-sep-2026)
-  'inbox.list': 'Lista', 'inbox.tree': 'Árbol', 'inbox.view': 'Vista de grupos', 'inbox.pinned': 'Fijados', 'inbox.recent': 'Recientes',
+  'inbox.pinned': 'Fijados', 'inbox.recent': 'Recientes',
   'inbox.tab.all': 'Todo', 'inbox.tab.groups': 'Grupos', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Bandeja', 'inbox.filters': 'Filtros',
   'inbox.fUnread': 'Sin leer', 'inbox.fMentions': 'Menciones', 'inbox.nothing': 'Nada por aquí.', 'inbox.internal': 'Solo tu empresa',
-  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 'chat.newAbove': '↑ {n} nuevos',
+  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 'chat.newAbove': '↑ {n} nuevos', 'chat.newAboveOne': '↑ 1 nuevo',
   'chat.jumpLatest': 'Ir al final', 'chat.jumpNew': 'Ir a los mensajes nuevos', 'chat.jumpMention': 'Ir a la mención',
   // Invitar desde «Agregar al grupo» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Nombre o correo', 'add.searchEmail': 'Escribe el correo de la persona', 'add.addN': 'Agregar ({n})',
   'add.inviteEmail': 'Invitar a {email}', 'add.send': 'Enviar invitación', 'add.sent': 'Invitación enviada a {email}', 'add.pendingTag': 'Pendiente',
   'add.newTitle': 'Invitar a alguien nuevo', 'add.type': 'Tipo de persona', 'add.from': 'De {name}', 'add.guest': 'Tercero (asesor, mentor, cliente…)',
-  'add.hintMine': 'Entra a {org} y a este grupo.', 'add.hintOther': 'Entra a este grupo como persona de {org}.', 'add.hintGuest': 'Entra solo a este grupo, a título propio.',
+  'add.hintMine': 'Entra a {org} y a este grupo.', 'add.hintOther': 'Entra a este grupo como persona de {org}.', 'add.hintGuest': 'Entra solo a este grupo, a título propio.', 'add.hintOwn': 'Entra a este grupo con su propia empresa.',
+  'add.mineOdd': 'Es un correo personal. Si no trabaja en {org}, invita a esta persona como tercero.',
   'add.byEmail': 'Invitar por correo', 'add.copyLink': 'Copiar enlace', 'add.copied': 'Enlace copiado · vence el {date}', 'add.share': 'Compartir…',
   'add.code': 'Código {code}', 'add.pendingN': 'Invitaciones pendientes ({n})', 'add.resend': 'Reenviar', 'add.revoke': 'Anular',
   'add.onlyMembers': 'Solo los miembros pueden invitar', 'add.noMatch': 'Nadie con ese nombre. Escribe su correo para invitarlo.',
@@ -772,7 +864,7 @@ const es = {
   'err.office_failed': 'No se pudo convertir a PDF. Prueba con un archivo sin contraseña.',
   'err.office_too_large': 'Puedes convertir archivos de hasta 25 MB.',
   'sign.pageOf': 'Página {i} de {n}', 'sign.zoomIn': 'Acercar', 'sign.zoomOut': 'Alejar', 'sign.cantOpen': 'No pude abrir este PDF',
-  'sign.encrypted': 'Este PDF tiene contraseña: no se puede ver ni firmar aquí', 'sign.discard': '¿Salir sin firmar? Se pierden las marcas que pusiste.',
+  'sign.encrypted': 'Este PDF tiene contraseña: no se puede ver ni firmar aquí', 'sign.discard': '¿Salir sin firmar? Se pierden las marcas que pusiste.', 'sign.discardYes': 'Salir sin firmar',
   'sign.hint': 'Toca «Firma» abajo y arrástrala a su lugar. Con el círculo de la esquina la agrandas.',
   'sign.hasDigital': 'Este PDF ya trae una firma digital con certificado. Si lo firmas aquí, esa firma deja de ser válida.',
   'sign.signedBy': 'Firmado por {name} · {when}', 'sign.copied': 'Copiada en {n} páginas más',
@@ -822,7 +914,7 @@ const es = {
   // CH125: chat más tranquilo y rápido.
   'common.more': 'Más opciones', 'msg.actions': 'Acciones del mensaje', 'menu.moreOptions': 'Más', 'topic.tagFirst': 'Poner un tema…',
   'composer.format': 'Formato', 'composer.bold': 'Negrilla', 'composer.list': 'Lista', 'composer.code': 'Código', 'composer.writeFirst': 'Escribe primero',
-  'composer.sendHint': 'Enviar · clic derecho para programar', 'gif.button': 'GIF o meme', 'once.turnOff': 'Quitar «una sola vista»',
+  'composer.sendHint': 'Enviar · clic derecho para más opciones', 'gif.button': 'GIF o meme', 'once.turnOff': 'Quitar «una sola vista»',
   // CH125: filas de la bandeja, leídos y siguiente sin leer.
   'row.unread': '{n} mensajes sin leer', 'row.unreadOne': '1 mensaje sin leer', 'row.chats': '{n} chats sin leer', 'row.chatsOne': '1 chat sin leer',
   'row.typing': 'Escribiendo…', 'row.draft': 'Borrador:', 'row.inThread': 'En el hilo «{name}»', 'row.sideOf': 'Sidechat de {name}', 'row.more': 'Más opciones',
@@ -838,7 +930,7 @@ const es = {
   'info.group': 'Info del grupo', 'info.person': 'Perfil', 'info.open': 'Ver la info de {name}',
   'info.message': 'Mensaje', 'info.video': 'Video', 'info.meeting': 'Reunión', 'info.search': 'Buscar', 'info.customize': 'Personalizar chat',
   'info.addPeople': 'Agregar personas', 'info.findPeople': 'Buscar por nombre, rol o empresa', 'info.nobody': 'Nadie coincide con «{q}».', 'info.noCompany': 'Sin empresa',
-  'info.seeAll': 'Ver los {n}', 'info.seeAllF': 'Ver las {n}', 'info.less': 'Ver menos', 'info.failed': 'No se pudo cargar.',
+  'info.seeAll': 'Ver los {n}', 'info.more': 'Ver {n} más', 'info.less': 'Ver menos', 'info.failed': 'No se pudo cargar.',
   'info.meetings': 'Reuniones', 'info.noMeetings': 'No hay reuniones próximas.', 'info.calendar': 'Ver el calendario del grupo',
   'info.noTasks': 'No hay tareas abiertas.', 'info.allTasks': 'Ver todas las tareas', 'info.shared': 'Compartido', 'info.settings': 'Ajustes del chat',
   'info.meetWith': 'Reunión con {name}', 'info.giveTask': 'Asignarle una tarea', 'info.inGroup': 'En {name}', 'info.contact': 'Contacto', 'info.about': 'Sobre mí',
@@ -862,6 +954,7 @@ const es = {
   'cal.newOn': 'Nueva reunión el {day}', 'cal.pickDay': 'Elegir un día', 'cal.onlyGroup': 'Solo las reuniones de {name}', 'cal.seeAllCal': 'Ver todas', 'cal.seeMore': 'Ver después del {date}',
   'cal.clickToAdd': 'Toca una hora para agendar.', 'cal.allDayShort': 'Todo el día',
   'add.addedOne': '{name} ya está en el grupo', 'add.addedN': '{n} personas agregadas',
+  'fail.title': 'Esta pantalla falló', 'fail.why': 'Lo demás sigue funcionando. Inténtalo de nuevo o abre otra parte.', 'fail.again': 'Intentar de nuevo', 'fail.window': 'No se pudo mostrar. Puede que ya no exista.',
   'later.retry': 'No cargó. Tocar para reintentar', 'later.failed': 'No se pudo abrir. Revisa tu conexión e inténtalo de nuevo.',
   'once.toggle': 'Una sola vista', 'once.on': 'Una sola vista: activado para el próximo mensaje', 'once.off': 'Una sola vista: desactivado',
   'once.photo': '① Foto', 'once.message': '① Mensaje', 'once.voice': '① Nota de voz',
@@ -1181,6 +1274,9 @@ const es = {
   'quick.roomLater': 'Crear enlace de reunión',
   'quick.roomNow': 'Iniciar una reunión ahora',
   'quick.schedule': 'Programar reunión',
+  ...social,
+  ...groupsHome,
+  ...show,
 };
 export type Key = keyof typeof es;
 
@@ -1230,7 +1326,8 @@ export function useLang(): Lang {
 
 export function t(key: Key, vars: Record<string, string | number> = {}): string {
   const s = dicts[current]?.[key] ?? es[key] ?? key;
-  return s.replace(/\{(\w+)\}/g, (_, k) => String(vars[k] ?? ''));
+  // Lo que ya termina en punto («1:30 p. m.», «Kiggu S.A.S.») no lleva otro al cerrar la frase.
+  return s.replace(/\{(\w+)\}(\.(?!\.))?/g, (_, k, dot = '') => { const v = String(vars[k] ?? ''); return v.endsWith('.') ? v : v + dot; });
 }
 
 export function tn(n: number, one: Key, many: Key) {
@@ -1245,10 +1342,18 @@ export function errorText(e: any): string {
     const paths = e.details.map((d: any) => d.path).filter(Boolean);
     return `${t('err.bad_request')}${paths.length ? `: ${[...new Set(paths)].join(', ')}` : ''}`;
   }
-  const k = `err.${e?.code}` as Key;
-  if (e?.code && k in es) return current === 'es' && e?.message ? e.message : t(k);
-  if (e instanceof TypeError) return t('err.network');
+  // Cuando el servidor dice por qué (no quedan cupos, falta la cuota…), en otro idioma también se explica.
+  const why = `err.why.${e?.details?.reason}` as Key, k = (why in es ? why : `err.${e?.code}`) as Key;
+  if (e?.code && k in es) return current === 'es' && e?.message ? e.message : t(k, e.details && !Array.isArray(e.details) ? e.details : undefined);
+  // Sin red, o el servidor no contestó a tiempo (el límite de espera de client-core): el navegador lo dice en inglés.
+  if (e instanceof TypeError || /^(Timeout|Abort)Error$/.test(e?.name ?? '')) return t('err.network');
   return e?.message || t('common.error');
+}
+
+/** El texto de un error que llega en la dirección (la vuelta de Google o Microsoft): solo por su código y su motivo. Lo demás que traiga lo pudo escribir cualquiera. */
+export function codeText(code: string, reason: string | null): string {
+  const k = [`err.why.${reason}`, `err.${code}`].find((x) => Object.hasOwn(es, x) && !es[x as Key].includes('{')) as Key | undefined;
+  return t(k ?? 'err.sso_failed');
 }
 
 /** Los mensajes de sistema llegan como {"k": clave, ...datos}; los antiguos, como texto plano. */
@@ -1266,10 +1371,10 @@ function lenientJson(body: string): any {
   return out;
 }
 export function systemText(body: string): string {
-  if (!body.startsWith('{')) return body;
+  if (!body.startsWith('{')) return body === ANON_NOTICE.on ? t('am.noticeOn') : body === ANON_NOTICE.off ? t('am.noticeOff') : body;
   try {
     const p = lenientJson(body);
-    const key = (p.k === 'members.added' && p.history === 'all' ? 'sys.members.added.all' : p.k === 'side.started' && p.parentName ? 'sys.side.startedIn' : `sys.${p.k}`) as Key;
+    const key = (p.k === 'members.added' && p.history === 'all' ? 'sys.members.added.all' : p.k === 'side.started' && p.parentName ? 'sys.side.startedIn' : p.k === 'member.joined' && p.own ? 'sys.member.entered' : p.k === 'group.created' && p.community ? 'sys.community.created' : `sys.${p.k}`) as Key;
     if (typeof p.durationSec === 'number') p.duration = `${Math.floor(p.durationSec / 60)}:${String(p.durationSec % 60).padStart(2, '0')}`;
     if (p.startsAt) p.when = new Date(p.startsAt).toLocaleString(locale(), { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
     if (p.startsAt) p.time = new Date(p.startsAt).toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit' });

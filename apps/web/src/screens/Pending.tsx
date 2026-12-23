@@ -1,6 +1,9 @@
+import { useEffect } from 'react';
 import type { ConversationDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
-import { t } from '../i18n.ts';
+import { t, tn } from '../i18n.ts';
+import { Icon } from '../icons.tsx';
+import { openCommunityRequests } from '../later.tsx';
 import { navigate } from '../router.ts';
 import { openMenuAt } from '../menu.tsx';
 import { conversationTitle } from '../ui.tsx';
@@ -32,6 +35,21 @@ export function DerivedPendingStrip({ conv }: { conv: ConversationDTO }) {
     <button className="tree-strip" onClick={(e) => open(e.currentTarget)}>
       <span aria-hidden>⑂</span>
       <span className="grow ellipsis">{kids.length === 1 ? t('tree.stripOne', { n, name: conversationTitle(d, kids[0]!) }) : t('tree.strip', { n, k: kids.length })}{mentions > 0 ? ` · @ ${mentions}` : ''}</span>
+      <span className="link-btn">{t('sched.see')}</span>
+    </button>
+  );
+}
+
+/** Quién pide entrar a un grupo privado de comunidad, para quien lo administra: se ve en el chat, no solo en la portada. */
+export function JoinRequestsStrip({ conv }: { conv: ConversationDTO }) {
+  const id = conv.workspaceId, asks = useClient((s) => (conv.canManage && id && s.data?.workspaces.find((w) => w.id === id)?.community?.requests) || 0);
+  const n = useClient((s) => (id && s.communities[id]?.groups.find((g) => g.conversationId === conv.id)?.requests?.length) || 0);
+  useEffect(() => { if (asks && id) void client.loadCommunity(id).catch(() => {}); }, [asks, id]);
+  if (!asks || !id || !n) return null;
+  return (
+    <button type="button" className="tree-strip" onClick={() => openCommunityRequests(id, conv.id)}>
+      <Icon name="person" size={16} />
+      <span className="grow ellipsis">{tn(n, 'cm.wantOne', 'cm.wantMany')}</span>
       <span className="link-btn">{t('sched.see')}</span>
     </button>
   );

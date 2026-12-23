@@ -7,6 +7,7 @@ import { bubbleRef } from '../bubble-lift.ts';
 import { toast } from '../menu.tsx';
 import { errorText, getLang as lang, t } from '../i18n.ts';
 import { Modal } from '../ui.tsx';
+import { asMyself } from './AnonMode.tsx';
 
 /**
  * Asistente: burbuja pequeña abajo a la derecha en las listas (no dentro de un chat, como WhatsApp).
@@ -436,7 +437,7 @@ export function GgConsentBanner() {
     <div className="gg-consent">
       <img src={asset('/gg-mark.svg')} alt="" width={28} height={28} />
       <span className="grow small">{t('gg.consentText')}</span>
-      <button className="btn small primary" disabled={busy} onClick={() => void allow()}>{t('gg.consentAllow')}</button>
+      <button type="button" className="btn small primary" disabled={busy} onClick={() => void allow()}>{t('gg.consentAllow')}</button>
     </div>
   );
 }
@@ -463,7 +464,7 @@ export function GgActionsRow({ seq, messageId, conversationId, p }: { seq: numbe
     patch(a.id, { status: 'failed', error: t('ai.discarded') });
     await client.request('/assistant/actions/discard', { method: 'POST', json: { messageId, actionId: a.id } }).catch(() => {});
   };
-  const say = (text: string) => void client.send(conversationId, text).catch(toastError);
+  const say = (text: string) => asMyself(conversationId, 'do', () => void client.send(conversationId, text).catch(toastError));
   return (
     <div id={`msg-${conversationId}-${seq}`} className="msg-card-row gg-actions">
       {list.map((a) => (mine

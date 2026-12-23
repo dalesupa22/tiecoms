@@ -226,7 +226,8 @@ export function flashPane(key: string, focus = true) {
   emit();
   if (focus) requestAnimationFrame(() => requestAnimationFrame(() => {
     const cell = document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(key)}"]`) ?? document;
-    cell.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true });
+    // Si mientras tanto se abrió un diálogo o un menú, el cursor es de él.
+    if (!document.querySelector('.modal, .ctx-menu')) cell.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus({ preventScroll: true });
   }));
 }
 /** Nombre de un panel que no es un chat de chaggu (para la bandeja, el riel y el título mientras carga). */

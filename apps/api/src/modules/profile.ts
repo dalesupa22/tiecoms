@@ -7,6 +7,7 @@ import { enqueueOutbox, pool, tx } from '../db.ts';
 import { badRequest, forbidden, notFound } from '../errors.ts';
 import { conversationAccess } from '../access.ts';
 import { appendMessage } from './messages.ts';
+import { orgLook } from '../security.ts';
 import { deleteObject, getObject, objectKey, putObject } from '../storage.ts';
 import { loadUser } from './auth.ts';
 
@@ -49,7 +50,11 @@ export async function updateProfile(userId: string, input: { name?: string; titl
       profile_bio = CASE WHEN $6 THEN $7 ELSE profile_bio END WHERE id=$1`,
       [userId, input.phone !== undefined, input.phone || null, input.company !== undefined, input.company || null, input.bio !== undefined, input.bio || null]);
     if (input.linkDigest !== undefined) await c.query('UPDATE users SET link_digest = $2 WHERE id = $1', [userId, input.linkDigest]);
-    if (input.name !== undefined) await c.query('UPDATE users SET name = $2 WHERE id = $1', [userId, input.name]);
+    if (input.name !== undefined) {
+      await c.query('UPDATE users SET name = $2 WHERE id = $1', [userId, input.name]);
+      // Quien está a su nombre tiene una organización que se llama como él: si no cambia con él, donde sale su empresa seguiría el nombre de antes.
+      await c.query('UPDATE organizations o SET name = $2, mark = $3 FROM organization_memberships m WHERE m.org_id = o.id AND m.user_id = $1 AND o.solo', [userId, input.name, orgLook(input.name).mark]);
+    }
     if (input.title !== undefined || input.area !== undefined) {
       await c.query(
         `UPDATE organization_memberships om SET
@@ -107,7 +112,7 @@ export async function removeAvatar(userId: string) {
 
 /** Las fotos son como en cualquier chat: quien tenga el id (que llega en /bootstrap) la ve. */
 export async function readAvatar(fileId: string) {
-  const { rows } = await pool.query("SELECT s3_key FROM files WHERE id = $1 AND purpose IN ('avatar', 'group_avatar', 'org_logo') AND deleted_at IS NULL", [fileId]);
+  const { rows } = await pool.query("SELECT s3_key FROM files WHERE id = $1 AND purpose IN ('avatar', 'group_avatar', 'org_logo', 'showcase') AND deleted_at IS NULL", [fileId]);
   if (!rows[0]) throw notFound('Foto');
   return getObject(rows[0].s3_key);
 }

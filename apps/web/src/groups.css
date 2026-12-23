@@ -1,0 +1,132 @@
+/* ---------- Grupos por empresa (CH125): lo reciente y una tarjeta por empresa ---------- */
+/* Se carga antes que styles.css e inbox.css: lo que les cambia algo lleva una clase de más. */
+.gh-page { --gh-bg: var(--paper); }
+.side { --gh-bg: var(--paper-2); }
+/* El aire de arriba va adentro: así el encabezado de una tarjeta se queda pegado al borde y no asoman filas por encima. */
+.page.gh-page { padding-top: 0; }
+/* Plegar las tarjetas quita la barra de desplazamiento: que nada se corra de lado. */
+.gh-page, .side-scroll:has(> .gh-cards) { scrollbar-gutter: stable; }
+.gh-page > .page-narrow { max-width: 820px; padding-top: 28px; }
+
+/* Recientes | Por empresa, y lo que falta. */
+.gh-tools { display: flex; align-items: center; gap: 8px; margin-top: 12px; container-type: inline-size; }
+.gh-seg { flex: none; display: inline-flex; gap: 2px; padding: 3px; border-radius: 12px; background: var(--paper-3); }
+.gh-seg button { display: inline-flex; align-items: center; justify-content: center; gap: 7px; min-height: 32px; padding: 3px 13px; border: 0; border-radius: 9px; background: none; color: var(--ink-2); font-size: 13.5px; font-weight: 650; white-space: nowrap; cursor: pointer; transition: background .12s; }
+.gh-seg button:hover { color: var(--ink); }
+.gh-seg button[aria-pressed='true'] { background: var(--card); color: var(--ink); box-shadow: 0 1px 3px -1px var(--shadow); }
+[data-theme='dark'] .gh-seg button[aria-pressed='true'] { background: rgb(var(--ink-rgb) / .17); }
+.gh-flags { display: flex; gap: 6px; margin-left: auto; min-width: 0; }
+.gh-flag { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 3px 12px; border: 1px solid var(--line); border-radius: 99px; background: none; color: var(--ink-2); font-size: 13.5px; font-weight: 650; white-space: nowrap; cursor: pointer; transition: background .12s; }
+.gh-flag:hover { background: var(--paper-3); }
+.gh-flag[aria-pressed='true'] { background: var(--ink); border-color: var(--ink); color: var(--paper); }
+.gh-flag[aria-pressed='true'] .home-tab-n:not(.is-at) { background: rgb(var(--paper-rgb) / .22); color: var(--paper); }
+@container (max-width: 480px) { .gh-seg .ico-line, .gh-seg svg { display: none; } .gh-seg button { padding-inline: 11px; } .gh-flag { padding-inline: 10px; } }
+@container (max-width: 356px) { .gh-seg button { padding-inline: 8px; font-size: 12.5px; } .gh-flags { gap: 4px; } .gh-flag { padding-inline: 8px; font-size: 12.5px; gap: 4px; } }
+/* En la barra lateral van solo los dibujos, con su nombre al pasar el mouse. */
+.gh-tools.is-compact { flex: 1; min-width: 0; margin: 0; gap: 7px; }
+.is-compact .gh-seg { padding: 2px; border-radius: 10px; }
+.is-compact .gh-seg button { min-height: 25px; padding: 2px 8px; border-radius: 8px; font-size: 12px; }
+.is-compact .gh-seg :is(.ico-line, svg) { display: block; }
+.is-compact .gh-flags { margin: 0; gap: 4px; }
+.is-compact .gh-flag { min-height: 27px; padding: 2px 9px; gap: 5px; font-size: 12px; }
+@container (max-width: 359px) { .is-compact .gh-seg button > span:not(.ico-line) { display: none; } }
+
+/* ---------- Una tarjeta por empresa ---------- */
+.gh-cards { gap: 10px; }
+.gh-cards > .owed-strip { margin-bottom: 0; }
+.gh-cols { display: flex; align-items: flex-start; gap: 14px; }
+.gh-cols > div { flex: 1; min-width: 0; display: grid; gap: 14px; }
+.gh-line { display: flex; align-items: center; gap: 8px; min-height: 26px; padding: 0 10px; color: var(--muted); font-size: 12px; font-weight: 600; }
+.gh-line button { border: 0; border-radius: 8px; padding: 4px 8px; margin-right: -8px; background: none; color: var(--ink-2); font: inherit; font-weight: 700; cursor: pointer; }
+.gh-line button:hover { background: var(--paper-3); color: var(--ink); }
+.gbox { --ring: var(--card); --row-bg: var(--card); --head: var(--tint, var(--paper-3)); min-width: 0; border-radius: 17px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+[data-theme='dark'] .gbox { --head: var(--tint-dark, var(--paper-3)); }
+/* El nombre sigue a la vista mientras recorres sus grupos. Detrás de las puntas redondas va el fondo, para que no asomen las filas. */
+.gbox-head { position: sticky; top: 0; z-index: 2; display: flex; align-items: center; gap: 4px; padding-right: 5px; border-radius: 17px 17px 0 0; }
+.gbox-head::before { content: ''; position: absolute; z-index: -2; inset: -1px -1px auto; height: 18px; background: var(--gh-bg); }
+.gbox-head::after { content: ''; position: absolute; z-index: -1; inset: 0; border-radius: inherit; background: var(--head); box-shadow: 0 0 0 1px var(--line); clip-path: inset(-1px -1px 0); }
+.gbox.is-shut .gbox-head { position: relative; border-radius: 17px; }
+.gbox.is-shut .gbox-head::before { display: none; }
+.gbox.is-shut .gbox-head::after { clip-path: none; }
+.gbox .gbox-head h2 { flex: 1; min-width: 0; margin: 0; font: inherit; }
+.gbox-go { display: flex; align-items: center; gap: 10px; width: 100%; padding: 7px 4px 7px 8px; border: 0; border-radius: 17px 0 0 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; }
+span.gbox-go { cursor: default; }
+.gbox-go:focus-visible, .gbox-fold:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.gbox-id { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.gbox-name { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.gbox-name b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 14px; font-weight: 750; line-height: 1.3; }
+.gbox-go:hover .gbox-name b { text-decoration: underline; text-decoration-thickness: 1px; text-underline-offset: 3px; }
+span.gbox-go:hover .gbox-name b { text-decoration: none; }
+.gbox .gbox-name .tag { flex: none; background: rgb(var(--ink-rgb) / .09); color: var(--ink); font-size: 10.5px; font-weight: 650; }
+.gbox-sub { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--ink-2); font-size: 11.5px; font-weight: 500; line-height: 1.35; }
+.gbox-fold { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); cursor: pointer; }
+.gbox-fold:hover { background: rgb(var(--ink-rgb) / .09); color: var(--ink); }
+.gbox-fold svg, .gbox-more > .ico-line:last-child svg { transition: transform .16s; }
+.is-shut .gbox-fold svg { transform: rotate(-90deg); }
+.gbox .gbox-invite { flex: none; background: var(--card); margin-right: 4px; }
+.gbox-wa { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; background: #1a7f51; color: #fff; }
+
+/* Las filas: una línea si nada pasa y dos si hay algo nuevo. La empresa ya está arriba, así que no se repite. */
+.gbox-rows, .gbox-also, .gh-cols > div { grid-template-columns: minmax(0, 1fr); }
+.gbox-rows { display: grid; gap: 1px; padding: 4px; }
+.gbox-rows:empty { display: none; }
+.gbox .inbox-row.is-brief { contain-intrinsic-size: auto 35px; border-radius: 13px; }
+.gbox .inbox-row.is-brief.is-two { contain-intrinsic-size: auto 47px; }
+.gbox .is-brief > .inbox-open { min-height: 35px; padding: 4px 8px 4px 7px; gap: 9px; border-radius: 13px; }
+.gbox .inbox-row { border-radius: 13px; }
+.gbox .is-active > .inbox-open { --ring: var(--paper-3); background: var(--paper-3); box-shadow: none; }
+.gbox .is-brief .row-who { font-size: 13.5px; }
+.gbox .is-brief:not(.is-two) .row-with { max-width: 46%; font-size: 12px; }
+.gbox .is-brief > .row-tools { top: 5px; }
+.row-sign { flex: none; display: grid; place-items: center; width: 22px; height: 22px; border-radius: 99px; color: var(--muted); font-weight: 600; line-height: 1; }
+.row-sign.is-emoji { font-size: 15px; color: inherit; }
+.is-unread > .inbox-open .row-sign, .is-mention > .inbox-open .row-sign { color: var(--ink-2); }
+.gbox .is-more .row-name, .gbox .is-more .ico-line { color: var(--ink-2); font-weight: 600; }
+.gbox .is-requests .row-name { color: var(--accent-ink); font-weight: 750; }
+.gh-news { flex: none; color: var(--ink-2); font-size: 11.5px; font-weight: 700; }
+.gh-news.is-due { color: var(--accent-ink); }
+.gbox-first, .gbox-more { display: flex; align-items: center; gap: 9px; width: 100%; min-height: 35px; padding: 4px 8px 4px 7px; border: 0; border-radius: 13px; background: none; color: var(--ink-2); font: 600 12.5px/1.35 var(--sans); text-align: left; cursor: pointer; }
+.gbox-first:hover, .gbox-more:hover { background: color-mix(in srgb, var(--paper-3) 72%, transparent); color: var(--ink); }
+.gbox-first > .ico-line { width: 22px; display: grid; place-items: center; }
+.gbox-also { display: grid; gap: 1px; }
+.gbox-rows > * + .gbox-also { margin-top: 3px; padding-top: 4px; border-top: 1px solid var(--line); }
+.gbox-more:not([aria-expanded='true']) > .ico-line:last-child svg { transform: rotate(-90deg); }
+
+/* Celular: más aire y letra más grande. */
+.gh-cards.is-roomy { gap: 14px; }
+.is-roomy .gbox-go { gap: 12px; padding: 10px 4px 10px 11px; }
+.is-roomy .gbox-name b { font-size: 16.5px; }
+.is-roomy .gbox-sub { font-size: 13px; }
+.is-roomy .gbox-fold { width: 40px; height: 40px; }
+.is-roomy .gbox .gbox-name .tag { font-size: 11px; }
+.is-roomy .gbox-wa { width: 42px; height: 42px; }
+.is-roomy .gbox-rows { padding: 5px; }
+.gbox .is-roomy.is-brief { contain-intrinsic-size: auto 44px; }
+.gbox .is-roomy.is-brief.is-two { contain-intrinsic-size: auto 58px; }
+.gbox .is-roomy.is-brief > .inbox-open { min-height: 44px; padding: 6px 9px 6px 8px; gap: 11px; }
+.gbox .is-roomy.is-brief .row-who { font-size: 15.5px; }
+.gbox .is-roomy.is-brief:not(.is-two) .row-with { font-size: 13px; }
+.is-roomy .row-sign { width: 26px; height: 26px; }
+.is-roomy .row-sign.is-emoji { font-size: 17px; }
+.is-roomy .gbox-more, .is-roomy .gbox-first { min-height: 44px; padding: 6px 9px 6px 8px; gap: 11px; font-size: 14px; }
+.is-roomy .gbox-first > .ico-line { width: 26px; }
+.is-roomy .gh-news { font-size: 13px; }
+.is-roomy .gh-line { font-size: 13px; }
+.gh-cards.is-roomy .inbox-row.is-brief:not(.is-roomy) > .inbox-open { min-height: 44px; padding: 6px 9px 6px 8px; gap: 11px; }
+.gh-cards.is-roomy .inbox-row.is-brief:not(.is-roomy) .row-who { font-size: 15.5px; }
+
+/* Todavía sin otra empresa. */
+.gh-meet { display: grid; justify-items: center; gap: 8px; margin-top: 6px; padding: 26px 20px; border: 1.5px dashed var(--line-strong); border-radius: 17px; text-align: center; }
+.gh-meet p { max-width: 380px; margin: 0 0 6px; color: var(--ink-2); font-size: 13px; line-height: 1.5; }
+.gh-meet-pic { position: relative; width: 58px; height: 46px; }
+.gh-meet-pic i { position: absolute; width: 34px; height: 34px; border-radius: 10px; background: var(--paper-3); box-shadow: 0 0 0 2px var(--gh-bg); }
+.gh-meet-pic i:last-child { right: 0; bottom: 0; background: var(--accent-soft-2); }
+
+@media (max-width: 860px) {
+  .gh-page > .page-narrow { padding-top: calc(18px + var(--safe-t, 0px)); }
+  .gh-page .owed-strip { min-height: 44px; }
+  .gh-page .setup-title .setup-rename { display: block; margin: 0; padding-inline: 0; }
+  .gh-page .gbox-head { top: var(--safe-t, 0px); }
+}
+@media (hover: none) { .gbox-go:hover .gbox-name b { text-decoration: none; } }
+@media (prefers-reduced-motion: reduce) { .gbox-fold svg, .gbox-more svg { transition: none !important; } }

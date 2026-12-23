@@ -7,7 +7,7 @@ import { reply as ggReply } from './modules/gg.ts';
 import { expireAvailability } from './modules/prefs.ts';
 import { hostname } from 'node:os';
 import { migrate } from './migrate.ts';
-import { enqueueOutbox, pool, tx } from './db.ts';
+import { pool } from './db.ts';
 import { fireDueReminders } from './modules/reminders.ts';
 import { sendDueScheduled } from './modules/scheduled.ts';
 import { sendDueWhatsappSchedules } from './modules/mcp-scheduled.ts';
@@ -16,7 +16,7 @@ import { cleanupAppleAuth, revokeAppleToken } from './modules/apple-auth.ts';
 import { previewMessage } from './modules/link-preview.ts';
 import { deleteObject,objectKey,deletePersonalObject } from './storage.ts';
 import { notifyReport } from './modules/safety.ts';
-import { pushCall, pushCallMissed, pushEvent, pushEventSoon, pushIssueAssigned, pushIssueOverdue, pushMessage, pushReaction, pushReminder } from './modules/push.ts';
+import { pushCall, pushCallMissed, pushEvent, pushEventSoon, pushGroupJoin, pushIssueAssigned, pushIssueOverdue, pushMessage, pushReaction, pushReminder, pushStore } from './modules/push.ts';
 import { fireOverdueIssues, fireTodayEvents } from './modules/chat-notices.ts';
 import { purgeViewOnce } from './modules/view-once.ts';
 import { digestFor, markDigestSent } from './modules/links.ts';
@@ -28,10 +28,13 @@ import { cleanupPending as cleanupAttachments } from './modules/attachments.ts';
 import { transcribeAttachment } from './modules/voice.ts';
 import { deliverIntegrationEvent } from './modules/integration-events.ts';
 import { deliverAgentEvent } from './modules/agents.ts';
+import { closeOnTime as closePollOnTime } from './modules/polls.ts';
 import { deliverWebhook as deliverMcpWebhook, queueSharedVoiceNotes, transcribeWaVoice } from './modules/mcp-wa.ts';
 import { pushWaDrafts } from './modules/push.ts';
 import { previewItem as previewReading, scanWaReading } from './modules/reading.ts';
 import { reapCalls, summarizeCall } from './modules/calls.ts';
+import { forgetDays } from './modules/anon-chat.ts';
+import { expireGuests } from './modules/leaving.ts';
 import { startWatchdog } from './watchdog.ts';
 
 const WORKER_ID = `${hostname()}:${process.pid}`;
@@ -59,6 +62,10 @@ const handlers: Record<string, Handler> = {
   /** «No cumplimos»: la tarea venció (al responsable, categoría de tarea). */
   async 'push.issue_overdue'(p) { await pushIssueOverdue(p.issueId, p.ownerId, p.dueDate); },
   async 'push.event'(p) { await pushEvent(p.eventId); },
+  async 'push.group_join'(p) { await pushGroupJoin(p.what, p.conversationId, p.userId); },
+  async 'push.store'(p) { await pushStore(p); },
+  /** Una encuesta secreta que cerró a su hora: ahora sí sale el resultado. */
+  async 'poll.close'(p) { await closePollOnTime(p.pollId); },
   /** Nota de voz: variante AAC, transcripción y resumen (Inworld / DeepSeek). */
   async 'voice.transcribe'(p) { await transcribeAttachment(p.attachmentId); },
   async 'push.event_soon'(p) { await pushEventSoon(p.eventId, p.userIds, soonMinutes()); },
@@ -101,26 +108,10 @@ const handlers: Record<string, Handler> = {
     }
     if (sent) console.log(`[worker] resúmenes de enlaces enviados: ${sent}`);
   },
-  /** Terceros vencidos: se revoca el acceso y se sacan sus sockets de las salas. */
+  /** Terceros vencidos: se les cierra el acceso y lo que tenían abierto. */
   async 'housekeeping.expire_guests'() {
-    await tx(async (c) => {
-      const { rows } = await c.query(
-        `UPDATE workspace_memberships SET revoked_at = now()
-          WHERE expires_at IS NOT NULL AND expires_at <= now() AND revoked_at IS NULL
-          RETURNING workspace_id, user_id`,
-      );
-      for (const r of rows) {
-        const convs = await c.query(
-          `UPDATE conversation_memberships m SET removed_at = now() FROM conversations c
-            WHERE c.id = m.conversation_id AND c.workspace_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL
-            RETURNING m.conversation_id`,
-          [r.workspace_id, r.user_id],
-        );
-        for (const cv of convs.rows) await enqueueOutbox(c, 'rooms.leave', { userIds: [r.user_id], conversationId: cv.conversation_id });
-        await enqueueOutbox(c, 'account.event', { userIds: [r.user_id], event: { type: 'scope.changed', reason: 'guest.expired' } });
-      }
-      if (rows.length) console.log(`[worker] terceros vencidos: ${rows.length}`);
-    });
+    const gone = await expireGuests();
+    if (gone) console.log(`[worker] terceros vencidos: ${gone}`);
   },
   async 'housekeeping.cleanup'() {
     await pool.query("DELETE FROM outbox WHERE dispatched_at < now() - interval '3 days'");
@@ -132,6 +123,7 @@ const handlers: Record<string, Handler> = {
     await pool.query("DELETE FROM socket_io_attachments WHERE created_at < now() - interval '1 hour'");
     await pool.query("DELETE FROM audit_events WHERE created_at < now() - interval '24 months'");
     await pool.query("DELETE FROM safety_reports WHERE created_at < now() - interval '24 months'");
+    await forgetDays();
     await cleanupSso();
     await cleanupAppleAuth();
     const once = await purgeViewOnce();
@@ -157,23 +149,25 @@ async function schedule() {
 }
 
 /**
- * Dos carriles: los jobs rápidos (push, vistas previas, limpieza puntual) no esperan detrás de los lentos (IA,
- * transcripciones, resúmenes, webhooks externos). Antes una respuesta de gg de 30 s retrasaba todas las
- * notificaciones. Cada carril sigue procesando de a uno; un kind nuevo cae en el lento hasta clasificarlo.
+ * Tres carriles: los jobs rápidos (push, limpieza puntual) no esperan detrás de los lentos (IA, transcripciones, resúmenes,
+ * webhooks externos). Antes una respuesta de gg de 30 s retrasaba todas las notificaciones. Las vistas previas van en el suyo:
+ * dependen de un sitio ajeno, y uno que contesta a gotas dejaba a todos sin avisos. Ahí va también el descanso de la noche: a las
+ * 22:00 cambia el estado de casi todos y en una comunidad grande avisarlo toma varios segundos. Cada carril sigue procesando de a
+ * uno; un kind nuevo cae en el lento hasta clasificarlo.
  */
-const FAST_KINDS = ['link.preview', 'safety.notify', 'wa.delete_original', 'account.delete_file', 'signature.delete',
-  'housekeeping.expire_guests', 'housekeeping.availability'];
-type Lane = 'fast' | 'slow';
+const FAST_KINDS = ['poll.close', 'safety.notify', 'wa.delete_original', 'account.delete_file', 'signature.delete', 'housekeeping.expire_guests'];
+type Lane = 'fast' | 'slow' | 'links';
+const LANE = `CASE WHEN kind IN ('link.preview', 'housekeeping.availability') THEN 'links' WHEN kind LIKE 'push.%' OR kind = ANY($3) THEN 'fast' ELSE 'slow' END`;
 
 async function claim(lane: Lane) {
   const { rows } = await pool.query(
     `UPDATE jobs SET locked_until = now() + make_interval(secs => $2), locked_by = $1, attempts = attempts + 1
       WHERE id = (SELECT id FROM jobs WHERE done_at IS NULL AND failed_at IS NULL AND run_at <= now()
                     AND (locked_until IS NULL OR locked_until < now())
-                    AND ((kind LIKE 'push.%' OR kind = ANY($3)) = $4)
+                    AND ${LANE} = $4
                   ORDER BY run_at LIMIT 1 FOR UPDATE SKIP LOCKED)
       RETURNING id, kind, payload, attempts, max_attempts`,
-    [WORKER_ID, LEASE_SECONDS, FAST_KINDS, lane === 'fast'],
+    [WORKER_ID, LEASE_SECONDS, FAST_KINDS, lane],
   );
   return rows[0];
 }
@@ -233,13 +227,13 @@ async function loop() {
   }
 }
 
-/** Carril lento: solo toma jobs, sin las tareas periódicas del ciclo principal. */
-async function slowLoop() {
+/** Los otros carriles: solo toman jobs, sin las tareas periódicas del ciclo principal. */
+async function laneLoop(lane: 'slow' | 'links') {
   while (!stop) {
     try {
-      if (!(await runOne('slow'))) await new Promise((r) => setTimeout(r, 1000));
+      if (!(await runOne(lane))) await new Promise((r) => setTimeout(r, 1000));
     } catch (e: any) {
-      console.error('[worker] error en carril lento', e.message);
+      console.error(`[worker] error en el carril ${lane}`, e.message);
       await new Promise((r) => setTimeout(r, 3000));
     }
   }
@@ -254,6 +248,6 @@ void (async () => {
   if (process.env.MIGRATE_ON_START !== 'false') await migrate().catch((e) => console.error('[worker] migraciones', e?.message));
   // Después de migrar: una migración larga no es un ciclo congelado.
   if (!stop) watchdog = startWatchdog('worker');
-  await Promise.all([loop(), slowLoop()]);
+  await Promise.all([loop(), laneLoop('slow'), laneLoop('links')]);
   await pool.end();
 })();

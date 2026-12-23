@@ -24,17 +24,20 @@ beforeAll(async () => {
 });
 afterAll(() => pool.end());
 
-it('sending while behind does not acknowledge unread messages or mentions', async () => {
+// CH125: escribir en un chat lo deja leído (antes quedaba con decenas de no leídos aunque uno acabara de contestar).
+// Una mención no se pierde: sigue en «Menciones» hasta que se atiende.
+it('sending while behind marks the chat as read and keeps the mention in the inbox', async () => {
   const id = await group(); const known = await meta(a, id);
   await call(`/conversations/${id}/read`, a, { seq: known.lastMessageSeq });
-  const before = (await meta(a, id)).lastReadSeq;
   await call(`/conversations/${id}/messages`, b, { clientMessageId: randomUUID(), body: '@Read QA pendiente', mentions: [{ userId: a.id, start: 0, length: 8 }] });
   await send(b, id, 'Another unseen message');
-  await send(a, id, 'Reply from newest without reading history');
+  expect((await meta(a, id)).unread).toBe(2);
+  const own = await send(a, id, 'Reply from newest without reading history');
   const after = await meta(a, id);
-  expect(after.lastReadSeq).toBe(before);
-  expect(after.unread).toBeGreaterThan(0);
-  expect(after.unreadMentions).toBe(1);
+  expect(after.lastReadSeq).toBe(own.seq);
+  expect(after.unread).toBe(0);
+  const inbox = await call('/mentions', a);
+  expect(JSON.stringify(inbox)).toContain('@Read QA pendiente');
 });
 
 it('an authored system message also preserves the unread cursor', async () => {
@@ -44,6 +47,25 @@ it('an authored system message also preserves the unread cursor', async () => {
   await send(b, id, 'Unread before issue creation');
   await call(`/conversations/${id}/issues`, a, { title: 'Local task that creates a system message' });
   expect((await meta(a, id)).lastReadSeq).toBe(before);
+});
+
+// CH125: la web no muestra en el chat los avisos de tareas ni el de abrir un hilo, así que tampoco puede contarlos como mensajes nuevos.
+// `unread` sigue igual para los teléfonos (ellos sí los muestran); `quietSeqs` dice cuáles son y la web los descuenta.
+it('says which unread ones are notices the web does not show, and only while they are unread', async () => {
+  const id = await group();
+  await call(`/conversations/${id}/read`, a, { seq: (await meta(a, id)).lastMessageSeq });
+  expect((await meta(a, id)).quietSeqs).toBeUndefined();
+  const one = await send(b, id, '{"k":"issue.created"} escrito por una persona');
+  await call(`/conversations/${id}/issues`, b, { title: 'Enviar la lista' });
+  const asked = await send(b, id, 'Y esto lo hablamos aparte');
+  const child = await call(`/conversations/${id}/derive`, b, { kind: 'same', messageId: asked.id });
+  const now = await meta(a, id);
+  expect(now.quietSeqs, JSON.stringify(child).slice(0, 200)).toEqual([one.seq + 1, asked.seq + 1]);
+  expect(now.unread).toBe(4);
+  await call(`/conversations/${id}/read`, a, { seq: asked.seq });
+  expect(await meta(a, id)).toMatchObject({ unread: 1, quietSeqs: [asked.seq + 1] });
+  await call(`/conversations/${id}/read`, a, { seq: asked.seq + 1 });
+  expect((await meta(a, id)).quietSeqs).toBeUndefined();
 });
 
 it('sending when caught up advances through the author’s own message', async () => {

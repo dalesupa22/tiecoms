@@ -15,7 +15,7 @@ import type {
   CreateIntegrationInput, IncomingWebhookInput, IntegrationCommentInput, IntegrationCreateIssueInput, IntegrationDTO,
   IntegrationSecretDTO, IntegrationUpdateIssueInput, UpdateIntegrationInput, WebhookTaskInput,
 } from '@tiecoms/contracts';
-import { conversationAccess } from '../access.ts';
+import { CLOSED_GROUP, conversationAccess } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, forbidden, notFound, unauthorized, taskNotFound } from '../errors.ts';
@@ -41,21 +41,30 @@ function toDTO(r: any): IntegrationDTO {
 
 const SELECT = `SELECT ig.*, (SELECT count(*) FROM integration_deliveries d WHERE d.integration_id = ig.id AND d.delivered_at IS NULL AND d.attempts > 0)::int AS failing FROM integrations ig`;
 
-/** Quien administra el espacio o la empresa dueña. Solo grupos de un espacio (no directos ni chats sueltos). */
+/**
+ * Quien administra el espacio (si de ese grupo no la sacó otra persona) o la empresa dueña. Solo grupos de un espacio (no directos ni chats
+ * sueltos). En una comunidad, quien la administra; y en uno de sus grupos privados, solo quien lleva ese grupo: nadie de afuera mete un bot ahí.
+ */
 async function assertIntegrationAdmin(c: Db, userId: string, conversationId: string) {
   const { rows } = await c.query(
     `SELECT c.id, c.kind, c.workspace_id, w.owning_org_id,
             EXISTS (SELECT 1 FROM workspace_memberships wm WHERE wm.workspace_id = c.workspace_id AND wm.user_id = $2
-                     AND wm.revoked_at IS NULL AND wm.role IN ('lead','admin')) AS ws_admin,
+                     AND wm.revoked_at IS NULL AND wm.role IN ('lead','admin'))
+              AND NOT EXISTS (SELECT 1 FROM conversation_memberships m WHERE m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NOT NULL AND m.removed_by <> m.user_id) AS ws_admin,
             EXISTS (SELECT 1 FROM organization_memberships om WHERE om.org_id = w.owning_org_id AND om.user_id = $2
-                     AND om.role IN ('owner','admin')) AS org_admin
+                     AND om.role IN ('owner','admin')) AS org_admin,
+            EXISTS (SELECT 1 FROM communities k WHERE k.workspace_id = c.workspace_id) AS community, ${CLOSED_GROUP} AS closed,
+            (SELECT m.can_manage FROM conversation_memberships m WHERE m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL) AS manages
        FROM conversations c JOIN workspaces w ON w.id = c.workspace_id AND w.archived_at IS NULL
       WHERE c.id = $1 AND c.archived_at IS NULL`,
     [conversationId, userId],
   );
   const r = rows[0];
   if (!r || !['group', 'internal'].includes(r.kind)) throw notFound('Grupo');
-  if (!r.ws_admin && !r.org_admin) throw forbidden('Solo quien administra el espacio o la empresa configura integraciones');
+  if (r.closed) {
+    if (r.manages === null) throw notFound('Grupo');
+    if (!r.manages) throw forbidden('Solo quien administra el grupo configura sus integraciones');
+  } else if (!r.ws_admin && (r.community || !r.org_admin)) throw forbidden('Solo quien administra el espacio o la empresa configura integraciones');
   return { workspaceId: r.workspace_id as string, owningOrgId: r.owning_org_id as string };
 }
 
@@ -161,6 +170,17 @@ export async function revokeIntegration(userId: string, integrationId: string) {
     await audit(c, userId, 'integration.revoked', { type: 'integration', id: integrationId, workspaceId: cur.workspace_id });
   });
   return { ok: true };
+}
+
+/**
+ * Quien tenía la clave ya no está en el grupo, o la suspendieron: deja de servir (`tokenHint` queda vacío) y se avisa en el chat, porque el sistema
+ * de afuera se queda sin conexión. El bot sigue: es del grupo. El aviso va en texto: las apps instaladas no conocen una clave `sys` nueva.
+ */
+export async function dropKey(c: Tx, ig: { id: string; conversation_id: string; workspace_id: string; name: string }, actorId: string) {
+  await c.query("UPDATE integrations SET token_hash = $2, token_hint = '', rotated_at = now() WHERE id = $1", [ig.id, sha256(newToken())]);
+  await appendMessage(c, { conversationId: ig.conversation_id, authorId: actorId, kind: 'system',
+    body: `La clave de la integración «${ig.name}» dejó de servir: la tenía alguien que ya no está aquí. Para reconectarla, quien administra saca una nueva en Integraciones.` });
+  await audit(c, actorId, 'integration.token_dropped', { type: 'integration', id: ig.id, workspaceId: ig.workspace_id });
 }
 
 // ---------- Lado del sistema externo (token del grupo) ----------

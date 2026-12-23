@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import type { BootstrapDTO, ConversationDTO, DeriveKind, MessageDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { myCompany } from '../companies.ts';
 import { errorText, locale, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { navigate } from '../router.ts';
 import { Modal, OrgMark, conversationTitle, orgById, personById } from '../ui.tsx';
+import { NamedHere } from './AnonMode.tsx';
 
 const KIND_TONE: Record<DeriveKind, string> = { same: 'k-same', internal: 'k-internal', directive: 'k-directive', side: 'k-side' };
 
@@ -20,7 +22,7 @@ function orgsIn(d: BootstrapDTO, c: ConversationDTO) {
 
 export function DeriveDialog({ conv, message, onClose, onOpened }: { conv: ConversationDTO; message: MessageDTO; onClose: () => void; onOpened?: (id: string) => void }) {
   const d = useClient((s) => s.data)!;
-  const myOrg = orgById(d, d.me.primaryOrgId);
+  const myOrg = myCompany(d);
   const excerpt = message.body.replace(/\s+/g, ' ').trim();
   const short = excerpt.length > 40 ? `${excerpt.slice(0, 40).replace(/\s+\S*$/, '')}…` : excerpt;
   const [kind, setKind] = useState<Exclude<DeriveKind, 'side'>>('same');
@@ -29,12 +31,14 @@ export function DeriveDialog({ conv, message, onClose, onOpened }: { conv: Conve
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const pick = (k: Exclude<DeriveKind, 'side'>) => { setKind(k); setName(`${t(`derive.prefix.${k}`)} · ${short}`); };
+  // En una comunidad no hay «la otra empresa» ni quien lidere la relación; y a quien escribió en anónimo no se le suma.
+  const community = !!d.workspaces.find((w) => w.id === conv.workspaceId)?.community, orgs = orgsIn(d, conv).length;
   // Fuera de un espacio (directos y chats grupales) solo hay hilo con las mismas personas.
   const options: [Exclude<DeriveKind, 'side'>, string, string][] = [
     ['same', t('derive.same'), t('derive.sameNote')],
     ...(conv.workspaceId ? [
-      ['internal', t('derive.internal', { org: myOrg?.name ?? '' }), t('derive.internalNote')],
-      ['directive', t('derive.directive'), t('derive.directiveNote')],
+      ...(myOrg && (!community || orgs > 1) ? [['internal', t('derive.internal', { org: myOrg.name }), t(orgs > 2 ? 'derive.internalNoteMany' : 'derive.internalNote')]] : []),
+      ['directive', t(community ? 'derive.admins' : 'derive.directive'), t(message.anon ? 'derive.adminsAlias' : community ? 'derive.adminsNote' : 'derive.directiveNote')],
     ] as [Exclude<DeriveKind, 'side'>, string, string][] : []),
   ];
   async function submit(e: FormEvent) {
@@ -49,6 +53,7 @@ export function DeriveDialog({ conv, message, onClose, onOpened }: { conv: Conve
   }
   return (
     <Modal title={t('derive.title')} onClose={onClose}>
+      <NamedHere id={conv.id} />
       <p className="muted" style={{ margin: 0 }}>{t('derive.body')}</p>
       <blockquote className="derive-quote">“{excerpt.slice(0, 220)}”</blockquote>
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
@@ -75,7 +80,7 @@ function ReturnDialog({ conv, parentName, onClose }: { conv: ConversationDTO; pa
   const lastText = [...(local?.messages ?? [])].reverse().find((m) => m.kind === 'text' && !m.deletedAt)?.body ?? '';
   const side = conv.deriveKind === 'side';
   const [summary, setSummary] = useState(side ? '' : lastText);
-  const [source, setSource] = useState<'ai' | 'fallback' | null>(null);
+  const [source, setSource] = useState<'ai' | 'fallback' | 'none' | null>(null);
   const [aiBusy, setAiBusy] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -84,15 +89,16 @@ function ReturnDialog({ conv, parentName, onClose }: { conv: ConversationDTO; pa
     if (!side) return;
     let alive = true;
     client.request<{ summary: string; source: 'ai' | 'fallback' }>(`/conversations/${conv.id}/return/suggest`, { method: 'POST', json: { aiConsent: false } })
-      .then((r) => { if (alive) { setSummary((s) => s || r.summary); setSource(r.source); } })
-      .catch(() => { if (alive) { setSummary((s) => s || lastText); setSource('fallback'); } });
+      .then((r) => { if (alive) { setSummary((s) => s || r.summary); setSource(r.summary ? r.source : 'none'); } })
+      .catch(() => { if (alive) { setSummary((s) => s || lastText); setSource(lastText ? 'fallback' : 'none'); } });
     return () => { alive = false; };
   }, [conv.id]);
   async function suggestWithAi() {
     setAiBusy(true); setError(null);
     try {
       const r = await client.request<{ summary: string; source: 'ai' | 'fallback' }>(`/conversations/${conv.id}/return/suggest`, { method: 'POST', json: { aiConsent: true } });
-      setSummary(r.summary); setSource(r.source);
+      // Puede no haber nada que resumir (o nada que esta persona pueda leer): lo que ya escribió se queda.
+      setSummary((s) => r.summary || s); setSource(r.summary ? r.source : 'none');
     } catch (e) { setError(errorText(e)); } finally { setAiBusy(false); }
   }
   async function submit(e: FormEvent) {
@@ -107,13 +113,14 @@ function ReturnDialog({ conv, parentName, onClose }: { conv: ConversationDTO; pa
   }
   return (
     <Modal title={conv.deriveKind === 'side' ? t('side.return') : t('lin.returnTitle')} onClose={onClose}>
+      <NamedHere id={conv.parentId} />
       <p className="muted" style={{ margin: 0 }}>{conv.deriveKind === 'side' ? t('side.returnBody', { name: parentName }) : t('lin.returnBody', { name: parentName })}</p>
       <form onSubmit={submit} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         {side && <div className="card" style={{ padding: 10 }}>
           <p className="small" style={{ marginTop: 0 }}>{t('ai.sideDisclosure')}</p>
           <button type="button" className="btn small" disabled={busy || aiBusy || source === null} onClick={() => void suggestWithAi()}>{aiBusy ? t('side.suggesting') : t('ai.allowSummary')}</button>
         </div>}
-        {side && <div className="small muted">{source === null ? t('side.suggesting') : source === 'ai' ? `✨ ${t('side.suggested')} · ${t('side.returnEdit')}` : `${t('side.suggestedFallback')} · ${t('side.returnEdit')}`}</div>}
+        {side && <div className="small muted">{source === null ? t('side.suggesting') : source === 'none' ? t('side.nothingToSuggest') : source === 'ai' ? `✨ ${t('side.suggested')} · ${t('side.returnEdit')}` : `${t('side.suggestedFallback')} · ${t('side.returnEdit')}`}</div>}
         <textarea className="input" rows={5} disabled={aiBusy} required minLength={2} maxLength={4000} value={summary} onChange={(e) => setSummary(e.target.value)} placeholder={side && source === null ? t('side.suggesting') : undefined} />
         {side && summary.trim() && (
           <div>

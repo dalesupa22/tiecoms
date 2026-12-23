@@ -68,8 +68,9 @@ export function ImageViewer({ name, url, failed, count, onClose, onDownload, onP
       if (!dialog.current?.contains(target) && !target?.closest?.('.ctx-menu')) keyHandler.current(e);
     };
     el.addEventListener('wheel', wheel, { passive: false });
-    window.addEventListener('keydown', outsideKey);
-    return () => { observer.disconnect(); el.removeEventListener('wheel', wheel); window.removeEventListener('keydown', outsideKey); pointers.current.clear(); };
+    // Antes que la ventana de abajo: Escape cierra la foto, no las dos.
+    window.addEventListener('keydown', outsideKey, true);
+    return () => { observer.disconnect(); el.removeEventListener('wheel', wheel); window.removeEventListener('keydown', outsideKey, true); pointers.current.clear(); };
   }, []);
 
   const move = (e: PointerEvent<HTMLDivElement>) => {

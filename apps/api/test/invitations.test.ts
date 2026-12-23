@@ -1,14 +1,17 @@
 /**
  * Invitaciones por correo de punta a punta. Necesita el API (API_URL) apuntando al
- * Brevo falso (BREVO_URL, por defecto http://localhost:59100): node test/fake-brevo.mjs
+ * Brevo falso (BREVO_URL, por defecto http://localhost:59100): node test/fake-brevo.mjs,
+ * con INVITE_RESEND_COOLDOWN_S=2, y su base (DATABASE_URL).
  */
 import { randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
 
+const { pool } = await import('../src/db.ts');
 const API = process.env.API_URL ?? 'http://localhost:3020';
 const BREVO = process.env.BREVO_URL ?? 'http://localhost:59100';
 const run = randomUUID().slice(0, 8);
-const mailOf = (who: string) => `${who}.${run}@acme-pruebas.co`;
+/** Personales: con correo encendido, uno de empresa se confirma antes de tener cuenta (signup-domain.test.ts). */
+const mailOf = (who: string) => `${who}.${run}@gmail.com`;
 
 async function call(path: string, opts: { method?: string; token?: string; body?: unknown } = {}) {
   const res = await fetch(`${API}/api/v1${path}`, {
@@ -43,7 +46,7 @@ describe('invitación a la empresa por correo', () => {
     const [m] = await sentTo(mailOf('colega'));
     expect(m.sender.email).toBe('admin@chaggu.com');
     expect(m.replyTo.email).toBe(mailOf('ana'));
-    expect(m.subject).toBe(`ana invited you to Proveedor ${run} on Chaggu`);
+    expect(m.subject).toBe(`ana invited you to Proveedor ${run} on chaggu`);
     const token = tokenIn(m.htmlContent, /signup\?org=([^"&]+)/);
     expect(token).toBe(r.json.token);
     const pending = await call(`/organizations/${ana.orgId}/invitations`, { token: ana.token });
@@ -84,7 +87,8 @@ describe('invitación a la empresa por correo', () => {
     expect(again.sendCount).toBe(2);
   });
 
-  it('no invita a quien ya es de la empresa', async () => {
+  it('no invita a quien ya es de la empresa (y confirmó que ese correo es suyo)', async () => {
+    await pool.query('UPDATE users SET email_verified_at = now() WHERE id = $1', [ana.id]);
     const r = await call(`/organizations/${ana.orgId}/invitations`, { token: ana.token, body: { email: mailOf('ana') } });
     expect(r.status).toBe(409);
   });
@@ -114,7 +118,7 @@ describe('invitación a un espacio por correo', () => {
     const r = await call(`/workspaces/${workspaceId}/invitations`, { token: ana.token, body: { email: mailOf('beto'), role: 'member', conversationIds: [] } });
     expect(r.json.emailSent).toBe(true);
     const [m] = await sentTo(mailOf('beto'));
-    expect(m.subject).toBe(`ana te invitó a Proyecto ${run} en Chaggu`);
+    expect(m.subject).toBe(`ana te invitó a Proyecto ${run} en chaggu`);
     expect(tokenIn(m.htmlContent, /\/invite\/([^"&]+)/)).toBe(r.json.token);
     const pending = (await call(`/workspaces/${workspaceId}/invitations`, { token: ana.token })).json.invitations;
     expect(pending).toHaveLength(1);
@@ -126,6 +130,20 @@ describe('invitación a un espacio por correo', () => {
     expect((await call(`/workspaces/${workspaceId}/invitations`, { token: intruso.token })).status).toBe(404);
     expect((await call(`/workspaces/${workspaceId}/invitations/${invId}`, { method: 'DELETE', token: intruso.token })).status).toBe(404);
     expect((await call(`/organizations/${ana.orgId}/invitations`, { token: intruso.token })).status).toBe(404);
+  });
+
+  it('quien ya entró vuelve por el mismo enlace, usado o vencido, y llega a su grupo; a nadie más le abre nada', async () => {
+    const g = (await call('/groups', { token: ana.token, body: { name: 'Entrega', target: { kind: 'company', companyName: 'Cliente' }, memberIds: [] } })).json;
+    const [caro, dina] = [await signup('caro', { orgName: `Caro ${run}` }), await signup('dina', { orgName: `Dina ${run}` })];
+    const { token, id } = (await call(`/workspaces/${g.workspaceId}/invitations`, { token: ana.token, body: { email: mailOf('caro'), role: 'member', conversationIds: [g.conversationId] } })).json;
+    const accept = async (who: typeof ana) => { const r = await call(`/invitations/${encodeURIComponent(token)}/accept`, { token: who.token, body: {} }); return r.json.conversationIds ?? r.status; };
+    expect(await accept(caro)).toEqual([g.conversationId]);
+    expect([await accept(caro), await accept(dina)]).toEqual([[g.conversationId], 409]);
+    await pool.query("UPDATE invitations SET expires_at = now() - interval '60 days' WHERE id = $1", [id]);
+    expect([await accept(caro), await accept(dina)]).toEqual([[g.conversationId], 409]);
+    // A quien sacaron, el enlace viejo no lo devuelve.
+    expect((await call(`/conversations/${g.conversationId}/members/${caro.id}`, { method: 'DELETE', token: ana.token })).status).toBe(200);
+    expect(await accept(caro)).toBe(409);
   });
 
   it('revocar invalida el enlace del correo', async () => {

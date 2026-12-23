@@ -23,6 +23,16 @@
           "chaggu"
         ]
       }
+    },
+    "updater": {
+      "pubkey": "",
+      "requireSignedVersion": true,
+      "endpoints": [
+        "https://www.chaggu.com/descargas/actualizar.json?de={{current_version}}&tipo={{bundle_type}}"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   },
   "bundle": {

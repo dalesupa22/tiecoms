@@ -79,10 +79,10 @@ export async function deleteObject(key: string) {
   await client().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
 }
 
+/** Lo que se borra de verdad al eliminar una cuenta; la llave de S3 necesita permiso para borrar justo aquí (docs/MODERATION.md). */
+export const PERSONAL = ['avatars/', 'drive/me/', 'org-documents/'];
 /** Borrado obligatorio por eliminación de cuenta: nunca convierte un permiso denegado en éxito. */
 export async function deletePersonalObject(key: string) {
-  if (!key.startsWith(objectKey('avatars/')) && !key.startsWith(objectKey('drive/me/'))) {
-    throw new Error('El borrado de cuenta solo admite fotos y archivos personales');
-  }
+  if (!PERSONAL.some((x) => key.startsWith(objectKey(x)))) throw new Error('El borrado de cuenta solo admite fotos, archivos personales y los papeles de una empresa que se quedó sin nadie');
   await client().send(new DeleteObjectCommand({ Bucket: bucket, Key: key }));
 }

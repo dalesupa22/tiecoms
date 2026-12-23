@@ -141,7 +141,8 @@ describe('grupos', () => {
     expect(g.json.inviteCode).toMatch(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/);
     const typed = ` ${g.json.inviteCode.toLowerCase().replace('-', ' ')} `;
     const pre = await call(`/invitations/${encodeURIComponent(typed)}`);
-    expect(pre.json).toMatchObject({ valid: true, multiUse: true, groupNames: ['Mentoría financiera'], workspaceName: 'Ongoing' });
+    // Quien abre el enlace todavía no tiene lado: ve las dos empresas (space-name.ts).
+    expect(pre.json).toMatchObject({ valid: true, multiUse: true, groupNames: ['Mentoría financiera'], workspaceName: expect.stringMatching(/.+ \+ Ongoing$/) });
     const a = await signup('Mentor');
     const b = await signup('Startup');
     for (const u of [a, b]) expect((await call(`/invitations/${encodeURIComponent(typed)}/accept`, { token: u.token, body: {} })).status).toBe(200);

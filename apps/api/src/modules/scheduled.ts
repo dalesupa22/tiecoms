@@ -13,7 +13,7 @@ const RECLAIM_SECONDS = 120;
 const iso = (d: any) => (d ? new Date(d).toISOString() : null);
 const toDTO = (r: any): ScheduledMessageDTO => ({
   id: r.id, conversationId: r.conversation_id, body: r.body, mentions: r.mentions ?? [], replyTo: r.reply_to,
-  sendAt: iso(r.send_at)!, status: r.status, messageId: r.message_id, error: r.error, createdAt: iso(r.created_at)!, sentAt: iso(r.sent_at),
+  sendAt: iso(r.send_at)!, status: r.status, messageId: r.message_id, error: r.error, createdAt: iso(r.created_at)!, sentAt: iso(r.sent_at), ...(r.ask ? { ask: r.ask } : {}),
 });
 
 /** Cada envío programado sale con un clientMessageId fijo: reintentar nunca duplica el mensaje. */
@@ -37,8 +37,8 @@ export async function createScheduled(userId: string, conversationId: string, in
     if (!rowCount) throw badRequest('El mensaje citado no está en esta conversación');
   }
   const { rows } = await pool.query(
-    `INSERT INTO scheduled_messages (user_id, conversation_id, body, mentions, reply_to, send_at) VALUES ($1,$2,$3,$4,$5,$6) RETURNING *`,
-    [userId, conversationId, input.body, input.mentions?.length ? JSON.stringify(input.mentions) : null, input.replyTo ?? null, input.sendAt],
+    `INSERT INTO scheduled_messages (user_id, conversation_id, body, mentions, reply_to, send_at, ask) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+    [userId, conversationId, input.body, input.mentions?.length ? JSON.stringify(input.mentions) : null, input.replyTo ?? null, input.sendAt, input.ask ? JSON.stringify(input.ask) : null],
   );
   await notify(pool, rows[0]);
   return toDTO(rows[0]);
@@ -104,7 +104,7 @@ async function deliver(r: any): Promise<ScheduledMessageDTO> {
   try {
     if (r.mcp_token_id) return toDTO(await deliverMcpChaggu(r.id));
     const { message } = await sendMessage(r.user_id, r.conversation_id, {
-      clientMessageId: scheduledClientId(r.id), body: r.body, mentions: r.mentions ?? undefined, replyTo: r.reply_to ?? null,
+      clientMessageId: scheduledClientId(r.id), body: r.body, mentions: r.mentions ?? undefined, replyTo: r.reply_to ?? null, ask: r.ask ?? undefined,
     });
     const u = await pool.query("UPDATE scheduled_messages SET status = 'sent', message_id = $2, sent_at = now(), updated_at = now() WHERE id = $1 RETURNING *", [r.id, message.id]);
     await notify(pool, u.rows[0]);

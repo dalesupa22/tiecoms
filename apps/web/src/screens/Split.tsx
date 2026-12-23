@@ -236,7 +236,7 @@ export function GridArea({ id, search = '', side }: { id: string | null; search?
     // Acción 1: un correo, un mensaje de WhatsApp o una tarea sobre un chat se lleva a ese chat.
     if (chat && (p.kind === 'mail' || p.kind === 'wamsg' || p.kind === 'task')) {
       const title = conversationTitle(d!, d!.conversations.find((c) => c.id === chat)!);
-      void shareToChat(p, chat, title);
+      shareToChat(p, chat, title);
       return;
     }
     if (p.kind === 'wamsg' || p.kind === 'task') return;

@@ -79,6 +79,9 @@ describe('Agregar al grupo', () => {
     // Un tercero no puede invitar; un chat sin espacio tampoco tiene esta sección.
     expect(inviteOptions(d, conv('g', 'guestws'))).toMatchObject({ canInvite: false, kinds: [] });
     expect(inviteOptions(d, conv('m', null, { kind: 'multi' })).canInvite).toBe(false);
+    // Quien entró a su nombre no tiene colegas que sumar: en su grupo invita personas.
+    const alone = { ...d, organizations: d.organizations.map((o) => (o.id === 'xertify' ? { ...o, personId: 'me' } : o)) } as BootstrapDTO;
+    expect(inviteOptions(alone, conv('g', 'home'))).toMatchObject({ canInvite: true, initial: 'guest', kinds: [{ key: 'guest' }] });
   });
 
   it('cada tipo usa su endpoint', () => {
@@ -111,5 +114,21 @@ describe('Agregar al grupo', () => {
       { scope: 'organizations', id: 'xertify', items: [inv('c', '2026-09-28', ['g'])] },
     ]);
     expect(r.map((x) => [x.id, x.scope])).toEqual([['c', 'organizations'], ['a', 'workspaces']]);
+  });
+});
+
+describe('un grupo de una comunidad (CH125)', () => {
+  const info = { description: '', icon: null, color: null, photoUrl: null, announcementsId: null, joinPolicy: 'invite', membersCreate: true, anon: null } as WorkspaceDTO['community'];
+  const inside = (extra: Partial<WorkspaceDTO>) => ({ ...d, workspaces: [ws('com', { community: info, memberIds: ['me', 'uri'], ...extra })] }) as BootstrapDTO;
+  const g = conv('g', 'com');
+  it('quien la administra suma a la gente de su empresa e invita con el enlace de la comunidad', () => {
+    const lead = inside({ myRole: 'lead' });
+    expect(addCandidates(lead, g).map((p) => p.id).sort()).toEqual(['ana', 'jose', 'uri']);
+    expect(inviteOptions(lead, g)).toMatchObject({ kinds: [], canInvite: true, community: { id: 'com' } });
+  });
+  it('los demás suman solo a quien ya está en ella', () => {
+    const member = inside({ myRole: 'member' });
+    expect(addCandidates(member, g).map((p) => p.id)).toEqual(['uri']);
+    expect(inviteOptions(member, g).canInvite).toBe(false);
   });
 });

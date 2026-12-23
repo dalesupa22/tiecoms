@@ -6,6 +6,7 @@ import { AddMembersInput, type AgentDTO, type CreateAgentInput } from '@tiecoms/
 import type { z } from 'zod';
 import { audit, enqueueOutbox, pool, tx, type Tx } from '../db.ts';
 import { badRequest, forbidden, notFound } from '../errors.ts';
+import { keyChangesHands } from './leaving.ts';
 import { createToken } from './mcp.ts';
 import { avatarUrl } from './profile.ts';
 import { addMembers } from './workspaces.ts';
@@ -133,12 +134,15 @@ export async function createOrgAgent(viewerId: string, orgId: string, input: z.i
   return { agentId, name, groups, token: token.token, endpoint: '/api/mcp' };
 }
 
-/** Token nuevo: revoca los anteriores del agente y entrega el nuevo UNA vez. */
+/** Token nuevo: revoca los anteriores del agente y entrega el nuevo UNA vez. Con la llave se lee lo que lee el agente: si cambia de manos, leaving.ts. */
 export async function rotateOrgAgentToken(viewerId: string, orgId: string, agentId: string) {
   const agent = await canManage(viewerId, orgId, agentId);
-  await pool.query('UPDATE mcp_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [agentId]);
+  await tx(async (c) => {
+    await c.query('UPDATE mcp_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [agentId]);
+    await keyChangesHands(c, agentId, viewerId);
+    await audit(c, viewerId, 'agent.token_rotated', { type: 'user', id: agentId }, { orgId });
+  });
   const token = await createToken(agentId, `Agente ${agent.name}`);
-  await tx((c) => audit(c, viewerId, 'agent.token_rotated', { type: 'user', id: agentId }, { orgId }));
   return { agentId, token: token.token, endpoint: '/api/mcp' };
 }
 

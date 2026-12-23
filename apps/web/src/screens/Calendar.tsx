@@ -3,6 +3,7 @@ import type { CalendarEventDTO, EventCommentDTO, Rsvp } from '@tiecoms/contracts
 import { groupColorIndex, isAllDayEvent } from '@tiecoms/client-core';
 import { attendance, byStart, canJoin, clashes, countdown, momentOf, nextUp, rsvpOf } from '../agenda.ts';
 import { client, useClient } from '../app-client.ts';
+import { onYes } from '../asking.tsx';
 import { openCard, openDialog } from '../actions.tsx';
 import { addDays, startOfDay } from '../calendar-grid.ts';
 import { prefill } from '../drafts.ts';
@@ -17,6 +18,7 @@ import { navigate } from '../router.ts';
 import { Avatar, Modal, conversationSubtitle, conversationTitle, personById, timeLabel } from '../ui.tsx';
 import '../info.css';
 import '../agenda.css';
+import { NamedHere, asMyself } from './AnonMode.tsx';
 
 // ---------- Zonas horarias sin librerías ----------
 const BROWSER_TZ = Intl.DateTimeFormat().resolvedOptions().timeZone || 'America/Bogota';
@@ -102,8 +104,12 @@ export const allDay = (e: CalendarEventDTO) => isAllDayEvent(e.startsAt, e.endsA
 const RSVPS = ['yes', 'maybe', 'no'] as const;
 type Answer = (typeof RSVPS)[number];
 const RSVP_ICON: Record<Rsvp, string> = { yes: '✓', no: '✕', maybe: '?', pending: '·' };
-const reply = (ev: CalendarEventDTO, r: Answer) => client.rsvp(ev.id, r).catch((e) => toast(errorText(e)));
-const answerMenu = (ev: CalendarEventDTO): MenuItem[] => RSVPS.map((r) => ({ label: t(`cal.ans.${r}`), icon: RSVP_ICON[r], onSelect: () => void reply(ev, r) }));
+/** Lo que contesto se ve con mi nombre. `sent` lo marca en la pantalla mientras llega al servidor. */
+const reply = (ev: CalendarEventDTO, r: Answer, sent?: (r: Answer | null) => void) => asMyself(ev.conversationId, 'do', () => {
+  sent?.(r);
+  void client.rsvp(ev.id, r).catch((e) => toast(errorText(e))).finally(() => sent?.(null));
+});
+const answerMenu = (ev: CalendarEventDTO): MenuItem[] => RSVPS.map((r) => ({ label: t(`cal.ans.${r}`), icon: RSVP_ICON[r], onSelect: () => reply(ev, r) }));
 const under = (el: HTMLElement, items: MenuItem[]) => { const r = el.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, items); };
 
 /** El día en una hojita con el color del grupo. */
@@ -119,7 +125,7 @@ export function RsvpSwitch({ ev }: { ev: CalendarEventDTO }) {
   const now = sent ?? rsvpOf(ev, me);
   return (
     <div className="rsvp-switch" role="radiogroup" aria-label={t('cal.areYouGoing')}>
-      {RSVPS.map((r) => <button key={r} type="button" role="radio" aria-checked={now === r} className={now === r ? `is-on is-${r}` : ''} onClick={() => { setSent(r); void reply(ev, r).finally(() => setSent(null)); }}>{now === r && <Icon name={r === 'yes' ? 'check' : r === 'no' ? 'close' : 'clock'} size={14} />}{t(`cal.ans.${r}`)}</button>)}
+      {RSVPS.map((r) => <button key={r} type="button" role="radio" aria-checked={now === r} className={now === r ? `is-on is-${r}` : ''} onClick={() => reply(ev, r, setSent)}>{now === r && <Icon name={r === 'yes' ? 'check' : r === 'no' ? 'close' : 'clock'} size={14} />}{t(`cal.ans.${r}`)}</button>)}
     </div>
   );
 }
@@ -212,6 +218,7 @@ export function EventDialog({ conversationId, originMessageId, defaultTitle = ''
   const names = (ids: string[]) => ids.map((id) => (id === d.me.id ? t('common.youShort') : personById(d, id)?.name.split(' ')[0])).join(', ');
   return (
     <Modal title={event ? t('cal.editTitle') : t('cal.newTitle')} onClose={onClose}>
+      <NamedHere id={conv} />
       <form onSubmit={submit} className="event-form">
         <input className="input event-form-title" required minLength={2} maxLength={200} autoFocus value={title} placeholder={t('cal.titlePh')} aria-label={t('cal.title')} onChange={(e) => setTitle(e.target.value)} />
         {!event && (
@@ -306,6 +313,7 @@ export function EventDrawer({ id, onClose }: { id: string; onClose: () => void }
   return (
     <Modal title={t('cal.event')} onClose={onClose} className="card-modal event-modal">
       <div className="info" style={{ '--ev-bg': c.bg, '--ev-fg': c.fg } as React.CSSProperties}>
+        <NamedHere id={ev.conversationId} />
         <div className={`event-hero is-${moment}`}>
           <DateTile ev={ev} />
           <div className="event-hero-text">
@@ -331,7 +339,7 @@ export function EventDrawer({ id, onClose }: { id: string; onClose: () => void }
         <Guests ev={ev} canRemind={open && !!conv?.canPost} onRemind={remind} />
         <section className="info-sec"><div className="info-sec-head"><h4>{t('comments.title')}{ev.commentCount ? <span>{ev.commentCount}</span> : null}</h4></div><div className="info-box"><EventComments ev={ev} canPost={!!conv?.canPost} bare /></div></section>
         {error && <div className="error">{error}</div>}
-        {canEdit && open && <section className="info-sec"><div className="info-box"><button type="button" className="info-line is-danger" onClick={() => { if (confirm(t('cal.cancelConfirm'))) void client.cancelEvent(ev.id).catch((e) => setError(errorText(e))); }}><span className="info-ico" aria-hidden><Icon name="close" size={18} /></span><span className="grow"><span className="info-label">{t('cal.cancel')}</span></span></button></div></section>}
+        {canEdit && open && <section className="info-sec"><div className="info-box"><button type="button" className="info-line is-danger" onClick={() => onYes(t('cal.cancelConfirm'), t('cal.cancel'), () => client.cancelEvent(ev.id).catch((e) => setError(errorText(e))))}><span className="info-ico" aria-hidden><Icon name="close" size={18} /></span><span className="grow"><span className="info-label">{t('cal.cancel')}</span></span></button></div></section>}
       </div>
     </Modal>
   );
@@ -461,6 +469,7 @@ export function EventComments({ ev, canPost, autoFocus, bare }: { ev: CalendarEv
       {list?.map((c) => { const p = personById(d, c.authorId); return (
         <div key={c.id} className="event-comment"><Avatar person={p} org={null} size={26} /><div><span className="event-comment-who"><b>{c.authorId === d.me.id ? t('common.youShort') : p?.name.split(' ')[0]}</b> <span className="muted">{timeLabel(c.createdAt)}</span></span><div>{c.body}</div></div></div>
       ); })}
+      {canPost && !bare && !!text && <NamedHere id={ev.conversationId} />}
       {canPost && (
         <div className="event-comment-new">
           <input className="input" value={text} autoFocus={autoFocus} placeholder={t('comments.placeholder')} aria-label={t('comments.placeholder')} onChange={(e) => setText(e.target.value)}

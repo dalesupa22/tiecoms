@@ -102,6 +102,13 @@ http {
         normal = request('/assets/fixture.js?normal=kept', referer='https://app.chaggu.com/ajustes?receipt=FAKE_REFERER_SECRET')
         assert 'referrer-policy: strict-origin-when-cross-origin' in normal
         request('/assets/fixture.js?other=kept', referer='https://app.chaggu.com/c/test?normal=kept')
+        # CH125 Ni qué chat era ni las llaves que van en la dirección; de lo anónimo, nada, aunque falle.
+        for path in ['/api/v1/conversations/FAKE_CHAT_ID/messages?after=1', '/api/v1/invitations/FAKE_INVITE_TOKEN/accept', '/c/FAKE_PAGE_ID', '/clave/FAKE_RESET_TOKEN',
+                     # A dónde iba quien entra con Google o pide otra contraseña: puede ser el enlace de una invitación.
+                     '/auth/sso?code=FAKE_SSO_CODE&next=%2Finvite%2FFAKE_NEXT_TOKEN', '/clave?next=%2Finvite%2FFAKE_CLAVE_NEXT', '/login?next=%2Finvite%2FFAKE_LOGIN_NEXT',
+                     '/api/v1/anon/conversations/FAKE_ANON_ID/messages', '/api/v1/anon/conversations/FAKE_ANON_ERROR/messages?fail=1', '/api/v1/communities/FAKE_COMMUNITY/anon/posts?fail=1',
+                     '/api/v1/messages/FAKE_MESSAGE/poll/vote?fail=1', '/api/v1/conversations/FAKE_READ_ID/read']:
+            request(path)
         request('/assets/fixture.js?hook=kept', referer='https://app.chaggu.com/api/hooks/local-id/FAKE_REFERER_HOOK')
         request('/assets/fixture.js?encoded=kept', referer='https://app.chaggu.com/api/%68ooks/local-id/FAKE_REFERER_HOOK%ZZ')
         request('/assets/fixture.js?encoded-api=kept', referer='https://app.chaggu.com/%61pi%2Fhooks/local-id/FAKE_REFERER_PREFIX%ZZ')
@@ -127,7 +134,11 @@ http {
         access = '\n'.join(p.read_text() for p in logs.glob('*access.log'))
         assert 'FAKE_' not in access
         assert '/assets/fixture.js?normal=kept HTTP/' in access
-        assert 'https://app.chaggu.com/c/test?normal=kept' in access
+        # De una página de chaggu queda la sección, no cuál era.
+        assert '"https://app.chaggu.com/c" ' in access and '/c/test' not in access
+        for logged in ['/api/v1/conversations/:id/messages HTTP/', '/api/v1/invitations/[redacted] HTTP/', '/c/[redacted] HTTP/', '/clave/[redacted] HTTP/', '/auth/sso HTTP/', '/clave HTTP/', '/login HTTP/']:
+            assert logged in access, logged
+        assert '/anon' not in access and '/poll/vote' not in access and '/read ' not in access
         errors = '\n'.join(p.read_text() for p in logs.glob('*error.log'))
         assert 'FAKE_' not in errors
         print(json.dumps({'nginxSyntax': 'passed', 'containerImage': IMAGE, 'network': 'isolated local loopback',

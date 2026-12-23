@@ -8,6 +8,7 @@
 import type { AccountEvent, CallDTO, CallJoinDTO, CallKind, CallTranscriptSegmentInput, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
 import { callUserId } from '@tiecoms/contracts';
 import { apiUrl, client } from './app-client.ts';
+import { calling } from './leaving.ts';
 
 export interface CallTile { tileId: number; local: boolean; userId: string | null; active: boolean }
 export interface Caption { resultId: string; userId: string | null; text: string; partial: boolean; /** Pedazo de audio en Groq: «Procesando…». */ processing?: boolean }
@@ -40,7 +41,9 @@ export const canShareScreen = () => typeof navigator !== 'undefined' && !!naviga
 type Listener = (v: CallView | null) => void;
 let view: CallView | null = null;
 const listeners = new Set<Listener>();
-const emit = () => { for (const l of listeners) l(view); };
+const emit = () => { if (view && view.phase !== 'ended') calling.add('live'); else calling.delete('live'); for (const l of listeners) l(view); };
+/** Desde que se toca hasta que conecta (o no): pedir el micrófono y que responda el servidor puede tardar. */
+const dialing = async (run: () => Promise<void>) => { calling.add('dial'); try { await run(); } finally { calling.delete('dial'); } };
 const patch = (p: Partial<CallView>) => { if (view) { view = { ...view, ...p }; emit(); syncRecorder(); } };
 export function subscribeCall(l: Listener) { listeners.add(l); l(view); return () => { listeners.delete(l); }; }
 export const currentCall = () => view;
@@ -109,17 +112,21 @@ async function micErrorCode(e: any): Promise<string> {
 /** Llama o entra a la llamada en curso de la conversación. */
 export async function startCall(conversationId: string, kind: CallKind) {
   if (view && view.call.conversationId === conversationId && view.phase !== 'ended') return;
-  await askDevices(kind === 'video');
-  if (view) await hangUp();
-  await connect(await client.startCall(conversationId, kind), kind === 'video');
+  await dialing(async () => {
+    await askDevices(kind === 'video');
+    if (view) await hangUp();
+    await connect(await client.startCall(conversationId, kind), kind === 'video');
+  });
 }
 
 /** Entrar desde el aviso «te están llamando». */
 export async function joinCall(callId: string, camera: boolean) {
   if (view?.call.id === callId && view.phase !== 'ended') return;
-  await askDevices(camera);
-  if (view) await hangUp();
-  await connect(await client.joinCall(callId), camera);
+  await dialing(async () => {
+    await askDevices(camera);
+    if (view) await hangUp();
+    await connect(await client.joinCall(callId), camera);
+  });
 }
 
 // ---------- Invitados por enlace ----------
@@ -160,8 +167,7 @@ export async function joinRoomAsGuest(code: string, name: string, camera: boolea
 /** Entrar a una de mis salas desde la app. */
 export async function startRoom(roomId: string, camera = true) {
   if (view && view.phase !== 'ended') return;
-  await askDevices(camera);
-  await connect(await client.enterRoom(roomId), camera);
+  await dialing(async () => { await askDevices(camera); await connect(await client.enterRoom(roomId), camera); });
 }
 
 function beatOnce() {

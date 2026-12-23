@@ -5,6 +5,7 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import { client } from '../app-client.ts';
+import { askYes } from '../asking.tsx';
 import { errorText, locale } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { Modal } from '../ui.tsx';
@@ -35,7 +36,7 @@ export function GgMailDialog({ source, messageIds, instruction, onClose }: { sou
     if (!ready || busy || sent) return;
     if (!toList.length || bad.length || !subject.trim() || !body.trim()) { setError(bad.length ? tr(`Revisa: ${bad.join(', ')}`, `Check: ${bad.join(', ')}`) : tr('Falta destinatario, asunto o texto.', 'Missing recipient, subject or text.')); return; }
     // La confirmación explícita: a quién y desde qué cuenta.
-    if (!confirm(tr(`¿Enviar este correo desde ${draft.from ?? 'tu correo'} a ${toList.join(', ')}${ccList.length ? ` (copia: ${ccList.join(', ')})` : ''}?`, `Send this email from ${draft.from ?? 'your mailbox'} to ${toList.join(', ')}${ccList.length ? ` (cc: ${ccList.join(', ')})` : ''}?`))) return;
+    if (!(await askYes(tr(`¿Enviar este correo desde ${draft.from ?? 'tu correo'} a ${toList.join(', ')}${ccList.length ? ` (copia: ${ccList.join(', ')})` : ''}?`, `Send this email from ${draft.from ?? 'your mailbox'} to ${toList.join(', ')}${ccList.length ? ` (cc: ${ccList.join(', ')})` : ''}?`), tr('Enviar', 'Send'), true))) return;
     setBusy(true); setError(null);
     try {
       await client.request('/gg/mail-send', { method: 'POST', json: { source, provider: draft.provider, idempotencyKey: key.current, to: toList, cc: ccList, subject: subject.trim(), body: body.trim() } });

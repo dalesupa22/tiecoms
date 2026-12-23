@@ -257,4 +257,6 @@
     <string name="person_signout_reason_ph">E.g. policy violation, lost device…</string>
     <string name="person_signout_now">Sign out now</string>
     <string name="person_signout_done">Done: signed out of %1$d device(s)</string>
+    <string name="att_edit">Edit</string>
+    <string name="office_failed">Could not open the document.</string>
 </resources>

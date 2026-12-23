@@ -2823,6 +2823,25 @@ class TieComsClient(
         r.body
     }
 
+    /** GET /office/status (CH132): ¿el servidor permite editar documentos? Se recuerda por sesión; 404 = servidor anterior. */
+    suspend fun officeEditAvailable(): Boolean = withContext(dispatcher) {
+        officeEdit?.takeIf { it.first == sessionGeneration }?.let { return@withContext it.second }
+        try {
+            val edit = request("GET", "/office/status", null, OfficeStatusDTO.serializer()).edit
+            officeEdit = sessionGeneration to edit
+            edit
+        } catch (e: ApiException) {
+            if (e.status == 404) officeEdit = sessionGeneration to false
+            false
+        } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (_: Exception) { false }
+    }
+    private var officeEdit: Pair<Long, Boolean>? = null
+
+    /** POST /attachments/:id/office-session: dónde abrir el editor de este adjunto. */
+    suspend fun officeSession(attachmentId: String, lang: String): OfficeSessionDTO = withContext(dispatcher) {
+        request("POST", "/attachments/${enc(attachmentId)}/office-session", buildJsonObject { put("lang", JsonPrimitive(lang)) }.toString(), OfficeSessionDTO.serializer())
+    }
+
     suspend fun renameConversation(id: String, name: String) = withContext(dispatcher) {
         req("PUT", "/conversations/$id/name", buildJsonObject { put("name", JsonPrimitive(name.trim())) }, JsonElement.serializer())
         loadBootstrapInternal(); Unit

@@ -166,9 +166,13 @@ fun AttachmentsBlock(list: List<AttachmentDTO>, fg: Color, onOpenMedia: (Int) ->
                 text = { androidx.compose.foundation.text.selection.SelectionContainer { Text(provenance.attribution) } },
                 confirmButton = { androidx.compose.material3.TextButton(onClick = { open = false }) { Text(stringResource(R.string.close)) } })
         }
+        val office = LocalOfficeEditor.current
+        val client = LocalClient.current
+        val ctx = LocalContext.current
         files.forEach { f ->
             if (onOpenPdf != null && com.tiecoms.app.core.Signing.isPdf(f)) PdfChip(f, fg, onLongPress) { sign -> onOpenPdf(f, sign) }
-            else FileChip(f, fg, onLongPress) { onOpenFile(f) }
+            else FileChip(f, fg, onLongPress,
+                onEdit = office?.takeIf { it.available && com.tiecoms.app.core.Office.editable(f) }?.let { o -> { o.open(ctx, client, f) } }) { onOpenFile(f) }
         }
     }
 }
@@ -194,7 +198,7 @@ private fun MediaTile(a: AttachmentDTO, modifier: Modifier, more: Int?, onLongPr
 
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
-private fun FileChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, onClick: () -> Unit) {
+private fun FileChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, onEdit: (() -> Unit)? = null, onClick: () -> Unit) {
     Surface(color = fg.copy(alpha = 0.10f), shape = RoundedCornerShape(12.dp),
         modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress).testTag("attFile-${a.id}")) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -203,6 +207,10 @@ private fun FileChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, on
             Column(Modifier.weight(1f, fill = false)) {
                 Text(a.name, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 Text(Attachments.size(a.sizeBytes), color = fg.copy(alpha = 0.75f), style = MaterialTheme.typography.labelSmall)
+            }
+            if (onEdit != null) androidx.compose.material3.TextButton(onClick = onEdit, modifier = Modifier.padding(start = 4.dp).testTag("attEdit-${a.id}"),
+                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp)) {
+                Text(stringResource(R.string.att_edit), color = fg, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1)
             }
         }
     }

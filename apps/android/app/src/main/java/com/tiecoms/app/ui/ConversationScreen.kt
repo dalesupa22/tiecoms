@@ -1,5 +1,10 @@
 package com.tiecoms.app.ui
 
+import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SnackbarDuration
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -471,6 +476,57 @@ fun ConversationScreen(
                 jumpTo(target.seq)
             } catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; readLoadFailed = true }
             finally { jumping = false }
+        }
+    }
+
+    /** Último sin leer al que llevó una flecha; se olvida si la persona arrastra la lista. */
+    var unreadStepSeq by remember(id) { mutableStateOf<Long?>(null) }
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) { if (dragging) unreadStepSeq = null }
+
+    /** Barra de sin leer, dentro del filtro que se está viendo. ↑/↓: uno por uno. [toNewest] (tocar el número): al pendiente más nuevo; si ya estoy ahí, al anterior. */
+    fun stepUnread(forward: Boolean, toNewest: Boolean = false) {
+        if (jumping) return
+        val loaded = client.state.value.conversations[id] ?: return
+        // Historial pendiente sin cargar (se entró por un enlace): primero se trae y se salta al primero.
+        if (!toNewest && dividerSeq == null && loaded.hasMore && (loaded.messages.firstOrNull()?.seq ?: 0) > entry.first + 1) { jumpUnread(); return }
+        val unread = itemsNow.mapNotNull { (it as? ChatItem.Msg)?.m }
+            .filter { it.seq > entry.first && it.authorId != me && it.deletedAt == null && it.kind == "text" }.map { it.seq }.sorted()
+        if (unread.isEmpty()) { container.toast(ctx.getString(R.string.chat_unread_none_here)); return }
+        val seen = listState.layoutInfo.visibleSeqs(itemsNow)
+        val current = unreadStepSeq ?: dividerSeq
+        val newest = if (toNewest) unread.last() else null
+        val target = if (newest != null && !(newest == current && newest in seen)) newest
+            else com.tiecoms.app.core.ChatNav.unreadStep(unread, current, seen, forward && !toNewest)
+        jumpJob?.cancel(); retryJump = null; retryUnread = false
+        if (target == null) {
+            if (forward) { follow = true; scope.launch { runCatching { listState.animateScrollToItem(0) } } }
+            else container.toast(ctx.getString(R.string.chat_unread_first))
+            return
+        }
+        unreadStepSeq = target
+        follow = false
+        jumpJob = scope.launch {
+            val idx = itemsNow.indexOfFirst { (it as? ChatItem.Msg)?.m?.seq == target }
+            if (idx < 0) return@launch
+            // Arriba del todo: con mensajes largos se ve el comienzo y el cambio se nota.
+            scrollDividerToTop(listState, idx)
+            highlight = target
+            delay(1600); highlight = null
+        }
+    }
+
+    /** Todo el chat queda leído sin recorrerlo; se puede deshacer. */
+    fun readEverything() {
+        val c = client.meta(id) ?: return
+        val from = c.lastReadSeq
+        follow = true
+        scope.launch {
+            runCatching { listState.scrollToItem(0) }
+            try { client.markRead(id, c.lastMessageSeq) }
+            catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; readSaveFailed = true; return@launch }
+            val r = snackbar.showSnackbar(ctx.getString(R.string.toast_marked_read), actionLabel = ctx.getString(R.string.undo), duration = SnackbarDuration.Short)
+            if (r == SnackbarResult.ActionPerformed) runCatching { client.markUnread(id, from + 1) }
         }
     }
 
@@ -1074,14 +1130,9 @@ fun ConversationScreen(
                 if (conv?.loaded == true && items.isNotEmpty()) {
                     // Píldora «↑ N nuevos»: la línea de no leídos quedó arriba; tocar salta a ella.
                     val pertinentUnread = if (shownFilter == com.tiecoms.app.core.Topics.ALL || activeTopicIds.isEmpty()) meta.unread else topicUnread[shownFilter ?: ""] ?: 0
-                    if (dividerAbove && pertinentUnread > 0) {
-                        val pillCd = stringResource(R.string.jump_new)
-                        Surface(
-                            onClick = { jumpUnread() },
-                            shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary, contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 3.dp,
-                            modifier = Modifier.align(Alignment.TopCenter).padding(top = 8.dp).semantics { contentDescription = pillCd }.testTag("jumpNew"),
-                        ) { Text(stringResource(R.string.chat_new_pill, pertinentUnread), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)) }
+                    if ((dividerSeq != null || dividerAbove) && pertinentUnread > 0) {
+                        UnreadBar(pertinentUnread, onPrev = { stepUnread(false) }, onNext = { stepUnread(true) }, onNewest = { stepUnread(false, toNewest = true) }, onReadAll = { readEverything() },
+                            Modifier.align(Alignment.TopCenter).padding(top = 8.dp, start = 8.dp, end = 8.dp))
                     }
                     Column(Modifier.align(Alignment.BottomEnd).padding(12.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         // «@»: siguiente mención a mí sin leer; desaparece cuando no quedan.
@@ -2256,6 +2307,29 @@ internal suspend fun scrollDividerToTop(listState: androidx.compose.foundation.l
     val top = info.viewportSize.height - divider.offset - divider.size - info.afterContentPadding
     val by = -(top - info.beforeContentPadding).coerceAtLeast(0).toFloat()
     if (animated) listState.animateScrollBy(by) else listState.scrollBy(by)
+}
+
+/** ↑ · cuántos · ↓ · «Leer todo»: recorrer lo pendiente uno por uno o darlo por leído. */
+@Composable
+private fun UnreadBar(count: Int, onPrev: () -> Unit, onNext: () -> Unit, onNewest: () -> Unit, onReadAll: () -> Unit, modifier: Modifier = Modifier) {
+    Surface(modifier = modifier.testTag("unreadBar"), shape = RoundedCornerShape(50), color = MaterialTheme.colorScheme.primary,
+        contentColor = MaterialTheme.colorScheme.onPrimary, shadowElevation = 3.dp) {
+        Row(Modifier.padding(horizontal = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = onPrev, modifier = Modifier.size(40.dp).testTag("unreadPrev")) {
+                Icon(Icons.Filled.KeyboardArrowUp, stringResource(R.string.chat_unread_prev))
+            }
+            val pill = pluralStringResource(R.plurals.chat_unread_count, count, count)
+            Text(pill, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1,
+                modifier = Modifier.clickable(onClick = onNewest).padding(horizontal = 2.dp, vertical = 10.dp).testTag("jumpNew"))
+            IconButton(onClick = onNext, modifier = Modifier.size(40.dp).testTag("unreadNext")) {
+                Icon(Icons.Filled.KeyboardArrowDown, stringResource(R.string.chat_unread_next))
+            }
+            TextButton(onClick = onReadAll, modifier = Modifier.testTag("readAll"),
+                colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.onPrimary)) {
+                Text(stringResource(R.string.chat_read_all), fontWeight = FontWeight.SemiBold, maxLines = 1)
+            }
+        }
+    }
 }
 
 /** Línea divisoria «N mensajes nuevos» antes del primer no leído. */

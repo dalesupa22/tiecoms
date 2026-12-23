@@ -7,7 +7,7 @@ import { hashPassword, inviteCodeHash, nextRefreshToken, normalizeInviteCode, or
 import { claimedBy, emailDomain, isPublicDomain } from './domains.ts';
 import { mailEnabled, signupConfirmMail, trySendMail } from '../mail.ts';
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
-import { acceptInvitation, checkOrgInviteGroups, consumeOrgInvite, groupLinkToken, joinOrgInviteGroups, orgInviteGroupNames } from './workspaces.ts';
+import { acceptInvitation, checkOrgInviteGroups, consumeOrgInvite, ensureMayInviteToOrg, groupLinkToken, joinOrgInviteGroups, orgInviteGroupNames, orgInviteStands } from './workspaces.ts';
 
 /**
  * Ventana en la que el refresh anterior sigue sirviendo: dos pestañas (o la app y su extensión) refrescando a la
@@ -76,6 +76,7 @@ export async function placeNewUser(c: Tx, email: string, opts: { orgInviteToken?
     if (!inv) throw notFound('Invitación');
     if ((!inv.multi_use && inv.accepted_at) || inv.revoked_at || new Date(inv.expires_at) < new Date()) throw conflict('La invitación ya no es válida');
     if (inv.email && String(inv.email).toLowerCase() !== email) throw forbidden('Esta invitación es para otro correo');
+    if (!(await orgInviteStands(c, inv))) throw conflict('La invitación ya no es válida. Pide una nueva');
     return { orgId: inv.org_id as string, role: inv.role as OrgRole, inviteId: inv.id as string, invite: inv, via: 'invite' as const };
   }
   const domain = emailDomain(email);
@@ -265,10 +266,7 @@ export async function confirmSignup(token: string, device: DeviceInfo): Promise<
 export async function createOrgInvitation(userId: string, orgId: string, input: z.infer<typeof CreateOrgInvitationInput>) {
   const conversationIds = [...new Set(input.conversationIds ?? [])];
   const inv = await tx(async (c) => {
-    const { rows } = await c.query('SELECT role FROM organization_memberships WHERE org_id = $1 AND user_id = $2', [orgId, userId]);
-    if (!rows[0]) throw notFound('Empresa');
-    const admin = ['owner', 'admin'].includes(rows[0].role);
-    if (!admin && (!conversationIds.length || input.role !== 'member')) throw forbidden('Solo quien administra la empresa puede invitar colegas');
+    await ensureMayInviteToOrg(c, userId, orgId, input.role, conversationIds.length);
     const workspaceId = conversationIds.length ? await checkOrgInviteGroups(c, userId, orgId, conversationIds, input.workspaceId) : null;
     if (input.workspaceId && !conversationIds.length) throw badRequest('Indica los grupos de ese espacio');
     if (input.multiUse && input.email) throw badRequest('Un enlace para varias personas no lleva correo');
@@ -293,7 +291,7 @@ export async function createOrgInvitation(userId: string, orgId: string, input: 
 export async function previewOrgInvitation(token: string) {
   const code = normalizeInviteCode(token);
   const { rows } = await pool.query(
-    `SELECT i.email, i.expires_at, i.accepted_at, i.revoked_at, i.multi_use, i.conversation_ids, o.name AS org_name, u.name AS inviter
+    `SELECT i.org_id, i.role, i.invited_by, i.email, i.expires_at, i.accepted_at, i.revoked_at, i.multi_use, i.conversation_ids, o.name AS org_name, u.name AS inviter
        FROM org_invitations i JOIN organizations o ON o.id = i.org_id JOIN users u ON u.id = i.invited_by WHERE i.token_hash = $1 OR i.code_hash = $2`,
     [sha256(token), code ? inviteCodeHash(code) : null],
   );
@@ -301,8 +299,8 @@ export async function previewOrgInvitation(token: string) {
   if (!r) throw notFound('Invitación');
   return {
     orgName: r.org_name, invitedByName: r.inviter, email: r.email, expiresAt: new Date(r.expires_at).toISOString(),
-    valid: (r.multi_use || !r.accepted_at) && !r.revoked_at && new Date(r.expires_at) > new Date(),
-    groupNames: await orgInviteGroupNames(r.conversation_ids), multiUse: r.multi_use,
+    valid: (r.multi_use || !r.accepted_at) && !r.revoked_at && new Date(r.expires_at) > new Date() && await orgInviteStands(pool, r),
+    groupNames: await orgInviteGroupNames(r.invited_by, r.conversation_ids), multiUse: r.multi_use,
   };
 }
 

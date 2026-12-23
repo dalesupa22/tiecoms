@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import type { BootstrapDTO, CalendarEventDTO, ConversationDTO, IssueDTO, MessageDTO } from '@tiecoms/contracts';
 import { IssueFieldsInput, TaskColumnInput, taskState, taskStateLabel } from '@tiecoms/contracts';
-import { pool, type Tx } from '../db.ts';
+import { pool, type Db, type Tx } from '../db.ts';
 import { conversationAccess } from '../access.ts';
 import { ApiError, badRequest, notFound, unauthorized } from '../errors.ts';
 import { randomToken, sha256 } from '../security.ts';
@@ -77,12 +77,12 @@ export async function tokenOptions(userId: string, o: TokenOptions) {
   return { scopes: scopes && scopes.length === SCOPES.length ? null : scopes, waAccountIds: wa, expiresAt: o.expiresAt ?? null, clientName: o.clientName?.trim().slice(0, 60) || null };
 }
 
-export async function createToken(userId: string, name: string, o: TokenOptions = {}) {
-  const { rows } = await pool.query('SELECT count(*)::int AS n FROM mcp_tokens WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
+export async function createToken(userId: string, name: string, o: TokenOptions = {}, db: Db = pool) {
+  const { rows } = await db.query('SELECT count(*)::int AS n FROM mcp_tokens WHERE user_id = $1 AND revoked_at IS NULL', [userId]);
   if (rows[0].n >= MAX_TOKENS) throw badRequest(`Máximo ${MAX_TOKENS} tokens activos; revoca alguno`);
   const opt = await tokenOptions(userId, o);
   const token = PREFIX + randomToken(32);
-  const ins = await pool.query(
+  const ins = await db.query(
     'INSERT INTO mcp_tokens (user_id, name, token_hash, token_hint, scopes, expires_at, client_name, wa_account_ids) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at',
     [userId, name, sha256(token), `…${token.slice(-4)}`, opt.scopes, opt.expiresAt, opt.clientName ?? name, opt.waAccountIds],
   );

@@ -14,7 +14,7 @@ ssh ReimaginedClubServer 'docker exec tiecoms-api-1 node moderation.js resolve U
 ssh ReimaginedClubServer 'docker exec tiecoms-api-1 node moderation.js resolve UUID dismiss "Motivo del cierre"'
 ```
 
-Retirar un mensaje elimina el texto servido y publica la actualización. Suspender una cuenta impide nuevas llamadas y revoca sus sesiones. Cada decisión queda auditada. Los reportes (incluida la copia del contenido denunciado) y la auditoría se purgan a los 24 meses por el worker.
+Retirar un mensaje elimina el texto servido y publica la actualización. Suspender una cuenta impide nuevas llamadas, revoca sus sesiones, la saca de la llamada en curso y apaga las claves de integraciones y las llaves de agentes que tenía. Cada decisión queda auditada. Los reportes (incluida la copia del contenido denunciado) y la auditoría se purgan a los 24 meses por el worker.
 
 # Eliminación de cuenta
 

@@ -26,7 +26,7 @@ export async function bumpCommentNotice(c: Tx, p: {
   const key = p.kind === 'issue' ? 'issue.comments' : p.kind === 'mail' ? 'mail.comments' : 'event.comments';
   const idField = p.kind === 'issue' ? 'issueId' : p.kind === 'mail' ? 'emailId' : 'eventId';
   // Bloquea la conversación: dos comentarios simultáneos no crean dos avisos.
-  const conv = (await c.query('SELECT last_message_seq FROM conversations WHERE id = $1 FOR UPDATE', [p.conversationId])).rows[0];
+  const conv = (await c.query('SELECT last_message_seq FROM conversations WHERE id = $1 FOR NO KEY UPDATE', [p.conversationId])).rows[0];
   if (!conv) return null;
   const { rows } = await c.query(
     `SELECT * FROM messages WHERE conversation_id = $1 AND seq > $2 AND kind = 'system' AND deleted_at IS NULL AND body LIKE $3 ORDER BY seq DESC`,

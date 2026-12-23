@@ -8,7 +8,7 @@ Caso: James (Los Andes) abre un asunto en el grupo con Xertify. De ahí salen ta
   - `all`: todo el chat, como hasta ahora;
   - `org`: solo las personas de `visible_org_id` que están en el chat, más `issue_viewers`;
   - `private`: solo `issue_viewers` (quien la creó, el responsable y los agregados).
-- En los asuntos restringidos, el responsable o un agregado puede no estar en el chat (por ejemplo, un tercero de otra empresa): ve la tarea, no el chat. Debe ser contacto de quien lo agrega.
+- En los asuntos restringidos, el responsable o un agregado puede no estar en el chat (por ejemplo, un tercero de otra empresa): ve la tarea, no el chat. Debe ser contacto de quien lo agrega. Si después otra persona la saca del chat, o se le vence el acceso al espacio, deja de verla.
 - Una tarea hija vive en el chat del asunto o en un **sidechat que salió de él**. Ahí la ve solo el sidechat.
 - `conversations.side_issue_id`: el sidechat se abrió desde ese asunto (`POST /conversations/:id/side { issueId, userIds }`). En el DTO llega como `sideIssueId`.
 

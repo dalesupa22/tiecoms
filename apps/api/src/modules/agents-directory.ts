@@ -4,8 +4,10 @@
 // muestran los grupos y las tareas que quien mira también puede ver.
 import { AddMembersInput, type AgentDTO, type CreateAgentInput } from '@tiecoms/contracts';
 import type { z } from 'zod';
+import { lockAccount } from '../access.ts';
 import { audit, enqueueOutbox, pool, tx, type Tx } from '../db.ts';
 import { badRequest, forbidden, notFound } from '../errors.ts';
+import { keyChangesHands } from './leaving.ts';
 import { createToken } from './mcp.ts';
 import { avatarUrl } from './profile.ts';
 import { addMembers } from './workspaces.ts';
@@ -117,29 +119,32 @@ export async function createOrgAgent(viewerId: string, orgId: string, input: z.i
     [orgId, name],
   );
   if (clash.rowCount) throw badRequest(clash.rows[0].kind === 'agent' ? 'Ya hay un agente con ese nombre' : 'Ya hay una persona de la empresa con ese nombre');
-  const agentId = await tx(async (c) => {
+  const { agentId, token } = await tx(async (c) => {
+    await lockAccount(c, viewerId);
     const id = (await c.query("INSERT INTO users (kind, name, primary_org_id) VALUES ('agent', $1, $2) RETURNING id", [name, orgId])).rows[0].id as string;
     await c.query("INSERT INTO organization_memberships (org_id, user_id, role, title, area) VALUES ($1,$2,'member',$3,'Agentes')", [orgId, id, input.title?.trim() || 'Agente']);
     await audit(c, viewerId, 'agent.created', { type: 'user', id }, { orgId, name, via: 'web' });
     await notifyOrg(c, orgId);
-    return id;
+    return { agentId: id, token: (await createToken(id, `Agente ${name}`, {}, c)).token };
   });
   const groups: { id: string; ok: boolean; error?: string }[] = [];
   for (const conv of [...new Set(input.conversationIds ?? [])]) {
     try { await addMembers(viewerId, conv, AddMembersInput.parse({ userIds: [agentId], history: 'now' })); groups.push({ id: conv, ok: true }); }
     catch (e: any) { groups.push({ id: conv, ok: false, error: e?.message ?? String(e) }); }
   }
-  const token = await createToken(agentId, `Agente ${name}`);
-  return { agentId, name, groups, token: token.token, endpoint: '/api/mcp' };
+  return { agentId, name, groups, token, endpoint: '/api/mcp' };
 }
 
 /** Token nuevo: revoca los anteriores del agente y entrega el nuevo UNA vez. */
 export async function rotateOrgAgentToken(viewerId: string, orgId: string, agentId: string) {
   const agent = await canManage(viewerId, orgId, agentId);
-  await pool.query('UPDATE mcp_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [agentId]);
-  const token = await createToken(agentId, `Agente ${agent.name}`);
-  await tx((c) => audit(c, viewerId, 'agent.token_rotated', { type: 'user', id: agentId }, { orgId }));
-  return { agentId, token: token.token, endpoint: '/api/mcp' };
+  return tx(async (c) => {
+    await keyChangesHands(c, agentId, viewerId);
+    await lockAccount(c, viewerId);
+    await c.query('UPDATE mcp_tokens SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL', [agentId]);
+    await audit(c, viewerId, 'agent.token_rotated', { type: 'user', id: agentId }, { orgId });
+    return { agentId, token: (await createToken(agentId, `Agente ${agent.name}`, {}, c)).token, endpoint: '/api/mcp' };
+  });
 }
 
 /** Apaga el agente: revoca sus tokens y desactiva la cuenta. Sus mensajes y tareas quedan como historia. */

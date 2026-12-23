@@ -111,7 +111,7 @@ const handlers: Record<string, Handler> = {
       );
       for (const r of rows) {
         const convs = await c.query(
-          `UPDATE conversation_memberships m SET removed_at = now() FROM conversations c
+          `UPDATE conversation_memberships m SET removed_at = now(), removed_by = NULL FROM conversations c
             WHERE c.id = m.conversation_id AND c.workspace_id = $1 AND m.user_id = $2 AND m.removed_at IS NULL
             RETURNING m.conversation_id`,
           [r.workspace_id, r.user_id],

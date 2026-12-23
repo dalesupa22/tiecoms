@@ -39,7 +39,7 @@ export async function setBlock(userId: string, otherId: string, blocked: boolean
       await visiblePerson(c, userId, otherId);
       // Mismo bloqueo de conversación que usa el envío: al confirmar el bloqueo no
       // puede quedar un envío anterior pendiente de publicar en ese directo.
-      await c.query("SELECT id FROM conversations WHERE kind = 'direct' AND dm_key = $1 FOR UPDATE", [[userId, otherId].sort().join(':')]);
+      await c.query("SELECT id FROM conversations WHERE kind = 'direct' AND dm_key = $1 FOR NO KEY UPDATE", [[userId, otherId].sort().join(':')]);
       await c.query('INSERT INTO user_blocks (blocker_id, blocked_id) VALUES ($1,$2) ON CONFLICT DO NOTHING', [userId, otherId]);
     } else await c.query('DELETE FROM user_blocks WHERE blocker_id = $1 AND blocked_id = $2', [userId, otherId]);
     await enqueueOutbox(c, 'account.event', { userIds: [userId, otherId], event: { type: 'scope.changed', reason: 'safety.updated' } });

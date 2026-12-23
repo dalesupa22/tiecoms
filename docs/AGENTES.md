@@ -13,7 +13,8 @@ como «+N que no ves») y sus tareas: abiertas, resueltas y las 5 más recientes
 
 - **Crear** (administración de la empresa): nombre (`@nombre`), qué hace y grupos que uno administra. Quien crea queda de
   dueño. El token MCP y el comando `claude mcp add …` salen una sola vez.
-- **⟳ Token** (administración o dueño): revoca los tokens del agente y entrega uno nuevo.
+- **⟳ Token** (administración o dueño): revoca los tokens del agente y entrega uno nuevo. Con él se lee lo que lee el agente: si lo saca
+  otra persona, el agente sale de los chats que ella no puede leer.
 - **Apagar** (administración o dueño): revoca tokens y desactiva la cuenta; mensajes y tareas quedan como historia.
 - API: `GET|POST /api/v1/organizations/:id/agents`, `POST …/agents/:agentId/token`, `DELETE …/agents/:agentId`
   (`apps/api/src/modules/agents-directory.ts`, prueba `apps/api/test/agents-directory.test.ts`).

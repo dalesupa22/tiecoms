@@ -3,11 +3,13 @@ import type { z } from 'zod';
 import type {
   AcceptInvitationInput, AddMembersInput, CreateConversationInput, CreateInvitationInput, CreateWorkspaceInput, InvitationPreviewDTO,
 } from '@tiecoms/contracts';
-import { conversationAccess, workspaceAccess } from '../access.ts';
+import { conversationAccess, ifAllowed, lockChats, workspaceAccess } from '../access.ts';
 import { audit, enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { inviteCodeHash, normalizeInviteCode, randomInviteCode, randomToken, sha256 } from '../security.ts';
+import { exitCalls, hangUp } from './calls.ts';
 import { deliverInvitation, invitationUrl, prepareInvitationFor } from './invitations.ts';
+import { closeDoors, leaveThreads, threadsBelow } from './leaving.ts';
 import { appendEvent, appendMessage, toMessageDTO } from './messages.ts';
 import { ensureNotBlocked } from './safety.ts';
 import { emailDomain, isPublicDomain } from './domains.ts';
@@ -60,7 +62,7 @@ const ADMIN_KINDS = new Set(['group', 'internal', 'multi']);
  * Nunca un grupo sin admin: si ya no queda ninguno, el miembro más antiguo que no es tercero ni bot pasa a serlo.
  * Devuelve a quién se promovió, para el aviso del chat.
  */
-async function ensureAdmin(c: Tx, conversationId: string): Promise<string | null> {
+export async function ensureAdmin(c: Tx, conversationId: string): Promise<string | null> {
   const { rows } = await c.query(
     `SELECT m.user_id FROM conversation_memberships m
        JOIN conversations cv ON cv.id = m.conversation_id
@@ -141,9 +143,12 @@ export async function scopeChanged(c: Tx, userIds: string[], reason: string, joi
   await enqueueOutbox(c, 'account.event', { userIds, event: { type: 'scope.changed', reason } });
 }
 
+/** `history: 'all'` da lo que ve quien suma, no más: a quien entró «desde ahora» no le sirve invitar a alguien para que lea lo de antes. */
 export async function addConversationMembers(c: Tx, conversationId: string, userIds: string[], addedBy: string, history: 'now' | 'all', manage = false) {
-  const { rows } = await c.query('SELECT last_message_seq FROM conversations WHERE id = $1 FOR UPDATE', [conversationId]);
-  const from = history === 'all' ? 0 : rows[0].last_message_seq;
+  const { rows } = await c.query(
+    `SELECT c.last_message_seq AS now, (SELECT m.history_from_seq FROM conversation_memberships m WHERE m.conversation_id = c.id AND m.user_id = $2) AS mine
+       FROM conversations c WHERE c.id = $1 FOR NO KEY UPDATE OF c`, [conversationId, addedBy]);
+  const from = history === 'all' ? rows[0].mine ?? 0 : rows[0].now;
   const added: string[] = [];
   for (const uid of userIds) {
     // Reingresar no restaura silenciosamente el historial anterior (se fija de nuevo) ni el rol que tenía.
@@ -151,7 +156,7 @@ export async function addConversationMembers(c: Tx, conversationId: string, user
       `INSERT INTO conversation_memberships (conversation_id, user_id, can_manage, history_from_seq, added_by)
        VALUES ($1,$2,$3,$4,$5)
        ON CONFLICT (conversation_id, user_id) DO UPDATE
-         SET removed_at = NULL, history_from_seq = EXCLUDED.history_from_seq, joined_at = now(), added_by = EXCLUDED.added_by, tag = NULL
+         SET removed_at = NULL, removed_by = NULL, history_from_seq = EXCLUDED.history_from_seq, joined_at = now(), added_by = EXCLUDED.added_by, tag = NULL
          WHERE conversation_memberships.removed_at IS NOT NULL
        RETURNING user_id`,
       [conversationId, uid, manage, from, addedBy],
@@ -225,7 +230,7 @@ export async function createConversation(userId: string, workspaceId: string, in
 
 export async function addMembers(userId: string, conversationId: string, input: z.infer<typeof AddMembersInput>) {
   return tx(async (c) => {
-    const a = await conversationAccess(c, userId, conversationId, 'manage');
+    const a = await conversationAccess(c, userId, conversationId, 'manage', true);
     if (a.kind === 'direct') throw badRequest('Los directos no admiten más personas');
     await ensureNotBlocked(c, userId, input.userIds);
     let rows: { user_id: string; org_id: string | null; name: string }[];
@@ -276,15 +281,18 @@ export async function addMembers(userId: string, conversationId: string, input: 
 }
 
 export async function removeMember(userId: string, conversationId: string, targetId: string) {
-  return tx(async (c) => {
+  const exits = await tx(async (c) => {
+    // A quien sacan sale también de los hilos: se toman todos juntos y antes que su cuenta. Si no, se traba con lo que ella esté haciendo en uno.
+    await lockChats(c, [conversationId, ...(targetId === userId ? [] : await threadsBelow(c, conversationId))]);
     const a = await conversationAccess(c, userId, conversationId, targetId === userId ? 'read' : 'manage');
     if (a.kind === 'direct') throw badRequest('No se puede salir de un directo');
-    const conv = (await c.query('SELECT created_by FROM conversations WHERE id = $1 FOR UPDATE', [conversationId])).rows[0];
+    const conv = (await c.query('SELECT created_by FROM conversations WHERE id = $1', [conversationId])).rows[0];
     // Como WhatsApp: los admins sacan a cualquiera (también a otros admins) menos a quien creó el grupo.
     if (targetId !== userId && conv?.created_by === targetId && a.kind !== 'multi') throw forbidden('A quien creó el grupo no se le puede sacar');
+    // La hora de ahora y no la de cuando empezó la petición: un enlace hecho mientras esperaba el turno es de antes.
     const r = await c.query(
-      'UPDATE conversation_memberships SET removed_at = now() WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL RETURNING user_id',
-      [conversationId, targetId],
+      'UPDATE conversation_memberships SET removed_at = clock_timestamp(), removed_by = $3 WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL RETURNING user_id',
+      [conversationId, targetId, userId],
     );
     if (!r.rowCount) throw notFound('Participante');
     const name = (await c.query('SELECT name FROM users WHERE id = $1', [targetId])).rows[0]?.name ?? 'Alguien';
@@ -300,7 +308,11 @@ export async function removeMember(userId: string, conversationId: string, targe
     await membersChanged(c, conversationId);
     await scopeChanged(c, [targetId], 'conversation.left', undefined, { conversationId });
     await audit(c, userId, 'conversation.member_removed', { type: 'conversation', id: conversationId, workspaceId: a.workspaceId }, { targetId });
+    // Quien se va sola solo deja la llamada; a quien sacan se le cierra además todo lo que cuelga del grupo.
+    if (targetId === userId) return exitCalls(c, targetId, [conversationId], false);
+    return closeDoors(c, targetId, userId, [conversationId, ...(await leaveThreads(c, conversationId, targetId, userId))]);
   });
+  await hangUp(exits);
 }
 
 /**
@@ -388,10 +400,58 @@ export async function getOrCreateDirect(userId: string, otherId: string) {
 }
 
 // ---------- Invitaciones ----------
+/** Quién invita a un espacio: para dar el rol de administrar, quien lo administra; si no, cualquiera que no sea tercero. */
+export const ensureMayInvite = (db: Db | Tx, userId: string, workspaceId: string, role: string) => workspaceAccess(db, userId, workspaceId, role === 'admin' ? 'admin' : 'nonguest');
+/** Quién invita a una empresa: quien la administra, como quiera; los demás, solo colegas y desde un grupo. Devuelve si la administra. */
+export async function ensureMayInviteToOrg(db: Db | Tx, userId: string, orgId: string, role: string, groups: number): Promise<boolean> {
+  const { rows } = await db.query(
+    'SELECT om.role FROM organization_memberships om JOIN users u ON u.id = om.user_id AND u.disabled_at IS NULL WHERE om.org_id = $1 AND om.user_id = $2 AND om.suspended_at IS NULL', [orgId, userId]);
+  if (!rows[0]) throw notFound('Empresa');
+  const admin = ['owner', 'admin'].includes(rows[0].role);
+  if (!admin && (!groups || role !== 'member')) throw forbidden('Solo quien administra la empresa puede invitar colegas');
+  return admin;
+}
+type Guest = { userId: string; since: Date };
+/**
+ * De los grupos de una invitación, los que quien invita puede abrir AHORA. Se mira al usar el enlace y no solo al crearlo: a quien sacan de un
+ * grupo no le queda una puerta guardada. A quien se fue por su cuenta y sigue dirigiendo el espacio, sus enlaces le siguen valiendo. Con `guest`
+ * tampoco cuentan los grupos de donde otra persona la sacó después de hecho el enlace.
+ */
+export async function opensGroups(db: Db | Tx, inviterId: string, conversationIds: string[], guest?: Guest): Promise<{ id: string; name: string | null }[]> {
+  if (!conversationIds?.length) return [];
+  const { rows } = await db.query(
+    `SELECT c.id, c.name FROM conversations c
+       JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $1
+       JOIN users u ON u.id = m.user_id AND u.disabled_at IS NULL
+       JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id AND wm.role <> 'guest' AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())
+      WHERE c.id = ANY($2) AND c.archived_at IS NULL
+        AND (m.removed_at IS NULL OR (m.removed_by = m.user_id AND wm.role IN ('lead','admin')))
+        AND NOT EXISTS (SELECT 1 FROM conversation_memberships x WHERE x.conversation_id = c.id AND x.user_id = $3::uuid AND x.removed_at > $4::timestamptz AND x.removed_by <> x.user_id)
+      ORDER BY c.created_at`, [inviterId, conversationIds, guest?.userId ?? null, guest?.since ?? null]);
+  return rows;
+}
+const namesOf = (groups: { name: string | null }[] | null) => (groups ?? []).map((g) => g.name).filter((x): x is string => !!x);
+const deadInvite = () => conflict('La invitación ya no es válida. Pide una nueva');
+/** Los grupos que abre hoy el enlace de un espacio, o null si ya no vale: quien lo hizo no podría hacerlo hoy, o no le queda ninguno por abrir. */
+export async function inviteOpens(db: Db | Tx, inv: { invited_by: string; workspace_id: string; role: string; conversation_ids: string[] }, guest?: Guest) {
+  if (!(await ifAllowed(ensureMayInvite(db, inv.invited_by, inv.workspace_id, inv.role)))) return null;
+  const open = await opensGroups(db, inv.invited_by, inv.conversation_ids, guest);
+  return inv.conversation_ids.length && !open.length ? null : open;
+}
+/** Desde cuándo cuenta un enlace: reenviarlo es volver a invitar. */
+const madeAt = (inv: { created_at: Date; renewed_at?: Date | null }) => inv.renewed_at ?? inv.created_at;
+/** De los grupos de un enlace que ya no abre nada, en los que esta persona ya está: a ella la sigue llevando a su grupo. */
+async function alreadyIn(c: Tx, userId: string, ids: string[]): Promise<string[]> {
+  const { rows } = await c.query(
+    `SELECT c.id FROM conversations c JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $1 AND m.removed_at IS NULL
+       JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = $1 AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())
+      WHERE c.id = ANY($2) AND c.archived_at IS NULL ORDER BY c.created_at`, [userId, ids]);
+  return rows.map((r) => r.id);
+}
+
 export async function createInvitation(userId: string, workspaceId: string, input: z.infer<typeof CreateInvitationInput>) {
   const inv = await tx(async (c) => {
-    await workspaceAccess(c, userId, workspaceId, 'nonguest');
-    if (input.role === 'admin') await workspaceAccess(c, userId, workspaceId, 'admin');
+    await ensureMayInvite(c, userId, workspaceId, input.role);
     if (input.conversationIds.length) {
       // Solo puedes invitar a conversaciones donde tú mismo participas.
       const { rows } = await c.query(
@@ -425,17 +485,16 @@ export async function createInvitation(userId: string, workspaceId: string, inpu
 
 /**
  * CH102e Si `next` es el enlace vigente de un grupo compartido (/invite/<token>, para varias personas y sin correo),
- * devuelve el token. Sirve para que quien se registra desde ese enlace entre a la empresa de su dominio y al grupo.
+ * devuelve el token. Sirve para que quien se registra desde ese enlace entre a la empresa de su dominio y al grupo: un enlace
+ * que hoy no abre ningún grupo no es invitación a nada.
  */
 export async function groupLinkToken(db: Db | Tx, next: string | null | undefined): Promise<string | null> {
   const m = /^\/invite\/([^/?#]+)/.exec(next ?? '');
   if (!m) return null;
   let token: string;
   try { token = decodeURIComponent(m[1]!); } catch { return null; }
-  const { rows } = await db.query(
-    `SELECT i.* FROM invitations i JOIN conversations c ON c.id = ANY(i.conversation_ids) AND c.kind = 'group' AND c.archived_at IS NULL
-      WHERE ${INVITE_MATCH} AND i.email IS NULL AND i.role <> 'guest' LIMIT 1`, inviteKeys(token));
-  return rows[0] && inviteValid(rows[0]) ? token : null;
+  const { rows } = await db.query(`SELECT i.* FROM invitations i WHERE ${INVITE_MATCH} AND i.email IS NULL AND i.role <> 'guest'`, inviteKeys(token));
+  return rows[0] && inviteValid(rows[0]) && (await inviteOpens(db, rows[0]))?.length ? token : null;
 }
 
 /** El enlace trae el token; en la app también se puede escribir el código corto. Ambos se buscan por hash. */
@@ -449,20 +508,20 @@ const inviteValid = (r: { accepted_at: Date | null; revoked_at: Date | null; exp
 
 export async function previewInvitation(token: string): Promise<InvitationPreviewDTO> {
   const { rows } = await pool.query(
-    `SELECT i.role, i.email, i.expires_at, i.accepted_at, i.revoked_at, i.multi_use, w.name AS workspace_name, w.is_org_home,
-            u.name AS inviter, o.name AS inviter_org,
-            ARRAY(SELECT c.name FROM conversations c WHERE c.id = ANY(i.conversation_ids) AND c.archived_at IS NULL ORDER BY c.created_at) AS group_names
+    `SELECT i.role, i.email, i.expires_at, i.accepted_at, i.revoked_at, i.multi_use, i.invited_by, i.workspace_id, i.conversation_ids,
+            w.name AS workspace_name, w.is_org_home, u.name AS inviter, o.name AS inviter_org
        FROM invitations i JOIN workspaces w ON w.id = i.workspace_id JOIN users u ON u.id = i.invited_by
        LEFT JOIN organizations o ON o.id = u.primary_org_id WHERE ${INVITE_MATCH}`,
     inviteKeys(token),
   );
   const r = rows[0];
   if (!r) return previewOrgInvite(token);
+  const opens = await inviteOpens(pool, r);
   return {
     workspaceName: r.workspace_name, invitedByName: r.inviter, invitedByOrg: r.inviter_org ?? '', role: r.role, email: r.email,
     expiresAt: new Date(r.expires_at).toISOString(),
-    valid: inviteValid(r),
-    groupNames: r.group_names.filter(Boolean), multiUse: r.multi_use, orgHome: r.is_org_home,
+    valid: inviteValid(r) && !!opens,
+    groupNames: namesOf(opens), multiUse: r.multi_use, orgHome: r.is_org_home,
   };
 }
 
@@ -477,6 +536,14 @@ export async function acceptInvitation(userId: string, token: string, input: z.i
       throw forbidden('Esta invitación es para otro correo');
     }
     const { orgId } = await primaryOrg(c, userId, input.orgId);
+    await lockChats(c, inv.conversation_ids);
+    const opens = await inviteOpens(c, inv, { userId, since: madeAt(inv) });
+    if (!opens) {
+      const here = await alreadyIn(c, userId, inv.conversation_ids);
+      if (here.length) return { workspaceId: inv.workspace_id as string | null, conversationIds: here, kind: 'workspace' as const };
+      throw deadInvite();
+    }
+    inv.conversation_ids = opens.map((g) => g.id);
     // CH102f Un solo enlace para todos: quien entra con el correo de una empresa entra con su empresa; con un correo
     // personal (gmail, hotmail…) y una empresa que aún no está en la relación, entra como invitado a título propio.
     if (inv.multi_use && !inv.email && inv.role === 'member' && isPublicDomain(emailDomain(String(me.rows[0].email ?? '')))) {
@@ -496,7 +563,10 @@ export async function acceptInvitation(userId: string, token: string, input: z.i
     } else {
       await c.query(
         `INSERT INTO workspace_memberships (workspace_id, user_id, org_id, role, sponsor_id, expires_at) VALUES ($1,$2,$3,$4,$5,$6)
-         ON CONFLICT (workspace_id, user_id) DO UPDATE SET org_id = EXCLUDED.org_id, role = EXCLUDED.role, sponsor_id = EXCLUDED.sponsor_id,
+         ON CONFLICT (workspace_id, user_id) DO UPDATE SET org_id = EXCLUDED.org_id, sponsor_id = EXCLUDED.sponsor_id,
+           -- Abrir el enlace de otro grupo no le quita el cargo que ya tenía.
+           role = CASE WHEN workspace_memberships.revoked_at IS NULL AND (workspace_memberships.role = 'lead' OR (workspace_memberships.role = 'admin' AND EXCLUDED.role = 'member'))
+                       THEN workspace_memberships.role ELSE EXCLUDED.role END,
            expires_at = EXCLUDED.expires_at, revoked_at = NULL, joined_at = CASE WHEN workspace_memberships.revoked_at IS NULL THEN workspace_memberships.joined_at ELSE now() END`,
         [inv.workspace_id, userId, inv.role === 'guest' ? null : orgId, role, inv.invited_by, inv.role === 'guest' ? inv.access_until : null],
       );
@@ -559,6 +629,12 @@ export async function checkOrgInviteGroups(c: Tx, userId: string, orgId: string,
 }
 
 const orgInviteValid = inviteValid;
+/** Lo mismo para el enlace de una empresa. Quien no la administra solo invita desde un grupo, así que además debe poder abrir alguno. */
+export async function orgInviteStands(db: Db | Tx, inv: { org_id: string; invited_by: string; role: string; conversation_ids: string[] }, guest?: Guest): Promise<boolean> {
+  const groups = inv.conversation_ids ?? [];
+  const admin = await ifAllowed(ensureMayInviteToOrg(db, inv.invited_by, inv.org_id, inv.role, groups.length));
+  return admin === null ? false : admin || (await opensGroups(db, inv.invited_by, groups, guest)).length > 0;
+}
 
 async function findOrgInvite(c: Tx | typeof pool, tokenOrCode: string, lock: boolean) {
   const { rows } = await c.query(`SELECT * FROM org_invitations i WHERE ${INVITE_MATCH} ${lock ? 'FOR UPDATE' : ''}`, inviteKeys(tokenOrCode));
@@ -569,33 +645,32 @@ async function findOrgInvite(c: Tx | typeof pool, tokenOrCode: string, lock: boo
 async function previewOrgInvite(token: string): Promise<InvitationPreviewDTO> {
   const inv = await findOrgInvite(pool, token, false);
   if (!inv) throw notFound('Invitación');
+  const open = await opensGroups(pool, inv.invited_by, inv.conversation_ids);
   const { rows } = await pool.query(
-    `SELECT o.name AS org_name, u.name AS inviter, w.name AS workspace_name, w.is_org_home,
-            ARRAY(SELECT c.name FROM conversations c WHERE c.id = ANY($3) AND c.archived_at IS NULL ORDER BY c.created_at) AS group_names
-       FROM organizations o JOIN users u ON u.id = $2 LEFT JOIN workspaces w ON w.id = $4 WHERE o.id = $1`,
-    [inv.org_id, inv.invited_by, inv.conversation_ids, inv.workspace_id],
+    `SELECT o.name AS org_name, u.name AS inviter, w.name AS workspace_name, w.is_org_home
+       FROM organizations o JOIN users u ON u.id = $2 LEFT JOIN workspaces w ON w.id = $3 WHERE o.id = $1`,
+    [inv.org_id, inv.invited_by, open.length ? inv.workspace_id : null],
   );
   const r = rows[0];
   return {
     workspaceName: r.is_org_home || !r.workspace_name ? r.org_name : r.workspace_name, invitedByName: r.inviter, invitedByOrg: r.org_name,
-    role: inv.role, email: inv.email, expiresAt: new Date(inv.expires_at).toISOString(), valid: orgInviteValid(inv),
-    groupNames: r.group_names.filter(Boolean), multiUse: inv.multi_use, orgHome: Boolean(r.is_org_home), kind: 'org', orgName: r.org_name,
+    role: inv.role, email: inv.email, expiresAt: new Date(inv.expires_at).toISOString(), valid: orgInviteValid(inv) && await orgInviteStands(pool, inv),
+    groupNames: namesOf(open), multiUse: inv.multi_use, orgHome: Boolean(r.is_org_home), kind: 'org', orgName: r.org_name,
   };
 }
 
 /** Grupos de una invitación a la empresa, para `/org-invitations/:token` (registro). */
-export async function orgInviteGroupNames(conversationIds: string[]): Promise<string[]> {
-  if (!conversationIds?.length) return [];
-  const { rows } = await pool.query('SELECT name FROM conversations WHERE id = ANY($1) AND archived_at IS NULL ORDER BY created_at', [conversationIds]);
-  return rows.map((r) => r.name).filter(Boolean);
+export async function orgInviteGroupNames(inviterId: string, conversationIds: string[]): Promise<string[]> {
+  return namesOf(await opensGroups(pool, inviterId, conversationIds));
 }
 
 /**
  * Tras entrar a la empresa por una invitación: al espacio como persona de esa empresa y a sus grupos,
- * con el historial elegido. Si el espacio o un grupo ya no existen, se omiten.
+ * con el historial elegido. Si el espacio o un grupo ya no existen, o quien invitó ya no puede abrirlos, se omiten.
  */
-export async function joinOrgInviteGroups(c: Tx, userId: string, inv: { org_id: string; invited_by: string; workspace_id: string | null; conversation_ids: string[]; history: 'now' | 'all' }) {
-  if (!inv.workspace_id || !inv.conversation_ids?.length) return { workspaceId: null as string | null, conversationIds: [] as string[] };
+export async function joinOrgInviteGroups(c: Tx, userId: string, inv: { org_id: string; invited_by: string; workspace_id: string | null; conversation_ids: string[]; history: 'now' | 'all'; created_at: Date; renewed_at: Date | null }) {
+  const open = (await opensGroups(c, inv.invited_by, inv.conversation_ids, { userId, since: madeAt(inv) })).map((g) => g.id);
+  if (!inv.workspace_id || !open.length) return { workspaceId: null as string | null, conversationIds: [] as string[] };
   const w = await c.query('SELECT 1 FROM workspaces WHERE id = $1 AND archived_at IS NULL', [inv.workspace_id]);
   if (!w.rowCount) return { workspaceId: null, conversationIds: [] };
   await c.query(
@@ -612,7 +687,7 @@ export async function joinOrgInviteGroups(c: Tx, userId: string, inv: { org_id: 
   const { rows: convs } = await c.query(
     `SELECT id FROM conversations WHERE id = ANY($1) AND workspace_id = $2 AND archived_at IS NULL
         AND (kind = 'group' OR (kind = 'internal' AND internal_org_id = $3)) ORDER BY created_at`,
-    [inv.conversation_ids, inv.workspace_id, inv.org_id],
+    [open, inv.workspace_id, inv.org_id],
   );
   const name = (await c.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0].name;
   const joined: string[] = [];
@@ -643,6 +718,15 @@ async function acceptOrgInvite(c: Tx, userId: string, token: string) {
   if (!orgInviteValid(inv)) throw conflict('La invitación ya no es válida');
   const me = await c.query('SELECT email FROM users WHERE id = $1', [userId]);
   if (inv.email && String(inv.email).toLowerCase() !== String(me.rows[0].email).toLowerCase()) throw forbidden('Esta invitación es para otro correo');
+  // No le abre nada: quien la hizo hoy no podría, o ella ya es de la empresa y no le queda grupo por abrir.
+  const guest = { userId, since: madeAt(inv) }, groups: string[] = inv.conversation_ids ?? [];
+  await lockChats(c, groups);
+  const colleague = groups.length && (await c.query('SELECT 1 FROM organization_memberships WHERE org_id = $1 AND user_id = $2', [inv.org_id, userId])).rowCount;
+  if (!(await orgInviteStands(c, inv, guest)) || (colleague && !(await opensGroups(c, inv.invited_by, groups, guest)).length)) {
+    const here = await alreadyIn(c, userId, groups);
+    if (here.length) return { workspaceId: inv.workspace_id as string | null, conversationIds: here, orgId: inv.org_id as string, kind: 'org' as const };
+    throw deadInvite();
+  }
   const m = await c.query(
     'INSERT INTO organization_memberships (org_id, user_id, role) VALUES ($1,$2,$3) ON CONFLICT (org_id, user_id) DO NOTHING RETURNING user_id',
     [inv.org_id, userId, inv.role],
@@ -696,7 +780,8 @@ export async function deriveConversation(userId: string, parentId: string, input
     } else {
       level = 'directivo';
       const leads = (await c.query("SELECT user_id FROM workspace_memberships WHERE workspace_id = $1 AND role IN ('lead','admin') AND revoked_at IS NULL", [a.workspaceId])).rows.map((r) => r.user_id);
-      ids = [userId, m.author_id, ...leads];
+      // Quien escribió entra si sigue en el chat: a quien ya salió no se le abre otro.
+      ids = members.some((x) => x.user_id === m.author_id) ? [m.author_id, ...leads] : leads;
     }
     ids = [...new Set([userId, ...ids])];
     await ensureNotBlocked(c, userId, ids.filter((id) => id !== userId));
@@ -936,9 +1021,9 @@ export async function createSideConversation(userId: string, parentId: string, i
  * sin llave (o si falla): las últimas respuestas de los demás. No publica nada.
  */
 export async function suggestSideReturn(userId: string, sideId: string, lang: 'es' | 'en', aiConsent = false) {
-  await conversationAccess(pool, userId, sideId, 'post');
+  const { historyFromSeq } = await conversationAccess(pool, userId, sideId, 'post');
   const { rows } = await pool.query(
-    `SELECT c.parent_conversation_id, c.parent_message_id, c.derive_kind, p.name AS parent_name, am.body AS anchor_body, am.deleted_at AS anchor_deleted, au.name AS anchor_author
+    `SELECT c.parent_conversation_id, c.parent_message_id, c.derive_kind, p.name AS parent_name, am.seq AS anchor_seq, am.body AS anchor_body, am.deleted_at AS anchor_deleted, au.name AS anchor_author
        FROM conversations c LEFT JOIN conversations p ON p.id = c.parent_conversation_id
        LEFT JOIN messages am ON am.id = c.parent_message_id LEFT JOIN users au ON au.id = am.author_id WHERE c.id = $1`,
     [sideId],
@@ -946,10 +1031,13 @@ export async function suggestSideReturn(userId: string, sideId: string, lang: 'e
   const side = rows[0];
   if (!side?.parent_conversation_id) throw badRequest('Esta conversación no se derivó de otra');
   const me = (await pool.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
+  // Al resumen va solo lo que quien lo pide puede leer: aquí, y en el chat de origen.
+  const origin = await ifAllowed(conversationAccess(pool, userId, side.parent_conversation_id, 'read'));
+  const anchor = origin && side.anchor_seq > origin.historyFromSeq && !side.anchor_deleted;
   const msgs = (await pool.query(
     `SELECT m.author_id, m.body, u.name FROM messages m JOIN users u ON u.id = m.author_id
-      WHERE m.conversation_id = $1 AND m.kind = 'text' AND m.deleted_at IS NULL AND m.body <> '' ORDER BY m.seq DESC LIMIT 40`,
-    [sideId],
+      WHERE m.conversation_id = $1 AND m.seq > $2 AND m.kind = 'text' AND m.deleted_at IS NULL AND m.body <> '' ORDER BY m.seq DESC LIMIT 40`,
+    [sideId, historyFromSeq],
   )).rows.reverse();
   const fallback = () => {
     const replies = msgs.filter((m) => m.author_id !== userId).slice(-3);
@@ -960,8 +1048,8 @@ export async function suggestSideReturn(userId: string, sideId: string, lang: 'e
   if (ai?.suggestSideReturn && msgs.length) {
     try {
       const summary = await ai.suggestSideReturn({
-        language: lang, publisherName: me, originName: side.parent_name ?? null,
-        anchor: { authorName: side.anchor_author ?? '', text: side.anchor_deleted ? '' : String(side.anchor_body ?? '') },
+        language: lang, publisherName: me, originName: origin ? side.parent_name ?? null : null,
+        anchor: { authorName: anchor ? side.anchor_author ?? '' : '', text: anchor ? String(side.anchor_body ?? '') : '' },
         messages: msgs.map((m) => ({ authorName: m.name, text: m.body })),
       });
       if (summary) return { summary, source: 'ai' as const };

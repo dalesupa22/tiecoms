@@ -11,7 +11,9 @@ import { audit, enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { orgLook } from '../security.ts';
 import { deleteObject, objectKey, putObject } from '../storage.ts';
+import { hangUp, type CallExit } from './calls.ts';
 import { orgVerification } from './domains.ts';
+import { closeDoors, holdDoors } from './leaving.ts';
 import { avatarUrl, checkImage } from './profile.ts';
 
 const RANK: Record<string, number> = { owner: 3, admin: 2, member: 1 };
@@ -203,24 +205,30 @@ export async function setMemberRole(actorId: string, orgId: string, targetId: st
 
 /**
  * POST /organizations/:id/members/:userId/suspend · Desactivar: deja de entrar a chaggu (se cierran sus sesiones)
- * sin borrar su cuenta ni lo que escribió. Solo para personas cuya cuenta es de esta empresa y con rol menor.
+ * sin borrar su cuenta ni lo que escribió, y con ella lo que tenía andando (leaving.ts). Solo para personas cuya cuenta es de esta empresa y con rol menor.
  */
 export async function suspendMember(actorId: string, orgId: string, targetId: string, reason: string | null) {
   if (actorId === targetId) throw badRequest('No puedes desactivarte a ti mismo');
-  return tx(async (c) => {
+  let exits: CallExit[] = [];
+  const out = await tx(async (c) => {
     const { me, them } = await lockPair(c, orgId, actorId, targetId);
     if (them.suspended_at) return { status: 'suspended' as const, sessions: 0 };
     if ((RANK[them.role] ?? 0) >= (RANK[me.role] ?? 0) && me.role !== 'owner') throw forbidden('No puedes desactivar a alguien con tu mismo rol o uno mayor');
     if (them.role === 'owner' && (await activeOwners(c, orgId)) <= 1) throw conflict('La empresa necesita al menos un dueño activo');
-    const u = await c.query('SELECT primary_org_id FROM users WHERE id = $1 FOR UPDATE', [targetId]);
+    // Si estaba sacando una clave o entrando a una llamada, se la espera y se le cierra; si no había empezado, ya no puede (lockAccount).
+    await holdDoors(c, targetId);
+    const u = await c.query('SELECT primary_org_id FROM users WHERE id = $1 FOR NO KEY UPDATE', [targetId]);
     if (u.rows[0]?.primary_org_id !== orgId) throw badRequest('Su cuenta es de otra empresa: sácalo de los grupos en lugar de desactivarlo');
     await c.query('UPDATE organization_memberships SET suspended_at = now() WHERE org_id = $1 AND user_id = $2', [orgId, targetId]);
     await c.query('UPDATE users SET disabled_at = now() WHERE id = $1 AND disabled_at IS NULL', [targetId]);
     const s = await c.query<{ id: string }>('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [targetId]);
     for (const r of s.rows) await enqueueOutbox(c, 'session.revoke', { sessionId: r.id });
     await audit(c, actorId, 'org.member.suspended', { type: 'user', id: targetId }, { orgId, reason: reason?.slice(0, 300) ?? null, sessions: s.rowCount ?? 0 });
+    exits = await closeDoors(c, targetId, actorId, null);
     return { status: 'suspended' as const, sessions: s.rowCount ?? 0 };
   });
+  await hangUp(exits);
+  return out;
 }
 
 /** POST /organizations/:id/members/:userId/reactivate */

@@ -26,7 +26,7 @@ async function changed(c: Tx, conversationId: string) {
 
 async function activeCount(c: Tx, conversationId: string) {
   // Bloquea la fila del chat para que dos altas simultáneas no pasen del límite.
-  await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [conversationId]);
+  await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR NO KEY UPDATE', [conversationId]);
   const { rows } = await c.query('SELECT count(*)::int AS n FROM conversation_topics WHERE conversation_id = $1 AND archived_at IS NULL', [conversationId]);
   return rows[0].n as number;
 }

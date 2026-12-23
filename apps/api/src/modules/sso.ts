@@ -242,7 +242,11 @@ export async function resolveUser(id: ExternalIdentity, opts: { orgInviteToken?:
     if (existing.rows[0]) {
       if (existing.rows[0].disabled_at) throw new ApiError(403, 'account_disabled', 'Esta cuenta está desactivada');
       if (restricted) await requireRestrictedAccount(existing.rows[0].id);
-      // El proveedor garantiza el correo: se vincula a la cuenta que ya existía.
+      // Vincular es entrar a una cuenta que ya existe: solo si el proveedor manda sobre ese correo (el Workspace o el Entra de la empresa, o Gmail).
+      // Google deja abrir una cuenta con un correo que no es suyo y lo verificó una sola vez: quien salió de la empresa entraría a la cuenta de otro.
+      if (!id.domainProof && !/^(?:gmail|googlemail)\.com$/.test(emailDomain(id.email))) {
+        throw new ApiError(403, 'sso_email_unverified', `Ya hay una cuenta con ese correo y Google no puede confirmar que hoy sea tuyo. Entra con tu contraseña${isPublicDomain(emailDomain(id.email)) ? '' : ' o con Microsoft'}.`);
+      }
       userId = existing.rows[0].id;
       await c.query('UPDATE users SET email_verified_at = COALESCE(email_verified_at, now()) WHERE id = $1', [userId]);
       await audit(c, userId, 'auth.sso_linked', { type: 'user', id: userId }, { provider: id.provider });

@@ -12,6 +12,8 @@ import * as presence from './modules/presence.ts';
 import { verifyAccess } from './security.ts';
 
 const BATCH = 200;
+/** Sigue en el espacio del chat (los directos no tienen). Con `c`, `m` y `wm` (LEFT JOIN) en la consulta. */
+const IN_SPACE = '(c.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())))';
 
 export function createRealtime(httpServer: HttpServer) {
   const io = new Server(httpServer, {
@@ -52,8 +54,7 @@ export function createRealtime(httpServer: HttpServer) {
       ({ rows } = await pool.query(
       `SELECT m.conversation_id FROM conversation_memberships m JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id
-        WHERE m.user_id = $1 AND m.removed_at IS NULL AND c.archived_at IS NULL
-          AND (c.workspace_id IS NULL OR (wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now())))`,
+        WHERE m.user_id = $1 AND m.removed_at IS NULL AND c.archived_at IS NULL AND ${IN_SPACE}`,
       [userId],
       ));
     } catch (e: any) {
@@ -124,9 +125,15 @@ export function createRealtime(httpServer: HttpServer) {
         }
         io.to((p.userIds as string[]).map((u) => `user:${u}`)).emit(SOCKET_EVENTS.accountEvent, p.event);
         break;
-      case 'rooms.join':
-        io.in((p.userIds as string[]).map((u) => `user:${u}`)).socketsJoin(`conv:${p.conversationId}`);
+      case 'rooms.join': {
+        // Entre el cambio y este aviso la pudieron sacar: entra a la sala solo quien está en el chat ahora.
+        const { rows } = await pool.query(
+          `SELECT m.user_id FROM conversation_memberships m JOIN conversations c ON c.id = m.conversation_id AND c.archived_at IS NULL
+             LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id
+            WHERE m.conversation_id = $1 AND m.user_id = ANY($2) AND m.removed_at IS NULL AND ${IN_SPACE}`, [p.conversationId, p.userIds]);
+        if (rows.length) io.in(rows.map((r) => `user:${r.user_id}`)).socketsJoin(`conv:${p.conversationId}`);
         break;
+      }
       case 'rooms.leave':
         io.in((p.userIds as string[]).map((u) => `user:${u}`)).socketsLeave(`conv:${p.conversationId}`);
         break;

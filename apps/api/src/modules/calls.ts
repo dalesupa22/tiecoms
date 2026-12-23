@@ -11,14 +11,14 @@
  */
 import { randomUUID } from 'node:crypto';
 import {
-  ChimeSDKMeetingsClient, CreateAttendeeCommand, CreateMeetingCommand, DeleteMeetingCommand, GetMeetingCommand,
+  ChimeSDKMeetingsClient, CreateAttendeeCommand, CreateMeetingCommand, DeleteAttendeeCommand, DeleteMeetingCommand, GetMeetingCommand,
   StartMeetingTranscriptionCommand, StopMeetingTranscriptionCommand,
 } from '@aws-sdk/client-chime-sdk-meetings';
 import type { RoomDTO, ActiveCallDTO, CallDTO, CallHistoryItemDTO, CallJoinDTO, CallKind, CallLinkDTO, CallTranscriptDTO, CallTranscriptSegmentDTO, GuestCallPreviewDTO, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
 import { LEGACY_DEVICE_KEY, callUserId, guestExternalId } from '@tiecoms/contracts';
 import type { z } from 'zod';
 import type { CallTranscriptInput } from '@tiecoms/contracts';
-import { conversationAccess } from '../access.ts';
+import { conversationAccess, lockAccount } from '../access.ts';
 import { config } from '../config.ts';
 import { randomToken, sha256 } from '../security.ts';
 import { pool, tx, type Db, type Tx, enqueueOutbox } from '../db.ts';
@@ -48,6 +48,8 @@ interface CallProvider {
   create(callId: string): Promise<{ externalId: string; mediaRegion: string; meeting: Record<string, unknown> }>;
   /** externalUserId = "{userId}#{deviceKey}" (1.7.1) o solo userId (clientes 1.7.0). */
   attendee(externalId: string, externalUserId: string): Promise<Attendee>;
+  /** Saca a un dispositivo de la reunión: deja de oírla al instante. */
+  remove(externalId: string, attendeeId: string): Promise<void>;
   end(externalId: string): Promise<void>;
   transcription(externalId: string, on: boolean): Promise<void>;
 }
@@ -73,6 +75,10 @@ class ChimeProvider implements CallProvider {
       if (e?.name === 'NotFoundException') throw new MeetingGone();
       throw e;
     }
+  }
+  async remove(externalId: string, attendeeId: string) {
+    try { await this.client.send(new DeleteAttendeeCommand({ MeetingId: externalId, AttendeeId: attendeeId })); }
+    catch (e: any) { if (e?.name !== 'NotFoundException') throw e; }
   }
   async end(externalId: string) {
     try { await this.client.send(new DeleteMeetingCommand({ MeetingId: externalId })); }
@@ -123,6 +129,7 @@ class FakeProvider implements CallProvider {
     if (!this.meetings.has(externalId)) throw new MeetingGone();
     return { AttendeeId: `att-${randomUUID()}`, ExternalUserId: externalUserId, JoinToken: `tok-${randomUUID()}` };
   }
+  async remove() {}
   async end(externalId: string) { this.meetings.delete(externalId); }
   async transcription(externalId: string, on: boolean) {
     const m = this.meetings.get(externalId);
@@ -158,6 +165,17 @@ async function seesCall(db: Db, userId: string, callId: string) {
   const r = await db.query(`SELECT 1 FROM calls c WHERE c.id = $1 AND ${seesCallSql('$2')}`, [callId, userId]);
   return !!r.rowCount;
 }
+
+/** Está en el chat de la llamada (y en su espacio). */
+const inChatSql = (u: string, c = 'c') => `EXISTS (SELECT 1 FROM conversation_memberships m JOIN conversations v ON v.id = m.conversation_id
+    LEFT JOIN workspace_memberships wm ON wm.workspace_id = v.workspace_id AND wm.user_id = m.user_id
+   WHERE m.conversation_id = ${c}.conversation_id AND m.user_id = ${u} AND m.removed_at IS NULL
+     AND (v.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now()))))`;
+/** Puede estar en la llamada: sigue en el chat, o la agregaron solo a ella. */
+const reachesCallSql = (u: string, c = 'c') => `(${inChatSql(u, c)} OR EXISTS (SELECT 1 FROM call_invites i WHERE i.call_id = ${c}.id AND i.user_id = ${u}))`;
+/** No queda nadie: los invitados no sostienen la llamada, salvo que sea una sala. */
+const EMPTY_CALL = `NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.left_at IS NULL)
+  AND NOT (c.room_id IS NOT NULL AND EXISTS (SELECT 1 FROM call_guests q WHERE q.call_id = c.id AND q.left_at IS NULL))`;
 
 /** Miembros del chat que ven la llamada y si queda alguien por fuera (chat con otras empresas). */
 async function callAudience(db: Db, callId: string): Promise<{ members: string[]; mixed: boolean }> {
@@ -219,7 +237,8 @@ async function callDTO(db: Db, id: string, viewerId?: string): Promise<CallDTO> 
 
 async function publish(c: Tx, conversationId: string, callId: string) {
   const call = await callDTO(c, callId);
-  const { rows } = await c.query('SELECT DISTINCT user_id FROM call_participants WHERE call_id = $1', [callId]);
+  // Quien estuvo y después salió del chat (o lo sacaron) ya no se entera de quién entra.
+  const { rows } = await c.query(`SELECT DISTINCT p.user_id FROM call_participants p JOIN calls c ON c.id = p.call_id WHERE p.call_id = $1 AND ${reachesCallSql('p.user_id')}`, [callId]);
   const aud = await callAudience(c, callId);
   if (!aud.mixed) await appendEvent(c, conversationId, { type: 'call.updated', conversationId, call });
   else {
@@ -242,11 +261,7 @@ export async function activeCalls(userId: string): Promise<{ calls: ActiveCallDT
   const { rows } = await pool.query(
     `SELECT c.id, cv.name AS title FROM calls c JOIN conversations cv ON cv.id = c.conversation_id AND cv.archived_at IS NULL
       WHERE c.ended_at IS NULL AND (
-        (EXISTS (SELECT 1 FROM conversation_memberships cm
-                  LEFT JOIN workspace_memberships wm ON wm.workspace_id = cv.workspace_id AND wm.user_id = cm.user_id
-                 WHERE cm.conversation_id = c.conversation_id AND cm.user_id = $1 AND cm.removed_at IS NULL
-                   AND (cv.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL AND (wm.expires_at IS NULL OR wm.expires_at > now()))))
-         AND ${seesCallSql('$1')})
+        (${inChatSql('$1')} AND ${seesCallSql('$1')})
         OR EXISTS (SELECT 1 FROM call_invites i WHERE i.call_id = c.id AND i.user_id = $1))
       ORDER BY c.started_at DESC LIMIT 50`,
     [userId],
@@ -314,6 +329,8 @@ export async function history(userId: string, q: { before?: string; limit: numbe
         AND (EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.user_id = $1)
              OR EXISTS (SELECT 1 FROM call_ringees r WHERE r.call_id = c.id AND r.user_id = $1)
              OR (cm.user_id IS NOT NULL AND (m.seq IS NULL OR m.seq > cm.history_from_seq) AND ${seesCallSql('$1')}))
+        -- La que sigue en curso dice quién está ahora: a quien sacaron del chat le aparece cuando termina.
+        AND (c.ended_at IS NOT NULL OR ${reachesCallSql('$1')})
       ORDER BY c.started_at DESC LIMIT $3`,
     [userId, q.before ?? null, q.limit + 1],
   );
@@ -376,11 +393,20 @@ async function ensureMeeting(callId: string) {
   return row;
 }
 
+/**
+ * Toma el chat de la llamada antes que nada suyo: así lo hace quien saca a alguien (`exitCalls`), y al revés cada uno esperaría lo que tiene el otro.
+ */
+const holdChat = (c: Tx, callId: string) => c.query('SELECT 1 FROM conversations WHERE id = (SELECT conversation_id FROM calls WHERE id = $1) FOR NO KEY UPDATE', [callId]);
+
 async function joinCall(userId: string, callId: string, created: boolean, device: CallDevice): Promise<CallJoinDTO> {
   const row = await ensureMeeting(callId);
   // Un attendee por dispositivo: la misma persona puede estar desde dos sin que Chime saque al primero.
   const attendee = await getProvider().attendee(row.external_id, externalUserIdOf(userId, device.key));
   const call = await tx(async (c) => {
+    // Mientras se conectaba la pudieron sacar o suspender: con el chat y su cuenta tomados, se mira de nuevo.
+    await holdChat(c, callId);
+    await lockAccount(c, userId);
+    if (!(await c.query(`SELECT 1 FROM calls c WHERE c.id = $1 AND ${reachesCallSql('$2')}`, [callId, userId])).rowCount) throw notFound('Llamada');
     const ses = device.sessionId ? (await c.query('SELECT platform, device_name FROM sessions WHERE id = $1', [device.sessionId])).rows[0] : null;
     const platform = ses?.platform ?? 'web', label = ses?.device_name ?? '';
     await c.query(
@@ -488,10 +514,10 @@ export async function invite(userId: string, callId: string, userIds: string[]) 
 
 // ---------- Latido / salir / terminar ----------
 export async function heartbeat(userId: string, callId: string, deviceKey: string = LEGACY_DEVICE_KEY) {
-  // Latido por dispositivo. Un cliente 1.7.0 ('legacy') mantiene vivas sus filas sin llave propia.
+  // Latido por dispositivo. Un cliente 1.7.0 ('legacy') mantiene vivas sus filas sin llave propia. A quien ya no está en el chat, la app le cuelga.
   const { rowCount } = await pool.query(
     `UPDATE call_participants p SET last_seen_at = now() FROM calls c
-      WHERE p.call_id = $1 AND p.user_id = $2 AND p.device_key = $3 AND p.left_at IS NULL AND c.id = p.call_id AND c.ended_at IS NULL`,
+      WHERE p.call_id = $1 AND p.user_id = $2 AND p.device_key = $3 AND p.left_at IS NULL AND c.id = p.call_id AND c.ended_at IS NULL AND ${reachesCallSql('$2')}`,
     [callId, userId, deviceKey],
   );
   if (!rowCount) throw new ApiError(409, 'not_in_call', 'Ya no estás en esa llamada');
@@ -502,6 +528,7 @@ export async function heartbeat(userId: string, callId: string, deviceKey: strin
 export async function leave(userId: string, callId: string, deviceKey: string = LEGACY_DEVICE_KEY) {
   const call = await callFor(pool, userId, callId, 'read');
   const empty = await tx(async (c) => {
+    await holdChat(c, callId);
     const r = await c.query('UPDATE call_participants SET left_at = now() WHERE call_id = $1 AND user_id = $2 AND device_key = $3 AND left_at IS NULL', [callId, userId, deviceKey]);
     if (!r.rowCount || call.ended_at) return false;
     const left = await c.query('SELECT 1 FROM call_participants WHERE call_id = $1 AND left_at IS NULL LIMIT 1', [callId]);
@@ -512,6 +539,43 @@ export async function leave(userId: string, callId: string, deviceKey: string = 
   });
   if (empty) await finish(callId);
   return { call: await callDTO(pool, callId, userId) };
+}
+
+export interface CallExit { callId: string; externalId: string | null; attendees: string[] }
+/**
+ * Quien sale de un chat sale de su llamada en curso (`conversationIds` null: de todas). Si la sacaron, salen también los invitados que entraron
+ * por su enlace, y los enlaces de esa llamada dejan de servir todos: con uno pegado en el chat volvería a oírla. Devuelve lo que falta colgar en el
+ * proveedor: va después del commit, con `hangUp`.
+ */
+export async function exitCalls(c: Tx, userId: string, conversationIds: string[] | null, kicked: boolean): Promise<CallExit[]> {
+  const { rows } = await c.query(
+    `SELECT id, conversation_id, external_id FROM calls c WHERE ended_at IS NULL AND CASE WHEN $1::uuid[] IS NULL
+       THEN EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.user_id = $2) ELSE conversation_id = ANY($1) END ORDER BY conversation_id`, [conversationIds, userId]);
+  const exits: CallExit[] = [];
+  for (const call of rows) {
+    await c.query('DELETE FROM call_invites WHERE call_id = $1 AND user_id = $2', [call.id, userId]);
+    const left = await c.query('UPDATE call_participants SET left_at = now() WHERE call_id = $1 AND user_id = $2 AND left_at IS NULL RETURNING attendee_id', [call.id, userId]);
+    if (kicked) {
+      await c.query('UPDATE call_links SET revoked_at = now() WHERE call_id = $1 AND revoked_at IS NULL', [call.id]);
+      const guests = await c.query(
+        'UPDATE call_guests q SET left_at = now() FROM call_links l WHERE l.id = q.link_id AND q.call_id = $1 AND l.created_by = $2 AND q.left_at IS NULL RETURNING q.attendee_id', [call.id, userId]);
+      left.rows.push(...guests.rows);
+    }
+    if (!left.rows.length) continue;
+    await publish(c, call.conversation_id, call.id);
+    // Lo último que le llega: ya no está desde ninguno de sus dispositivos.
+    await enqueueOutbox(c, 'account.event', { userIds: [userId], event: { type: 'call.updated', call: await callDTO(c, call.id, userId) } });
+    exits.push({ callId: call.id, externalId: call.external_id, attendees: left.rows.map((r) => r.attendee_id) });
+  }
+  return exits;
+}
+/** Les corta el audio y, si no quedó nadie, cierra la llamada. Que falle quitar a uno no impide cerrarla; lo que quede lo termina `reapCalls`. */
+export async function hangUp(exits: CallExit[]) {
+  const warn = (e: any) => console.warn('[calls] no pude sacar a alguien de la reunión', e?.message);
+  for (const x of exits) {
+    for (const id of x.attendees) if (x.externalId && id) await getProvider().remove(x.externalId, id).catch(warn);
+    await pool.query(`SELECT 1 FROM calls c WHERE c.id = $1 AND ${EMPTY_CALL}`, [x.callId]).then((r) => (r.rowCount ? finish(x.callId) : undefined)).catch(warn);
+  }
 }
 
 /**
@@ -560,6 +624,7 @@ async function finish(callId: string) {
   if (!row || row.ended_at) return;
   if (row.external_id) await getProvider().end(row.external_id).catch((e) => console.warn('[calls] no pude cerrar la reunión', e?.message));
   await tx(async (c) => {
+    await holdChat(c, callId);
     const r = await c.query(
       `UPDATE calls SET ended_at = now(), transcription_stopped_at = CASE WHEN transcribing THEN now() ELSE transcription_stopped_at END, transcribing = false WHERE id = $1 AND ended_at IS NULL
        RETURNING conversation_id, started_by, ai_summary, extract(epoch FROM now() - started_at)::int AS secs`,
@@ -638,12 +703,8 @@ export async function reapCalls(): Promise<number> {
       RETURNING c.id, c.conversation_id`,
     [GUEST_STALE_SECONDS],
   );
-  // Los invitados no sostienen la llamada: sin nadie de chaggu dentro, se cierra (y se les corta).
-  const empty = await pool.query(
-    `SELECT c.id FROM calls c WHERE c.ended_at IS NULL AND c.started_at < now() - interval '1 minute'
-        AND NOT EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.left_at IS NULL)
-        AND NOT (c.room_id IS NOT NULL AND EXISTS (SELECT 1 FROM call_guests q WHERE q.call_id = c.id AND q.left_at IS NULL))`,
-  );
+  // Sin nadie de chaggu dentro, se cierra (y a los invitados se les corta).
+  const empty = await pool.query(`SELECT c.id FROM calls c WHERE c.ended_at IS NULL AND c.started_at < now() - interval '1 minute' AND ${EMPTY_CALL}`);
   const ended = new Set(empty.rows.map((r) => r.id));
   for (const id of ended) await finish(id);
   // Los que siguen con gente pero perdieron a alguien: avisar quién quedó.
@@ -683,11 +744,11 @@ export async function revokeLinks(userId: string, callId: string) {
 async function linkRow(token: string) {
   if (!/^[A-Za-z0-9_-]{16,64}$/.test(token)) throw notFound('Enlace');
   const { rows } = await pool.query(
-    `SELECT l.id AS link_id, l.revoked_at, c.id AS call_id, c.kind, c.ended_at, c.external_id, c.meeting, c.conversation_id,
+    `SELECT l.id AS link_id, (l.revoked_at IS NOT NULL OR maker.disabled_at IS NOT NULL OR NOT ${reachesCallSql('l.created_by')}) AS dead, c.id AS call_id, c.kind, c.ended_at, c.external_id, c.meeting, c.conversation_id,
             cv.kind AS conv_kind, cv.name AS conv_name, u.name AS host_name,
             (SELECT o.name FROM organization_memberships om JOIN organizations o ON o.id = om.org_id WHERE om.user_id = c.started_by ORDER BY om.joined_at LIMIT 1) AS org_name,
             EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.left_at IS NULL) AS live
-       FROM call_links l JOIN calls c ON c.id = l.call_id JOIN conversations cv ON cv.id = c.conversation_id JOIN users u ON u.id = c.started_by
+       FROM call_links l JOIN calls c ON c.id = l.call_id JOIN conversations cv ON cv.id = c.conversation_id JOIN users u ON u.id = c.started_by JOIN users maker ON maker.id = l.created_by
       WHERE l.token_hash = $1`,
     [sha256(token)],
   );
@@ -701,7 +762,7 @@ export async function previewLink(token: string): Promise<GuestCallPreviewDTO> {
   const r = await linkRow(token);
   return {
     title: r.conv_kind === 'direct' ? null : r.conv_name ?? null, hostName: r.host_name, orgName: r.org_name ?? null,
-    kind: r.kind, active: !r.revoked_at && !r.ended_at && r.live && !!r.external_id,
+    kind: r.kind, active: !r.dead && !r.ended_at && r.live && !!r.external_id,
   };
 }
 
@@ -714,11 +775,12 @@ async function guestState(db: Db, callId: string): Promise<GuestCallStateDTO> {
   return { callId, kind: call.kind, active: !call.endedAt, transcribing: call.transcribing, activeUserIds: call.activeUserIds, guests, names, startedAt: call.startedAt };
 }
 
+const linkRevoked = () => new ApiError(410, 'link_revoked', 'Este enlace ya no sirve. Pide uno nuevo.');
 /** POST /call-links/:token/join (público): entra un invitado con su nombre. */
 export async function guestJoin(token: string, name: string): Promise<GuestJoinDTO> {
   requireEnabled();
   const r = await linkRow(token);
-  if (r.revoked_at) throw new ApiError(410, 'link_revoked', 'Este enlace ya no sirve. Pide uno nuevo.');
+  if (r.dead) throw linkRevoked();
   if (r.ended_at) throw new ApiError(409, 'call_ended', 'La llamada ya terminó');
   if (!r.live || !r.external_id) throw new ApiError(409, 'call_not_live', 'No hay nadie en la llamada ahora');
   return admitGuest(r, name);
@@ -733,6 +795,8 @@ async function admitGuest(r: { link_id: string; call_id: string; external_id: st
     if (!active.rows[0] || active.rows[0].ended_at || active.rows[0].external_id!==r.external_id) throw new ApiError(409,'call_ended','La llamada ya terminó');
     const n=await c.query('SELECT count(*)::int AS n FROM call_guests WHERE call_id=$1 AND left_at IS NULL',[r.call_id]);
     if (n.rows[0].n>=MAX_GUESTS) throw new ApiError(409,'call_full','La llamada ya tiene el máximo de invitados');
+    // Quien quita el enlace espera a este cambio, o este al suyo: nadie queda adentro por un enlace que ya murió.
+    if (!(await c.query('SELECT 1 FROM call_links WHERE id=$1 AND revoked_at IS NULL FOR SHARE',[r.link_id])).rowCount) throw linkRevoked();
     return c.query('INSERT INTO call_guests (call_id,link_id,name,secret_hash) VALUES ($1,$2,$3,$4) RETURNING id',[r.call_id,r.link_id,clean,sha256(secret)]);
   });
   const guestId = ins.rows[0].id as string;
@@ -744,10 +808,16 @@ async function admitGuest(r: { link_id: string; call_id: string; external_id: st
     throw e;
   }
   const call = await tx(async (c) => {
-    await c.query('UPDATE call_guests SET attendee_id = $2 WHERE id = $1', [guestId, attendee.AttendeeId]);
+    await holdChat(c, r.call_id);
+    // Mientras se conectaba lo pudieron sacar.
+    if (!(await c.query('UPDATE call_guests SET attendee_id = $2 WHERE id = $1 AND left_at IS NULL', [guestId, attendee.AttendeeId])).rowCount) return null;
     await publish(c, r.conversation_id, r.call_id);
     return guestState(c, r.call_id);
   });
+  if (!call) {
+    await getProvider().remove(r.external_id, attendee.AttendeeId).catch((e) => console.warn('[calls] no pude sacar a alguien de la reunión', e?.message));
+    throw linkRevoked();
+  }
   return { guestId, secret, call, meeting: { Meeting: r.meeting }, attendee: { Attendee: attendee } };
 }
 
@@ -771,6 +841,7 @@ export async function guestHeartbeat(guestId: string, secret: string): Promise<G
 export async function guestLeave(guestId: string, secret: string) {
   const g = await guestRow(guestId, secret);
   if (!g.left_at) await tx(async (c) => {
+    await holdChat(c, g.call_id);
     await c.query('UPDATE call_guests SET left_at = now() WHERE id = $1', [guestId]);
     if (!g.ended_at) await publish(c, g.conversation_id, g.call_id);
   });
@@ -795,6 +866,7 @@ export async function setTranscription(userId: string, callId: string, on: boole
     throw new ApiError(502, 'transcription_failed', on ? 'No se pudo iniciar la transcripción' : 'No se pudo detener la transcripción');
   }
   const dto = await tx(async (c) => {
+    await holdChat(c, callId);
     await c.query(`UPDATE calls SET transcribing = $2, ai_summary = ai_summary OR $3, transcription_stopped_at = CASE WHEN $2 THEN NULL ELSE now() END WHERE id = $1`, [callId, on, on && aiSummary]);
     const name = (await c.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
     // Queda en el chat quién la prendió o la apagó: todos saben que se está transcribiendo.
@@ -1105,6 +1177,7 @@ export async function enterRoom(userId: string, id: string, device: CallDevice =
 async function roomAgendaEvent(callId: string, room: { id: string; owner_id: string; title: string; code: string; source: string }) {
   if (room.source !== 'manual') return;
   await tx(async (c) => {
+    await holdChat(c, callId);
     const call = (await c.query('SELECT c.conversation_id, c.calendar_event_id, cv.workspace_id FROM calls c JOIN conversations cv ON cv.id = c.conversation_id WHERE c.id = $1 FOR UPDATE OF c', [callId])).rows[0];
     if (!call || call.calendar_event_id) return;
     // La zona horaria del dispositivo de su dueño (la que guarda el modo dormir, automática por defecto).

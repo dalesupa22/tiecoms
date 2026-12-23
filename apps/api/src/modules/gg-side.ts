@@ -70,7 +70,7 @@ export async function sourceMessages(userId: string, s: Src, opts: { limit?: num
       FROM messages m LEFT JOIN users u ON u.id = m.author_id
       WHERE m.conversation_id = $1 AND m.deleted_at IS NULL AND m.kind = 'text' AND NOT m.view_once
         AND (m.body <> '' OR ($3::uuid[] IS NOT NULL AND EXISTS (SELECT 1 FROM attachments a WHERE a.message_id = m.id AND a.deleted_at IS NULL)))
-        AND m.seq >= $2 AND ($3::uuid[] IS NULL OR m.id = ANY($3))
+        AND m.seq > $2 AND ($3::uuid[] IS NULL OR m.id = ANY($3))
       ORDER BY m.seq DESC LIMIT $4`,
     [s.conversationId, s.fromSeq, ids ?? null, opts.limit ?? CONTEXT],
   );

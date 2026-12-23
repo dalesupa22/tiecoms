@@ -51,7 +51,8 @@ Microsoft viven solo en el servidor; los clientes nunca los ven.
 - Microsoft: solo cuentas de trabajo o escuela (`/organizations`); sujeto `tid:oid`. El correo
   solo vale si viene con `xms_edov=true` (evita el ataque «nOAuth»). Sin eso no se crea ni
   se vincula ninguna cuenta.
-- Si ya existe una cuenta con ese correo y el proveedor lo garantiza, se vincula.
+- Si ya existe una cuenta con ese correo, se vincula solo si el proveedor manda sobre él: el Workspace o el Entra de la
+  empresa, o Gmail. Con Google y otro correo responde `sso_email_unverified`: entra con su contraseña.
 
 ## Empresas y dominios
 

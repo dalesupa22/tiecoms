@@ -722,8 +722,9 @@ const es = {
   'inbox.list': 'Lista', 'inbox.tree': 'Árbol', 'inbox.view': 'Vista de grupos', 'inbox.pinned': 'Fijados', 'inbox.recent': 'Recientes',
   'inbox.tab.all': 'Todo', 'inbox.tab.groups': 'Grupos', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Bandeja', 'inbox.filters': 'Filtros',
   'inbox.fUnread': 'Sin leer', 'inbox.fMentions': 'Menciones', 'inbox.nothing': 'Nada por aquí.', 'inbox.internal': 'Solo tu empresa',
-  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 'chat.newAbove': '↑ {n} nuevos',
-  'chat.jumpLatest': 'Ir al final', 'chat.jumpNew': 'Ir a los mensajes nuevos', 'chat.jumpMention': 'Ir a la mención',
+  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 
+  'chat.unreadBar': 'Mensajes sin leer', 'chat.unreadCount': '{n} sin leer', 'chat.unreadOne': '1 sin leer', 'chat.unreadFirstHint': 'Ir al primero sin leer', 'chat.unreadPrev': 'Sin leer anterior', 'chat.unreadNext': 'Siguiente sin leer', 'chat.readAll': 'Leer todo', 'chat.readAllHint': 'Marcar este chat como leído', 'chat.unreadFirst': 'Este es el primer mensaje sin leer.', 'chat.unreadNoneHere': 'No hay pendientes en este filtro. Elige Todo para ver otros temas.',
+  'chat.jumpLatest': 'Ir al final', 'chat.jumpMention': 'Ir a la mención',
   // Invitar desde «Agregar al grupo» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Nombre o correo', 'add.searchEmail': 'Escribe el correo de la persona', 'add.addN': 'Agregar ({n})',
   'add.inviteEmail': 'Invitar a {email}', 'add.send': 'Enviar invitación', 'add.sent': 'Invitación enviada a {email}', 'add.pendingTag': 'Pendiente',

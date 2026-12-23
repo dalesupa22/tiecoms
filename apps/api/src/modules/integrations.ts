@@ -15,7 +15,7 @@ import type {
   CreateIntegrationInput, IncomingWebhookInput, IntegrationCommentInput, IntegrationCreateIssueInput, IntegrationDTO,
   IntegrationSecretDTO, IntegrationUpdateIssueInput, UpdateIntegrationInput, WebhookTaskInput,
 } from '@tiecoms/contracts';
-import { conversationAccess } from '../access.ts';
+import { conversationAccess, lockAccount, lockChats } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, forbidden, notFound, unauthorized, taskNotFound } from '../errors.ts';
@@ -41,12 +41,13 @@ function toDTO(r: any): IntegrationDTO {
 
 const SELECT = `SELECT ig.*, (SELECT count(*) FROM integration_deliveries d WHERE d.integration_id = ig.id AND d.delivered_at IS NULL AND d.attempts > 0)::int AS failing FROM integrations ig`;
 
-/** Quien administra el espacio o la empresa dueña. Solo grupos de un espacio (no directos ni chats sueltos). */
+/** Quien administra el espacio (si de ese grupo no la sacó otra persona) o la empresa dueña. Solo grupos de un espacio (no directos ni chats sueltos). */
 async function assertIntegrationAdmin(c: Db, userId: string, conversationId: string) {
   const { rows } = await c.query(
     `SELECT c.id, c.kind, c.workspace_id, w.owning_org_id,
             EXISTS (SELECT 1 FROM workspace_memberships wm WHERE wm.workspace_id = c.workspace_id AND wm.user_id = $2
-                     AND wm.revoked_at IS NULL AND wm.role IN ('lead','admin')) AS ws_admin,
+                     AND wm.revoked_at IS NULL AND wm.role IN ('lead','admin'))
+              AND NOT EXISTS (SELECT 1 FROM conversation_memberships m WHERE m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NOT NULL AND m.removed_by <> m.user_id) AS ws_admin,
             EXISTS (SELECT 1 FROM organization_memberships om WHERE om.org_id = w.owning_org_id AND om.user_id = $2
                      AND om.role IN ('owner','admin')) AS org_admin
        FROM conversations c JOIN workspaces w ON w.id = c.workspace_id AND w.archived_at IS NULL
@@ -59,7 +60,9 @@ async function assertIntegrationAdmin(c: Db, userId: string, conversationId: str
   return { workspaceId: r.workspace_id as string, owningOrgId: r.owning_org_id as string };
 }
 
-async function loadOwned(c: Db, userId: string, integrationId: string) {
+async function loadOwned(c: Tx, userId: string, integrationId: string) {
+  await c.query('SELECT 1 FROM conversations WHERE id = (SELECT conversation_id FROM integrations WHERE id = $1) FOR NO KEY UPDATE', [integrationId]);
+  await lockAccount(c, userId);
   const { rows } = await c.query(`${SELECT} WHERE ig.id = $1 AND ig.revoked_at IS NULL`, [integrationId]);
   if (!rows[0]) throw notFound('Integración');
   await assertIntegrationAdmin(c, userId, rows[0].conversation_id);
@@ -91,8 +94,9 @@ export async function listIntegrations(userId: string, conversationId: string) {
 export async function createIntegration(userId: string, conversationId: string, input: z.infer<typeof CreateIntegrationInput>) {
   if (input.outgoingUrl) validateOutgoingUrl(input.outgoingUrl);
   return tx(async (c) => {
+    await lockChats(c, [conversationId]);
+    await lockAccount(c, userId);
     const { workspaceId } = await assertIntegrationAdmin(c, userId, conversationId);
-    await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [conversationId]);
     const n = (await c.query('SELECT count(*)::int AS n FROM integrations WHERE conversation_id = $1 AND revoked_at IS NULL', [conversationId])).rows[0].n;
     if (n >= MAX_PER_GROUP) throw badRequest(`Máximo ${MAX_PER_GROUP} integraciones por grupo`);
     // El bot: participante del grupo (y del espacio, que es lo que exige el control de acceso), sin empresa y sin sesión.
@@ -153,7 +157,6 @@ export async function revokeIntegration(userId: string, integrationId: string) {
   await tx(async (c) => {
     const cur = await loadOwned(c, userId, integrationId);
     await c.query('UPDATE integrations SET revoked_at = now() WHERE id = $1', [integrationId]);
-    await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [cur.conversation_id]);
     await c.query('UPDATE conversation_memberships SET removed_at = now() WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [cur.conversation_id, cur.bot_user_id]);
     await c.query('UPDATE workspace_memberships SET revoked_at = now() WHERE workspace_id = $1 AND user_id = $2', [cur.workspace_id, cur.bot_user_id]);
     await appendMessage(c, { conversationId: cur.conversation_id, authorId: userId, kind: 'system', body: sys('integration.removed', { name: cur.name }) });
@@ -161,6 +164,17 @@ export async function revokeIntegration(userId: string, integrationId: string) {
     await audit(c, userId, 'integration.revoked', { type: 'integration', id: integrationId, workspaceId: cur.workspace_id });
   });
   return { ok: true };
+}
+
+/**
+ * Quien tenía la clave ya no está en el grupo, o la suspendieron: deja de servir (`tokenHint` queda vacío) y se avisa en el chat, porque el sistema
+ * de afuera se queda sin conexión. El bot sigue: es del grupo. El aviso va en texto: las apps instaladas no conocen una clave `sys` nueva.
+ */
+export async function dropKey(c: Tx, ig: { id: string; conversation_id: string; workspace_id: string; name: string }, actorId: string) {
+  await c.query("UPDATE integrations SET token_hash = $2, token_hint = '', rotated_at = now() WHERE id = $1", [ig.id, sha256(newToken())]);
+  await appendMessage(c, { conversationId: ig.conversation_id, authorId: actorId, kind: 'system',
+    body: `La clave de la integración «${ig.name}» dejó de servir: la tenía alguien que ya no está aquí. Para reconectarla, quien administra saca una nueva en Integraciones.` });
+  await audit(c, actorId, 'integration.token_dropped', { type: 'integration', id: ig.id, workspaceId: ig.workspace_id });
 }
 
 // ---------- Lado del sistema externo (token del grupo) ----------

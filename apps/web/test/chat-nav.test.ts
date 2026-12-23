@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway } from '../src/chat-nav.ts';
+import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway, unreadStep } from '../src/chat-nav.ts';
 describe('long unread history', () => {
   it('keeps requiring older pages beyond the former three-page limit', () => {
     for (const first of [451, 401, 351, 301, 251, 201, 151, 101, 51]) expect(firstUnread([{ seq: first }], 0, 500, true)).toBe('older');
@@ -69,5 +69,19 @@ describe('lectura progresiva en pantalla', () => {
     expect(through).toBe(14);
     expect(unreadWhileAway(10, through, 15, 1, seen)).toBe(1);
     expect(unreadWhileAway(10, 15, 15, 0, seen)).toBe(0);
+  });
+});
+
+describe('unreadStep (flechas de sin leer)', () => {
+  const at = (...tops: number[]) => tops.map((top, i) => ({ seq: i + 1, top }));
+  it('avanza al siguiente aunque el actual sea más alto que el panel', () => {
+    expect(unreadStep(at(100, 1900, 3700), 100, 1)).toBe(2);
+  });
+  it('retrocede al inicio del que se está viendo por la mitad', () => {
+    expect(unreadStep(at(-900, 900), 100, -1)).toBe(1);
+  });
+  it('no inventa destino en los extremos', () => {
+    expect(unreadStep(at(100), 100, 1)).toBeNull();
+    expect(unreadStep(at(100), 100, -1)).toBeNull();
   });
 });

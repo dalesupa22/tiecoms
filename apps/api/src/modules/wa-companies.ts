@@ -13,6 +13,7 @@ import { audit, pool, tx } from '../db.ts';
 import { badRequest, notFound } from '../errors.ts';
 import { orgLook } from '../security.ts';
 import { loadProfiles } from './company.ts';
+import { VISIBLE } from './issues.ts';
 import { avatarUrl } from './profile.ts';
 import { ownChat, phoneLabel, whoSql } from './whatsapp.ts';
 import { visibleWaChatSql } from './wa-privacy.ts';
@@ -159,9 +160,8 @@ export async function groupCompanies(userId: string, accountId: string, jid: str
   // Tareas en común con quienes están en chaggu (las que veo: mías o donde ambos somos responsables o la creamos).
   const commonTasks = matchedIds.length ? (await pool.query(
     `SELECT i.id, i.title, i.status, i.due_date, i.assignee_ids, i.created_by, t.uid FROM issues i
-       JOIN unnest($2::uuid[]) AS t(uid) ON (t.uid = ANY(i.assignee_ids) OR i.created_by = t.uid)
-      WHERE ($1 = ANY(i.assignee_ids) OR i.created_by = $1) AND i.status <> 'cancelled'
-        AND (i.visibility = 'all' OR EXISTS (SELECT 1 FROM issue_viewers v WHERE v.issue_id = i.id AND v.user_id = $1))
+       JOIN unnest($2::uuid[]) AS t(uid) ON (t.uid = ANY(i.assignee_ids) OR i.created_by = t.uid) ${VISIBLE}
+        AND ($1 = ANY(i.assignee_ids) OR i.created_by = $1) AND i.status <> 'cancelled'
       ORDER BY (i.status = 'done'), i.due_date NULLS LAST, i.updated_at DESC LIMIT 400`, [userId, matchedIds])).rows : [];
 
   const people: WaGroupPersonDTO[] = raws.map((r) => {
@@ -221,16 +221,13 @@ export async function groupCompanies(userId: string, accountId: string, jid: str
     c.groupsInCommon = byKey.size;
   }
 
-  // Tareas del grupo: las creadas desde este grupo y las del grupo de chaggu vinculado (o al que se invitó).
+  // Tareas del grupo que hoy puedo ver: las creadas desde este grupo y las del grupo de chaggu vinculado (o al que se invitó).
   const linked: string | null = chat.linked_conversation_id ?? chat.invite_conversation_id ?? null;
   const t = await pool.query(
     `SELECT i.id, i.title, i.status, i.due_date, i.origin_message_id, i.wa_chat_jid, u.name AS owner_name, regexp_replace(COALESCE(u.profile_phone, ''), '\\D', '', 'g') AS owner_digits
-       FROM issues i LEFT JOIN users u ON u.id = i.owner_id
-      WHERE i.status <> 'cancelled' AND (
-              (i.wa_account_id = $1 AND i.wa_chat_jid = $2 AND (i.created_by = $3 OR $3 = ANY(i.assignee_ids) OR i.visibility = 'all'))
-           OR ($4::uuid IS NOT NULL AND i.conversation_id = $4 AND i.visibility = 'all'
-               AND EXISTS (SELECT 1 FROM conversation_memberships cm WHERE cm.conversation_id = $4 AND cm.user_id = $3 AND cm.removed_at IS NULL)))
-      ORDER BY (i.status = 'done'), i.due_date NULLS LAST, i.created_at DESC LIMIT 200`, [accountId, jid, userId, linked]);
+       FROM issues i LEFT JOIN users u ON u.id = i.owner_id ${VISIBLE}
+        AND i.status <> 'cancelled' AND ((i.wa_account_id = $2 AND i.wa_chat_jid = $3) OR (i.conversation_id = $4::uuid AND i.visibility = 'all'))
+      ORDER BY (i.status = 'done'), i.due_date NULLS LAST, i.created_at DESC LIMIT 200`, [userId, accountId, jid, linked]);
   const tasks: WaGroupTaskDTO[] = t.rows.map((r) => ({
     id: r.id, title: r.title, status: statusOf(r.status), owner: r.owner_name ?? null,
     ownerPhone: r.owner_digits ? (people.find((p) => p.phone && p.phone.replace(/\D/g, '').slice(-10) === r.owner_digits.slice(-10))?.phone ?? null) : null,

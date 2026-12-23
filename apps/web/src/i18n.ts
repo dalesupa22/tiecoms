@@ -180,6 +180,11 @@ const es = {
   'cal.card': 'Evento de {name}', 'cal.cardGoing': '{n} de {total} asistirán', 
   'update.web': 'Hay una versión nueva de chaggu.', 'update.reload': 'Recargar',
   'update.desktop': 'Actualización disponible · chaggu {v} para escritorio.', 'update.download': 'Descargar',
+  'update.now': 'Actualizar', 'update.getting': 'Bajando chaggu {v}…', 'update.installing': 'Actualizando… chaggu se cierra y vuelve a abrir.',
+  'update.ready': 'chaggu {v} está lista. Se cierra y vuelve a abrir en unos segundos.', 'update.inCall': 'Termina la llamada y vuelve a tocar «Actualizar».',
+  'update.loose': '¿Actualizar ahora? Se pierde lo que tienes sin guardar o sin enviar.', 'update.wait': 'Todavía no',
+  'update.offline': 'Sin conexión. Vuelve a tocar «Actualizar» cuando regrese.', 'update.gone': 'Ya tienes la última versión.',
+  'update.failed': 'No se pudo actualizar sola. Descarga chaggu {v} e instálala.',
   // Temas (docs/TEMAS.md)
   'topic.unreadN': '{n} sin leer', 'topic.nextPending': '✓ Al día aquí · Siguiente: {name} ({n}) →', 'topic.all': 'Todo', 'topic.general': 'General', 'topic.generalHint': 'Solo los mensajes sin tema', 'topic.allHint': 'Todos los mensajes, con y sin tema', 'topic.new': 'Nuevo', 'topic.newFree': 'Nuevo · {n} libre', 'topic.newFreeN': 'Nuevo · {n} libres', 'topic.archivedN': 'Archivados {n}',
   'topic.bar': 'Temas del chat', 'topic.newTitle': 'Nuevo tema', 'topic.namePh': 'Finanzas', 'topic.left': 'Quedan {n} de {max}.', 'topic.create': 'Crear',

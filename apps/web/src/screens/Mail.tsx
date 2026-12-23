@@ -923,7 +923,7 @@ function ReplyBox({ email, onSent }: { email: SharedMailDTO; onSent: () => void 
       <div className="small muted">{t('mail.meta.to')}: {to.map(who).join(', ')} · {t('mail.from')}: {email.accountEmail}</div>
       <label className="mail-cc small">CC <input className="input" value={cc} onChange={(e) => setCc(e.target.value)} placeholder={t('mail.ccPh')} /></label>
       {badCc && <div className="error small">{t('mail.badCc')}</div>}
-      <textarea className="input mail-reply-text" rows={6} value={body} maxLength={20000} autoFocus placeholder={t('mail.replyPh')} onChange={(e) => setBody(e.target.value)} />
+      <textarea data-kept="" className="input mail-reply-text" rows={6} value={body} maxLength={20000} autoFocus placeholder={t('mail.replyPh')} onChange={(e) => setBody(e.target.value)} />
       <div className="row" style={{ flexWrap: 'wrap', gap: 6 }}>
         <button className="btn small" disabled={!!busy} onClick={() => void gg()}>{busy === 'draft' ? t('mail.ggWorking') : `✨ ${t('mail.gg')}`}</button>
         <span className="small muted">{email.commentCount ? t('mail.ggHint', { n: email.commentCount }) : t('mail.ggHintNone')}</span>

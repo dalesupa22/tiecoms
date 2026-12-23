@@ -2,6 +2,7 @@
  * Llamadas en la web: botones del encabezado, franja «llamada en curso», aviso de llamada entrante,
  * panel flotante de la llamada (con subtítulos y el interruptor de transcripción) y la transcripción guardada.
  */
+import { calling } from '../leaving.ts';
 import { Icon } from '../icons.tsx';
 import { Suspense, lazy, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { createPortal } from 'react-dom';
@@ -62,6 +63,7 @@ let ringTimer: ReturnType<typeof setTimeout> | null = null;
 export function showIncomingCall(call: CallDTO, callerName: string, title: string | null) {
   if (currentCall()?.call.id === call.id) return;
   ringing = { call, callerName, title };
+  calling.add('ring');
   ringListeners.forEach((l) => l());
   // Quien llama ve «Sonando…» (CH029).
   void client.ringingCall(call.id).catch(() => {});
@@ -73,7 +75,7 @@ export function showIncomingCall(call: CallDTO, callerName: string, title: strin
   // Deja de sonar a los 45 s si nadie contesta.
   ringTimer = setTimeout(dismissRing, 45_000);
 }
-function dismissRing() { stopRingtone(); flashTitle(null); ringing = null; ringListeners.forEach((l) => l()); }
+function dismissRing() { stopRingtone(); flashTitle(null); ringing = null; calling.delete('ring'); ringListeners.forEach((l) => l()); }
 /** Contesté o rechacé en otro de mis dispositivos (call.answered / call.declined): aquí deja de sonar. */
 export function dismissIncomingCall(callId: string) { if (ringing?.call.id === callId) dismissRing(); }
 

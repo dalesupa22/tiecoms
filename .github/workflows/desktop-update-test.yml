@@ -1,0 +1,25 @@
+# «Actualizar» en un Windows de verdad: instala una versión vieja de prueba y comprueba que el .exe se actualiza solo y que el .msi ofrece «Descargar».
+# No publica nada ni usa la llave real. Corre a mano o cuando cambia el actualizador (docs/ACTUALIZAR.md).
+name: desktop-update-test
+on:
+  workflow_dispatch:
+  push:
+    branches: [principal]
+    paths: ['apps/desktop/src-tauri/src/actualizar.rs', 'apps/desktop/src-tauri/Cargo.lock', 'apps/desktop/scripts/actualizar.mjs', 'apps/desktop/pruebas/**', 'apps/web/src/updater*.ts', '.github/workflows/desktop-update-test.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with: { workspaces: apps/desktop/src-tauri }
+      - run: npm ci --ignore-scripts
+      - run: node apps/desktop/pruebas/actualizar-windows.mjs

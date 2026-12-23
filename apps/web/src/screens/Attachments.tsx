@@ -1,3 +1,4 @@
+import { useLoose } from '../unsaved.ts';
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import { createPortal, flushSync } from 'react-dom';
 import type { AttachmentDTO } from '@tiecoms/contracts';
@@ -452,6 +453,7 @@ async function makeThumb(file: File): Promise<Blob | null> {
 /** Sube en cuanto se eligen; al enviar se usan los ids. */
 export function useDrafts(conversationId: string) {
   const [drafts, setDrafts] = useState<Draft[]>([]);
+  useLoose(drafts.length > 0);
   const alive = useRef(true);
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
   const patch = (key: string, p: Partial<Draft>) => { if (alive.current) setDrafts((ds) => ds.map((d) => (d.key === key ? { ...d, ...p } : d))); };

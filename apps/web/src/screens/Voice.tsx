@@ -1,3 +1,4 @@
+import { useLoose } from '../unsaved.ts';
 import { Icon } from '../icons.tsx';
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import type { AttachmentDTO } from '@tiecoms/contracts';
@@ -46,6 +47,7 @@ export function VoiceRecorder({ conversationId, onSent, viewOnce }: { conversati
   const [live, setLive] = useState<number[]>([]);
   const [cancelHint, setCancelHint] = useState(false);
   const [pending, setPending] = useState<{ blob: Blob; durationMs: number; waveform: number[] } | null>(null);
+  useLoose(state !== 'idle' || !!pending);
 
   const gesture = useRef(0);
   const held = useRef(false);

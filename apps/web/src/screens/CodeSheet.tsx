@@ -5,6 +5,7 @@
  * «Editar» quita el solo-lectura; lo editado se descarga o se manda al mismo chat como archivo nuevo (el original
  * no se toca). Se carga perezoso desde Attachments.tsx: nada de esto pesa hasta abrir un archivo.
  */
+import { useLoose } from '../unsaved.ts';
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentDTO } from '@tiecoms/contracts';
@@ -50,6 +51,7 @@ export default function CodeSheet({ a, conversationId, onClose }: { a: Attachmen
   const [editing, setEditing] = useState(false);
   const [wrapped, setWrapped] = useState(() => /\.(md|markdown|txt|text|log|csv|tsv|rst)$/i.test(a.name));
   const [dirty, setDirty] = useState(false);
+  useLoose(dirty);
   const [sending, setSending] = useState(false);
   const html = isHtmlFile(a);
   // En HTML se abre en «Vista»; preview guarda el texto que se está mostrando (el editado, si lo hay).

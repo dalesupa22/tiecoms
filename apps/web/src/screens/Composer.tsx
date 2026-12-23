@@ -356,7 +356,7 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
           {refPicker.view}
           {emoji.view}
           <MentionMirror text={text} tokens={tokens} taRef={input} refRanges={refsFor(text, refTokens)} />
-          <textarea
+          <textarea data-kept=""
             ref={input} rows={1} value={text} placeholder={placeholder} aria-label={t('common.message')}
             onSelect={(e) => setCaret(e.currentTarget.selectionStart)}
             onChange={(e) => {

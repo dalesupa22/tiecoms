@@ -1369,6 +1369,17 @@ button.topic-tag:hover { filter: brightness(.96); }
 .notify-bar .btn.ghost { background: transparent; border-color: transparent; color: var(--paper); opacity: .8; }
 @media (max-width: 600px) { .notify-bar { flex-direction: column; align-items: stretch; } .notify-bar-btns { justify-content: flex-end; } }
 .update-bar .btn.primary { background: var(--accent-fill); border-color: var(--accent-fill); color: var(--on-accent); }
+.update-bar { overflow: hidden; }
+.update-bar .btn { flex-shrink: 0; }
+.update-bar .btn[aria-disabled="true"] { opacity: .5; cursor: default; }
+.update-pct { flex-shrink: 0; font-variant-numeric: tabular-nums; font-weight: 700; }
+.update-line { position: absolute; left: 0; right: 0; bottom: 0; width: 100%; height: 3px; border: 0; appearance: none; background: transparent; color: var(--accent-fill); }
+.update-line::-webkit-progress-bar { background: transparent; }
+.update-line::-webkit-progress-value { background: var(--accent-fill); transition: width .2s linear; }
+.update-line::-moz-progress-bar { background: var(--accent-fill); }
+.update-line:indeterminate { background: linear-gradient(90deg, transparent, var(--accent-fill), transparent) 0 0 / 40% 100% no-repeat; animation: update-line 1.1s linear infinite; }
+@keyframes update-line { from { background-position: -70% 0; } to { background-position: 170% 0; } }
+@media (prefers-reduced-motion: reduce) { .update-line:indeterminate { animation: none; background: var(--accent-fill); } }
 
 
 /* ---------- Llamadas (Chime SDK) ---------- */

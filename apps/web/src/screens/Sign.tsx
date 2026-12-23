@@ -6,6 +6,7 @@
  * coordenadas son proporciones de la página tal como se ve, igual que las espera el servidor, que
  * estampa el PDF y responde en el hilo con el firmado.
  */
+import { useLoose } from '../unsaved.ts';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentDTO, SignatureDTO, SignInfoDTO, SignPlacementInput } from '@tiecoms/contracts';
@@ -118,6 +119,7 @@ export default function PdfSheet({ a, office, startSigning = false, onClose }: {
   }, [a.id, a.url, isOffice]);
 
   const dirty = marks.length > 0;
+  useLoose(dirty);
   const close = useCallback(() => {
     if (dirty && !window.confirm(t('sign.discard'))) return;
     onClose();

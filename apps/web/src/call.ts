@@ -5,6 +5,7 @@
  * - Transcripción: el SDK entrega frases parciales (subtítulos en vivo) y finales; las finales se mandan
  *   al API en lotes para guardarlas (el API deduplica, todos los participantes las reportan).
  */
+import { calling } from './leaving.ts';
 import type { AccountEvent, CallDTO, CallJoinDTO, CallKind, CallTranscriptSegmentInput, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
 import { callUserId } from '@tiecoms/contracts';
 import { apiUrl, client } from './app-client.ts';
@@ -40,7 +41,7 @@ export const canShareScreen = () => typeof navigator !== 'undefined' && !!naviga
 type Listener = (v: CallView | null) => void;
 let view: CallView | null = null;
 const listeners = new Set<Listener>();
-const emit = () => { for (const l of listeners) l(view); };
+const emit = () => { if (view && view.phase !== 'ended') calling.add('live'); else calling.delete('live'); for (const l of listeners) l(view); };
 const patch = (p: Partial<CallView>) => { if (view) { view = { ...view, ...p }; emit(); syncRecorder(); } };
 export function subscribeCall(l: Listener) { listeners.add(l); l(view); return () => { listeners.delete(l); }; }
 export const currentCall = () => view;

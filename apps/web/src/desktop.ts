@@ -13,14 +13,16 @@ import { navigate } from './router.ts';
 import { isPending } from './inbox.ts';
 import { inboxNow } from './use-inbox.ts';
 import { currentTheme, subscribeTheme, themePreference } from './theme.ts';
+import { backAfterUpdate } from './update-desktop.tsx';
 import { setOsAlerts, type OsAlerts } from './webpush.ts';
 
 async function consumeLink() {
   // Rust guarda el último destino y avisa. Consumirlo una sola vez aunque coincidan aviso y arranque.
   const path = await invoke<string | null>('take_pending_path');
-  if (!path?.startsWith('/') || path.startsWith('//')) return;
+  if (!path?.startsWith('/') || path.startsWith('//')) return false;
   clearDesktopNotice();
   navigate(path);
+  return true;
 }
 
 /** Llamada entrante (CH038): la ventana vuelve aunque esté minimizada y pide atención hasta que la miren. */
@@ -53,7 +55,10 @@ export async function initDesktop() {
   void checkOsAlerts(true);
   window.addEventListener('focus', () => void checkOsAlerts(false));
   await listen('chaggu:navigate', () => { void consumeLink(); });
-  await consumeLink();
+  const back = backAfterUpdate(), mac = navigator.userAgent.includes('Mac');
+  // Windows vuelve a abrir la app con el enlace con que arrancó antes de actualizar: ese ya se atendió.
+  if (back && !mac) await invoke('take_pending_path');
+  if (!(await consumeLink()) && back) navigate(back, true);
 
   // Tema: la barra de título nativa y el fondo de la ventana acompañan a la web; Rust lo guarda para el próximo arranque.
   let sentTheme = '';
@@ -67,7 +72,6 @@ export async function initDesktop() {
   syncTheme();
 
   const win = getCurrentWindow();
-  const mac = navigator.userAgent.includes('Mac');
   const syncDock = badgeWriter((n) => win.setBadgeCount(n > 0 ? n : undefined));
   let lastChats = -1, lastMessages = 0, lastRows: unknown;
   const update = () => {

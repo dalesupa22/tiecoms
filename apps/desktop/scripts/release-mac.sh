@@ -46,3 +46,11 @@ spctl -a -vvv -t open --context context:primary-signature "$DMG"
 mkdir -p "$OUT/desktop-$VERSION"
 cp "$DMG" "$OUT/desktop-$VERSION/Chaggu-$VERSION-mac.dmg"
 echo "Listo: $OUT/desktop-$VERSION/Chaggu-$VERSION-mac.dmg"
+
+# El paquete con el que las apps instaladas se actualizan solas, y su actualizar.json (docs/ACTUALIZAR.md). Solo Mac: Windows va aparte.
+KEY="${CHAGGU_UPDATER_KEY:-$HOME/.config/mobile-publishing/secrets/chaggu-actualizador.key}"
+[ -s "$KEY" ] || { echo "Falta la llave del actualizador en $KEY: esta versión no le llegaría sola a nadie" >&2; exit 1; }
+mkdir -p "$OUT/desktop-$VERSION/macos"
+rm -rf "$OUT/desktop-$VERSION/macos/$PRODUCT.app"
+ditto "$APP" "$OUT/desktop-$VERSION/macos/$PRODUCT.app"
+CHAGGU_UPDATER_KEY="$KEY" node scripts/actualizar.mjs "$OUT/desktop-$VERSION" "$VERSION" mac

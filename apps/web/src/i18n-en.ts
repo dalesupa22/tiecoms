@@ -170,6 +170,11 @@ export const en: Record<Key, string> = {
   'cal.card': 'Event by {name}', 'cal.cardGoing': '{n} of {total} going', 
   'update.web': 'A new version of chaggu is available.', 'update.reload': 'Reload',
   'update.desktop': 'Update available · chaggu {v} for desktop.', 'update.download': 'Download',
+  'update.now': 'Update', 'update.getting': 'Downloading chaggu {v}…', 'update.installing': 'Updating… chaggu will close and open again.',
+  'update.ready': 'chaggu {v} is ready. It closes and opens again in a few seconds.', 'update.inCall': 'Finish the call, then tap “Update” again.',
+  'update.loose': 'Update now? You’ll lose what you haven’t saved or sent.', 'update.wait': 'Not yet',
+  'update.offline': 'No connection. Tap “Update” again when it’s back.', 'update.gone': 'You already have the latest version.',
+  'update.failed': 'It couldn’t update itself. Download chaggu {v} and install it.',
   // Topics (docs/TEMAS.md)
   'topic.unreadN': '{n} unread', 'topic.nextPending': '✓ All caught up here · Next: {name} ({n}) →', 'topic.all': 'All', 'topic.general': 'General', 'topic.generalHint': 'Only messages without a topic', 'topic.allHint': 'Every message, with or without a topic', 'topic.new': 'New', 'topic.newFree': 'New · {n} left', 'topic.newFreeN': 'New · {n} left', 'topic.archivedN': 'Archived {n}',
   'topic.bar': 'Chat topics', 'topic.newTitle': 'New topic', 'topic.namePh': 'Finance', 'topic.left': '{n} of {max} left.', 'topic.create': 'Create',

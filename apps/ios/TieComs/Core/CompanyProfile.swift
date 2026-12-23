@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 // El perfil de una empresa (CH125 · docs/GRUPOS.md, «El perfil de una empresa»; Company.tsx y company-profile.ts): quién es,
 // según ella, y todo lo que tengo con ella.
@@ -50,8 +51,13 @@ extension AppStore {
     /// Sin red, o con un servidor que todavía no tiene la ruta, queda lo que ya se sabe de ella: no es un error que mostrar.
     func loadOrgProfile(_ id: String) async {
         let stamp = sessionStamp
-        guard let p: OrgProfileDTO = try? await api.request("/organizations/\(id)/profile"), stamp == sessionStamp, orgProfiles[id] != p else { return }
-        orgProfiles[id] = p
+        do {
+            let p: OrgProfileDTO = try await api.request("/organizations/\(id)/profile")
+            if stamp == sessionStamp, orgProfiles[id] != p { orgProfiles[id] = p }
+        } catch let e as ApiRequestError where e.status == 403 {
+            // Ya no tengo acceso: lo guardado (papeles, contactos) no se sigue mostrando.
+            if stamp == sessionStamp { orgProfiles[id] = nil }
+        } catch {}
     }
 }
 
@@ -107,4 +113,113 @@ extension AppStore {
     }
     /// ¿Lo escribí yo con un alias?
     func isOwnAlias(_ m: MessageDTO) -> Bool { m.anon.map { anonMine[m.conversationId]?.contains($0.key) ?? false } ?? false }
+    /// Los mismos mensajes, con los de mis alias puestos a mi nombre: para las reglas que cuentan lo que no he leído.
+    func asMine(_ messages: [MessageDTO], in conversationId: String) -> [MessageDTO] {
+        guard let me = me?.id, anonMine[conversationId]?.isEmpty == false else { return messages }
+        return messages.map { m in guard isOwnAlias(m) else { return m }; var x = m; x.authorId = me; return x }
+    }
+
+    /// Un aviso de un alias que aún no sé de quién es: primero se pregunta si es mío. Si lo es, no suena ni cuenta.
+    func announceAlias(_ m: MessageDTO) async {
+        let stamp = sessionStamp
+        await loadAnonMine(m.conversationId)
+        guard stamp == sessionStamp else { return }
+        guard isOwnAlias(m) else { return announce(m) }
+        namedOK.remove(m.conversationId)
+        if let c = meta(m.conversationId), c.lastMessageSeq == m.seq, c.unread == 1 {
+            patchMeta(m.conversationId) { $0.lastReadSeq = m.seq; $0.unread = 0 }
+        }
+    }
+
+    /// Mío con mi nombre o con mi alias: no me avisa ni me cuenta como sin leer.
+    func isMine(_ m: MessageDTO) -> Bool { m.authorId == me?.id || isOwnAlias(m) }
+
+    // MARK: Desde el iPhone no se escribe en anónimo
+
+    /// «Con mi nombre o en anónimo» se escoge en la web y queda solo en ese navegador: el teléfono no puede saberlo. Por eso,
+    /// donde se puede escribir así (o ya escribí así), nada sale con mi nombre sin que antes lo diga yo.
+    func needsNameConsent(_ id: String) -> Bool {
+        (meta(id)?.anonAllowed == true || anonMine[id]?.isEmpty == false) && !namedOK.contains(id)
+    }
+
+    /// Corre `run` cuando se puede escribir con mi nombre en ese chat: ya, o después de que lo confirme.
+    func withName(_ id: String, _ run: @escaping () -> Void, no: @escaping () -> Void = {}) {
+        guard needsNameConsent(id) else { return run() }
+        if let i = nameAsks.firstIndex(where: { $0.conversationId == id }) {
+            nameAsks[i].yes.append(run); nameAsks[i].no.append(no)
+            if i == 0 && !nameAlertShowing() { presentNameAsk() }
+            return
+        }
+        nameAsks.append(NameAsk(conversationId: id, yes: [run], no: [no]))
+        if nameAsks.count == 1 || !nameAlertShowing() { presentNameAsk() }
+    }
+
+    /// La misma pregunta para lo que se envía esperando respuesta del servidor. Si dice que no, no sale y se dice por qué.
+    func requireName(_ ids: [String]) async throws {
+        for id in ids where needsNameConsent(id) {
+            let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+                withName(id, { c.resume(returning: true) }, no: { c.resume(returning: false) })
+            }
+            guard ok else { throw ApiRequestError(status: 400, code: "anon_not_sent", message: L("anon.phoneNotSent")) }
+        }
+    }
+
+    /// gg nombra el destino, no el chat: si el nombre es el de un chat donde se escribe en anónimo, se pregunta.
+    func requireName(target: String) async throws {
+        guard let d = data, !target.isEmpty else { return }
+        let ids = d.conversations.filter { needsNameConsent($0.id) && target.localizedCaseInsensitiveContains(Naming.title(d, $0)) }.map(\.id)
+        try await requireName(ids)
+    }
+
+    private func presentNameAsk() {
+        guard let ask = nameAsks.first else { return }
+        let chat = data.flatMap { d in meta(ask.conversationId).map { Naming.title(d, $0) } } ?? ""
+        let stamp = sessionStamp
+        namePrompt(L("anon.phoneAskTitle"), L("anon.phoneAsk", ["chat": chat, "name": me?.name ?? ""])) { [weak self] ok in
+            guard let self, stamp == self.sessionStamp, self.nameAsks.first?.conversationId == ask.conversationId else { return }
+            let answered = self.nameAsks.removeFirst()
+            if ok { self.namedOK.insert(answered.conversationId); answered.yes.forEach { $0() } }
+            else { self.show(L("anon.phoneNotSent")); answered.no.forEach { $0() } }
+            self.presentNameAsk()
+        }
+    }
+
+    /// Al cerrar sesión: lo que esperaba respuesta queda en «no».
+    func dropNameAsks() {
+        let waiting = nameAsks
+        nameAsks = []; namedOK = []
+        waiting.forEach { $0.no.forEach { $0() } }
+    }
+
+    /// Deja un texto al final del borrador guardado de ese chat (una respuesta desde el aviso que no se envió).
+    func keepAsDraft(_ conversationId: String, text: String) {
+        guard let me = me?.id ?? Prefs.lastUserId, let url = DraftStorage.url(server: api.baseURL.absoluteString, account: me, conversation: conversationId) else { return }
+        var draft = DraftStorage.load(url) ?? ComposerDraft(text: "", mentions: [], files: [], gifs: [], voice: nil)
+        draft.text = draft.text.isEmpty ? text : draft.text + "\n" + text
+        do { try DraftStorage.save(draft, to: url) } catch { show(L("draft.saveFailed")) }
+    }
+}
+
+struct NameAsk {
+    var conversationId: String
+    var yes: [() -> Void]
+    var no: [() -> Void]
+}
+
+/// La pregunta se presenta encima de lo que haya (también de una hoja). Sin ventana donde preguntar, la respuesta es «no».
+@MainActor enum NameAlert {
+    private static weak var shown: UIAlertController?
+    static var showing: Bool { shown?.presentingViewController != nil }
+    static func ask(_ title: String, _ message: String, _ answer: @escaping (Bool) -> Void) {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let windows = scenes.flatMap(\.windows)
+        var top = (windows.first(where: \.isKeyWindow) ?? windows.first)?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        guard let top else { return answer(false) }
+        let alert = UIAlertController(title: title, message: message, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: L("common.cancel"), style: .cancel) { _ in answer(false) })
+        alert.addAction(UIAlertAction(title: L("anon.phoneSend"), style: .default) { _ in answer(true) })
+        shown = alert
+        top.present(alert, animated: true)
+    }
 }

@@ -262,6 +262,23 @@ struct SettingsView: View {
     }
 }
 
+/// Que es una comunidad, con su cara, lo que dice de sí y cuánta gente hay.
+struct CommunityInvite: View {
+    let inv: InvitationPreviewDTO
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            CommunityFace(company: Company(id: "community:invite", name: inv.workspaceName, org: nil, community: inv.community), size: 52).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text([L("cm.kind"), inv.communityMembers > 0 ? L10n.count(inv.communityMembers, "cm.person", "cm.persons") : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                    .accessibilityIdentifier("invite.community")
+                if let text = inv.community?.description, !text.isEmpty { Text(text).font(.subheadline).foregroundStyle(Theme.textSecondary) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Invitación a un espacio: vista previa pública y "Unirme".
 struct InviteView: View {
     @Environment(AppStore.self) private var store
@@ -270,6 +287,7 @@ struct InviteView: View {
     @State private var inv: InvitationPreviewDTO?
     @State private var error: String?
     @State private var busy = false
+    @State private var checking = false
 
     var body: some View {
         NavigationStack {
@@ -280,6 +298,7 @@ struct InviteView: View {
                     if inv == nil && error == nil { ProgressView().frame(maxWidth: .infinity).accessibilityLabel(L("common.loading")) }
                     if let inv {
                         Text(L("invite.title")).font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText).textCase(.uppercase)
+                        if inv.isCommunity { CommunityInvite(inv: inv) }
                         Text(inv.workspaceName).font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                         Text(L("invite.by", ["name": inv.invitedByName, "org": inv.invitedByOrg.isEmpty ? "" : " · \(inv.invitedByOrg)", "role": L("role.\(inv.role)")]))
                             .foregroundStyle(Theme.textSecondary)
@@ -292,10 +311,13 @@ struct InviteView: View {
                         }
                         if inv.role == "guest" { Text(L("join.asGuest")).font(.footnote).foregroundStyle(Theme.textSecondary) }
                         if let email = inv.email { Text(L("invite.forEmail", ["email": email])).font(.footnote).foregroundStyle(Theme.textSecondary) }
-                        if !inv.valid {
+                        if !inv.valid && checking {
+                            ProgressView().frame(maxWidth: .infinity).accessibilityLabel(L("common.loading"))
+                        } else if !inv.valid {
                             ErrorBanner(text: L("invite.invalid"))
                         } else if store.status == .ready {
-                            Text(L("invite.as", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                            Text(L(inv.isCommunity ? "cm.joinAs" : "invite.as", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                                .accessibilityIdentifier("invite.as")
                             Button(action: accept) { Text(busy ? L("invite.accepting") : L("invite.join")) }
                                 .buttonStyle(PrimaryButtonStyle())
                                 .disabled(busy)
@@ -319,8 +341,14 @@ struct InviteView: View {
                 ToolbarItem(placement: .cancellationAction) { Button(L("common.close")) { dismiss() } }
             }
         }
-        .task(id: token) {
-            do { inv = try await store.previewInvitation(token) } catch { self.error = L10n.errorText(error) }
+        .task(id: "\(token)|\(store.status == .ready)") {
+            do {
+                let p = try await store.previewInvitation(token)
+                checking = !p.valid && store.status == .ready
+                inv = p
+                // Ya no sirve, pero con mi sesión puedo estar adentro: se intenta entrar, como la web, antes de pintarlo en rojo.
+                if checking { try? await store.acceptInvitation(token); checking = false }
+            } catch { self.error = L10n.errorText(error) }
         }
     }
 

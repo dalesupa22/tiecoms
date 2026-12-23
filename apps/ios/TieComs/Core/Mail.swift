@@ -226,6 +226,7 @@ extension AppStore {
         var json: [String: Any] = ["provider": p.rawValue, "messageId": messageId, "conversationIds": Array(conversationIds.prefix(10))]
         let c = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         if !c.isEmpty { json["comment"] = String(c.prefix(4000)) }
+        try await requireName(Array(conversationIds.prefix(10)))
         let data = try await api.requestData("/mail/share", method: "POST", json: json)
         return MailShareResult.decode(data).map { putMail($0) }
     }
@@ -244,6 +245,7 @@ extension AppStore {
         var json: [String: Any] = ["conversationIds": Array(conversationIds.prefix(10))]
         let c = comment.trimmingCharacters(in: .whitespacesAndNewlines)
         if !c.isEmpty { json["comment"] = String(c.prefix(4000)) }
+        try await requireName(Array(conversationIds.prefix(10)))
         let data = try await api.requestData("/mail/shared/\(emailId)/forward", method: "POST", json: json)
         return MailShareResult.decode(data).map { putMail($0) }
     }

@@ -97,6 +97,7 @@ private struct CompanyInfoList: View {
     @State private var paper: URL?
     /// El papel que se está pidiendo.
     @State private var asking: String?
+    @State private var openedPaper: String?
     @State private var busy = false
     /// Las partes que se pidieron ver completas.
     @State private var whole: Set<String> = []
@@ -147,7 +148,9 @@ private struct CompanyInfoList: View {
         .quickLookPreview($paper)
         .onChange(of: paper) { old, new in if let old, new == nil { AppStore.closePaper(old) } }
         .issueSheets(host: "company-\(box.id)")
-        .task(id: company.org?.id) { if let id = company.org?.id { await store.loadOrgProfile(id) } }
+        .task(id: "\(company.org?.id ?? "")|\(store.scopeRevision)") { if let id = company.org?.id { await store.loadOrgProfile(id) } }
+        // El papel abierto se cierra (y se borra) si dejo de poder verlo.
+        .onChange(of: p?.documents.map(\.id) ?? []) { _, ids in if paper != nil, !(openedPaper.map(ids.contains) ?? false) { paper = nil } }
     }
 
     // MARK: Quién es
@@ -389,7 +392,7 @@ private struct CompanyInfoList: View {
         guard asking == nil else { return }
         asking = doc.id
         Task {
-            do { paper = try await store.openPaper(doc, of: org) } catch { store.show(L10n.errorText(error)) }
+            do { paper = try await store.openPaper(doc, of: org); openedPaper = doc.id } catch { store.show(L10n.errorText(error)) }
             asking = nil
         }
     }

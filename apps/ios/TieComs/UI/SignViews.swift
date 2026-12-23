@@ -887,6 +887,8 @@ struct ConfirmSignSheet: View {
             "acceptBreakingSignatures": accept, "timeZone": TimeZone.current.identifier,
         ]
         do {
+            let chat = store.conversations.first { $0.value.messages.contains { $0.attachments.contains { $0.id == att.id } } }?.key ?? store.openConversationId
+            if let chat { try await store.requireName([chat]) }
             let r = try await store.api.signPdf(att.id, body: payload)
             if let m = r.message { store.upsertLocal(m) }
             UINotificationFeedbackGenerator().notificationOccurred(.success)

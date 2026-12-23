@@ -5,6 +5,7 @@ import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 
 /// Descarga autenticada (Bearer) con caché en memoria y en disco (Caches/TieComsAttachments).
 @MainActor
@@ -204,6 +205,8 @@ struct AttachmentsBlock: View {
     /// El archivo abierto en Quick Look (para su barra de acciones).
     @State private var previewAtt: AttachmentDTO?
     @Environment(\.askGgAboutMessage) private var askGgAboutMessage
+    /// Abre «Editar» (Word, Excel, PowerPoint); solo lo pone el chat.
+    @Environment(\.officeEditor) private var officeEditor
     /// Tareas: el visor solo comparte (sin gg ni tarea nueva).
     var shareOnly = false
 
@@ -222,7 +225,9 @@ struct AttachmentsBlock: View {
             if !media.isEmpty { grid(media) }
             ForEach(attachments.filter { $0.provenance != nil }) { a in if let p = a.provenance { ProvenanceCredits(provenance: p, mine: mine) } }
             ForEach(files) { f in
-                if f.isPdf { pdfChip(f) } else { fileChip(f) }
+                if f.isPdf { pdfChip(f) }
+                else if let officeEditor, !shareOnly, messageId != nil, conversationId != nil, OfficeRules.editable(f) { officeChip(f, officeEditor) }
+                else { fileChip(f) }
             }
         }
         .sheet(item: $textFile) { UTF8FileSheet(attachment: $0) }
@@ -312,6 +317,26 @@ struct AttachmentsBlock: View {
                 }
             }
         }
+    }
+
+    /// Word, Excel y PowerPoint: tocarlo abre Quick Look; «Editar» abre el editor (si el servidor lo ofrece).
+    private func officeChip(_ f: AttachmentDTO, _ editor: OfficeEditorPresenter) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            fileChip(f)
+            if OfficeStatus.shared.enabled(store.sessionStamp) {
+                Button { editor.item = .init(att: f) } label: {
+                    Text("✏️ " + L("att.editBtn")).font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 34)
+                        .background(Capsule().fill(mine ? Color.white.opacity(0.22) : Theme.surface))
+                        .foregroundStyle(mine ? Color.white : Theme.accentText)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("att.edit.\(f.id)")
+            }
+        }
+        .task(id: store.sessionStamp) { await OfficeStatus.shared.load(store) }
     }
 
     private func fileChip(_ f: AttachmentDTO, open: (() -> Void)? = nil) -> some View {
@@ -725,6 +750,213 @@ struct StagedAttachments: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
             }
+        }
+    }
+}
+
+// MARK: - Editar Word, Excel y PowerPoint (docs/EDITAR-OFFICE.md)
+
+enum OfficeRules {
+    static let extensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp"]
+
+    static func editable(_ a: AttachmentDTO) -> Bool {
+        !a.isVoice && a.url == "/api/v1/attachments/\(a.id)" && a.sizeBytes <= AttachmentRules.maxBytes
+            && extensions.contains((a.name as NSString).pathExtension.lowercased())
+    }
+}
+
+/// GET /office/status, una vez por sesión iniciada. Un servidor anterior responde 404: no se ofrece editar.
+@MainActor @Observable
+final class OfficeStatus {
+    static let shared = OfficeStatus()
+    private var known: (stamp: AppStore.SessionStamp, edit: Bool)?
+    @ObservationIgnored private var loading: AppStore.SessionStamp?
+
+    func enabled(_ stamp: AppStore.SessionStamp) -> Bool { known?.stamp == stamp && known?.edit == true }
+
+    func load(_ store: AppStore) async {
+        let stamp = store.sessionStamp
+        guard known?.stamp != stamp, loading != stamp else { return }
+        loading = stamp
+        defer { if loading == stamp { loading = nil } }
+        struct Status: Decodable { let edit: Bool }
+        // En una tarea aparte: la fila puede salir de pantalla antes de que responda.
+        let api = store.api
+        let result = await Task { () -> Bool? in
+            do { let s: Status = try await api.request("/office/status"); return s.edit }
+            catch let e as ApiRequestError where e.status == 404 { return false }
+            catch { return nil }
+        }.value
+        // Un fallo pasajero no se guarda: se vuelve a preguntar la próxima vez.
+        if let result, stamp == store.sessionStamp { known = (stamp, result) }
+    }
+}
+
+/// Qué documento se está editando. Vive en la pantalla del chat (no en la fila): los mensajes nuevos no cierran el editor.
+@MainActor @Observable
+final class OfficeEditorPresenter {
+    struct Item: Identifiable { let att: AttachmentDTO; var id: String { att.id } }
+    var item: Item?
+}
+
+private struct OfficeEditorKey: EnvironmentKey { static let defaultValue: OfficeEditorPresenter? = nil }
+extension EnvironmentValues {
+    var officeEditor: OfficeEditorPresenter? {
+        get { self[OfficeEditorKey.self] }
+        set { self[OfficeEditorKey.self] = newValue }
+    }
+}
+
+private struct OfficeEditorHost: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @State private var presenter = OfficeEditorPresenter()
+
+    func body(content: Content) -> some View {
+        @Bindable var presenter = presenter
+        content
+            .environment(\.officeEditor, presenter)
+            .fullScreenCover(item: $presenter.item) { OfficeEditorScreen(att: $0.att) }
+            .onChange(of: store.status) { _, status in if status != .ready { presenter.item = nil } }
+    }
+}
+
+extension View {
+    func officeEditorHost() -> some View { modifier(OfficeEditorHost()) }
+}
+
+/// Pide la sesión de edición y muestra la página del editor, que trae su propia barra (cerrar, enviar al chat).
+/// El «Cerrar» nativo solo está mientras carga o si no se pudo abrir.
+struct OfficeEditorScreen: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let att: AttachmentDTO
+    @State private var url: URL?
+    @State private var loaded = false
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if let url, failure == nil {
+                // Solo se ignora el área segura del equipo (la página la respeta sola); el teclado sí la encoge.
+                OfficeWebView(url: url, onLoad: { loaded = true }, onFail: { failure = $0 }, onClose: { dismiss() })
+                    .ignoresSafeArea(.container)
+            }
+            if let failure {
+                ContentUnavailableView {
+                    Label(L("att.editFailed"), systemImage: "exclamationmark.triangle")
+                } description: { Text(failure) }
+            } else if !loaded {
+                ProgressView()
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if !loaded || failure != nil {
+                Button(L("common.close")) { dismiss() }.padding()
+                    .accessibilityIdentifier("office.close")
+            }
+        }
+        .task { await open() }
+    }
+
+    private func open() async {
+        guard url == nil else { return }
+        struct Session: Decodable { let path: String }
+        let stamp = store.sessionStamp
+        do {
+            let s: Session = try await store.api.request("/attachments/\(att.id)/office-session", method: "POST", json: ["lang": L10n.lang])
+            guard stamp == store.sessionStamp else { return }
+            let origin = store.api.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard s.path.hasPrefix("/api/"), let u = URL(string: origin + s.path) else { failure = L("common.error"); return }
+            url = u
+        } catch { if !Task.isCancelled { failure = L10n.errorText(error) } }
+    }
+}
+
+private struct OfficeWebView: UIViewRepresentable {
+    let url: URL
+    let onLoad: () -> Void
+    let onFail: (String) -> Void
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        // Persistente: el aviso de bienvenida del editor, una vez cerrado, no vuelve.
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.accessibilityIdentifier = "office.web"
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        web.stopLoading()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let parent: OfficeWebView
+        init(_ parent: OfficeWebView) { self.parent = parent }
+
+        private func sameOrigin(_ u: URL) -> Bool {
+            u.scheme?.lowercased() == parent.url.scheme?.lowercased() && u.host?.lowercased() == parent.url.host?.lowercased() && u.port == parent.url.port
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            guard let u = action.request.url else { return decisionHandler(.cancel) }
+            if u.scheme?.lowercased() == "chagguoffice" {
+                decisionHandler(.cancel)
+                if u.host == "close" { parent.onClose() }
+                return
+            }
+            // Ventanas nuevas: no. El marco del editor (otro origen, recibe un POST): sí. La página principal no sale del API.
+            guard let frame = action.targetFrame else { return decisionHandler(.cancel) }
+            decisionHandler(!frame.isMainFrame || sameOrigin(u) ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+            if response.isForMainFrame, let status = (response.response as? HTTPURLResponse)?.statusCode, status >= 400 {
+                decisionHandler(.cancel)
+                parent.onFail(HTTPURLResponse.localizedString(forStatusCode: status))
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { parent.onLoad() }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { parent.onFail(L("common.error")) }
+
+        private func fail(_ error: Error) {
+            let e = error as NSError
+            // Las navegaciones que cancelamos nosotros no son un fallo.
+            if (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) || (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
+            parent.onFail(e.localizedDescription)
+        }
+
+        /// confirm() de la página: «hay cambios sin guardar».
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping @MainActor (Bool) -> Void) {
+            var top = webView.window?.rootViewController
+            while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+            guard let top else { return completionHandler(false) }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L("common.cancel"), style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: L("common.ok"), style: .default) { _ in completionHandler(true) })
+            top.present(alert, animated: true)
         }
     }
 }

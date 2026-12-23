@@ -138,9 +138,9 @@ struct PersonInfoList: View {
     /// Empresa (con su marca), «Invitado externo», «Bot» y «Admin del grupo».
     @ViewBuilder private func badges(org: OrganizationDTO?) -> some View {
         // Lo que alguien escribió de sí mismo no es su empresa: se dice que lo dice.
-        let says = org == nil ? filled(p.company) : nil, company = filled(p.company) ?? org?.name
+        let says = org == nil ? filled(p.company) : nil, company = org?.name
         let isAdmin = group.map { GroupAdmins.isAdmin($0, p.id) } ?? false, alone = org == nil && p.kind == "human" && !isBot
-        if company != nil || p.guest || isBot || isAdmin || alone {
+        if company != nil || says != nil || p.guest || isBot || isAdmin || alone {
             HStack(spacing: 6) {
                 if let org { CompanyChip(company: Company(org), label: company).accessibilityIdentifier("person.company") }
                 else if says != nil || alone {

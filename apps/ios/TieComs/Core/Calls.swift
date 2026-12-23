@@ -1510,6 +1510,7 @@ extension AppStore {
 
     /// Enviar el resumen o la transcripción a otro chat (sale como mensaje mío).
     func shareCall(_ callId: String, to conversationId: String, what: CallShareWhat) async throws {
+        try await requireName([conversationId])
         try await api.requestData("/calls/\(callId)/share", method: "POST", json: ["conversationId": conversationId, "what": what.rawValue])
     }
 }

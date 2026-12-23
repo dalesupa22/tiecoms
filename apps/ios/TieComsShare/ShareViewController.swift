@@ -143,8 +143,17 @@ final class ShareModel {
 
     /// `asGroup`: crea (o retoma, si ya existe con las mismas personas) el chat grupal con las personas de los
     /// directos elegidos —el mismo POST /chats que «Mensaje nuevo» de la app— y envía ahí una sola vez.
+    /// Ya dije que sí a enviar con mi nombre donde se puede escribir en anónimo (vale para este envío).
+    var namedConfirmed = false
+    /// La pregunta está a la vista; `asGroup` es lo que se había tocado.
+    var askingName: Bool?
+    var needsName: Bool { !namedConfirmed && targets.contains { selected.contains($0.id) && $0.anonAllowed } }
+
     func send(asGroup: Bool = false) async {
         guard let apiURL, canSend else { return }
+        // El grupo nuevo de «enviar en grupo» no permite anónimo.
+        if !asGroup && needsName { askingName = asGroup; return }
+        namedConfirmed = false
         sending = true
         error = nil
         let api = APIClient(baseURL: apiURL, secrets: KeychainSecretStore(apiURL: apiURL))
@@ -309,6 +318,10 @@ struct ShareExtensionView: View {
                 }
             }
             .navigationTitle(model.picking ? L("share.pickTitle") : L("share.header"))
+            .alert(L("anon.phoneAskTitle"), isPresented: Binding(get: { model.askingName != nil }, set: { if !$0 { model.askingName = nil } })) {
+                Button(L("anon.phoneSend")) { let group = model.askingName == true; model.askingName = nil; model.namedConfirmed = true; Task { await model.send(asGroup: group) } }
+                Button(L("common.cancel"), role: .cancel) { model.askingName = nil }
+            } message: { Text(L("anon.phoneAskShare")) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {

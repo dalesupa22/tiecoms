@@ -99,6 +99,7 @@ final class AssistantModel {
 
     func run(_ a: AssistantActionDTO, api: APIClient, editedText: String? = nil) async {
         guard let token = a.token else { return }
+        if a.kind == .sendMessage { do { try await confirmName(a.target) } catch { patch(a.id) { $0.error = L10n.errorText(error) }; return } }
         patch(a.id) { $0.status = .done; $0.error = nil; if let editedText { $0.text = editedText } }
         do {
             let out = try await api.assistantRun(token: token, text: editedText)
@@ -184,6 +185,8 @@ final class AssistantModel {
 
     /// El API de la sesión (lo fija la vista al montarse).
     @ObservationIgnored var apiRef: APIClient?
+    /// Antes de que gg mande algo a mi nombre a un chat donde se escribe en anónimo (AppStore.requireName).
+    @ObservationIgnored var confirmName: (String) async throws -> Void = { _ in }
 }
 
 // MARK: - Burbuja
@@ -286,7 +289,7 @@ struct AssistantPanel: View {
                 .accessibilityIdentifier("assistant.panel")
             }
         }
-        .onAppear { model.apiRef = store.api }
+        .onAppear { model.apiRef = store.api; model.confirmName = { [weak store] in try await store?.requireName(target: $0) } }
         .onDisappear { model.listener.cancel() }
         .alert(L("ai.consentTitle"), isPresented: $model.showConsentPrompt) {
             Button(L("common.cancel"), role: .cancel) { model.cancelConsent() }

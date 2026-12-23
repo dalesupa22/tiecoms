@@ -164,6 +164,8 @@
 "att.remove" = "Quitar adjunto";
 "att.retry" = "Reintentar";
 "att.signBtn" = "Firmar";
+"att.editBtn" = "Editar";
+"att.editFailed" = "No se pudo abrir el documento";
 "att.signedBy" = "✓ Firmado por {name}";
 "att.tooBig" = "«{name}» pesa más de 25 MB";
 "att.tooBigLarge" = "«{name}» pesa más de 150 MB";
@@ -3399,3 +3401,17 @@
 "org.proven" = "{org} comprobó que usa correos @{domain}.";
 "org.unproven" = "{org} está sin comprobar: ese nombre es lo que escribieron.";
 "pw.or" = "Google o de Microsoft";
+"chat.newHere" = "Nuevos";
+"chat.unreadCount" = "{n} sin leer";
+"chat.unreadOne" = "1 sin leer";
+"chat.unreadPrev" = "Sin leer anterior";
+"chat.unreadNext" = "Siguiente sin leer";
+"chat.readAll" = "Leer todo";
+"chat.readAllHint" = "Marcar este chat como leído";
+"anon.phoneAskTitle" = "¿Enviar con tu nombre?";
+"anon.phoneAsk" = "En «{chat}» se puede escribir en anónimo, pero desde el iPhone no: saldrá como {name}. Para escribir en anónimo, usa la web.";
+"anon.phoneAskShare" = "Ahí se puede escribir en anónimo, pero desde el iPhone no: saldrá con tu nombre.";
+"anon.phoneSend" = "Enviar con mi nombre";
+"anon.phoneNotSent" = "No se envió";
+"anon.phoneReplyKept" = "En este chat se puede escribir en anónimo. Tu respuesta quedó como borrador.";
+"cm.joinAs" = "Entrarás como {name}. Quienes están en la comunidad verán tu nombre, tu foto y tu empresa.";

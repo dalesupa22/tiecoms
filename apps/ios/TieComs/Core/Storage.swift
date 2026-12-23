@@ -136,11 +136,13 @@ enum ShareTargets {
         /// En un directo, la otra persona (humana). Con dos o más directos elegidos la extensión ofrece
         /// «Enviar en un grupo» (POST /chats con estas personas). nil en grupos, notas propias, gg y datos viejos.
         var peerId: String? = nil
+        /// Ahí se puede escribir en anónimo en la web: antes de enviar con mi nombre, se pregunta.
+        var anonAllowed: Bool = false
 
         init(id: String, title: String, subtitle: String, group: String? = nil, kind: String = "group", lastMessageAt: String? = nil,
-             avatarPath: String? = nil, isSide: Bool = false, peerId: String? = nil) {
+             avatarPath: String? = nil, isSide: Bool = false, peerId: String? = nil, anonAllowed: Bool = false) {
             self.id = id; self.title = title; self.subtitle = subtitle; self.group = group; self.kind = kind
-            self.lastMessageAt = lastMessageAt; self.avatarPath = avatarPath; self.isSide = isSide; self.peerId = peerId
+            self.lastMessageAt = lastMessageAt; self.avatarPath = avatarPath; self.isSide = isSide; self.peerId = peerId; self.anonAllowed = anonAllowed
         }
 
         init(from decoder: Decoder) throws {
@@ -154,6 +156,7 @@ enum ShareTargets {
             avatarPath = c.o("avatarPath")
             isSide = c.v("isSide", false)
             peerId = c.o("peerId")
+            anonAllowed = c.v("anonAllowed", false)
         }
     }
 
@@ -164,7 +167,7 @@ enum ShareTargets {
             return Target(id: c.id, title: Naming.title(d, c),
                    subtitle: d.workspaces.first(where: { $0.id == c.workspaceId })?.name ?? Naming.subtitle(d, c),
                    group: Naming.route(d, c), kind: c.kind.rawValue, lastMessageAt: c.lastMessageAt,
-                   avatarPath: c.avatarUrl ?? other?.avatarUrl, isSide: Naming.isSide(c), peerId: peer)
+                   avatarPath: c.avatarUrl ?? other?.avatarUrl, isSide: Naming.isSide(c), peerId: peer, anonAllowed: c.anonAllowed)
         }
     }
 

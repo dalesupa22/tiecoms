@@ -852,9 +852,12 @@ struct AuthResult: Decodable, Sendable {
     var refreshToken: String?
     var sessionId: String
     var user: UserDTO
+    /// A dónde entra quien acaba de crear su cuenta desde un enlace («/c/<grupo>»).
+    var next: String?
 
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
+        next = c.o("next")
         accessToken = try c.decode(String.self, forKey: AnyKey("accessToken"))
         accessExpiresAt = c.v("accessExpiresAt", "")
         refreshToken = c.o("refreshToken")
@@ -917,6 +920,9 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
     /// Es para entrar a una empresa como colega: la cuenta se crea con el enlace del equipo.
     var isTeam = false
     var isCommunity = false
+    /// Lo que se ve de la comunidad antes de entrar.
+    var community: CommunityInfoDTO?
+    var communityMembers = 0
     /// La hizo alguien a su nombre: a quien no tiene cuenta solo le sirve con el correo de su empresa.
     var workEmailOnly = false
     var proof: OrgProof?
@@ -926,6 +932,8 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
         let c = try container(decoder)
         isTeam = c.v("kind", "") == "org"
         isCommunity = c.contains(AnyKey("community")) && (try? c.decodeNil(forKey: AnyKey("community"))) == false
+        community = c.o("community")
+        communityMembers = (c.o("community") as CommunityPreviewCount?)?.memberCount ?? 0
         workEmailOnly = c.v("workEmailOnly", false)
         groupNames = c.v("groupNames", [String]()).filter { !$0.isEmpty }
         multiUse = c.v("multiUse", false)
@@ -942,6 +950,8 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
         valid = c.v("valid", false)
     }
 }
+
+private struct CommunityPreviewCount: Decodable { var memberCount: Int? }
 
 struct OrgInvitationPreviewDTO: Decodable, Equatable, Sendable {
     var orgName: String

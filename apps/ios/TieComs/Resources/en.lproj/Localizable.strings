@@ -164,6 +164,8 @@
 "att.remove" = "Remove attachment";
 "att.retry" = "Retry";
 "att.signBtn" = "Sign";
+"att.editBtn" = "Edit";
+"att.editFailed" = "Couldn't open the document";
 "att.signedBy" = "✓ Signed by {name}";
 "att.tooBig" = "“{name}” is larger than 25 MB";
 "att.tooBigLarge" = "“{name}” is larger than 150 MB";
@@ -3399,3 +3401,17 @@
 "org.proven" = "{org} proved that it uses @{domain} addresses.";
 "org.unproven" = "{org} has not been verified: that name is what they typed.";
 "pw.or" = "Google or Microsoft";
+"chat.newHere" = "New";
+"chat.unreadCount" = "{n} unread";
+"chat.unreadOne" = "1 unread";
+"chat.unreadPrev" = "Previous unread";
+"chat.unreadNext" = "Next unread";
+"chat.readAll" = "Read all";
+"chat.readAllHint" = "Mark this chat as read";
+"anon.phoneAskTitle" = "Send with your name?";
+"anon.phoneAsk" = "You can write anonymously in “{chat}”, but not from the iPhone: this will show as {name}. To write anonymously, use the web.";
+"anon.phoneAskShare" = "You can write anonymously there, but not from the iPhone: this will show your name.";
+"anon.phoneSend" = "Send with my name";
+"anon.phoneNotSent" = "Not sent";
+"anon.phoneReplyKept" = "You can write anonymously in this chat. Your reply was saved as a draft.";
+"cm.joinAs" = "You will join as {name}. People in the community will see your name, photo and company.";

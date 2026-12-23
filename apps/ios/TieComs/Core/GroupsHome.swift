@@ -73,6 +73,8 @@ struct GroupsHome: Equatable {
     static let shared = "shared"
     var own: [GroupBox] = []
     var companies: [GroupBox] = []
+    /// Cuántas son empresas de verdad: alguien que está a su nombre no lo es.
+    var companyCount: Int { companies.filter { $0.company?.personId == nil }.count }
     /// «Entre varias empresas».
     var several: GroupBox?
     var communities: [GroupBox] = []

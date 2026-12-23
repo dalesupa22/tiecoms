@@ -628,6 +628,7 @@ struct JoinWithCodeSheet: View {
 
 /// «{invitedByName} de {invitedByOrg} te invita a {groupNames} en {workspaceName}» (+ tercero / vencida).
 struct InvitePreviewSummary: View {
+    @Environment(AppStore.self) private var store
     let inv: InvitationPreviewDTO
     var body: some View {
         let org = inv.invitedByOrg.isEmpty ? "" : L("join.fromOrg", ["org": inv.invitedByOrg])
@@ -637,6 +638,12 @@ struct InvitePreviewSummary: View {
                  : L("join.preview", ["name": inv.invitedByName, "org": org, "groups": inv.groupNames.joined(separator: ", "), "space": inv.workspaceName]))
                 .font(.body).foregroundStyle(Theme.textPrimary)
                 .accessibilityIdentifier("join.preview")
+            OrgProofLine(proof: inv.proof)
+            if let email = inv.email { Text(L("invite.forEmail", ["email": email])).font(.footnote).foregroundStyle(Theme.textSecondary) }
+            if inv.isCommunity {
+                CommunityInvite(inv: inv)
+                Text(L("cm.joinAs", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
             if inv.role == "guest" { Text(L("join.asGuest")).font(.footnote).foregroundStyle(Theme.textSecondary) }
             if inv.multiUse { Text(L("join.multiUse")).font(.caption).foregroundStyle(Theme.textSecondary) }
             if !inv.valid { ErrorBanner(text: L("join.invalid")) }

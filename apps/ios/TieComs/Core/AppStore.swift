@@ -180,6 +180,15 @@ final class AppStore {
     var prefills: [String: String] = [:]
     /// Por chat, las claves de los alias que son míos: solo en memoria, para reconocer lo que escribí en anónimo.
     var anonMine: [String: Set<String>] = [:]
+    /// Chats donde ya confirmé que escribo con mi nombre (CompanyProfile.swift). Se olvida al salir del chat o de la app.
+    @ObservationIgnored var namedOK: Set<String> = []
+    /// Alias por los que ya se preguntó si son míos.
+    @ObservationIgnored var checkedAliases: Set<String> = []
+    @ObservationIgnored var nameAsks: [NameAsk] = []
+    @ObservationIgnored var namePrompt: (String, String, @escaping (Bool) -> Void) -> Void = { NameAlert.ask($0, $1, $2) }
+    @ObservationIgnored var nameAlertShowing: () -> Bool = { NameAlert.showing }
+    /// Sube cuando cambia a qué tengo acceso: el perfil de empresa abierto se vuelve a pedir.
+    var scopeRevision = 0
     @ObservationIgnored var communityTasks: [String: Task<Void, Never>] = [:]
     /// Sube cuando cambia algún árbol de archivos visible (drive.updated).
     var driveRevision = 0
@@ -485,7 +494,7 @@ final class AppStore {
     let api: APIClient
     @ObservationIgnored let socket: SocketIOClient
     @ObservationIgnored private let outbox: OutboxStore
-    @ObservationIgnored private weak var feedback: FeedbackSink?
+    @ObservationIgnored weak var feedback: FeedbackSink?
     @ObservationIgnored private var pendingLink: DeepLink?
     /// La invitación que se acepta sola al entrar: la de quien está creando su cuenta desde ella.
     @ObservationIgnored var joinOnEntry: String?
@@ -611,6 +620,7 @@ final class AppStore {
     /// Arranque: intenta reanudar la sesión guardada en el Keychain.
     func start() async {
         startedOnce = true
+        AppStore.clearPapers()
         status = .loading
         guard api.hasStoredSession else { appleIdentitySecrets.set(nil); status = .anonymous; return }
         await verifyAppleCredential()
@@ -656,10 +666,10 @@ final class AppStore {
     func login(email: String, password: String) async throws {
         invalidateSessionWork()
         let stamp = sessionStamp
-        _ = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+        let r = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     func signup(name: String, email: String, password: String, orgName: String?, orgInviteToken: String?, title: String?) async throws {
@@ -669,10 +679,10 @@ final class AppStore {
         if let from = arrival(orgInviteToken) { input["next"] = from }
         if let orgInviteToken { input["orgInviteToken"] = orgInviteToken } else if let orgName { input["orgName"] = orgName }
         if let title, !title.isEmpty { input["title"] = title }
-        _ = try await api.signup(input)
+        let r = try await api.signup(input)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     /// SSO con Google/Microsoft: PKCE S256 + ASWebAuthenticationSession + canje del código.
@@ -690,10 +700,10 @@ final class AppStore {
     func completeSSO(code: String, verifier: String) async throws {
         invalidateSessionWork()
         let stamp = sessionStamp
-        _ = try await api.ssoExchange(code: code, verifier: verifier)
+        let r = try await api.ssoExchange(code: code, verifier: verifier)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     /// Login and authenticated linking use distinct, server-bound challenges. Email never links accounts here.
@@ -725,7 +735,7 @@ final class AppStore {
             try requireSession(loginStamp)
             do { try AppleSessionIdentity(userID: result.user.id, appleUserID: authorization.userID).save(to: appleIdentitySecrets) }
             catch { await logout(); throw error }
-            try await afterLogin()
+            try await afterLogin(next: result.next)
             return true
         } catch {
             if AppleSignInError.isCancellation(error) { return false }
@@ -762,7 +772,7 @@ final class AppStore {
         } catch { /* Network/unavailable is not proof of revocation. */ }
     }
 
-    private func afterLogin() async throws {
+    private func afterLogin(next: String? = nil) async throws {
         let generation = sessionGeneration
         try await loadBootstrap()
         guard generation == sessionGeneration else { throw CancellationError() }
@@ -777,6 +787,13 @@ final class AppStore {
         socket.connect()
         startPathMonitor()
         scheduleFlush(0)
+        // El servidor ya lo metió al grupo al confirmar la cuenta: se abre ese grupo y no la invitación, que quedó usada.
+        if let group = AppStore.groupAfterSignup(next) {
+            switch pendingLink {
+            case nil, .invite?: pendingLink = .conversation(group); joinOnEntry = nil
+            default: break
+            }
+        }
         consumePendingLink()
         if let callId = pendingCallJoin { answerCallFromPush(callId) }
         if let r = pendingRecentsCall { callFromRecents(r) }
@@ -836,6 +853,10 @@ final class AppStore {
         Donations.deleteAll()
         // El historial de gg vive solo en el dispositivo y se borra al cerrar sesión.
         AssistantHistory.clearAll()
+        // Los papeles de empresas no se quedan en el teléfono al entregar la sesión.
+        AppStore.clearPapers()
+        dropNameAsks()
+        checkedAliases = []
         socket.disconnect()
         pathMonitor?.cancel(); pathMonitor = nil
         api.clearCredentials()
@@ -890,6 +911,7 @@ final class AppStore {
         if privacyRevision == waPrivacy.revision { waPrivacy.accept(d.waInbox ?? []) }
         else { d.waInbox = waInbox } // Never restore a response started before an invalidation.
         d.waInbox = d.waInbox?.filter { waPrivacy.allows($0.inboxKey) }
+        let had = Set(data?.conversations.map(\.id) ?? [])
         // Solo si cambió (CH035): reasignar un snapshot idéntico repintaba todas las pantallas en cada vuelta al frente.
         if data.map({ !$0.sameContent(as: d) }) ?? true { data = d }
         VoicePlayer.shared.setScope(server: api.baseURL.absoluteString, account: d.me.id)
@@ -898,8 +920,25 @@ final class AppStore {
         // Conversaciones que ya no están en mi alcance se purgan de la caché local.
         let allowed = Set(d.conversations.map(\.id))
         conversations = conversations.filter { allowed.contains($0.key) }
+        // Lo que era de un chat del que ya no soy parte se borra de memoria y de las pilas.
+        let lost = had.subtracting(allowed)
+        if had != allowed && !had.isEmpty { scopeRevision += 1 }
+        let goneIssues = Set(issues.values.filter { $0.conversationId.map(lost.contains) ?? false }.map(\.id))
+        let goneEvents = Set(events.values.filter { lost.contains($0.conversationId) }.map(\.id))
+        if !lost.isEmpty {
+            for id in goneIssues { issues[id] = nil; taskCardComments[id] = nil }
+            for id in goneEvents { events[id] = nil }
+            for id in lost { pins[id] = nil; topics[id] = nil; anonMine[id] = nil; namedOK.remove(id) }
+        }
         func keep(_ p: [Route]) -> [Route] {
-            p.filter { if case .conversation(let id) = $0 { return allowed.contains(id) }; if case .details(let id) = $0 { return allowed.contains(id) }; return true }
+            p.filter { route in
+                switch route {
+                case .conversation(let id), .details(let id): return allowed.contains(id)
+                case .issue(let id): return !goneIssues.contains(id)
+                case .event(let id): return !goneEvents.contains(id)
+                default: return true
+                }
+            }
         }
         if keep(homePath) != homePath { homePath = keep(homePath) }
         if keep(dmsPath) != dmsPath { dmsPath = keep(dmsPath) }
@@ -1044,6 +1083,7 @@ final class AppStore {
     private func onAccountEvent(_ e: AccountEvent) {
         switch e {
         case .scopeChanged:
+            scopeRevision += 1
             scheduleBootstrap()
             // Grupos nuevos o invitaciones aceptadas: sus asuntos abiertos van bajo cada grupo.
             Task { await loadOpenIssues() }
@@ -1231,10 +1271,14 @@ final class AppStore {
     }
 
     /// Sonido sólo para el mensaje concreto aplicado; avisos locales se consumen en willPresent.
-    private func announce(_ msg: MessageDTO) {
+    func announce(_ msg: MessageDTO) {
+        if let alias = msg.anon {
+            if isOwnAlias(msg) { namedOK.remove(msg.conversationId); return }
+            if meta(msg.conversationId)?.anonAllowed == true, checkedAliases.insert(alias.key).inserted { Task { await announceAlias(msg) }; return }
+        }
         guard let d = data, let c = meta(msg.conversationId), !announced.contains(msg.id) else { return }
         let outcome = NotifyRule.incoming(.init(
-            mine: msg.authorId == d.me.id, system: msg.isSystem, blocked: blockedUserIds.contains(msg.authorId),
+            mine: isMine(msg), system: msg.isSystem, blocked: blockedUserIds.contains(msg.authorId),
             openAndActive: messageIsVisible(msg.id, in: msg.conversationId),
             muted: c.isMuted, mutedForever: MentionText.mutedForever(c),
             mentionsMe: MentionText.mentionsMe(msg.mentions, me: d.me.id, authorId: msg.authorId), dnd: foregroundSilenced))
@@ -1308,7 +1352,7 @@ final class AppStore {
         guard let c = meta(m.conversationId), m.seq > c.lastMessageSeq else { return false }
         // Se lee antes: dentro del closure `data` está en acceso exclusivo y leer `me` aborta.
         let myId = me?.id
-        let mine = m.authorId == myId
+        let mine = isMine(m)
         patchMeta(c.id) {
             $0.lastMessageSeq = m.seq
             $0.lastMessageAt = m.createdAt
@@ -1644,6 +1688,14 @@ final class AppStore {
         let (text, mentionsTrimmed) = MentionText.trimmed(body, mentions: mentions)
         // Con adjuntos el texto puede ir vacío.
         guard !text.isEmpty || !attachments.isEmpty || !forwardAttachments.isEmpty else { return nil }
+        // Nada sale con mi nombre sin preguntar donde se puede escribir en anónimo: aquí pasa todo lo que se envía.
+        if needsNameConsent(conversationId) {
+            withName(conversationId) { [weak self] in
+                _ = self?.send(conversationId, body: body, replyTo: replyTo, forwarded: forwarded, attachments: attachments, forwardAttachments: forwardAttachments,
+                               mentions: mentions, topicId: topicId, viewOnce: viewOnce, clientMessageId: clientMessageId)
+            }
+            return nil
+        }
         let p = PendingMessage(clientMessageId: clientMessageId, conversationId: conversationId, body: text, replyTo: replyTo,
                                forwarded: forwarded, attachmentIds: attachments.isEmpty ? nil : attachments.map(\.id),
                                forwardAttachmentIds: forwardAttachments.isEmpty ? nil : forwardAttachments.map(\.id),
@@ -1659,6 +1711,9 @@ final class AppStore {
     }
 
     func retry(_ clientMessageId: String) {
+        if let p = pending.first(where: { $0.clientMessageId == clientMessageId }), needsNameConsent(p.conversationId) {
+            return withName(p.conversationId) { [weak self] in self?.retry(clientMessageId) }
+        }
         savePending(pending.map { var p = $0; if p.clientMessageId == clientMessageId { p.status = .pending; p.nextAttemptAt = 0; p.error = nil }; return p })
         scheduleFlush(0)
     }
@@ -1853,7 +1908,11 @@ final class AppStore {
             // La vista previa es pública: se muestra aunque no haya sesión.
             inviteToken = token
         case .signup(let org):
-            if status == .ready { return }
+            // Con sesión (abierta o por abrir) es una invitación más, como en la web.
+            if status == .ready || (status != .anonymous && api.hasStoredSession) {
+                if let org { inviteToken = org }
+                return
+            }
             signupOrgToken = org
             showSignup = true
         case .share(let text):
@@ -1911,6 +1970,12 @@ final class AppStore {
     private func arrival(_ orgToken: String?) -> String? {
         func path(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? s }
         return orgToken.map { "/signup?org=" + path($0) } ?? waitingInvite.map { "/invite/" + path($0) }
+    }
+
+    nonisolated static func groupAfterSignup(_ next: String?) -> String? {
+        guard let next, next.hasPrefix("/c/") else { return nil }
+        let id = next.dropFirst(3).prefix { !"/?#".contains($0) }
+        return !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } ? String(id) : nil
     }
 
     private func consumePendingLink() {
@@ -2021,7 +2086,7 @@ final class AppStore {
         Task { await resync() }
     }
 
-    func enteredBackground() { appActive = false; backgroundedAt = Date(); invalidateKnownWaPrivacy(); saveSnapshotNow() }
+    func enteredBackground() { namedOK = []; appActive = false; backgroundedAt = Date(); invalidateKnownWaPrivacy(); saveSnapshotNow() }
 
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }

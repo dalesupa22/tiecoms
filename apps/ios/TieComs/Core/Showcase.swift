@@ -288,6 +288,13 @@ extension AppStore {
         return file
     }
     static func closePaper(_ file: URL) { try? FileManager.default.removeItem(at: file.deletingLastPathComponent()) }
+    /// Los papeles que quedaron porque la app se cerró con uno abierto.
+    static func clearPapers() {
+        let tmp = FileManager.default.temporaryDirectory
+        for f in (try? FileManager.default.contentsOfDirectory(at: tmp, includingPropertiesForKeys: nil)) ?? [] where f.lastPathComponent.hasPrefix("papeles-") {
+            try? FileManager.default.removeItem(at: f)
+        }
+    }
 
     // MARK: Dejar un mensaje escrito
 

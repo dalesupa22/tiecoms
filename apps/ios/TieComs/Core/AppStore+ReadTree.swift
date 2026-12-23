@@ -15,7 +15,7 @@ extension AppStore {
                 for message in after {
                     guard message.seq == cursor + 1 else { throw ChatNav.PositionError.historyGap }
                     cursor = message.seq
-                    if !message.isSystem && message.deletedAt == nil && message.authorId != me?.id && !blockedUserIds.contains(message.authorId) && (eligible?(message) ?? true) { return message }
+                    if !message.isSystem && message.deletedAt == nil && !isMine(message) && !blockedUserIds.contains(message.authorId) && (eligible?(message) ?? true) { return message }
                 }
                 if cursor >= (meta(id)?.lastMessageSeq ?? Int.max) { return nil }
                 throw ChatNav.PositionError.historyGap

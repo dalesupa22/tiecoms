@@ -209,7 +209,7 @@ struct MainView: View {
             if let me = d?.me.id, assistantBubbleVisible {
                 AssistantBubble(model: assistant)
                     .padding(.trailing, 14).padding(.bottom, Self.bubbleBottom)
-                    .onAppear { assistant.bind(me); assistant.apiRef = store.api }
+                    .onAppear { assistant.bind(me); assistant.apiRef = store.api; assistant.confirmName = { [weak store] in try await store?.requireName(target: $0) } }
                     .onChange(of: me) { _, id in assistant.bind(id) }
             }
         }
@@ -232,6 +232,7 @@ struct MainView: View {
         .onChange(of: store.ggSide.openGeneral) { _, _ in
             if let me = d?.me.id { assistant.bind(me) }
             assistant.apiRef = store.api
+            assistant.confirmName = { [weak store] in try await store?.requireName(target: $0) }
             assistant.present(listen: false)
         }
         .overlay(alignment: .bottom) { ToastView() }

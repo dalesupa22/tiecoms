@@ -181,6 +181,8 @@ final class APIClient {
             cfg.timeoutIntervalForRequest = 20
             cfg.waitsForConnectivity = false
             cfg.httpShouldSetCookies = false
+            // Las respuestas del API (mensajes, correos, llaves de sesión) no se guardan en disco, diga lo que diga el servidor.
+            cfg.urlCache = nil
             self.session = URLSession(configuration: cfg)
         }
     }

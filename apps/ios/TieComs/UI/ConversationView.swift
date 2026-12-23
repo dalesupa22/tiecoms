@@ -344,6 +344,8 @@ private final class ChatModel {
     var dividerAbove: Bool = false
     /// Lo que está a la vista ya se leyó: lo pendiente sigue hacia abajo y la píldora «↑ N nuevos» sobra.
     var pendingBelow: Bool = false
+    /// Último sin leer al que llevó una flecha; se olvida si la persona mueve la lista.
+    @ObservationIgnored var unreadStepSeq: Int? = nil
     /// Menciones a mí sin leer al abrir, por visitar con el botón «@».
     var mentionQueue: [String] = []
     var viewportHeight: CGFloat = 0
@@ -476,6 +478,7 @@ struct ConversationView: View {
                         guard let d = store.data, let m = store.conversations[conversationId]?.messages.first(where: { $0.id == id }) else { return }
                         showGgPill(); gg.quotes = [ggQuote(d, m)]; gg.open = true
                     })
+                    .officeEditorHost()
             } else {
                 ContentUnavailableView(L("chat.notFound"), systemImage: "lock.slash")
             }
@@ -501,6 +504,7 @@ struct ConversationView: View {
         .modifier(BurstLayer(conversationId: conversationId))
         .onDisappear {
             store.cancelConversationRecovery(conversationId)
+            store.namedOK.remove(conversationId)
             if store.openConversationId == conversationId { store.openConversationId = nil }
         }
         .task(id: conversationId) {
@@ -719,7 +723,7 @@ struct ConversationView: View {
     /// Sin leer por banderita, con lo leído en vivo.
     private var topicUnread: [String: Int] {
         guard let c = store.meta(conversationId), let me = store.me?.id else { return [:] }
-        return derived.topicUnread(store.conversations[conversationId]?.messages ?? [], read: max(c.lastReadSeq, c.historyFromSeq), me: me, active: activeTopicIds)
+        return derived.topicUnread(store.asMine(store.conversations[conversationId]?.messages ?? [], in: conversationId), read: max(c.lastReadSeq, c.historyFromSeq), me: me, active: activeTopicIds)
     }
 
     /// Asuntos: solo quien puede escribir y no es tercero (el API responde 403 a los terceros).
@@ -1124,7 +1128,7 @@ struct ConversationView: View {
                 await positionAtFirstUnread(proxy)
             }
             .defaultScrollAnchor(.bottom)
-            .modifier(ChatScrollPhase { track.scrolling = $0 })
+            .modifier(ChatScrollPhase { track.scrolling = $0; if $0 { m.unreadStepSeq = nil } })
             // Teléfono con el sidechat a medias: espacio abajo para que el ancla pueda subir sobre la hoja.
             .contentMargins(.bottom, sidePanel != nil && sizeClass == .compact ? 420 : 0, for: .scrollContent)
             // ?m=<seq>: cargar hacia atrás hasta el mensaje, centrarlo y resaltarlo.
@@ -1237,23 +1241,102 @@ struct ConversationView: View {
                             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                     }.accessibilityIdentifier("chat.retryRead")
                 } else if positioning { ProgressView().padding(10).background(Theme.surface) }
-                else if let n = store.meta(conversationId)?.unread, n > 0, dividerAbove || farFromBottom, !m.pendingBelow {
-                    Button { jumpToCurrentUnread(proxy) } label: {
-                        Text(activeTopic != nil ? L("chat.jumpNew") : L("chat.newAbove", ["n": n])).font(.footnote.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(Theme.accentText))
-                            .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
-                    }
-                    .buttonStyle(.plain).disabled(jumpingUnread)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .accessibilityLabel(L("chat.jumpNew"))
-                    .accessibilityIdentifier("chat.jumpNew")
+                else if let n = store.meta(conversationId)?.unread, n > 0,
+                        dividerId != nil || ((dividerAbove || farFromBottom) && !m.pendingBelow) {
+                    unreadBar(n, proxy)
+                        .padding(.top, 8).padding(.horizontal, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
         }
         .animation(.easeInOut(duration: 0.2), value: farFromBottom)
         .animation(.easeInOut(duration: 0.2), value: dividerAbove)
         .animation(.easeInOut(duration: 0.2), value: m.pendingBelow)
+    }
+
+    /// ↑ · cuántos · ↓ · «Leer todo»: recorrer lo pendiente uno por uno o darlo por leído.
+    private func unreadBar(_ n: Int, _ proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 0) {
+            unreadBarButton("chevron.up", L("chat.unreadPrev"), "chat.unreadPrev") { stepUnread(proxy, forward: false) }
+            Button { stepUnread(proxy, forward: false, toNewest: true) } label: {
+                Text(activeTopic != nil ? L("chat.newHere") : (n == 1 ? L("chat.unreadOne") : L("chat.unreadCount", ["n": n])))
+                    .lineLimit(1).monospacedDigit().padding(.horizontal, 2).frame(height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.jumpNew")
+            unreadBarButton("chevron.down", L("chat.unreadNext"), "chat.unreadNext") { stepUnread(proxy, forward: true) }
+            Button { readEverything(proxy) } label: {
+                Text(L("chat.readAll")).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(Capsule().fill(.white.opacity(0.22)))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .accessibilityHint(L("chat.readAllHint"))
+            .accessibilityIdentifier("chat.readAll")
+        }
+        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+        .padding(3)
+        .background(Capsule().fill(Theme.accentText))
+        .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func unreadBarButton(_ icon: String, _ label: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.footnote.weight(.bold)).frame(width: 40, height: 36).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
+    }
+
+    private func stepUnread(_ proxy: ScrollViewProxy, forward: Bool, toNewest: Bool = false) {
+        guard let snap = unreadSnap, let messages = store.conversations[conversationId]?.messages else { return }
+        // Historial pendiente sin cargar (se entró por un enlace): primero se trae y se salta al primero.
+        if !toNewest, let first = messages.first, first.seq > snap.lastReadSeq + 1, store.conversations[conversationId]?.hasMore == true, dividerId == nil {
+            jumpToCurrentUnread(proxy); return
+        }
+        let filter = activeTopic?.id
+        // Solo lo que está en este filtro, igual que las filas pintadas.
+        let unread = messages.filter { msg in
+            msg.seq > snap.lastReadSeq && !msg.isSystem && msg.deletedAt == nil && msg.authorId != store.me?.id
+                && !store.blockedUserIds.contains(msg.authorId)
+                && (filter == nil || TaskCard.matches(msg, filter: filter, issues: store.issues))
+                && !TopicRules.hiddenInGeneral(msg, filter: filter, showAll: showAll, active: activeTopicIds, revealed: revealed)
+        }
+        let seqs = unread.map(\.seq)
+        let current = m.unreadStepSeq ?? messages.first { $0.id == dividerId }?.seq
+        guard !seqs.isEmpty else { store.show(activeTopic != nil || !showAll ? L("chat.unreadOtherView") : L("chat.unreadNone")); return }
+        // Tocar el número va al pendiente más nuevo; si ya estoy ahí, al anterior.
+        let newest = toNewest ? seqs.last : nil
+        let jumpNewest = newest.map { !($0 == current && track.visibleSeqs.contains($0)) } ?? false
+        guard let seq = jumpNewest ? newest : ChatNav.unreadStep(unread: seqs, current: current, visible: track.visibleSeqs, forward: forward, atEnd: atBottom),
+              let target = unread.first(where: { $0.seq == seq }) else {
+            // ↓ sin otro pendiente por debajo: al final.
+            jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
+            return
+        }
+        // Se pasó al siguiente: el que se deja atrás cuenta como visto aunque su centro no haya cruzado la pantalla.
+        if forward, let current, seqs.contains(current), current < seq { track.seenSeqs.insert(current) }
+        m.unreadStepSeq = seq
+        jump(proxy, to: target.id, anchor: .top)
+        highlighted = target.id
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if highlighted == target.id { withAnimation { highlighted = nil } }
+        }
+        Haptics.tap()
+    }
+
+    /// Todo el chat queda leído sin recorrerlo; se puede deshacer.
+    private func readEverything(_ proxy: ScrollViewProxy) {
+        guard let c = store.meta(conversationId) else { return }
+        let from = c.lastReadSeq
+        store.markRead(conversationId, upTo: c.lastMessageSeq)
+        jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
+        bottomSeq = max(bottomSeq, c.lastMessageSeq)
+        store.show(L("toast.markedRead"), undo: {
+            Task { try? await store.markUnread(conversationId, seq: from + 1) }
+        })
+        Haptics.tap()
     }
 
     private func updatePendingBelow() {
@@ -1434,7 +1517,7 @@ struct ConversationView: View {
         let floor = max(c.lastReadSeq, c.historyFromSeq)
         guard c.lastMessageSeq > floor else { return }
         track.seenSeqs.formUnion(track.visibleSeqs.lazy.filter { $0 > floor })
-        let cursor = ChatNav.visibleReadCursor(state.messages, after: floor, seen: track.seenSeqs,
+        let cursor = ChatNav.visibleReadCursor(store.asMine(state.messages, in: conversationId), after: floor, seen: track.seenSeqs,
                                                me: store.me?.id ?? "", blocked: store.blockedUserIds)
         if cursor > c.lastReadSeq { store.markRead(conversationId, upTo: cursor) }
     }
@@ -1528,7 +1611,7 @@ struct ConversationView: View {
         guard let state = store.conversations[conversationId], state.loaded, !state.loading else { return }
         snapshotUnread()
         guard let snap = unreadSnap, let c = store.meta(conversationId),
-              let found = ChatNav.firstUnreadInMemory(state.messages, snapshot: snap, historyFromSeq: c.historyFromSeq, lastMessageSeq: c.lastMessageSeq,
+              let found = ChatNav.firstUnreadInMemory(store.asMine(state.messages, in: conversationId), snapshot: snap, historyFromSeq: c.historyFromSeq, lastMessageSeq: c.lastMessageSeq,
                                                       me: store.me?.id, blocked: store.blockedUserIds) else { return }
         if let first = found {
             let jumping = jumped || store.jumpTo[conversationId] != nil || store.jumpToMessage[conversationId] != nil
@@ -1581,7 +1664,7 @@ struct ConversationView: View {
     @ViewBuilder
     private func jumpButtons(_ d: BootstrapDTO, _ proxy: ScrollViewProxy) -> some View {
         let fresh = farFromBottom ? (store.conversations[conversationId]?.messages ?? [])
-            .filter { $0.seq > bottomSeq && !$0.isSystem && $0.authorId != d.me.id }.count : 0
+            .filter { $0.seq > bottomSeq && !$0.isSystem && $0.authorId != d.me.id && !store.isOwnAlias($0) }.count : 0
         VStack(spacing: 10) {
             if let next = mentionQueue.first {
                 Button {
@@ -2171,6 +2254,12 @@ struct ConversationView: View {
     private func composer(_ d: BootstrapDTO, _ c: ConversationDTO) -> some View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(spacing: 0) {
+            if c.anonAllowed && editing == nil {
+                Label(L("cm.anonPhone"), systemImage: "theatermasks")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 6)
+                    .accessibilityIdentifier("composer.anonPhone")
+            }
             if let pr = store.privateReplies[conversationId] {
                 ContextBar(icon: "lock.bubble", title: L("preply.bar", ["name": pr.author ?? ""]),
                            detail: "«\(excerpt(pr.excerpt, 100))»", cancelLabel: L("preply.cancel")) { store.privateReplies[conversationId] = nil }
@@ -2361,6 +2450,7 @@ struct ConversationView: View {
         // El texto tal cual (como al enviar): los offsets de las menciones se cuentan sobre él.
         let body = draft
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if store.needsNameConsent(conversationId) { return store.withName(conversationId) { scheduleDraft(at) } }
         let ms = draftMentions, reply = replyTo?.id
         draft = ""; draftMentions = []; replyTo = nil
         Task {
@@ -2390,9 +2480,13 @@ struct ConversationView: View {
             do {
                 let a = try await store.api.uploadVoiceNote(conversationId, data: voice.data, durationMs: voice.durationMs, waveform: voice.waveform, aiConsent: aiConsent)
                 guard session == store.sessionStamp, !Task.isCancelled else { return }
-                store.send(conversationId, body: "", replyTo: voice.replyTo, attachments: [a], topicId: voice.topicId, viewOnce: voice.viewOnce)
-                pendingVoice = nil; failedVoice = nil; saveComposerDraft()
-                replyTo = nil
+                // Con «no», la nota queda guardada para enviarla o descartarla.
+                pendingVoice = nil; failedVoice = voice
+                store.withName(conversationId, {
+                    store.send(conversationId, body: "", replyTo: voice.replyTo, attachments: [a], topicId: voice.topicId, viewOnce: voice.viewOnce)
+                    failedVoice = nil; saveComposerDraft()
+                    replyTo = nil
+                }, no: { saveComposerDraft() })
             } catch {
                 guard session == store.sessionStamp else { return }
                 pendingVoice = nil; failedVoice = voice; saveComposerDraft()
@@ -2529,6 +2623,8 @@ struct ConversationView: View {
         guard !body.isEmpty || !staged.isEmpty || !stagedGifs.isEmpty, !uploading else { return }
         gg.reply.open = false
         guard staged.count + stagedGifs.count <= AttachmentRules.maxPerMessage else { store.show(L("att.max", ["n": AttachmentRules.maxPerMessage])); return }
+        // Antes de vaciar la caja o subir nada: donde se puede escribir en anónimo, primero digo que va con mi nombre.
+        if editing == nil, store.needsNameConsent(conversationId) { return store.withName(conversationId) { submit() } }
         if let ce = commentingEvent {
             guard !body.isEmpty else { return }
             commentingEvent = nil
@@ -2603,11 +2699,14 @@ struct ConversationView: View {
                     }
                 }
                 guard store.sessionStamp == session else { return }
-                guard store.send(conversationId, body: GifMediaRules.body(text, attributions: attributions), replyTo: reply, attachments: done, mentions: ms, topicId: topic, viewOnce: vo) != nil else { viewOnceNext = vo; return }
-                staged = []; stagedGifs = []; uploadedFiles = [:]; uploadedGifs = [:]
-                draftMentions = []
-                draft = ""
-                replyTo = nil
+                // Si mientras subían se volvió a necesitar el sí (se salió de la app), se pregunta; con «no», todo sigue en la caja.
+                store.withName(conversationId, {
+                    guard store.send(conversationId, body: GifMediaRules.body(text, attributions: attributions), replyTo: reply, attachments: done, mentions: ms, topicId: topic, viewOnce: vo) != nil else { viewOnceNext = vo; return }
+                    staged = []; stagedGifs = []; uploadedFiles = [:]; uploadedGifs = [:]
+                    draftMentions = []
+                    draft = ""
+                    replyTo = nil
+                }, no: { viewOnceNext = vo })
             }
             return
         }

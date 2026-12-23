@@ -190,7 +190,8 @@ struct GroupWelcomeCard: View {
             let ws = conv?.workspaceId.flatMap { wid in d.workspaces.first { $0.id == wid } }
             let mine = CompanySetups.myOrgIds(d)
             let host = ws.flatMap { d.organization(id: $0.owningOrgId) }
-            let other = ws?.organizationIds.first { !mine.contains($0) }.flatMap { d.organization(id: $0) }
+            let other = ws.flatMap { w in w.organizationIds.first { $0 != w.owningOrgId } }.flatMap { d.organization(id: $0) }
+            let myOrg = ws?.organizationIds.first { mine.contains($0) }.flatMap { d.organization(id: $0) }
             let pending = other == nil
             let creator = Naming.person(d, message.authorId)
             let canInvite = conv.map { $0.kind == .group && AddInvite.supportsInvite(d, $0) } == true && ws?.myRole != "guest"
@@ -198,9 +199,9 @@ struct GroupWelcomeCard: View {
             let name = payload.name ?? conv?.name ?? ""
             VStack(alignment: .leading, spacing: 10) {
                 MarksPair(join: "＋") {
-                    OrgMark(org: host, size: 34)
+                    if let host { CompanyMark(company: Company(host), size: 34) } else { OrgMark(org: host, size: 34) }
                 } right: {
-                    if let other { OrgMark(org: other, size: 34) } else { PendingOrgMark(name: payload.with, size: 34) }
+                    if let other { CompanyMark(company: Company(other), size: 34) } else { PendingOrgMark(name: payload.with, size: 34) }
                 }
                 Text("#" + name).font(.headline).foregroundStyle(Theme.textPrimary)
                     .accessibilityAddTraits(.isHeader)
@@ -209,7 +210,7 @@ struct GroupWelcomeCard: View {
                     .fixedSize(horizontal: false, vertical: true)
                 VStack(alignment: .leading, spacing: 6) {
                     tip("clock.arrow.circlepath", L("gwelcome.tipHistory", ["with": withName]))
-                    tip("lock", L("gwelcome.tipInternal", ["host": host?.name ?? ""]))
+                    tip("lock", L("gwelcome.tipInternal", ["host": myOrg?.name ?? host?.name ?? ""]))
                     tip("checklist", L("gwelcome.tipTasks"))
                 }
                 if pending && canInvite, let conv {

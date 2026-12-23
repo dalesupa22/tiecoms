@@ -73,7 +73,7 @@ struct HomeView: View {
                 emptyState
             } else if byCompany {
                 if !unreadOnly && cards.count > 1 {
-                    loose(gap: 2, inset: 16) { CardsLine(companies: home.companies.count, communities: home.communities.count, cards: cards.map(\.id)) }
+                    loose(gap: 2, inset: 16) { CardsLine(companies: home.companyCount, communities: home.communities.count, cards: cards.map(\.id)) }
                 }
                 if mailPins {
                     Section { MailMainPinRows(open: $mailOpen) } header: { HomeHeader(title: L(InboxBucket.pinned.labelKey), identifier: "grp.bucket.pinned") }

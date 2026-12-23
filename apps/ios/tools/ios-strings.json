@@ -7610,5 +7610,61 @@
   "pw.or": [
     "Google o de Microsoft",
     "Google or Microsoft"
+  ],
+  "chat.newHere": [
+    "Nuevos",
+    "New"
+  ],
+  "chat.unreadCount": [
+    "{n} sin leer",
+    "{n} unread"
+  ],
+  "chat.unreadOne": [
+    "1 sin leer",
+    "1 unread"
+  ],
+  "chat.unreadPrev": [
+    "Sin leer anterior",
+    "Previous unread"
+  ],
+  "chat.unreadNext": [
+    "Siguiente sin leer",
+    "Next unread"
+  ],
+  "chat.readAll": [
+    "Leer todo",
+    "Read all"
+  ],
+  "chat.readAllHint": [
+    "Marcar este chat como leído",
+    "Mark this chat as read"
+  ],
+  "anon.phoneAskTitle": [
+    "¿Enviar con tu nombre?",
+    "Send with your name?"
+  ],
+  "anon.phoneAsk": [
+    "En «{chat}» se puede escribir en anónimo, pero desde el iPhone no: saldrá como {name}. Para escribir en anónimo, usa la web.",
+    "You can write anonymously in “{chat}”, but not from the iPhone: this will show as {name}. To write anonymously, use the web."
+  ],
+  "anon.phoneAskShare": [
+    "Ahí se puede escribir en anónimo, pero desde el iPhone no: saldrá con tu nombre.",
+    "You can write anonymously there, but not from the iPhone: this will show your name."
+  ],
+  "anon.phoneSend": [
+    "Enviar con mi nombre",
+    "Send with my name"
+  ],
+  "anon.phoneNotSent": [
+    "No se envió",
+    "Not sent"
+  ],
+  "anon.phoneReplyKept": [
+    "En este chat se puede escribir en anónimo. Tu respuesta quedó como borrador.",
+    "You can write anonymously in this chat. Your reply was saved as a draft."
+  ],
+  "cm.joinAs": [
+    "Entrarás como {name}. Quienes están en la comunidad verán tu nombre, tu foto y tu empresa.",
+    "You will join as {name}. People in the community will see your name, photo and company."
   ]
 }

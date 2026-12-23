@@ -265,6 +265,7 @@ extension AppStore {
     @discardableResult
     func createIssue(conversationId: String, title: String, ownerId: String?, dueDate: String?, originMessageId: String?, topicId: String? = nil, assigneeIds: [String]? = nil) async throws -> IssueDTO {
         let stamp = sessionStamp
+        try await requireName([conversationId])
         var body: [String: Any] = ["title": title, "ownerId": ownerId ?? NSNull(), "dueDate": dueDate ?? NSNull(), "originMessageId": originMessageId ?? NSNull()]
         if let assigneeIds { body["assigneeIds"] = Array(Set(assigneeIds)).sorted() }
         // Con una banderita elegida la tarea nace en ese tema; desde un mensaje con tema, el servidor lo hereda.
@@ -390,6 +391,7 @@ extension AppStore {
     @discardableResult
     func createEvent(conversationId: String, _ input: [String: Any]) async throws -> CalendarEventDTO {
         let stamp = sessionStamp
+        try await requireName([conversationId])
         let e: CalendarEventDTO = try await api.request("/conversations/\(conversationId)/events", method: "POST", json: input)
         try requireSession(stamp)
         events[e.id] = e
@@ -617,6 +619,16 @@ extension AppStore {
     func replyFromNotification(_ conversationId: String, text: String) async {
         if status != .ready { await start() }
         guard status == .ready else { return }
+        // Desde el aviso no hay cómo preguntar: donde se puede escribir en anónimo no sale, queda como borrador y se dice.
+        // Un chat que la lista guardada todavía no conoce se pide antes de decidir.
+        if meta(conversationId) == nil || meta(conversationId)?.anonAllowed != true { try? await loadBootstrap() }
+        if meta(conversationId) == nil || needsNameConsent(conversationId) {
+            keepAsDraft(conversationId, text: text)
+            let chat = data.flatMap { d in meta(conversationId).map { Naming.notificationTitle(d, $0) } } ?? "chaggu"
+            feedback?.notifyIncoming(conversationId: conversationId, title: L("anon.phoneNotSent"), author: chat, body: L("anon.phoneReplyKept"))
+            show(L("anon.phoneReplyKept"))
+            return
+        }
         let body: [String: Any] = ["clientMessageId": UUID().uuidString.lowercased(), "body": String(text.prefix(8000))]
         if let r: SendResult = try? await api.request("/conversations/\(conversationId)/messages", method: "POST", json: body) {
             upsertLocal(r.message)
@@ -730,6 +742,7 @@ extension AppStore {
 
     /// Envía el texto como respuesta en privado (y limpia la cita).
     func sendPrivateReply(_ draft: PrivateReplyDraft, body: String) {
+        if needsNameConsent(draft.conversationId) { return withName(draft.conversationId) { [weak self] in self?.sendPrivateReply(draft, body: body) } }
         send(draft.conversationId, body: body, forwarded: ForwardedInfo(source: .tiecoms, author: draft.author, sentAt: draft.sentAt,
                                                                         fromConversationId: draft.fromConversationId, messageId: draft.messageId))
         privateReplies[draft.conversationId] = nil

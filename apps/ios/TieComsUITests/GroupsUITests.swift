@@ -337,8 +337,14 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(next.waitForExistence(timeout: 10), "la barra sale al abrir")
         func message(_ n: Int) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aviso \(n):")).firstMatch }
         sleep(2); shot("ch130-01-abre")
-        next.tap(); sleep(2); shot("ch130-02-siguiente")
-        XCTAssertTrue(message(2).isHittable, "↓ lleva al segundo")
+        prev.tap(); sleep(2); shot("ch130-01b-arriba-desde-el-primero")
+        XCTAssertTrue(message(40).isHittable, "↑ en el primero salta al más nuevo")
+        // El más nuevo es más alto que la pantalla: el primer ↓ baja a su final y el siguiente vuelve al primero.
+        next.tap(); sleep(2); shot("ch130-01c-final")
+        next.tap(); sleep(2); shot("ch130-02-vuelve-al-primero")
+        // Vuelve al primero que siga pendiente (lo ya visto al abrir no cuenta), no se queda al final.
+        XCTAssertFalse(message(40).exists && message(40).isHittable, "↓ al final vuelve arriba")
+        XCTAssertTrue((1...6).contains { message($0).exists && message($0).isHittable }, "↓ al final vuelve al primero pendiente")
         app.buttons["chat.jumpNew"].tap(); sleep(2); shot("ch130-03-mas-nuevo")
         XCTAssertTrue(message(40).isHittable, "tocar el número lleva al más nuevo")
         for _ in 0..<12 where message(30).exists == false || !message(30).isHittable { prev.tap(); sleep(1) }

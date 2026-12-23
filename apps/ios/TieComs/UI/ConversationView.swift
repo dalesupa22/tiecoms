@@ -1292,9 +1292,10 @@ struct ConversationView: View {
         // Tocar el número va al pendiente más nuevo; si ya estoy ahí, al anterior.
         let newest = toNewest ? seqs.last : nil
         let jumpNewest = newest.map { !($0 == current && track.visibleSeqs.contains($0)) } ?? false
-        guard let seq = jumpNewest ? newest : ChatNav.unreadStep(unread: seqs, current: current, visible: track.visibleSeqs, forward: forward),
+        guard let seq = jumpNewest ? newest : ChatNav.unreadStep(unread: seqs, current: current, visible: track.visibleSeqs, forward: forward, atEnd: atBottom),
               let target = unread.first(where: { $0.seq == seq }) else {
-            if forward { jump(proxy, to: ChatNavIds.bottom, anchor: .bottom) } else { store.show(L("chat.unreadFirst")) }
+            // ↓ sin otro pendiente por debajo: al final.
+            jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
             return
         }
         // Se pasó al siguiente: el que se deja atrás cuenta como visto aunque su centro no haya cruzado la pantalla.

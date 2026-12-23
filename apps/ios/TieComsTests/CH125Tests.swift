@@ -236,6 +236,10 @@ final class CH130UnreadStepTests: XCTestCase {
     func testWalkingBackFromTheEndLeavesTheScreen() {
         XCTAssertEqual(ChatNav.unreadStep(unread: Array(1...9), current: 9, visible: [5, 6, 7, 8, 9], forward: false), 5)
     }
+    func testNoArrowIsEverDead() {
+        XCTAssertEqual(ChatNav.unreadStep(unread: [6, 7, 8], current: 6, visible: [6], forward: false), 8)
+        XCTAssertEqual(ChatNav.unreadStep(unread: [6, 7, 8], current: 8, visible: [8], forward: true, atEnd: true), 6)
+    }
     func testAfterScrollingWhatIsOnScreenWins() {
         XCTAssertEqual(ChatNav.unreadStep(unread: [6, 20, 21], current: 6, visible: [20], forward: true), 21)
         XCTAssertNil(ChatNav.unreadStep(unread: [6, 7], current: 7, visible: [7], forward: true))

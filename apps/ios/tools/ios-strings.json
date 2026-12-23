@@ -6906,9 +6906,5 @@
   "chat.readAllHint": [
     "Marcar este chat como leído",
     "Mark this chat as read"
-  ],
-  "chat.unreadFirst": [
-    "Este es el primer mensaje sin leer.",
-    "This is the first unread message."
   ]
 }

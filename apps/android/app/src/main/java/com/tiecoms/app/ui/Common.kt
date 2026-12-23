@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
@@ -12,17 +13,20 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.zIndex
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
@@ -102,8 +106,28 @@ private fun detailPaths(e: ApiException): String {
     return if (paths.isNullOrEmpty()) "" else ": " + paths.joinToString(", ")
 }
 
+/** De dónde es una persona donde se escribe junto a su nombre: su empresa, la que dice si está a su nombre, que es un tercero o que no tiene. */
+@Composable
+fun fromText(p: PersonDTO, data: BootstrapDTO): String =
+    Names.org(data, p.orgId)?.name ?: Names.saysFrom(data, p)?.let { stringResource(R.string.co_says_from, it) } ?: stringResource(if (p.guest) R.string.common_guest else R.string.common_no_company)
+
+/** Qué hace y de dónde es, siempre los dos en un renglón. Si no caben se corta el cargo: el nombre de la empresa se lee entero. */
+@Composable
+internal fun RoleAndOrg(p: PersonDTO, data: BootstrapDTO, modifier: Modifier = Modifier) {
+    val role = Names.roleLine(p)
+    val from = com.tiecoms.app.core.Companies.short(fromText(p, data))
+    val style = MaterialTheme.typography.bodySmall; val gray = MaterialTheme.colorScheme.onSurfaceVariant
+    Row(modifier) {
+        if (role.isNotBlank()) Text(role, style = style, color = gray, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
+        if (from.isNotBlank()) Text(if (role.isBlank()) from else " · $from", style = style, color = gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+    }
+}
+
 /** Mensajes de sistema: {"k": clave, ...datos}; los antiguos llegan como texto plano. */
 fun systemText(ctx: Context, body: String, author: String? = null): String {
+    // Los dos avisos de escribir en anónimo llegan escritos en español.
+    if (body == com.tiecoms.app.core.Alias.NOTICE_ON) return ctx.getString(R.string.co_anon_on)
+    if (body == com.tiecoms.app.core.Alias.NOTICE_OFF) return ctx.getString(R.string.co_anon_off)
     if (!body.startsWith("{")) return body
     if (body.length > 32_000) return ctx.getString(R.string.system_message)
     // La vista previa de la lista llega recortada (140 caracteres): si el JSON quedó incompleto se
@@ -292,19 +316,25 @@ fun PersonAvatar(p: PersonDTO?, data: BootstrapDTO?, size: Dp = 40.dp, orgBadge:
     }
 }
 
-/** Logo de una empresa: su marca (org.mark) sobre sus colores. */
+/** Cierra la pantalla de algo que ya se había visto y dejó de estar: perdí el chat donde estaba, o ya no me dejan verlo. */
+@Composable
+fun CloseIfGone(here: Boolean, onBack: () -> Unit) {
+    val seen = remember { booleanArrayOf(here) }
+    LaunchedEffect(here) { if (here) seen[0] = true else if (seen[0]) onBack() }
+}
+
+/** Logo de una empresa o, si no subió uno, su marca (org.mark) sobre sus colores. */
 @Composable
 fun OrgMark(org: OrganizationDTO?, size: Dp = 20.dp, modifier: Modifier = Modifier) {
     val bg = parseColor(org?.colorBg, Color(0xFFBDB5AE))
     val fg = parseColor(org?.colorFg, Color.White)
     val label = org?.mark?.takeIf { it.isNotBlank() } ?: org?.name?.let { Names.initials(it) } ?: "?"
-    Box(
-        modifier.size(size).clip(RoundedCornerShape(size * 0.28f)).background(bg)
-            .border(1.dp, MaterialTheme.colorScheme.surface, RoundedCornerShape(size * 0.28f)).clearAndSetSemantics {},
-        contentAlignment = Alignment.Center,
-    ) {
+    val shape = RoundedCornerShape(size * 0.28f)
+    Box(modifier.size(size).clip(shape).background(bg).clearAndSetSemantics {}, contentAlignment = Alignment.Center) {
         Text(label.take(3), color = fg, fontWeight = FontWeight.Bold, maxLines = 1,
             fontSize = with(LocalDensity.current) { (size * if (label.length > 2) 0.34f else 0.46f).toSp() })
+        // Puede traer transparencia: sobre blanco se lee igual en claro y en oscuro, y el borde lo separa de un fondo claro.
+        org?.logoUrl?.let { RemoteImage(it, Modifier.matchParentSize().background(Color.White).border(0.5.dp, MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .3f), shape), sizeHint = size) }
     }
 }
 

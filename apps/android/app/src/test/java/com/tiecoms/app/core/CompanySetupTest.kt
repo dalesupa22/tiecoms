@@ -40,6 +40,13 @@ class CompanySetupTest {
         assertEquals(emptyList<CompanySetup.Setup>(), CompanySetup.setups(h))
     }
 
+    /** CH125: una comunidad de otra empresa no es una relación con ella, y crear una no es llevar Chaggu a otra empresa. */
+    @Test fun `una comunidad no pide configurar la empresa ni cuenta como paso`() {
+        fun red(owner: String) = WorkspaceDTO(id = "red", name = "Red", owningOrgId = owner, organizationIds = listOf("xer", "acme", "beta"), memberIds = listOf("cesar", "danna"), myRole = "member", community = CommunityInfoDTO())
+        assertEquals(emptyList<CompanySetup.Setup>(), CompanySetup.setups(base().copy(workspaces = listOf(red("xer")), conversations = emptyList())))
+        assertEquals("sigue faltando invitar a otra", 0, CompanySetup.setups(base().let { it.copy(workspaces = it.workspaces + red("acme")) }).single().doneCount)
+    }
+
     @Test fun `marca cada paso con lo que ya paso y desaparece cuando estan todos`() {
         var d = base()
         d = d.copy(
@@ -60,6 +67,18 @@ class CompanySetupTest {
         val s = CompanySetup.setups(d)[0]
         assertFalse(s.steps.first { it.step == CompanySetup.Step.GROUP }.done)
         assertFalse(s.canRename)
+    }
+
+    /** «Si alguien de los Andes lo abre pues ve Xertify»: las dos partes son las mismas para todos, y el consejo del grupo interno es con la de quien lee. */
+    @Test fun `la tarjeta del grupo nuevo nombra a las dos empresas desde cualquiera de ellas`() {
+        fun seen(d: BootstrapDTO, space: String) = d.workspaces.first { it.id == space }.let { ws -> CompanySetup.parts(d, ws).let { (a, b) -> listOf(a?.name, b?.name) } + d.organization(CompanySetup.myOrgIn(d, ws))?.name }
+        val both = listOf("Xertify", "Universidad de los Andes")
+        assertEquals(both + "Xertify", seen(CompanyWorld.world(), "rel")); assertEquals(both + "Universidad de los Andes", seen(CompanyWorld.world(me = "james", mine = "andes"), "rel"))
+        assertEquals("todavía no entra nadie de allá", listOf("Xertify", null, "Xertify"), seen(CompanyWorld.world(), "espera"))
+        // Alguien a su nombre es la otra parte, con su cara y no con una marca de empresa.
+        val d = CompanyWorld.world(spaces = listOf(CompanyWorld.space("suyo", "x", "sola"))).let { it.copy(organizations = it.organizations + CompanyWorld.org("sola", "Laura Peña").copy(personId = "laura")) }
+        assertEquals(listOf("Xertify", "Laura Peña", "Xertify"), seen(d, "suyo")); assertEquals("laura", Company(CompanySetup.parts(d, d.workspaces.first()).second!!).personId)
+        assertEquals(null to null, CompanySetup.parts(d, null))
     }
 
     @Test fun `setupFor y ocultar por espacio`() {

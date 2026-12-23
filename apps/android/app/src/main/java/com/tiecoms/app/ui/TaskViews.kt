@@ -152,7 +152,7 @@ fun TaskQuickAdd(parent: IssueDTO, conversationId: String?) {
     var owner by rememberSaveable(parent.id) { mutableStateOf(data.me.id) }
     var assignees by rememberSaveable(parent.id) { mutableStateOf(listOf<String>()) }
     var vis by rememberSaveable(parent.id) {
-        mutableStateOf(if (inSide) "all" else IssueTasks.defaultVisibility(humansOf(data, parent.conversationId).map { it.orgId }, data.me.primaryOrgId))
+        mutableStateOf(if (inSide) "all" else IssueTasks.defaultVisibility(humansOf(data, parent.conversationId).map { it.orgId }, Names.org(data, data.me.primaryOrgId)?.id))
     }
     var pickOther by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -195,7 +195,7 @@ fun TaskQuickAdd(parent: IssueDTO, conversationId: String?) {
                         DropdownMenu(pickOther, { pickOther = false }) {
                             Text(stringResource(R.string.task_pick_person), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp))
                             contacts.forEach { p ->
-                                DropdownMenuItem(text = { Text(p.name + " · " + (Names.org(data, p.orgId)?.name ?: stringResource(R.string.common_guest)), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                DropdownMenuItem(text = { Text(p.name + " · " + fromText(p, data), maxLines = 1, overflow = TextOverflow.Ellipsis) },
                                     leadingIcon = { PersonAvatar(p, data, size = 24.dp) }, onClick = { owner = p.id; pickOther = false }, modifier = Modifier.testTag("taskContact-${p.id}"))
                             }
                         }

@@ -2,6 +2,7 @@ package com.tiecoms.app.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -58,6 +59,7 @@ import com.tiecoms.app.R
 import com.tiecoms.app.core.AgendaRules
 import com.tiecoms.app.core.BootstrapDTO
 import com.tiecoms.app.core.CalendarEventDTO
+import com.tiecoms.app.core.Company
 import com.tiecoms.app.core.GroupAdmins
 import com.tiecoms.app.core.IssueDTO
 import com.tiecoms.app.core.MemberTags
@@ -97,31 +99,22 @@ class PersonActions internal constructor(
  */
 @Composable
 fun PersonActionsHost(conversationId: String?, onOpenConversation: (String) -> Unit, leaving: () -> Unit = {}, content: @Composable (PersonActions) -> Unit) {
-    val ctx = LocalContext.current
     val client = LocalClient.current
     val container = LocalContainer.current
     val launcher = rememberCallLauncher()
+    val directs = rememberDirects()
     val data = client.state.collectAsStateWithLifecycle().value.data ?: return
     val conv = conversationId?.let { c -> data.conversations.firstOrNull { it.id == c } }
-    var busy by remember { mutableStateOf(false) }
     // La reunión con alguien va en su directo; la tarea, en este grupo si puedo crearlas aquí y, si no, en el directo.
     var meetingIn by rememberSaveable { mutableStateOf<String?>(null) }
     var taskIn by rememberSaveable { mutableStateOf<String?>(null) }
     var taskFor by rememberSaveable { mutableStateOf<String?>(null) }
     var roleOf by rememberSaveable { mutableStateOf<String?>(null) }
 
-    fun withDirect(p: PersonDTO, then: suspend (String) -> Unit) {
-        if (busy) return
-        busy = true
-        container.scope.launch {
-            try { val cid = openDirect(client, data, p.id); withContext(Dispatchers.Main) { then(cid) } }
-            catch (e: CancellationException) { throw e } catch (e: Exception) { container.toast(errorText(ctx, e)) } finally { busy = false }
-        }
-    }
     val canTaskHere = conv != null && conv.kind != "direct" && conv.canPost && data.workspaces.firstOrNull { it.id == conv.workspaceId }?.myRole != "guest"
     val actions = PersonActions(
-        busy = busy,
-        message = { p -> withDirect(p) { cid -> leaving(); onOpenConversation(cid) } },
+        busy = directs.busy,
+        message = { p -> directs.with(p.id) { cid -> leaving(); onOpenConversation(cid) } },
         call = { p, video ->
             launcher.launch(video) { cam ->
                 val cid = openDirect(client, data, p.id)
@@ -129,8 +122,8 @@ fun PersonActionsHost(conversationId: String?, onOpenConversation: (String) -> U
                 container.calls.start(cid, if (video && cam) "video" else "audio")
             }
         },
-        meeting = { p -> withDirect(p) { cid -> meetingIn = cid } },
-        task = { p -> if (canTaskHere && p.id in conv!!.memberIds) { taskFor = p.id; taskIn = conv.id } else withDirect(p) { cid -> taskFor = p.id; taskIn = cid } },
+        meeting = { p -> directs.with(p.id) { cid -> meetingIn = cid } },
+        task = { p -> if (canTaskHere && p.id in conv!!.memberIds) { taskFor = p.id; taskIn = conv.id } else directs.with(p.id) { cid -> taskFor = p.id; taskIn = cid } },
         role = { p -> roleOf = p.id },
     )
     content(actions)
@@ -153,9 +146,12 @@ fun PersonProfileSheet(
     PersonActionsHost(conversationId, onOpenConversation, leaving = onDismiss) { actions ->
         val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
         ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet, modifier = Modifier.testTag("personProfile")) {
-            Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
-                PersonBody(person, conversationId, actions, onOpenConversation = { onDismiss(); onOpenConversation(it) },
-                    onOpenEvent = { onDismiss(); onOpenEvent(it) }, onOpenIssue = { onDismiss(); onOpenIssue(it) })
+            Box {
+                Column(Modifier.fillMaxWidth().navigationBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).padding(bottom = 20.dp)) {
+                    PersonBody(person, conversationId, actions, onOpenConversation = { onDismiss(); onOpenConversation(it) },
+                        onOpenEvent = { onDismiss(); onOpenEvent(it) }, onOpenIssue = { onDismiss(); onOpenIssue(it) })
+                }
+                SheetToasts()
             }
         }
     }
@@ -169,10 +165,12 @@ fun PersonBody(
     onSearch: (() -> Unit)? = null,
 ) {
     val client = LocalClient.current
+    val companies = LocalCompanyDesk.current
     val state by client.state.collectAsStateWithLifecycle()
     val data = state.data ?: return
     val p = Names.person(data, person.id) ?: person
     val org = Names.org(data, p.orgId)
+    val says = Names.saysFrom(data, p)
     val conv = conversationId?.let { c -> data.conversations.firstOrNull { it.id == c } }
     val isMe = p.id == data.me.id
     val isBot = GroupAdmins.isBot(p)
@@ -196,13 +194,10 @@ fun PersonBody(
         }
         Spacer(Modifier.height(8.dp))
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (org != null) Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(50), modifier = Modifier.testTag("personOrg")) {
-                Row(Modifier.padding(start = 4.dp, end = 10.dp, top = 3.dp, bottom = 3.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OrgMark(org, size = 18.dp)
-                    Spacer(Modifier.width(6.dp))
-                    Text(p.company?.takeIf { it.isNotBlank() } ?: org.name, style = MaterialTheme.typography.labelLarge)
-                }
-            }
+            // Su empresa de verdad, nunca la que escribió: con ese logo al lado se haría pasar por otra. Tocarla abre su perfil.
+            if (org != null) CompanyChip(remember(org) { Company(org) }, Modifier.testTag("personOrg"), onOpen = companies?.let { d -> { d.open(org.id, conversationId) } })
+            else if (says != null || p.kind == "human" && !p.guest && !isBot)
+                ProfileTag(says?.let { stringResource(R.string.co_says_from, it) } ?: stringResource(R.string.common_no_company), "personOrg", Modifier.align(Alignment.CenterVertically))
             if (conv != null && GroupAdmins.isAdmin(conv, p.id)) ProfileTag(stringResource(R.string.person_admin), "personAdmin", Modifier.align(Alignment.CenterVertically))
             if (p.guest) ProfileTag(stringResource(R.string.person_guest), "personGuest", Modifier.align(Alignment.CenterVertically))
             if (isBot) ProfileTag(stringResource(R.string.bot_tag), "personBot", Modifier.align(Alignment.CenterVertically))
@@ -232,7 +227,14 @@ fun PersonBody(
         RoleLine(stringResource(if (isMe) R.string.mtag_mine else R.string.mtag_his), role, stringResource(if (isMe) R.string.mtag_empty else R.string.mtag_empty_for), "personRole",
             onEdit = if (canRole) ({ actions.role(p) }) else null)
     }
-    if (!isMe && !isBot) InCommon(p, firstName, data, state.events.values, state.issues.values, onOpenEvent, onOpenIssue)
+    if (!isMe && !isBot) {
+        val me = data.me.id
+        val yours = stringResource(R.string.info_your_turn); val theirs = stringResource(R.string.info_their_turn, firstName)
+        MeetingsTogether(p.id, stringResource(R.string.info_common_meetings), stringResource(R.string.info_no_common_meetings), "commonMeetings", me, data, onOpenEvent) { all, now -> AgendaRules.meetingsWith(all, me, p.id, now) }
+        TasksTogether(p.id, stringResource(R.string.info_common_tasks), stringResource(R.string.info_no_common_tasks), "commonTasks", me, data, onOpenIssue) { all ->
+            AgendaRules.tasksWith(all, me, p.id).let { listOf(TaskShare(yours, it.mine), TaskShare(theirs, it.theirs, top = 5)) }
+        }
+    }
     if (!isMe) CommonGroups(p, data, onOpenConversation)
 
     val fields = listOf(R.string.person_phone to p.phone, R.string.person_area to p.area, R.string.person_bio to p.bio).filter { !it.second.isNullOrBlank() }
@@ -259,57 +261,7 @@ fun PersonBody(
 @Composable
 internal fun InfoHeader(text: String) = SectionHeader(text, Modifier.padding(top = 20.dp, bottom = 6.dp).semantics { heading() })
 
-/** Reuniones y tareas que tenemos en común ([AgendaRules.meetingsWith] y [AgendaRules.tasksWith]). Muestra al instante lo que ya se sabe y lo refresca. */
-@Composable
-private fun InCommon(p: PersonDTO, firstName: String, data: BootstrapDTO, events: Collection<CalendarEventDTO>, issues: Collection<IssueDTO>, onOpenEvent: (String) -> Unit, onOpenIssue: (String) -> Unit) {
-    val client = LocalClient.current
-    val me = data.me.id
-    val now = rememberMinute()
-    var askEvents by remember(p.id) { mutableStateOf(Ask.LOADING) }
-    var askIssues by remember(p.id) { mutableStateOf(Ask.LOADING) }
-    var tries by remember(p.id) { mutableStateOf(0) }
-    LaunchedEffect(p.id, tries) {
-        launch {
-            askEvents = Ask.LOADING
-            val t = java.time.Instant.now()
-            askEvents = try { client.loadEvents(t.minusSeconds(45L * 86400), t.plusSeconds(60L * 86400)); Ask.READY } catch (e: CancellationException) { throw e } catch (_: Exception) { Ask.FAILED }
-        }
-        launch {
-            askIssues = Ask.LOADING
-            askIssues = try { client.loadIssues(open = true); Ask.READY } catch (e: CancellationException) { throw e } catch (_: Exception) { Ask.FAILED }
-        }
-    }
-    val meets = remember(events, me, p.id, now) { AgendaRules.meetingsWith(events, me, p.id, now) }
-    val tasks = remember(issues, me, p.id) { AgendaRules.tasksWith(issues, me, p.id) }
-    var allMeets by rememberSaveable(p.id) { mutableStateOf(false) }
-    var past by rememberSaveable(p.id) { mutableStateOf(false) }
-    var allTasks by rememberSaveable(p.id) { mutableStateOf(false) }
-
-    InfoHeader(stringResource(R.string.info_common_meetings) + if (meets.next.isNotEmpty()) " · ${meets.next.size}" else "")
-    Column(Modifier.fillMaxWidth().testTag("commonMeetings")) {
-        if (meets.next.isEmpty()) Nothing(askEvents, stringResource(R.string.info_no_common_meetings), { tries++ })
-        (if (allMeets) meets.next else meets.next.take(4)).forEach { key(it.id) { EventRow(it, data, onOpen = onOpenEvent) } }
-        if (meets.next.size > 4) MoreButton(if (allMeets) stringResource(R.string.info_less) else stringResource(R.string.info_all_meetings, meets.next.size), "moreMeetings") { allMeets = !allMeets }
-        if (past) meets.past.take(6).forEach { key("p" + it.id) { EventRow(it, data, onOpen = onOpenEvent) } }
-        if (meets.past.isNotEmpty()) MoreButton(stringResource(if (past) R.string.info_less else R.string.info_past_meetings), "pastMeetings") { past = !past }
-    }
-
-    InfoHeader(stringResource(R.string.info_common_tasks) + if (tasks.mine.isNotEmpty() || tasks.theirs.isNotEmpty()) " · ${tasks.mine.size + tasks.theirs.size}" else "")
-    Column(Modifier.fillMaxWidth().testTag("commonTasks")) {
-        if (tasks.mine.isEmpty() && tasks.theirs.isEmpty()) Nothing(askIssues, stringResource(R.string.info_no_common_tasks), { tries++ })
-        if (tasks.mine.isNotEmpty()) {
-            Text(stringResource(R.string.info_your_turn), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            (if (allTasks) tasks.mine else tasks.mine.take(4)).forEach { key(it.id) { IssueRow(it, data, showOwner = false, onOpen = onOpenIssue) } }
-        }
-        if (tasks.theirs.isNotEmpty()) {
-            Text(stringResource(R.string.info_their_turn, firstName), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
-            (if (allTasks) tasks.theirs else tasks.theirs.take(5)).forEach { key("t" + it.id) { IssueRow(it, data, showOwner = false, onOpen = onOpenIssue) } }
-        }
-        if (tasks.mine.size > 4 || tasks.theirs.size > 5) MoreButton(if (allTasks) stringResource(R.string.info_less) else stringResource(R.string.info_all_tasks, tasks.mine.size + tasks.theirs.size), "moreTasks") { allTasks = !allTasks }
-    }
-}
-
-/** Grupos donde estamos los dos, el más activo primero, con el rol que tiene en cada uno. */
+/** Grupos donde estamos los dos, el más activo primero: el rol que tiene en cada uno y con quién es. */
 @Composable
 private fun CommonGroups(p: PersonDTO, data: BootstrapDTO, onOpen: (String) -> Unit) {
     val ctx = LocalContext.current
@@ -323,9 +275,12 @@ private fun CommonGroups(p: PersonDTO, data: BootstrapDTO, onOpen: (String) -> U
                 ConversationIcon(c, data, 32.dp)
                 Spacer(Modifier.width(12.dp))
                 Column(Modifier.weight(1f)) {
-                    Text(titleOf(ctx, c, data), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val sub = MemberTags.of(c, p.id) ?: data.workspaces.firstOrNull { it.id == c.workspaceId }?.name
-                    if (sub != null) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val title = titleOf(ctx, c, data)
+                    Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // Su rol no tapa de quién es el grupo: van los dos.
+                    val place = rememberWho(c, data).line(title)?.text ?: data.workspaces.firstOrNull { it.id == c.workspaceId }?.name?.takeIf { it != title }
+                    val sub = listOfNotNull(MemberTags.of(c, p.id), place).joinToString(" · ")
+                    if (sub.isNotEmpty()) Text(sub, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Text("›", color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
@@ -336,8 +291,8 @@ private fun CommonGroups(p: PersonDTO, data: BootstrapDTO, onOpen: (String) -> U
 
 @Composable
 private fun ProfileTag(text: String, tag: String, modifier: Modifier = Modifier) {
-    Surface(color = MaterialTheme.colorScheme.secondaryContainer, shape = RoundedCornerShape(6.dp), modifier = modifier.testTag(tag)) {
-        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSecondaryContainer, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
+    Surface(color = MaterialTheme.colorScheme.surfaceVariant, shape = RoundedCornerShape(6.dp), modifier = modifier.testTag(tag)) {
+        Text(text, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp))
     }
 }
 

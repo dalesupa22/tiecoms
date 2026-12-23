@@ -37,7 +37,7 @@ object ShareList {
         val parts = when (c.kind) {
             "direct" -> listOfNotNull(Names.directCompany(c, data))
             "multi" -> listOf(Names.multiSubtitle(c, data))
-            else -> data.workspaces.firstOrNull { it.id == c.workspaceId }?.let { ws -> listOfNotNull(HomeTree.counterpartOrg(data, ws)?.name, ws.name) } ?: emptyList()
+            else -> data.workspaces.firstOrNull { it.id == c.workspaceId }?.let { ws -> listOfNotNull(GroupsTree.companyName(data, c), ws.name) } ?: emptyList()
         }
         val t = QuickSearch.fold(title)
         return parts.map { it.trim() }.filter { it.isNotEmpty() && QuickSearch.fold(it) != t }.distinctBy { QuickSearch.fold(it) }.joinToString(" · ").ifEmpty { null }

@@ -89,7 +89,7 @@ fun reactionHint(ctx: Context, emoji: String, actions: Boolean): String? = when 
 }
 
 /** Reacciones con acción para mí: según mi empresa principal (activas si no dice lo contrario). */
-fun reactionActionsFor(d: BootstrapDTO): Boolean = Names.org(d, d.me.primaryOrgId)?.reactionActions != false
+fun reactionActionsFor(d: BootstrapDTO): Boolean = d.organization(d.me.primaryOrgId)?.reactionActions != false
 
 /**
  * Poner o quitar mi reacción: optimista en el cliente; avisa el recordatorio de 👀, el cierre de ✅ y ofrece cerrar el

@@ -5,6 +5,7 @@ import androidx.compose.ui.unit.em
 import androidx.compose.foundation.text.appendInlineContent
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,6 +16,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -279,13 +281,18 @@ fun RefPicker(query: String, data: BootstrapDTO, currentId: String, onPick: (Str
     }
 }
 
+@Composable
+fun MentionsInboxScreen(onBack: () -> Unit, onOpen: (String, Long) -> Unit) = SimpleScaffold(title = stringResource(R.string.mention_inbox), onBack = onBack) { MentionsInbox(onOpen) }
+
 /**
  * Bandeja «Menciones»: todas las veces que me nombraron (grupos, individuales, múltiples y sidechats) en un solo
  * lugar, con buscador y «Sin responder / Todas». Cada una dice dónde fue y se responde ahí mismo: la respuesta sale
  * en esa conversación y en su tema, citando el mensaje. Tocar el mensaje abre el chat en ese punto.
+ *
+ * Es también el «@» de Grupos: ahí ya hay un buscador ([searchable] = false) y [head] es lo que va antes, en la misma lista.
  */
 @Composable
-fun MentionsInboxScreen(onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
+internal fun MentionsInbox(onOpen: (String, Long) -> Unit, searchable: Boolean = true, head: LazyListScope.() -> Unit = {}) {
     val ctx = LocalContext.current
     val client = LocalClient.current
     val scope = rememberCoroutineScope()
@@ -325,87 +332,92 @@ fun MentionsInboxScreen(onBack: () -> Unit, onOpen: (String, Long) -> Unit) {
         open = next?.message?.id
         android.widget.Toast.makeText(ctx, ctx.getString(R.string.mention_sent), android.widget.Toast.LENGTH_SHORT).show()
     }
-    SimpleScaffold(title = stringResource(R.string.mention_inbox), onBack = onBack) {
-        Column(Modifier.fillMaxSize()) {
+    val chips: @Composable () -> Unit = {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            androidx.compose.material3.FilterChip(selected = pending, onClick = { pending = true; prefs.edit().putBoolean("pending", true).apply() },
+                label = { Text(stringResource(R.string.mention_f_pending)) }, modifier = Modifier.testTag("mentionsPending"))
+            androidx.compose.material3.FilterChip(selected = !pending, onClick = { pending = false; prefs.edit().putBoolean("pending", false).apply() },
+                label = { Text(stringResource(R.string.mention_f_all)) }, modifier = Modifier.testTag("mentionsAll"))
+        }
+    }
+    Column(Modifier.fillMaxSize()) {
+        if (searchable) {
             androidx.compose.material3.OutlinedTextField(value = query, onValueChange = { query = it }, singleLine = true,
                 placeholder = { Text(stringResource(R.string.mention_search)) }, shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).testTag("mentionsSearch"))
-            Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                androidx.compose.material3.FilterChip(selected = pending, onClick = { pending = true; prefs.edit().putBoolean("pending", true).apply() },
-                    label = { Text(stringResource(R.string.mention_f_pending)) }, modifier = Modifier.testTag("mentionsPending"))
-                androidx.compose.material3.FilterChip(selected = !pending, onClick = { pending = false; prefs.edit().putBoolean("pending", false).apply() },
-                    label = { Text(stringResource(R.string.mention_f_all)) }, modifier = Modifier.testTag("mentionsAll"))
-            }
+            chips()
             ErrorText(error)
-            LazyColumn(Modifier.fillMaxSize().testTag("mentionsInbox"), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = 24.dp)) {
-                if (!loading && items.isEmpty()) item {
-                    EmptyNote(stringResource(if (query.isNotBlank()) R.string.mention_no_results else if (pending) R.string.mention_all_done else R.string.mention_empty))
+        }
+        LazyColumn(Modifier.fillMaxSize().testTag("mentionsInbox"), contentPadding = androidx.compose.foundation.layout.PaddingValues(bottom = if (searchable) 24.dp else AssistantListInset)) {
+            head()
+            if (!searchable) item(key = "mentionsFilter") { Column { chips(); Box(Modifier.padding(horizontal = 16.dp)) { ErrorText(error) } } }
+            if (!loading && items.isEmpty()) item {
+                EmptyNote(stringResource(if (query.isNotBlank()) R.string.mention_no_results else if (pending) R.string.mention_all_done else R.string.mention_empty))
+            }
+            items(items, key = { it.message.id }) { it ->
+                val m = it.message
+                val conv = data.conversations.firstOrNull { c -> c.id == it.conversationId }
+                val answered = it.answered || m.id in done
+                val isOpen = open == m.id
+                val (ico, kindLabel) = when {
+                    conv?.deriveKind == "side" -> "💬" to stringResource(R.string.mention_w_side)
+                    conv?.kind == "direct" -> "👤" to stringResource(R.string.mention_w_direct)
+                    conv?.kind == "multi" -> "👥" to stringResource(R.string.mention_w_multi)
+                    conv?.kind == "internal" -> "◌" to stringResource(R.string.mention_w_internal)
+                    else -> "#" to stringResource(R.string.mention_w_group)
                 }
-                items(items, key = { it.message.id }) { it ->
-                    val m = it.message
-                    val conv = data.conversations.firstOrNull { c -> c.id == it.conversationId }
-                    val answered = it.answered || m.id in done
-                    val isOpen = open == m.id
-                    val (ico, kindLabel) = when {
-                        conv?.deriveKind == "side" -> "💬" to stringResource(R.string.mention_w_side)
-                        conv?.kind == "direct" -> "👤" to stringResource(R.string.mention_w_direct)
-                        conv?.kind == "multi" -> "👥" to stringResource(R.string.mention_w_multi)
-                        conv?.kind == "internal" -> "◌" to stringResource(R.string.mention_w_internal)
-                        else -> "#" to stringResource(R.string.mention_w_group)
-                    }
-                    val title = conv?.let { c -> titleOf(ctx, c, data) }.orEmpty()
-                    Surface(shape = RoundedCornerShape(14.dp), tonalElevation = if (!it.read && !answered) 2.dp else 0.dp,
-                        color = if (!it.read && !answered) Color(0x14E8710A) else MaterialTheme.colorScheme.surface,
-                        border = androidx.compose.foundation.BorderStroke(1.dp, if (isOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp).testTag("mentionItem-${m.id}")) {
-                        Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            // Dónde fue: así se sabe a dónde va la respuesta.
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text(ico, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(22.dp))
-                                Text(if (conv?.kind == "direct") kindLabel else "$kindLabel · $title", style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                                Text(timeText(it.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                val title = conv?.let { c -> titleOf(ctx, c, data) }.orEmpty()
+                Surface(shape = RoundedCornerShape(14.dp), tonalElevation = if (!it.read && !answered) 2.dp else 0.dp,
+                    color = if (!it.read && !answered) Color(0x14E8710A) else MaterialTheme.colorScheme.surface,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isOpen) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 5.dp).testTag("mentionItem-${m.id}")) {
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        // Dónde fue: así se sabe a dónde va la respuesta.
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(ico, style = MaterialTheme.typography.labelMedium, modifier = Modifier.width(22.dp))
+                            Text(if (conv?.kind == "direct") kindLabel else "$kindLabel · $title", style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                            Text(timeText(it.createdAt), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        Row(Modifier.fillMaxWidth().clickable { onOpen(it.conversationId, m.seq) }, verticalAlignment = Alignment.Top) {
+                            AuthorAvatar(Names.person(data, m.authorId), m.authorId, 30.dp); Spacer(Modifier.width(8.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text((Names.person(data, m.authorId)?.name ?: "") + if (it.all) " · @" + stringResource(R.string.mention_all_short) else "",
+                                    fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                MessageText(m.body, m.mentions, MaterialTheme.colorScheme.onSurface, data, onPerson = {}, interactive = false)
                             }
-                            Row(Modifier.fillMaxWidth().clickable { onOpen(it.conversationId, m.seq) }, verticalAlignment = Alignment.Top) {
-                                AuthorAvatar(Names.person(data, m.authorId), m.authorId, 30.dp); Spacer(Modifier.width(8.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text((Names.person(data, m.authorId)?.name ?: "") + if (it.all) " · @" + stringResource(R.string.mention_all_short) else "",
-                                        fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    MessageText(m.body, m.mentions, MaterialTheme.colorScheme.onSurface, data, onPerson = {}, interactive = false)
-                                }
+                        }
+                        if (isOpen && conv?.canPost == true) {
+                            val fr = remember { androidx.compose.ui.focus.FocusRequester() }
+                            LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
+                            androidx.compose.material3.OutlinedTextField(value = drafts[m.id].orEmpty(), onValueChange = { v -> drafts[m.id] = v },
+                                placeholder = { Text(stringResource(R.string.mention_reply_in, title.ifEmpty { kindLabel }), maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                maxLines = 5, shape = RoundedCornerShape(14.dp),
+                                keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
+                                modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("mentionReply-${m.id}"))
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
+                                TextButton(onClick = { open = null }) { Text(stringResource(R.string.mention_cancel)) }
+                                androidx.compose.material3.Button(onClick = { send(it) }, enabled = drafts[m.id].orEmpty().isNotBlank(),
+                                    modifier = Modifier.testTag("mentionSend-${m.id}")) { Text(stringResource(R.string.mention_send)) }
                             }
-                            if (isOpen && conv?.canPost == true) {
-                                val fr = remember { androidx.compose.ui.focus.FocusRequester() }
-                                LaunchedEffect(Unit) { runCatching { fr.requestFocus() } }
-                                androidx.compose.material3.OutlinedTextField(value = drafts[m.id].orEmpty(), onValueChange = { v -> drafts[m.id] = v },
-                                    placeholder = { Text(stringResource(R.string.mention_reply_in, title.ifEmpty { kindLabel }), maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                                    maxLines = 5, shape = RoundedCornerShape(14.dp),
-                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(capitalization = androidx.compose.ui.text.input.KeyboardCapitalization.Sentences),
-                                    modifier = Modifier.fillMaxWidth().focusRequester(fr).testTag("mentionReply-${m.id}"))
-                                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, verticalAlignment = Alignment.CenterVertically) {
-                                    TextButton(onClick = { open = null }) { Text(stringResource(R.string.mention_cancel)) }
-                                    androidx.compose.material3.Button(onClick = { send(it) }, enabled = drafts[m.id].orEmpty().isNotBlank(),
-                                        modifier = Modifier.testTag("mentionSend-${m.id}")) { Text(stringResource(R.string.mention_send)) }
-                                }
-                            } else {
-                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                                    if (answered) Text("✓ " + stringResource(R.string.mention_answered), style = MaterialTheme.typography.labelMedium,
-                                        color = Color(0xFF15803D), fontWeight = FontWeight.SemiBold)
-                                    Spacer(Modifier.weight(1f))
-                                    TextButton(onClick = { onOpen(it.conversationId, m.seq) }) { Text(stringResource(R.string.mention_open)) }
-                                    if (conv?.canPost == true) {
-                                        if (answered) androidx.compose.material3.OutlinedButton(onClick = { open = m.id }, modifier = Modifier.testTag("mentionReplyBtn-${m.id}")) { Text("↩ " + stringResource(R.string.mention_reply)) }
-                                        else androidx.compose.material3.Button(onClick = { open = m.id }, modifier = Modifier.testTag("mentionReplyBtn-${m.id}")) { Text("↩ " + stringResource(R.string.mention_reply)) }
-                                    } else Text(stringResource(R.string.mention_cant_post), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
+                        } else {
+                            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                if (answered) Text("✓ " + stringResource(R.string.mention_answered), style = MaterialTheme.typography.labelMedium,
+                                    color = Color(0xFF15803D), fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.weight(1f))
+                                TextButton(onClick = { onOpen(it.conversationId, m.seq) }) { Text(stringResource(R.string.mention_open)) }
+                                if (conv?.canPost == true) {
+                                    if (answered) androidx.compose.material3.OutlinedButton(onClick = { open = m.id }, modifier = Modifier.testTag("mentionReplyBtn-${m.id}")) { Text("↩ " + stringResource(R.string.mention_reply)) }
+                                    else androidx.compose.material3.Button(onClick = { open = m.id }, modifier = Modifier.testTag("mentionReplyBtn-${m.id}")) { Text("↩ " + stringResource(R.string.mention_reply)) }
+                                } else Text(stringResource(R.string.mention_cant_post), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             }
                         }
                     }
                 }
-                if (more) item {
-                    TextButton(onClick = { scope.launch { load(items.lastOrNull()?.createdAt) } }, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("mentionsMore")) {
-                        Text(stringResource(R.string.mention_load_more))
-                    }
+            }
+            if (more) item {
+                TextButton(onClick = { scope.launch { load(items.lastOrNull()?.createdAt) } }, enabled = !loading, modifier = Modifier.fillMaxWidth().testTag("mentionsMore")) {
+                    Text(stringResource(R.string.mention_load_more))
                 }
             }
         }

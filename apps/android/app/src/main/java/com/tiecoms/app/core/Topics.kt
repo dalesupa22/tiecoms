@@ -160,17 +160,17 @@ object Topics {
     }
 
     /** Lo que cuenta como «sin leer» en los números de las banderitas: texto de otra persona, no eliminado, después de [readSeq]. */
-    private fun countsAsUnread(m: MessageDTO, readSeq: Long, me: String?): Boolean =
-        m.seq > readSeq && m.deletedAt == null && m.kind == "text" && m.authorId != me
+    private fun countsAsUnread(m: MessageDTO, readSeq: Long, me: String?, own: Set<String>): Boolean =
+        m.seq > readSeq && m.deletedAt == null && m.kind == "text" && !Alias.isMine(m, me, own)
 
     /**
      * Sin leer por banderita, con lo leído en vivo ([readSeq] = max(lastReadSeq, historyFromSeq)). La clave "" es lo sin tema
-     * (el número de «General»); un tema archivado o quitado cuenta como sin tema. Los propios y los de sistema no cuentan.
+     * (el número de «General»); un tema archivado o quitado cuenta como sin tema. Los propios (también con mis alias, [own]) y los de sistema no cuentan.
      */
-    fun unread(messages: List<MessageDTO>, activeIds: Set<String>, readSeq: Long, me: String?): Map<String, Int> {
+    fun unread(messages: List<MessageDTO>, activeIds: Set<String>, readSeq: Long, me: String?, own: Set<String> = emptySet()): Map<String, Int> {
         val n = HashMap<String, Int>()
         for (m in messages) {
-            if (!countsAsUnread(m, readSeq, me)) continue
+            if (!countsAsUnread(m, readSeq, me, own)) continue
             val k = m.topicId?.takeIf { it in activeIds } ?: ""
             n[k] = (n[k] ?: 0) + 1
         }
@@ -181,12 +181,12 @@ object Topics {
      * Al abrir un chat con no leídos desde la lista (1.7.5): el tema del primer no leído (el chat abre filtrado ahí, en ese
      * mensaje). Si el primer no leído no tiene tema activo, o no hay ninguno, null (abre en «General», donde está).
      */
-    fun autoTopic(messages: List<MessageDTO>, activeIds: Set<String>, readFrom: Long, me: String?): String? =
-        messages.filter { countsAsUnread(it, readFrom, me) }.minByOrNull { it.seq }?.topicId?.takeIf { it in activeIds }
+    fun autoTopic(messages: List<MessageDTO>, activeIds: Set<String>, readFrom: Long, me: String?, own: Set<String> = emptySet()): String? =
+        messages.filter { countsAsUnread(it, readFrom, me, own) }.minByOrNull { it.seq }?.topicId?.takeIf { it in activeIds }
 
     /** El primer no leído del tema elegido al abrir: ahí va la línea «N mensajes nuevos». */
-    fun firstUnreadIn(messages: List<MessageDTO>, topicId: String, readFrom: Long, me: String?): Long? =
-        messages.firstOrNull { it.topicId == topicId && countsAsUnread(it, readFrom, me) }?.seq
+    fun firstUnreadIn(messages: List<MessageDTO>, topicId: String, readFrom: Long, me: String?, own: Set<String> = emptySet()): Long? =
+        messages.firstOrNull { it.topicId == topicId && countsAsUnread(it, readFrom, me, own) }?.seq
 
     /**
      * Aviso de sistema que se pinta como tarjeta de tarea: `issue.created` con issueId y sin parentIssueId

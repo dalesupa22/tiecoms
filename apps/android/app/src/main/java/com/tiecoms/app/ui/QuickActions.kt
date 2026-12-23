@@ -36,8 +36,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.R
 import com.tiecoms.app.core.BootstrapDTO
+import com.tiecoms.app.core.Company
 import com.tiecoms.app.core.ConversationDTO
-import com.tiecoms.app.core.Names
 import com.tiecoms.app.core.PersonDTO
 import com.tiecoms.app.core.QuickSearch
 import com.tiecoms.app.core.TieComsClient
@@ -112,12 +112,13 @@ suspend fun openDirect(client: TieComsClient, data: BootstrapDTO, personId: Stri
 // ---------- Resultados de búsqueda en las pestañas ----------
 
 /**
- * Al buscar en Grupos o DMs también salen personas (tocar = abrir su directo), grupos y chats.
- * Quien ya tiene su directo entre los chats encontrados (o en [hidePeople]) sale una sola vez.
+ * Al buscar en Grupos o DMs también salen personas (tocar = abrir su directo), grupos y chats; las empresas van aparte ([companyHits]).
+ * Quien ya tiene su directo entre los chats encontrados (o en [hidePeople]) sale una sola vez. [onCompany]: el de [ConversationRow], con el
+ * chat en cuya fila se tocó.
  */
-fun LazyListScope.quickSearchSections(
+internal fun LazyListScope.quickSearchSections(
     data: BootstrapDTO, results: QuickSearch.Results, hidePeople: Set<String>,
-    internalFallback: String, convFallback: String, onPerson: (PersonDTO) -> Unit, onConv: (String) -> Unit,
+    onCompany: ((Company, String?) -> Unit)?, onPerson: (PersonDTO) -> Unit, onConv: (String) -> Unit,
 ) {
     val people = results.people.filter { it.id !in hidePeople && it.id !in QuickSearch.directPeople(data, results.chats) }.take(8)
     if (people.isNotEmpty()) {
@@ -126,11 +127,11 @@ fun LazyListScope.quickSearchSections(
     }
     if (results.groups.isNotEmpty()) {
         item(key = "qs:groups") { QuickHeader(R.string.search_groups) }
-        items(results.groups.take(8), key = { "qs:g:" + it.id }) { c -> SearchConvRow(c, data, internalFallback, convFallback) { onConv(c.id) } }
+        items(results.groups.take(8), key = { "qs:g:" + it.id }) { c -> SearchConvRow(c, data, onCompany) { onConv(c.id) } }
     }
     if (results.chats.isNotEmpty()) {
         item(key = "qs:chats") { QuickHeader(R.string.search_chats) }
-        items(results.chats.take(8), key = { "qs:c:" + it.id }) { c -> SearchConvRow(c, data, internalFallback, convFallback) { onConv(c.id) } }
+        items(results.chats.take(8), key = { "qs:c:" + it.id }) { c -> SearchConvRow(c, data, onCompany) { onConv(c.id) } }
     }
 }
 
@@ -139,13 +140,11 @@ internal fun QuickHeader(label: Int) {
     SectionHeader(stringResource(label), Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp).semantics { heading() })
 }
 
-/** Grupo o chat encontrado: con la empresa de la otra parte bajo el título (sin menú de pulsación larga). */
+/** Grupo o chat encontrado: la fila de siempre, sin menú de pulsación larga. */
 @Composable
-private fun SearchConvRow(c: ConversationDTO, data: BootstrapDTO, internalFallback: String, convFallback: String, onClick: () -> Unit) {
+private fun SearchConvRow(c: ConversationDTO, data: BootstrapDTO, onCompany: ((Company, String?) -> Unit)?, onClick: () -> Unit) {
     Box(Modifier.testTag("search.conv.${c.id}")) {
-        ConversationRow(c, data, internalFallback, convFallback, indent = 16.dp, iconSize = 40.dp,
-            menuOpen = false, menuItems = { emptyList() }, onDismissMenu = {}, onLongPress = {}, onIssues = {}, showIssuesChip = false,
-            companyLine = Names.rowCompany(c, data, internalFallback, convFallback), onClick = onClick)
+        ConversationRow(c, data, menuOpen = false, menuItems = { emptyList() }, onDismissMenu = {}, onLongPress = {}, onCompany = onCompany?.let { go -> { co -> go(co, c.id) } }, onClick = onClick)
     }
 }
 

@@ -369,6 +369,12 @@ internal fun MainNav() {
         if (jumpHere(id, seq, side, messageId)) return
         com.tiecoms.app.platform.Perf.chatTapped().let { nav.navigate("conv/$id?m=${seq ?: ""}&side=${side ?: ""}&mid=${messageId ?: ""}&t=${topicId ?: ""}") { launchSingleTop = true } }
     }
+    /** Desde la info del chat o una ficha: si ese chat ya está abierto debajo, se vuelve a él; no se abre otra vez encima. */
+    fun backToConv(id: String) {
+        fun at(e: androidx.navigation.NavBackStackEntry?) = e?.destination?.route?.startsWith("conv/") == true && e.arguments?.getString("id") == id
+        if (at(nav.currentBackStackEntry)) return
+        if (at(nav.previousBackStackEntry)) nav.popBackStack() else openConv(id)
+    }
     fun tab(r: String) = nav.navigate(r) { popUpTo(nav.graph.findStartDestination().id) { saveState = true }; launchSingleTop = true; restoreState = true }
     // ✏️ y «＋ Crear» de Grupos, DMs, Asuntos y Calendario (docs/GRUPOS.md › Barra de arriba).
     val quick = remember(nav, container) { QuickNav(
@@ -450,6 +456,14 @@ internal fun MainNav() {
 
     // gg (docs/ASISTENTE.md): burbuja solo en las 5 listas; el panel cubre también la barra de pestañas.
     val gg = rememberAssistant(client)
+    // CH125: el perfil de una empresa y la ficha de una persona se abren igual desde cualquier pantalla.
+    val companies = rememberCompanyDesk(CardsNav(
+        chat = ::backToConv, issue = { nav.navigate("issue/$it") }, event = { nav.navigate("event/$it") }, issuesOf = { nav.navigate("issues-of/$it") { launchSingleTop = true } },
+        details = { nav.navigate("details/$it") { launchSingleTop = true } }, joinCode = { nav.navigate("invite/$it") { launchSingleTop = true } },
+        // Mientras una comunidad no tenga su página: sus grupos, en la lista.
+        community = { nav.navigate("home?ws=$it") { launchSingleTop = true } },
+    ))
+    CompositionLocalProvider(LocalCompanyDesk provides companies) {
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         bottomBar = {
@@ -520,7 +534,7 @@ internal fun MainNav() {
                     workspaceFilter = it.arguments?.getString("ws"),
                     onClearFilter = { nav.navigate("home") { popUpTo(0) { inclusive = true } } },
                     onOpen = { id -> openConv(id) },
-                    onMentions = { nav.navigate("mentions") { launchSingleTop = true } },
+                    onMention = { c, seq -> openConv(c, seq) },
                     onIssuesOf = { c -> nav.navigate("issues-of/$c") { launchSingleTop = true } },
                     onOpenIssue = { i -> nav.navigate("issue/$i") },
                     onDetails = { c -> nav.navigate("details/$c") { launchSingleTop = true } },
@@ -575,7 +589,6 @@ internal fun MainNav() {
                     onOpenEvent = { nav.navigate("event/$it") },
                     onTrazo = { nav.navigate("trazo") { launchSingleTop = true } },
                     onAddMyTeam = { c -> nav.navigate("addmembers/$c?kind=mine") { launchSingleTop = true } },
-                    onOpenWorkspace = { w -> nav.navigate("home?ws=$w") { launchSingleTop = true } },
                     onPrivateReply = { m ->
                         uiScope.launch {
                             try {
@@ -597,11 +610,7 @@ internal fun MainNav() {
                     onOpenConversation = { c -> openConv(c) },
                     onAddMembers = { c -> nav.navigate("addmembers/$c") { launchSingleTop = true } },
                     onLeft = { nav.popBackStack(nav.graph.findStartDestination().id, false) },
-                    onSearch = { c ->
-                        container.chatSearch.value = c
-                        val back = nav.previousBackStackEntry
-                        if (back?.destination?.route?.startsWith("conv/") == true && back.arguments?.getString("id") == c) nav.popBackStack() else openConv(c)
-                    })
+                    onSearch = { c -> container.chatSearch.value = c; backToConv(c) })
             }
             composable("issue/{id}") {
                 IssueDetailScreen(it.arguments?.getString("id") ?: "", onBack = { nav.popBackStack() }, onOpenOrigin = { c, seq -> openConv(c, seq) },
@@ -674,6 +683,7 @@ internal fun MainNav() {
         AssistantBubble(gg, visible = route in TABS && !gg.open, modifier = Modifier.align(Alignment.BottomEnd))
         }
     }
+    CompanyDeskHost(companies)
     // Llamada en curso y llamada entrante (docs/LLAMADAS.md): encima de todo, también de la barra de pestañas.
     CallOverlayHost(onOpenConversation = { c -> openConv(c) })
     AssistantPanel(gg, myName = client.select { it.data?.me?.name ?: "" }.value) { target ->
@@ -684,6 +694,7 @@ internal fun MainNav() {
                 else uiScope.launch { runCatching { client.loadBootstrap() }; openConv(target.id) }
             is com.tiecoms.app.core.Assistant.Target.Screen -> tab(target.name)
         }
+    }
     }
     }
 }

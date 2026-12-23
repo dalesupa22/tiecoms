@@ -38,10 +38,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -55,6 +51,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tiecoms.app.R
 import com.tiecoms.app.core.BootstrapDTO
+import com.tiecoms.app.core.Company
 import com.tiecoms.app.core.CompanySetup
 import com.tiecoms.app.core.MessageDTO
 import com.tiecoms.app.core.Names
@@ -127,32 +124,19 @@ fun CompanyFlowSheets(flows: CompanyFlows, data: BootstrapDTO, onOpen: (String) 
     }
 }
 
-/** Marca de una empresa que aún no entra (solo su nombre): inicial con borde punteado. */
-@Composable
-private fun PendingOrgMark(name: String, size: Dp) {
-    val color = MaterialTheme.colorScheme.outline
-    Box(
-        Modifier.size(size).drawBehind {
-            val r = size.toPx() * 0.28f
-            drawRoundRect(color, cornerRadius = CornerRadius(r, r),
-                style = Stroke(width = 1.5.dp.toPx(), pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()))))
-        },
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(name.trim().take(1).uppercase(), color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.titleMedium)
-    }
-}
-
 /** Las dos marcas con 🤝 (o ＋ en un grupo nuevo) en medio. */
 @Composable
 private fun Marks(left: OrganizationDTO?, right: OrganizationDTO?, rightName: String, size: Dp, join: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OrgMark(left, size = size)
+        PartMark(left, "", size)
         Text(join, style = MaterialTheme.typography.titleMedium)
-        if (right != null) OrgMark(right, size = size) else PendingOrgMark(rightName, size)
+        PartMark(right, rightName, size)
     }
 }
+
+/** Su marca o, si alguien está a su nombre, su cara: no es una empresa. */
+@Composable
+private fun PartMark(org: OrganizationDTO?, name: String, size: Dp) = if (org != null) CompanyMark(remember(org) { Company(org) }, size) else PendingOrgMark(name, size)
 
 /** Contenedor común: tarjeta redondeada centrada, con borde suave, como las de evento y tarea. */
 @Composable
@@ -183,8 +167,9 @@ fun CompanyWelcomeCard(m: MessageDTO, p: CompanySetup.CompanyJoined, data: Boots
     val conv = data.conversations.firstOrNull { it.id == m.conversationId }
     val ws = data.workspaces.firstOrNull { it.id == conv?.workspaceId }
     val newcomer = Names.person(data, m.authorId)
-    val company = p.companyId?.let { Names.org(data, it) }
-    val host = ws?.let { Names.org(data, it.owningOrgId) }
+    // `organization`, y no `Names.org`: quien invita o llega puede estar a su nombre, y aquí se dice quién es.
+    val company = data.organization(p.companyId)
+    val host = data.organization(ws?.owningOrgId)
     val companyName = company?.name ?: p.company
     val hostName = host?.name ?: p.host ?: ""
     val iAmCompany = CompanySetup.iAmCompany(data, p.companyId)
@@ -240,22 +225,21 @@ fun CompanyWelcomeCard(m: MessageDTO, p: CompanySetup.CompanyJoined, data: Boots
 fun GroupWelcomeCard(m: MessageDTO, p: CompanySetup.GroupWith, data: BootstrapDTO, actions: CompanyActions?) {
     val conv = data.conversations.firstOrNull { it.id == m.conversationId }
     val ws = data.workspaces.firstOrNull { it.id == conv?.workspaceId }
-    val mine = data.organizations.filter { it.myRole != null }.map { it.id }.toSet()
-    val host = ws?.let { Names.org(data, it.owningOrgId) }
-    val other = ws?.organizationIds?.firstOrNull { it !in mine }?.let { Names.org(data, it) }
+    val (host, other) = CompanySetup.parts(data, ws)
     val withName = other?.name ?: p.with
-    val hostName = host?.name ?: ""
+    // El grupo interno que se aconseja es el de quien lee, no el de quien abrió este.
+    val mine = data.organization(ws?.let { CompanySetup.myOrgIn(data, it) }) ?: host
     val creator = CompanySetup.firstName(Names.person(data, m.authorId)?.name ?: "")
     val canInvite = conv != null && conv.kind == "group" && ws?.myRole != "guest" && actions != null
     WelcomeSurface("groupWelcome-${m.seq}", "#" + p.name) {
         Marks(host, other, p.with, 34.dp, "＋")
         Text("#" + p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center,
             maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 10.dp))
-        Text(stringResource(R.string.gwelcome_body, creator, hostName, withName), style = MaterialTheme.typography.bodyMedium,
+        Text(stringResource(R.string.gwelcome_body, creator, host?.name ?: "", withName), style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 4.dp))
         Column(Modifier.fillMaxWidth().padding(top = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             Tip("👀", stringResource(R.string.gwelcome_tip_history, withName))
-            Tip("🔒", stringResource(R.string.gwelcome_tip_internal, hostName))
+            Tip("🔒", stringResource(R.string.gwelcome_tip_internal, mine?.name ?: ""))
             Tip("◆", stringResource(R.string.gwelcome_tip_tasks))
         }
         if (other == null && canInvite) {

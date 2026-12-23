@@ -1,8 +1,17 @@
 package com.tiecoms.app.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.nullable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonTransformingSerializer
 
 /** Versión del contrato que habla esta app (packages/contracts CONTRACT_VERSION). */
 const val CONTRACT_VERSION = "2026-09-29.1"
@@ -25,6 +34,20 @@ val TcJson: Json = Json {
     explicitNulls = false
     encodeDefaults = true
     isLenient = true
+}
+
+/** Un texto vacío es lo mismo que ninguno: así cada pantalla pregunta una sola cosa. */
+object Filled : KSerializer<String?> {
+    private val text = String.serializer().nullable
+    override val descriptor: SerialDescriptor = text.descriptor
+    override fun serialize(encoder: Encoder, value: String?) = text.serialize(encoder, value)
+    override fun deserialize(decoder: Decoder): String? = text.deserialize(decoder)?.trim()?.ifEmpty { null }
+}
+
+/** Una lista a la que un elemento raro no la tumba: ese se salta ([ok] dice cuáles sirven) y los demás quedan. */
+abstract class LossyList<T : Any>(private val item: KSerializer<T>, private val ok: (T) -> Boolean = { true }) : JsonTransformingSerializer<List<T>>(ListSerializer(item)) {
+    override fun transformDeserialize(element: JsonElement): JsonElement =
+        JsonArray((element as? JsonArray).orEmpty().filter { e -> runCatching { TcJson.decodeFromJsonElement(item, e) }.getOrNull()?.let(ok) == true })
 }
 
 @Serializable
@@ -94,6 +117,12 @@ data class OrganizationDTO(
     val verifiedDomain: String? = null,
     /** 👀 y ✅ con acción (recordatorio) para la gente de esta empresa; ausente = activas. */
     val reactionActions: Boolean = true,
+    /** CH125 Su logo, si subió uno: ruta relativa como la de las fotos; null = sus letras. */
+    @Serializable(with = Filled::class) val logoUrl: String? = null,
+    /** El dominio de correo que alguien de la empresa probó como suyo; null = su nombre es solo lo que escribieron. */
+    @Serializable(with = Filled::class) val mailDomain: String? = null,
+    /** No es una empresa: es esta persona, que entró con un correo personal y participa a su nombre. Sin logo ni perfil de empresa en ninguna parte. */
+    @Serializable(with = Filled::class) val personId: String? = null,
 )
 
 @Serializable
@@ -135,6 +164,24 @@ data class WorkspaceDTO(
     val isOrgHome: Boolean = false,
     /** Relación nueva cuya empresa aún no entra: se muestra en «Relaciones» con este nombre, como pendiente. */
     val counterpartName: String? = null,
+    /** CH125: solo en el espacio de una comunidad. La supervisión de la empresa no entra ahí. */
+    val community: CommunityInfoDTO? = null,
+)
+
+/** Lo que se ve de una comunidad sin abrirla (CH125 · docs/GRUPOS.md). El resto viene en [CommunityDTO]. */
+@Serializable
+data class CommunityInfoDTO(
+    /** El grupo de avisos: lo leen todas las personas y escribe quien administra. */
+    val announcementsId: String? = null,
+    val description: String = "",
+    @Serializable(with = Filled::class) val icon: String? = null,
+    @Serializable(with = Filled::class) val color: String? = null,
+    @Serializable(with = Filled::class) val photoUrl: String? = null,
+    @Serializable(with = Filled::class) val coverUrl: String? = null,
+    /** Personas que piden entrar a un grupo que yo administro. */
+    val requests: Int = 0,
+    /** Grupos a la vista donde no estoy: «Explorar 5 grupos más». */
+    val more: Int = 0,
 )
 
 @Serializable
@@ -193,11 +240,19 @@ data class ConversationDTO(
     @Serializable(with = MemberTags.Tolerant::class) val memberTags: Map<String, String>? = null,
     /** CH125 Lo archivé yo (preferencia personal): sale de la lista y no cuenta en los globos. */
     val archived: Boolean = false,
+    /** Cómo se entra a este grupo de una comunidad: announcements · everyone · open · private · hidden. null fuera de una. */
+    val communityAccess: String? = null,
+    /** Aquí se puede escribir con un alias: «escribiendo…» no se manda ni se muestra, o diría de quién es ([Alias]). */
+    val anonAllowed: Boolean = false,
 ) {
     /** Directos y chats grupales van juntos en la lista: no pertenecen a un espacio. */
     val isChat: Boolean get() = kind == "direct" || kind == "multi"
     /** Conversación lateral: consulta privada que cuelga de un mensaje de [parentId]. */
     val isSide: Boolean get() = deriveKind == "side" && parentId != null
+    /** Un grupo de una comunidad al que no se entra solo: lleva candado en vez de «#». */
+    val isPrivateHere: Boolean get() = communityAccess != null && communityAccess !in CommunityGroupDTO.OPEN
+    /** Borraron lo último y no hay nada anterior que mostrar: '' es de un mensaje borrado y null, de un chat sin mensajes. */
+    val lastDeleted: Boolean get() = lastHumanPreview == null && lastMessagePreview == ""
 
     fun mutedAt(nowMs: Long): Boolean =
         mutedUntil?.let { runCatching { java.time.Instant.parse(it).toEpochMilli() > nowMs }.getOrDefault(false) } ?: false
@@ -214,6 +269,8 @@ data class LastHumanPreviewDTO(
     val createdAt: String = "",
     /** Una sola vista (1.7, 4a46c1d): la lista muestra «① Foto / ① Mensaje / ① Nota de voz», nunca el contenido. */
     val viewOnce: Boolean = false,
+    /** Lo escribieron con un alias: la fila dice el alias ([Alias.authorShort]). */
+    val anon: AnonAliasDTO? = null,
 )
 
 @Serializable
@@ -274,7 +331,12 @@ data class MessageDTO(
     /** unopened | opened (quien no es autor) | sent (autor); en vivo llega unopened: ver [ViewOnce.state]. */
     val viewOnceState: String? = null,
     val openedBy: List<OpenedBy> = emptyList(),
-)
+    /** CH125 El alias con que lo escribieron; null = con su nombre ([Alias]). */
+    val anon: AnonAliasDTO? = null,
+) {
+    /** Sin perfil, directo ni llamada, y no se responde en privado: nadie sabe de quién es. */
+    val isAnonymous: Boolean get() = anon != null || authorId == Alias.USER_ID
+}
 
 /** Reacción agregada: quién reaccionó con [emoji]; [external] llegó por un puente (WhatsApp), sin cuenta en Chaggu. */
 @Serializable
@@ -401,6 +463,8 @@ data class BootstrapDTO(
     val callsEnabled: Boolean get() = features.calls
     /** Correo en el chat prendido (`MAIL_ENABLED` en el servidor). */
     val mailEnabled: Boolean get() = features.mail
+    /** Tal como llegó: una empresa, o el espacio propio de quien está a su nombre. Para nombrar una empresa, [Names.org]. */
+    fun organization(id: String?): OrganizationDTO? = if (id == null) null else organizations.firstOrNull { it.id == id }
 }
 
 @Serializable

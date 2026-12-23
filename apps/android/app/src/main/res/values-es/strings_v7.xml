@@ -13,8 +13,6 @@
     <string name="grp_issues_show">Mostrar tareas</string>
     <string name="grp_issues_hide">Ocultar tareas</string>
     <string name="menu_expand_all">Expandir todo</string>
-    <string name="menu_show_all_issues">Mostrar todas las tareas</string>
-    <string name="menu_hide_all_issues">Contraer todas las tareas</string>
 
     <!-- Completar un asunto con pulsación larga -->
     <string name="issue_act_done">Completar</string>

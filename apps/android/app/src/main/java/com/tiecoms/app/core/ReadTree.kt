@@ -93,6 +93,9 @@ object ReadTree {
         )
     }
 
+    /** Solo lo del chat, sin sus hilos: para una fila suelta. */
+    fun alone(c: ConversationDTO, nowMs: Long = System.currentTimeMillis()): Pending = pendingOf(c, emptyList(), nowMs)
+
     /** Pendientes del árbol de [root]: lo suyo y lo que cuelga de él, a cualquier profundidad. */
     fun of(d: BootstrapDTO, root: ConversationDTO, nowMs: Long = System.currentTimeMillis()): Pending {
         val l = Links(d)

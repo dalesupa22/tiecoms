@@ -6,6 +6,7 @@ package com.tiecoms.app.core
  * Grupos:
  *   Tu organización · X   una sección por empresa mía, con los grupos de todos sus espacios
  *   Relaciones            espacios compartidos, bajo la empresa contraparte (o su counterpartName, pendiente)
+ *   Comunidades           cada comunidad con sus grupos (CH125): va aparte aunque tenga gente de muchas empresas
  *   Invitado en           espacios donde soy tercero (myRole guest), bajo la empresa anfitriona
  * Solo grupos y asuntos: ningún espacio se muestra como cabecera; los hilos (derivadas) viven en la barra del chat.
  * Bajo cada grupo, un chip «◆ N asuntos» (y «N vencidos») pliega sus asuntos activos, plegados por defecto
@@ -14,7 +15,7 @@ package com.tiecoms.app.core
  * El orden de siempre (compareConversations / sortHome de la web) se mantiene dentro de cada sección.
  */
 object GroupsTree {
-    enum class Kind { PINNED, ORG, RELATIONS, GUEST, WHATSAPP }
+    enum class Kind { PINNED, ORG, RELATIONS, GUEST, WHATSAPP, COMMUNITY }
 
     /** Filtros de Grupos: los de Inicio sin Chats ni Laterales (esos viven en DMs). */
     enum class Tab { ALL, UNREAD, ISSUES }
@@ -27,7 +28,10 @@ object GroupsTree {
     data class Section(val kind: Kind, val org: OrganizationDTO?, val collapsed: Boolean, val unread: Int, override val key: String) : Row
     /** Empresa de una relación o anfitriona («Invitado en»). [pendingName]: relación cuya empresa aún no entra. */
     data class Company(val kind: Kind, val id: String, val org: OrganizationDTO?, val pendingName: String?, val workspaces: List<WorkspaceDTO>,
-                       val collapsed: Boolean, val unread: Int, override val key: String) : Row
+                       val collapsed: Boolean, val unread: Int, override val key: String) : Row {
+        /** El de la empresa, el que alguien escribió o el de la comunidad; null si no la conozco. */
+        val name: String? get() = org?.name ?: pendingName ?: workspaces.firstOrNull { it.community != null }?.name
+    }
     /**
      * Grupo. [label]: «{espacio} · {grupo}» cuando dos grupos de la empresa se llaman igual; [threadUnread]: no leídos
      * de sus hilos (no se listan en el árbol, viven en la barra del chat).
@@ -65,20 +69,24 @@ object GroupsTree {
     enum class View(val id: String) { LIST("list"), TREE("tree"); companion object { fun of(id: String?) = entries.firstOrNull { it.id == id } ?: LIST } }
 
     // ---------- Regla del árbol ----------
-    /** Dónde va un espacio: sección y empresa (id de la organización o, si está pendiente, el nombre escrito). */
-    data class Placement(val kind: Kind, val orgId: String?, val pendingName: String?) {
-        /** Clave de la empresa dentro de la sección (las pendientes con el mismo nombre se juntan). */
-        val companyId: String get() = orgId ?: ("pending:" + (pendingName ?: "").trim().lowercase())
+    /** Dónde va un espacio: sección y empresa (id de la organización o, si está pendiente, el nombre escrito) o su [community]. */
+    data class Placement(val kind: Kind, val orgId: String?, val pendingName: String?, val community: WorkspaceDTO? = null) {
+        /** Clave de la empresa dentro de la sección (las pendientes con el mismo nombre se juntan), la misma de su tarjeta ([GroupBox]). */
+        val companyId: String get() = community?.let { Companies.COMMUNITY + it.id } ?: orgId ?: ("pending:" + (pendingName ?: "").trim().lowercase())
+        /** Cómo se llama ese lugar: la comunidad, lo que alguien escribió, la empresa o quien está a su nombre; null si no lo conozco. */
+        fun name(d: BootstrapDTO): String? = (community?.name ?: pendingName ?: d.organization(orgId)?.name)?.trim()?.takeIf { it.isNotEmpty() }
     }
 
     fun myOrgIds(d: BootstrapDTO): Set<String> = d.organizations.filter { it.myRole != null }.map { it.id }.toSet()
 
     /**
      * La regla exacta de docs/GRUPOS.md:
-     *  guest → «Invitado en» bajo la dueña; si no, contraparte = primera empresa del espacio que no es mía →
-     *  «Relaciones»; si no hay y trae counterpartName → «Relaciones» pendiente; si no → «Tu organización · dueña».
+     *  comunidad → «Comunidades»; guest → «Invitado en» bajo la dueña; si no, contraparte = primera empresa del espacio que
+     *  no es mía → «Relaciones»; si no hay y trae counterpartName → «Relaciones» pendiente; si no → «Tu organización · dueña».
      */
-    fun place(d: BootstrapDTO, w: WorkspaceDTO, mine: Set<String> = myOrgIds(d)): Placement {
+    fun place(d: BootstrapDTO, w: WorkspaceDTO, mine: Set<String> = myOrgIds(d)): Placement = place(w, mine)
+    fun place(w: WorkspaceDTO, mine: Set<String>): Placement {
+        if (w.community != null) return Placement(Kind.COMMUNITY, null, null, w)
         if (w.myRole == "guest") return Placement(Kind.GUEST, w.owningOrgId, null)
         val other = w.organizationIds.firstOrNull { it !in mine }
         if (other != null) return Placement(Kind.RELATIONS, other, null)
@@ -100,7 +108,7 @@ object GroupsTree {
             val p = place(d, w, mine)
             val k = p.kind.name + "|" + p.companyId
             val prev = out[k]
-            out[k] = prev?.copy(workspaces = prev.workspaces + w) ?: Relation(p.kind, p.companyId, Names.org(d, p.orgId), p.pendingName, listOf(w))
+            out[k] = prev?.copy(workspaces = prev.workspaces + w) ?: Relation(p.kind, p.companyId, d.organization(p.orgId), p.pendingName, listOf(w))
         }
         return out.values.toList()
     }
@@ -173,7 +181,15 @@ object GroupsTree {
     fun openIssues(issues: Collection<IssueDTO>, conversationId: String): List<IssueDTO> =
         // Las tareas derivadas van dentro de su asunto (chapita ☑ 1/3), no como líneas sueltas bajo el grupo.
         issues.filter { it.conversationId == conversationId && isActive(it) && (it.parentIssueId == null || issues.none { p -> p.id == it.parentIssueId && p.conversationId == conversationId }) }
-            .sortedWith(compareBy<IssueDTO> { it.dueDate == null }.thenBy { it.dueDate ?: "" }.thenByDescending { it.createdAt }.thenBy { it.id })
+            .sortedWith(BY_DUE)
+    private val BY_DUE: Comparator<IssueDTO> = compareBy<IssueDTO> { it.dueDate == null }.thenBy { it.dueDate ?: "" }.thenByDescending { it.createdAt }.thenBy { it.id }
+
+    /** Las de todos los grupos de una sola pasada: con cientos, buscarlas grupo por grupo sería lento. null: todavía no llegan. */
+    fun openByGroup(issues: Collection<IssueDTO>): Map<String, List<IssueDTO>>? {
+        if (issues.isEmpty()) return null
+        val home = issues.associate { it.id to it.conversationId }
+        return issues.filter { it.conversationId != null && isActive(it) && (it.parentIssueId == null || home[it.parentIssueId] != it.conversationId) }.groupBy { it.conversationId!! }.mapValues { it.value.sortedWith(BY_DUE) }
+    }
 
     /**
      * Título, vista previa o nombre de quien participa. Mi propio nombre no cuenta (estoy en todos los chats): con él,
@@ -222,12 +238,13 @@ object GroupsTree {
 
     /**
      * Empresa de un grupo para la vista Lista, la misma del árbol: Tu organización → mi empresa dueña;
-     * Relaciones → la contraparte (o su counterpartName si está pendiente); Invitado en → la anfitriona.
+     * Relaciones → la contraparte (o su counterpartName si está pendiente); Invitado en → la anfitriona; Comunidades → ella.
      */
     fun companyName(d: BootstrapDTO, c: ConversationDTO, mine: Set<String> = myOrgIds(d)): String? {
         val w = d.workspaces.firstOrNull { it.id == c.workspaceId } ?: return null
-        val p = place(d, w, mine)
-        return (Names.org(d, p.orgId)?.name ?: p.pendingName)?.trim()?.takeIf { it.isNotEmpty() }
+        val p = place(w, mine)
+        // Si entré a mi nombre, mi casa no es una empresa.
+        return if (p.kind == Kind.ORG && d.organization(p.orgId)?.personId != null) null else p.name(d)
     }
 
     /**
@@ -355,8 +372,8 @@ object GroupsTree {
             if (!folded) addGroups(r.workspaces, 0)
         }
 
-        // Relaciones e Invitado en: empresas por no leído agregado y actividad.
-        for (kind in listOf(Kind.RELATIONS, Kind.GUEST)) {
+        // Relaciones, Comunidades e Invitado en: por no leído agregado y actividad.
+        for (kind in listOf(Kind.RELATIONS, Kind.COMMUNITY, Kind.GUEST)) {
             val list = all.filter { it.kind == kind }.filter { r -> !searching || hasVisible(r) }
                 .sortedWith { a, b -> HomeTree.compareRank(HomeTree.rank(convs(a), nowMs), HomeTree.rank(convs(b), nowMs)).takeIf { it != 0 } ?: a.id.compareTo(b.id) }
             if (list.isEmpty()) continue

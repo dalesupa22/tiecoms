@@ -83,6 +83,21 @@ class QuickSearchTest {
         assertTrue(QuickSearch.run(d, "zzz", title).isEmpty)
     }
 
+    /** CH125 (quick-search.test.ts): el perfil de una empresa se encuentra por su nombre. */
+    @Test fun `empresas por su nombre, desde dos letras`() {
+        fun found(q: String, on: BootstrapDTO = d) = QuickSearch.companies(on, q).map { it.id }
+        assertEquals(listOf("oB"), found("ongo")); assertEquals(listOf("oA"), found("XERT")); assertTrue("con una letra saldría casi cualquiera", found("e").isEmpty())
+        assertEquals("primero las de fuera", listOf("oD", "oA"), found("er", d.copy(organizations = d.organizations + OrganizationDTO(id = "oD", name = "Mercurio"))))
+        assertTrue("quien está a su nombre sale en Personas", found("laura", d.copy(organizations = d.organizations + OrganizationDTO(id = "oL", name = "Laura Pineda", personId = "lau"))).isEmpty())
+        assertEquals("también la que invité y no ha entrado", listOf("pending:nestlé"), found("nest", d.copy(workspaces = d.workspaces + WorkspaceDTO(id = "wP", name = "Proveedores", owningOrgId = "oA", organizationIds = listOf("oA"), counterpartName = "Nestlé"))))
+    }
+
+    /** Un grupo se encuentra por cualquier empresa que esté adentro, no solo por la de su espacio. */
+    @Test fun `grupos por cualquier empresa que este adentro`() {
+        val more = d.copy(people = d.people + PersonDTO(id = "ace", name = "Ace", orgId = "oC"), conversations = d.conversations.map { if (it.id == "r1") it.copy(memberIds = it.memberIds + "ace") else it })
+        assertEquals("la cohorte es de Acme y a la mentoría entró alguien de allá", setOf("x1", "r1"), QuickSearch.groups(more, "acme", title).mapTo(HashSet()) { it.id })
+    }
+
     @Test fun `directo existente y personas recientes`() {
         assertEquals("d1", QuickSearch.direct(d, "bob")?.id)
         assertNull(QuickSearch.direct(d, "mar"))

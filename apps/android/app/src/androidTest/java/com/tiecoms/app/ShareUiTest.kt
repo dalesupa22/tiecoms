@@ -135,8 +135,9 @@ class ShareUiTest {
         compose.onNodeWithTag("tab-UNREAD").performClick()
         compose.waitForIdle(); Thread.sleep(400); shot("v4-02-pestana-no-leidos")
         assertEquals("UNREAD", app.container.settings.homeTab)
-        compose.onNodeWithTag("tab-ALL").performClick()
-        log("§C pestañas Todo · No leídos · Asuntos · Chats · Laterales con contador; la elegida se recuerda")
+        compose.onNodeWithTag("tab-UNREAD").performClick() // CH125: se prende y se apaga
+        assertEquals("ALL", app.container.settings.homeTab)
+        log("§C «Sin leer» con contador; si está prendido se recuerda")
 
         // §B Atajos de conversación para Direct Share (publicados tras cargar /bootstrap).
         compose.waitUntil(15_000) {

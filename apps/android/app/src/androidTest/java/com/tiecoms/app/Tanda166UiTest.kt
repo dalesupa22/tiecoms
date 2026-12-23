@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.os.Build
 import android.util.Log
 import androidx.compose.ui.test.ExperimentalTestApi
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
@@ -135,16 +136,17 @@ class Tanda166UiTest {
             assertEquals(listOf(d1, d2).toSet(), tree.pendingChildren.map { it.c.id }.toSet())
             val total = tree.threads
             assertTrue(total >= 11)
-            compose.waitUntil(10_000) { exists("threadUnread-$conv") }
-            compose.onNodeWithTag("threadUnread-$conv", useUnmergedTree = true).assert(hasText("⑂ $total"))
-            assertFalse("el chip viejo 💬 ya no está", hasTextNow("💬 $total"))
+            // CH125: una sola cifra, la de lo pendiente en el grupo y sus hilos; la seña del hilo va junto al mensaje. Aquí hay una mención.
+            compose.waitUntil(10_000) { exists("mentionBadge-$conv") }
+            compose.onNode(hasText("$total", substring = true) and hasAnyAncestor(hasTestTag("mentionBadge-$conv")), useUnmergedTree = true).assertExists()
+            assertTrue("lo nuevo está en un hilo", exists("inThread-$conv"))
             assertTrue("sección Sin leer", exists("block-UNREAD"))
             shot("01-lista-chip-arbol")
             compose.onNodeWithTag("tab-UNREAD").performClick()
             compose.waitUntil(5_000) { exists("conv-$conv") }
             shot("02-filtro-no-leidos")
-            compose.onNodeWithTag("tab-ALL").performClick()
-            log("Pendientes del árbol: ⑂ $total, sección y filtro No leídos (antes 0)")
+            compose.onNodeWithTag("tab-UNREAD").performClick() // se prende y se apaga
+            log("Pendientes del árbol: $total, sección y filtro No leídos (antes 0)")
 
             // Menú de la fila: «Marcar como leído» (no «Marcar como no leído»).
             compose.onNodeWithTag("conv-$conv").performTouchInput { longClick() }
@@ -184,7 +186,7 @@ class Tanda166UiTest {
             compose.waitUntil(5_000) { exists("menuMarkRead") }
             compose.onNodeWithTag("menuMarkRead").performClick()
             compose.waitUntil(10_000) { client.meta(d2)?.unread == 0 && client.meta(d2)?.unreadMentions == 0 }
-            compose.waitUntil(5_000) { !exists("threadUnread-$conv") }
+            compose.waitUntil(5_000) { !exists("mentionBadge-$conv") && !exists("count-$conv") }
             shot("07-marcado-leido")
             // Otro dispositivo de Ana lo ve igual (read.updated / persistencia en el servidor).
             val other = session(arg("email"))
@@ -201,15 +203,15 @@ class Tanda166UiTest {
             // Lo que llega después sigue sin leer.
             runBlocking { peer.loadBootstrap(); peer.send(d2, "Nuevo después de marcar") }
             compose.waitUntil(20_000) { client.meta(d2)?.unread == 1 }
-            compose.waitUntil(10_000) { exists("threadUnread-$conv") }
-            compose.onNodeWithTag("threadUnread-$conv", useUnmergedTree = true).assert(hasText("⑂ 1"))
+            compose.waitUntil(10_000) { exists("count-$conv") }
+            compose.onNode(hasText("1") and hasAnyAncestor(hasTestTag("count-$conv")), useUnmergedTree = true).assertExists()
             shot("08-nuevo-despues")
             // Persistencia al reabrir la app.
             scenario.close()
             scenario = ActivityScenario.launch(MainActivity::class.java)
-            compose.waitUntil(20_000) { exists("threadUnread-$conv") }
+            compose.waitUntil(20_000) { exists("count-$conv") }
             assertEquals(1, ReadTree.of(app.container.client.value.state.value.data!!, app.container.client.value.meta(conv)!!).threads)
-            log("Mensaje nuevo después de marcar: ⑂ 1, también al reabrir")
+            log("Mensaje nuevo después de marcar: 1, también al reabrir")
         } catch (t: Throwable) { shot("fallo-arbol"); throw t } finally { peer.close(); runCatching { scenario.close() } }
     }
 

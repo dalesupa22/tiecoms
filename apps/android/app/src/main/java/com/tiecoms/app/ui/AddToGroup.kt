@@ -133,7 +133,8 @@ fun AddMembersScreen(
         if (conv == null) { EmptyNote(stringResource(R.string.chat_not_found)); return@SimpleScaffold }
         val all = remember(data, conv) { InviteRules.candidates(data, conv) }
         val shown = remember(all, query) { InviteRules.filter(data, all, query) }
-        val invitable = conv.workspaceId != null && conv.kind != "multi" && conv.kind != "direct"
+        // A una comunidad se invita con su propio enlace, desde la web: aquí solo se suma a quien ya está en ella.
+        val invitable = conv.workspaceId != null && conv.kind != "multi" && conv.kind != "direct" && data.workspaces.none { it.id == conv.workspaceId && it.community != null }
         val canInvite = invitable && InviteRules.canInvite(data, conv)
         val kinds = remember(data, conv) { InviteRules.kinds(data, conv) }
         val kind = kinds.firstOrNull { it.key == kindKey }
@@ -263,11 +264,10 @@ fun AddMembersScreen(
     }
 }
 
-/** Candidato con casilla: «Nombre · Empresa» o «Nombre · Tercero invitado». */
+/** Candidato con casilla: «Nombre · Empresa», «Nombre · Tercero invitado» o «Nombre · Sin empresa». */
 @Composable
 private fun CandidateRow(p: PersonDTO, data: BootstrapDTO, on: Boolean, onToggle: () -> Unit) {
-    val org = Names.org(data, p.orgId)
-    val where = if (p.guest || org == null) stringResource(R.string.common_guest) else org.name
+    val where = if (p.guest) stringResource(R.string.common_guest) else fromText(p, data)
     Row(
         Modifier.fillMaxWidth().toggleable(on, role = Role.Checkbox) { onToggle() }.heightIn(min = 60.dp).padding(horizontal = 12.dp, vertical = 6.dp).testTag("person-${p.id}"),
         verticalAlignment = Alignment.CenterVertically,

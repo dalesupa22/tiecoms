@@ -108,8 +108,13 @@ internal fun isUrl(s: String?) = s != null && Regex("^https?://", RegexOption.IG
 
 internal fun eventColors(d: BootstrapDTO, ev: CalendarEventDTO): Pair<Color, Color> {
     val ws = d.workspaces.firstOrNull { it.id == ev.workspaceId }
+    // En una comunidad hay muchas empresas y ninguna es «la otra»: el color es el suyo.
+    ws?.community?.let { co ->
+        val bg = com.tiecoms.app.core.Companies.communityColor(ws.id, co.color)
+        return parseColor(bg, Color(0xFFE0DACE)) to if (com.tiecoms.app.core.Companies.lightInk(bg)) Color.White else Color.Black
+    }
     // Empresa contraparte: la primera del espacio que no es la mía.
-    val org = ws?.organizationIds?.firstOrNull { it != d.me.primaryOrgId }?.let { Names.org(d, it) } ?: Names.org(d, ws?.owningOrgId)
+    val org = d.organization(ws?.organizationIds?.firstOrNull { it != d.me.primaryOrgId }) ?: d.organization(ws?.owningOrgId)
     return parseColor(org?.colorBg, Color(0xFFE0DACE)) to parseColor(org?.colorFg, Color(0xFF1B1917))
 }
 
@@ -208,6 +213,7 @@ fun EventDetailScreen(id: String, onBack: () -> Unit, onOpenChat: (String) -> Un
     var editing by rememberSaveable { mutableStateOf(false) }
     var confirmCancel by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(id) { if (ev == null) runCatching { client.getEvent(id) }.onFailure { error = errorText(ctx, it) } }
+    CloseIfGone(ev != null, onBack)
     SimpleScaffold(ev?.title ?: stringResource(R.string.nav_agenda), onBack) {
         if (ev == null) { if (error != null) ErrorText(error) else CircularProgressIndicator(Modifier.padding(24.dp)); return@SimpleScaffold }
         val conv = data.conversations.firstOrNull { it.id == ev.conversationId }

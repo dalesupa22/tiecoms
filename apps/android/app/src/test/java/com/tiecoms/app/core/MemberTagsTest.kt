@@ -58,6 +58,23 @@ class MemberTagsTest {
         assertNull(MemberTags.of(g.copy(kind = "direct"), "ana"))
     }
 
+    /** Junto al nombre va su institución y su rol; si no puso ninguno y hay gente de varias empresas, su cargo. */
+    @Test fun `lo que va junto al nombre en cada mensaje`() {
+        val people = listOf(
+            PersonDTO(id = "yo", name = "Ana", orgId = "alfa", title = "Gerente"), PersonDTO(id = "zoe", name = "Zoe", orgId = "alfa"), PersonDTO(id = "cam", name = "Camilo", orgId = "alfa", title = "  Contador "),
+            PersonDTO(id = "bob", name = "Bob", orgId = "beta", title = "Ingeniería"), PersonDTO(id = "eli", name = "Élida", orgId = "beta"), PersonDTO(id = "dan", name = "Dan", guest = true, title = "Asesor"),
+            PersonDTO(id = "bot", name = "Avisos", kind = "agent", orgId = "gama", title = "Bot"), PersonDTO(id = "fue", name = "Se fue", orgId = "beta", title = "Compras"))
+        val d = BootstrapDTO(me = UserDTO(id = "yo"), people = people)
+        fun group(vararg who: String, tags: Map<String, String>? = emptyMap(), kind: String = "group") = ConversationDTO(id = "g", kind = kind, memberIds = who.toList(), memberTags = tags)
+        assertEquals("manda el que escogió aquí; un bot nunca lleva y quien ya no está tampoco",
+            mapOf("bob" to "Líder de obra", "yo" to "Gerente", "cam" to "Contador", "dan" to "Asesor"),
+            MemberTags.shown(d, group("yo", "zoe", "cam", "bob", "eli", "dan", "bot", tags = mapOf("bob" to "Líder de obra", "zoe" to " "))))
+        // Entre colegas (aunque haya un bot de otra empresa) solo el que alguien escogió: ya se conocen.
+        assertEquals(mapOf("zoe" to "Compras"), MemberTags.shown(d, group("yo", "zoe", "cam", "bot", tags = mapOf("zoe" to "Compras"))))
+        assertEquals(emptyMap<String, String>(), MemberTags.shown(d, group("yo", "bob", kind = "direct"))); assertEquals(emptyMap<String, String>(), MemberTags.shown(d, null))
+        assertEquals("un servidor anterior", mapOf("yo" to "Gerente", "bob" to "Ingeniería"), MemberTags.shown(d, group("yo", "bob", tags = null)))
+    }
+
     @Test fun `ideas - cargo y area primero, sin repetir ni ofrecer la puesta`() {
         val p = PersonDTO(id = "ana", title = "Arquitecta", area = "Diseño")
         assertEquals(listOf("Arquitecta", "Diseño", "Soporte", "Finanzas"), MemberTags.ideas(p, listOf("Diseño", "Soporte", "Finanzas"), null))

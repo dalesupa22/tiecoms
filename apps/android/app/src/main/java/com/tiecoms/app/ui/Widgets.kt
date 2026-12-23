@@ -22,6 +22,8 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Business
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Link
 import androidx.compose.material.icons.outlined.PushPin
@@ -373,6 +375,8 @@ fun iconForGlyph(glyph: String): androidx.compose.ui.graphics.vector.ImageVector
         "🟢" -> I.Chat
         "◍" -> I.Forum
         "#" -> I.Tag
+        "🏢" -> I.Business
+        "@" -> I.AlternateEmail
         "T" -> I.Groups
         "⊘" -> I.Block
         "🗄" -> I.Archive

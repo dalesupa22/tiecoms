@@ -86,6 +86,24 @@ class InviteRulesTest {
         assertFalse(InviteRules.canInvite(d, multi))
     }
 
+    /** CH125 (add-invite.test.ts): a una comunidad entra quien decida quien la administra, con el enlace de ella (en la web). */
+    @Test fun `en un grupo de una comunidad`() {
+        val g = ConversationDTO(id = "c-com", workspaceId = "w-com", kind = "group", memberIds = listOf("u-me"))
+        fun inside(role: String) = data(g).copy(workspaces = listOf(WorkspaceDTO(id = "w-com", name = "Red", owningOrgId = "o-acme", organizationIds = listOf("o-acme"), myRole = role, memberIds = listOf("u-me", "u-jose"), community = CommunityInfoDTO())))
+        for (role in listOf("lead", "admin")) assertEquals("quien la administra suma a la gente de su empresa", listOf("u-luis", "u-jose", "u-col"), InviteRules.candidates(inside(role), g).map { it.id })
+        assertEquals("los demás, solo a quien ya está en ella", listOf("u-jose"), InviteRules.candidates(inside("member"), g).map { it.id })
+        for (role in listOf("lead", "member")) { assertTrue(InviteRules.kinds(inside(role), g).isEmpty()); assertFalse(InviteRules.canInvite(inside(role), g)) }
+    }
+
+    /** Quien entró a su nombre no tiene colegas que sumar: en su grupo invita personas. */
+    @Test fun `quien esta a su nombre invita personas`() {
+        val d = data(gHome).let { it.copy(organizations = listOf(acme.copy(personId = "u-me"), beta)) }
+        assertEquals(listOf<InviteRules.Kind>(InviteRules.Kind.Guest), InviteRules.kinds(d, gHome)); assertEquals(InviteRules.Kind.Guest, InviteRules.defaultKind(d, gHome)); assertTrue(InviteRules.canInvite(d, gHome))
+        // Y en una relación con alguien así, no se ofrece «De Laura»: no es una empresa a la que sumarle gente.
+        val other = data(gRel).let { it.copy(organizations = listOf(acme, beta.copy(personId = "u-jose"))) }
+        assertEquals(listOf("mine:o-acme", "guest"), InviteRules.kinds(other, gRel).map { it.key })
+    }
+
     @Test fun `candidatos y buscador sin tildes ni mayusculas`() {
         val d = data(gRel, gInternal, multi)
         // Del espacio y mis colegas, humanos, sin mí ni los que ya están; nadie de otra empresa fuera del espacio.

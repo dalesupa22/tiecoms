@@ -9,6 +9,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,6 +18,8 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -25,6 +28,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -33,12 +37,16 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -60,6 +68,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -68,16 +77,22 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import com.tiecoms.app.AppContainer
 import com.tiecoms.app.R
+import com.tiecoms.app.core.AgendaRules
 import com.tiecoms.app.core.BootstrapDTO
+import com.tiecoms.app.core.CalendarEventDTO
+import com.tiecoms.app.core.Company
 import com.tiecoms.app.core.ConversationDTO
+import com.tiecoms.app.core.IssueDTO
 import com.tiecoms.app.core.MemberTags
+import com.tiecoms.app.core.Names
+import com.tiecoms.app.core.OrganizationDTO
 import com.tiecoms.app.core.PersonDTO
 import com.tiecoms.app.core.TieComsClient
+import java.io.File
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.io.File
 
 // CH125 · Piezas de la info del grupo y de la ficha de persona: foto, acciones rápidas y rol.
 
@@ -103,7 +118,7 @@ fun GroupPhoto(c: ConversationDTO, data: BootstrapDTO, onEdit: (() -> Unit)?) {
                     .then(if (onEdit != null) Modifier.clickable(onClickLabel = action, role = Role.Button, onClick = onEdit) else Modifier)
                     .semantics { contentDescription = what }.testTag("groupPhoto"),
                 contentAlignment = Alignment.Center,
-            ) { ConversationIcon(c, data, GROUP_PHOTO) }
+            ) { ConversationIcon(c, data, GROUP_PHOTO, badge = false) }
             // La camarita también responde al toque; para el lector de pantalla el botón es la foto.
             if (onEdit != null) Box(
                 Modifier.align(Alignment.BottomEnd).size(42.dp).clip(CircleShape).background(MaterialTheme.colorScheme.background)
@@ -112,6 +127,45 @@ fun GroupPhoto(c: ConversationDTO, data: BootstrapDTO, onEdit: (() -> Unit)?) {
             ) { Icon(Icons.Filled.PhotoCamera, null, Modifier.size(20.dp), tint = MaterialTheme.colorScheme.onPrimary) }
         }
         if (onEdit != null && c.avatarUrl == null) TextButton(onClick = onEdit, modifier = Modifier.testTag("groupPhotoAdd")) { Text(action, fontWeight = FontWeight.SemiBold) }
+    }
+}
+
+/** Con quién es, bajo su nombre: cada empresa abre su perfil y la comunidad, su página. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+internal fun GroupWith(c: ConversationDTO, data: BootstrapDTO, modifier: Modifier = Modifier) {
+    val companies = LocalCompanyDesk.current
+    val who = rememberWho(c, data)
+    val chat = c.isChat || c.isSide
+    val all = remember(c, data.people, data.organizations, who) { if (chat) Names.participantOrgs(c, data).map { Company(it) } else who.places.ifEmpty { listOfNotNull(Names.org(data, who.place)?.let { Company(it) }) } }
+    val gray = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        who.inside?.takeIf { !chat }?.let { mine ->
+            Row(Modifier.semantics(mergeDescendants = true) {}.testTag("details-inside"), verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Filled.Lock, null, Modifier.size(15.dp), tint = gray)
+                Text(stringResource(R.string.co_only_mine, mine), Modifier.padding(start = 5.dp), style = MaterialTheme.typography.bodyMedium, color = gray)
+            }
+        }
+        if (all.isNotEmpty()) FlowRow(Modifier.testTag("details-companies"), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            all.take(CHIPS).forEach { co -> CompanyChip(co, Modifier.testTag("details-company-" + co.id), onOpen = companies?.let { d -> { d.open(co, c.id) } }) }
+            if (all.size > CHIPS) Text(stringResource(R.string.co_and_more, all.size - CHIPS), Modifier.align(Alignment.CenterVertically), style = MaterialTheme.typography.bodySmall, color = gray)
+        }
+    }
+}
+private const val CHIPS = 6
+
+/** Una empresa encima de su gente: tocarla abre su perfil. */
+@Composable
+internal fun CompanyHead(org: OrganizationDTO?, count: Int, from: String?, modifier: Modifier = Modifier) {
+    val companies = LocalCompanyDesk.current
+    val open = if (org != null && companies != null) Modifier.clickable(onClickLabel = Company(org).viewLabel, role = Role.Button) { companies.open(org.id, from) } else Modifier
+    Row(modifier.fillMaxWidth().then(open).semantics(mergeDescendants = true) { heading() }.heightIn(min = 44.dp).padding(start = 16.dp, end = 12.dp, top = 6.dp).testTag("members-" + (org?.id ?: "none")), verticalAlignment = Alignment.CenterVertically) {
+        if (org != null) { OrgMark(org, 20.dp, Modifier.clearAndSetSemantics {}); Spacer(Modifier.width(8.dp)) }
+        Row(Modifier.weight(1f)) {
+            Text(org?.name ?: stringResource(R.string.no_company), Modifier.weight(1f, fill = false), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(" · $count", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        if (org != null && companies != null) Chevron()
     }
 }
 
@@ -278,10 +332,7 @@ fun MemberTagSheet(c: ConversationDTO, person: PersonDTO, data: BootstrapDTO, on
             AuthorAvatar(person, person.id, size = 32.dp)
             Spacer(Modifier.width(10.dp))
             Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(person.name, style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, color = personColor(person.id), maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (clean != null) RolePill(clean, Modifier.padding(start = 6.dp))
-                }
+                AuthorHeader(person.name, Names.org(client.state.value.data, person.orgId)?.name ?: if (person.guest) stringResource(R.string.common_guest) else null, clean, personColor(person.id))
                 if (last != null) Text(excerpt(quoteText(ctx, last), 90), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
             }
         }
@@ -296,6 +347,35 @@ fun MemberTagSheet(c: ConversationDTO, person: PersonDTO, data: BootstrapDTO, on
         }
         Spacer(Modifier.height(4.dp))
     }
+}
+
+// ---------- Avisos ----------
+/** Los avisos de la app («Listo», «No se pudo», «Deshacer») también dentro de una hoja, que tapa los de la pantalla. */
+@Composable
+internal fun BoxScope.SheetToasts() = SnackbarHost(LocalSnackbar.current, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().imePadding().padding(8.dp))
+
+// ---------- Escribirle a alguien ----------
+/** Lo que se hace en el directo con alguien: se busca o se crea. [busy]: ya se está pidiendo uno. */
+@Stable
+internal class Directs(private val ctx: Context, private val client: TieComsClient, private val container: AppContainer) {
+    var busy by mutableStateOf(false)
+        private set
+    /** [then] recibe el chat, en el hilo principal. */
+    fun with(userId: String, then: suspend (String) -> Unit) {
+        val data = client.state.value.data
+        if (busy || data == null) return
+        busy = true
+        container.scope.launch {
+            try { val cid = openDirect(client, data, userId); withContext(Dispatchers.Main) { then(cid) } }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { container.toast(errorText(ctx, e)) } finally { busy = false }
+        }
+    }
+}
+
+@Composable
+internal fun rememberDirects(): Directs {
+    val ctx = LocalContext.current; val client = LocalClient.current; val container = LocalContainer.current
+    return remember(ctx, client, container) { Directs(ctx, client, container) }
 }
 
 // ---------- Listas dentro de una ficha ----------
@@ -316,4 +396,61 @@ internal fun Nothing(ask: Ask, empty: String, onRetry: () -> Unit, modifier: Mod
 @Composable
 internal fun MoreButton(text: String, tag: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
     TextButton(onClick = onClick, modifier = modifier.testTag(tag)) { Text(text, fontWeight = FontWeight.SemiBold) }
+}
+
+/** Pide lo de una sección y dice cómo le fue. */
+private suspend fun asked(block: suspend () -> Unit): Ask = try { block(); Ask.READY } catch (e: CancellationException) { throw e } catch (_: Exception) { Ask.FAILED }
+
+/**
+ * Las reuniones que vienen con una persona o con una empresa ([id]) y las que ya pasaron. Sale al instante con lo que ya se sabe y luego se
+ * refresca. [pick] escoge cuáles son suyas; vuelve a hacerlo si cambia [from].
+ */
+@Composable
+internal fun MeetingsTogether(id: String, title: String, none: String, tag: String, from: Any, data: BootstrapDTO, onOpen: (String) -> Unit, pick: (Collection<CalendarEventDTO>, Long) -> AgendaRules.Meetings) {
+    val client = LocalClient.current
+    val events by client.selectRef { it.events }
+    val now = rememberMinute()
+    var ask by remember(id) { mutableStateOf(Ask.LOADING) }
+    var tries by remember(id) { mutableStateOf(0) }
+    LaunchedEffect(id, tries) {
+        ask = Ask.LOADING
+        val t = java.time.Instant.now()
+        ask = asked { client.loadEvents(t.minusSeconds(45L * 86400), t.plusSeconds(60L * 86400)) }
+    }
+    val meets = remember(events, from, now) { pick(events.values, now) }
+    var all by rememberSaveable(id) { mutableStateOf(false) }
+    var past by rememberSaveable(id) { mutableStateOf(false) }
+    InfoHeader(title + if (meets.next.isNotEmpty()) " · ${meets.next.size}" else "")
+    Column(Modifier.fillMaxWidth().testTag(tag)) {
+        if (meets.next.isEmpty()) Nothing(ask, none, { tries++ })
+        (if (all) meets.next else meets.next.take(4)).forEach { key(it.id) { EventRow(it, data, onOpen = onOpen) } }
+        if (meets.next.size > 4) MoreButton(if (all) stringResource(R.string.info_less) else stringResource(R.string.info_all_meetings, meets.next.size), "moreMeetings") { all = !all }
+        if (past) meets.past.take(6).forEach { key("p" + it.id) { EventRow(it, data, onOpen = onOpen) } }
+        if (meets.past.isNotEmpty()) MoreButton(stringResource(if (past) R.string.info_less else R.string.info_past_meetings), "pastMeetings") { past = !past }
+    }
+}
+
+/** Unas tareas y de quién son: «Te toca a ti», «Le toca a Kiggu». [top]: cuántas se ven sin pedir el resto. [owner]: dice quién la tiene. */
+internal class TaskShare(val label: String, val list: List<IssueDTO>, val top: Int = 4, val owner: Boolean = false)
+
+/** Las tareas abiertas con una persona o con una empresa, repartidas por a quién le tocan. Lo demás, como en [MeetingsTogether]. */
+@Composable
+internal fun TasksTogether(id: String, title: String, none: String, tag: String, from: Any, data: BootstrapDTO, onOpen: (String) -> Unit, pick: (Collection<IssueDTO>) -> List<TaskShare>) {
+    val client = LocalClient.current
+    val issues by client.selectRef { it.issues }
+    var ask by remember(id) { mutableStateOf(Ask.LOADING) }
+    var tries by remember(id) { mutableStateOf(0) }
+    LaunchedEffect(id, tries) { ask = Ask.LOADING; ask = asked { client.loadIssues(open = true) } }
+    val shares = remember(issues, from) { pick(issues.values).filter { it.list.isNotEmpty() } }
+    val n = shares.sumOf { it.list.size }
+    var all by rememberSaveable(id) { mutableStateOf(false) }
+    InfoHeader(title + if (n > 0) " · $n" else "")
+    Column(Modifier.fillMaxWidth().testTag(tag)) {
+        if (n == 0) Nothing(ask, none, { tries++ })
+        shares.forEach { s ->
+            Text(s.label, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 4.dp))
+            (if (all) s.list else s.list.take(s.top)).forEach { key(s.label, it.id) { IssueRow(it, data, showOwner = s.owner, onOpen = onOpen) } }
+        }
+        if (shares.any { it.list.size > it.top }) MoreButton(if (all) stringResource(R.string.info_less) else stringResource(R.string.info_all_tasks, n), "moreTasks") { all = !all }
+    }
 }

@@ -77,16 +77,16 @@ class GroupsUiTest {
 
         // Barra inferior: 5 pestañas fijas.
         listOf("tab-home", "tab-dms", "tab-issues", "tab-agenda", "tab-settings").forEach { assertTrue(it, exists(it)) }
-        // Grupos: Relaciones y ningún sidechat, directo ni chat en el árbol.
-        assertTrue("sección Relaciones", exists("section-RELATIONS"))
+        // Grupos: «Recientes | Por empresa», sin el ≡ (CH125), y ningún sidechat, directo ni chat en la lista.
+        assertTrue("Recientes y Por empresa", exists("view-list") && exists("view-tree")); assertFalse("sin el botón ≡", exists("home.fold"))
         data.conversations.filter { GroupsTree.isDm(data, it) }.forEach { assertFalse("DM fuera de Grupos: ${it.id}", exists("conv-${it.id}")) }
         Thread.sleep(600); shot("grupos-01-arbol")
-        log("Grupos: secciones y sin DMs en el árbol")
+        log("Grupos: las dos vistas y sin DMs en la lista")
 
-        // DMs: los sidechats llevan su burbuja.
+        // DMs: los sidechats dicen de qué grupo salieron.
         compose.onNodeWithTag("tab-dms").performClick()
         compose.waitUntilAtLeastOneExists(hasTestTag("dmList"), 10_000)
-        data.conversations.firstOrNull { it.isSide }?.let { s -> compose.waitUntil(5_000) { exists("sideBadge-${s.id}") } }
+        data.conversations.firstOrNull { it.isSide }?.let { s -> compose.waitUntil(5_000) { exists("sideTag-${s.id}") } }
         Thread.sleep(400); shot("grupos-02-dms")
         log("DMs: directos, chats y sidechats con «Sidechat»")
 

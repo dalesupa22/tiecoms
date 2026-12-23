@@ -187,7 +187,7 @@ internal fun buildItems(messages: List<MessageDTO>, pending: List<PendingMessage
         if (m.seq == dividerSeq) { out += ChatItem.NewDivider(dividerCount); prev = null }
         val starts = com.tiecoms.app.core.Runs.startsRun(
             prev?.authorId, prev?.kind, prev?.let { parseInstant(it.createdAt)?.toEpochMilli() }, m.authorId, m.kind,
-            parseInstant(m.createdAt)?.toEpochMilli() ?: 0L, m.replyTo != null, m.forwarded != null,
+            parseInstant(m.createdAt)?.toEpochMilli() ?: 0L, m.replyTo != null, m.forwarded != null, prev?.anon?.key, m.anon?.key,
         )
         out += ChatItem.Msg(m, m.authorId == me, starts)
         prev = m
@@ -216,7 +216,6 @@ fun ConversationScreen(
     onOpenIssue: (String) -> Unit,
     onOpenEvent: (String) -> Unit,
     onTrazo: () -> Unit,
-    onOpenWorkspace: (String) -> Unit = {},
     onPrivateReply: (MessageDTO) -> Unit = {},
     /** Dentro del panel de una lateral: sin barra superior propia. */
     embedded: Boolean = false,
@@ -268,7 +267,6 @@ fun ConversationScreen(
         com.tiecoms.app.platform.Perf.chatDrawn(id, perfEnteredAt, perfFromMemory)
     }
     val title = titleOf(ctx, meta, data)
-    val orgs = Names.participantOrgs(meta, data).joinToString(" · ") { it.name }
     val muted = meta.mutedAt(System.currentTimeMillis())
     var loadError by remember { mutableStateOf<String?>(null) }
     /** Reintentando la carga tras un fallo transitorio (502 durante un despliegue, red): «Reconectando…». */
@@ -280,8 +278,11 @@ fun ConversationScreen(
     var menuFor by remember { mutableStateOf<MessageDTO?>(null) }
     var sideStart by remember { mutableStateOf<MessageDTO?>(null) }
     var sidePreselect by remember { mutableStateOf(listOf<String>()) }
-    /** Tarjeta de la persona al tocar una mención. */
+    /** La ficha de quien escribe o de quien mencionan, y el perfil de su empresa. En la burbuja flotante no hay a dónde ir desde un perfil: sale solo la ficha. */
+    val companies = LocalCompanyDesk.current
     var personCard by rememberSaveable(id) { mutableStateOf<String?>(null) }
+    val openPerson: (String) -> Unit = { pid -> if (companies != null) companies.person(pid, id) else personCard = pid }
+    val openOrg: ((String) -> Unit)? = companies?.let { d -> { org -> d.open(org, id) } }
     var sideOpen by rememberSaveable(openSide) { mutableStateOf(openSide) }
     var convMenu by rememberSaveable { mutableStateOf(false) }
     var replyTo by remember { mutableStateOf<MessageDTO?>(null) }
@@ -387,8 +388,10 @@ fun ConversationScreen(
     val topicCounts = remember(conv?.messages) { com.tiecoms.app.core.Topics.counts(conv?.messages.orEmpty()) }
     // Sin leer por banderita (clave "" = sin tema, el número de «General»), con lo leído en vivo.
     val readNow = maxOf(meta.lastReadSeq, meta.historyFromSeq)
-    val topicUnread = remember(conv?.messages, readNow, activeTopicIds, me) {
-        if (activeTopicIds.isEmpty()) emptyMap() else com.tiecoms.app.core.Topics.unread(conv?.messages.orEmpty(), activeTopicIds, readNow, me)
+    /** Mis alias aquí: lo que escribí con ellos desde la web no es nuevo para mí. */
+    val own = state.anonMine[id].orEmpty()
+    val topicUnread = remember(conv?.messages, readNow, activeTopicIds, me, own) {
+        if (activeTopicIds.isEmpty()) emptyMap() else com.tiecoms.app.core.Topics.unread(conv?.messages.orEmpty(), activeTopicIds, readNow, me, own)
     }
     val itemsNow by androidx.compose.runtime.rememberUpdatedState(items)
     // «Seguir el final»: solo cambia con la lista quieta. Si llega un mensaje durante la animación de otro
@@ -399,10 +402,10 @@ fun ConversationScreen(
     val mentionQueue = remember(id) { androidx.compose.runtime.mutableStateListOf<Long>() }
     /** Último seq cuando la persona dejó el final; lo que llegue de otros después va en el globo del ⌄. */
     var awaySeq by remember(id) { mutableStateOf<Long?>(null) }
-    val newWhileAway = remember(awaySeq, conv?.messages, state.blockedUserIds, me, readNow) {
+    val newWhileAway = remember(awaySeq, conv?.messages, state.blockedUserIds, me, readNow, own) {
         val from = maxOf(awaySeq ?: return@remember 0, readNow)
         conv?.messages.orEmpty().asReversed().asSequence().takeWhile { it.seq > from }
-            .count { it.authorId != me && it.authorId !in state.blockedUserIds }
+            .count { !com.tiecoms.app.core.Alias.isMine(it, me, own) && it.authorId !in state.blockedUserIds }
     }
     /** CH035: ids ya cargados (incluye autores bloqueados): una cita fuera de aquí se puede ir a buscar. */
     val loadedIds = remember(conv?.messages) { conv?.messages.orEmpty().mapTo(HashSet()) { it.id } }
@@ -465,7 +468,7 @@ fun ConversationScreen(
                 }
                 val c = client.state.value.conversations[id] ?: throw IllegalStateException("History unavailable")
                 val messages = com.tiecoms.app.core.Topics.view(c.messages, topics, requestedFilter) { iid -> client.state.value.issues[iid]?.topicId }
-                val target = messages.firstOrNull { it.seq > floor && it.authorId != me && it.authorId !in client.state.value.blockedUserIds && it.deletedAt == null && it.kind == "text" }
+                val target = messages.firstOrNull { it.seq > floor && !com.tiecoms.app.core.Alias.isMine(it, me, client.state.value.anonMine[id].orEmpty()) && it.authorId !in client.state.value.blockedUserIds && it.deletedAt == null && it.kind == "text" }
                 if (target == null) { readLoadFailed = true; return@launch }
                 jumping = false
                 jumpTo(target.seq)
@@ -583,17 +586,17 @@ fun ConversationScreen(
                 }
             }
             val c = loaded()
-            val position = com.tiecoms.app.core.ChatNav.position(c?.messages.orEmpty(), floor, entry.second, me, meta.lastMessageSeq, client.state.value.blockedUserIds)
+            val position = com.tiecoms.app.core.ChatNav.position(c?.messages.orEmpty(), floor, entry.second, me, meta.lastMessageSeq, client.state.value.blockedUserIds, client.state.value.anonMine[id].orEmpty())
             if (position !is com.tiecoms.app.core.ChatNav.Position.Ready) throw IllegalStateException("Unread history has a gap")
             var seq = position.seq
             if (seq != null) {
                 // Todo lo no leído está en un solo tema: el chat abre filtrado en esa banderita, en su primer no leído.
                 val topicsNow = client.state.value.topics[id] ?: runCatching { client.loadTopics(id) }.getOrDefault(emptyList())
                 val auto = com.tiecoms.app.core.Topics.autoTopic(c?.messages.orEmpty().filter { it.authorId !in client.state.value.blockedUserIds },
-                    com.tiecoms.app.core.Topics.activeIds(topicsNow), floor, me)
+                    com.tiecoms.app.core.Topics.activeIds(topicsNow), floor, me, client.state.value.anonMine[id].orEmpty())
                 if (auto != null) {
                     topicFilter = auto
-                    seq = com.tiecoms.app.core.Topics.firstUnreadIn(c?.messages.orEmpty(), auto, floor, me) ?: seq
+                    seq = com.tiecoms.app.core.Topics.firstUnreadIn(c?.messages.orEmpty(), auto, floor, me, client.state.value.anonMine[id].orEmpty()) ?: seq
                 }
                 dividerSeq = seq
                 withFrameNanos { }; delay(30)
@@ -604,7 +607,7 @@ fun ConversationScreen(
             // Menciones sin leer que no quedaron a la vista: el botón «@» salta a ellas.
             if (c != null && entry.third > 0) {
                 val seen = listState.layoutInfo.visibleSeqs(itemsNow)
-                mentionQueue.addAll(com.tiecoms.app.core.ChatNav.unreadMentionSeqs(c.messages, entry.first, me).filter { it !in mentionQueue && it !in seen })
+                mentionQueue.addAll(com.tiecoms.app.core.ChatNav.unreadMentionSeqs(c.messages, entry.first, me, client.state.value.anonMine[id].orEmpty()).filter { it !in mentionQueue && it !in seen })
             }
             positioned = true; follow = atBottom
         } catch (e: Exception) {
@@ -883,37 +886,22 @@ fun ConversationScreen(
                         Spacer(Modifier.width(10.dp))
                     }
                     Column {
-                        Column(Modifier.clickable(onClick = onDetails).semantics(mergeDescendants = true) { heading() }.testTag("details")) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        // 1.7.1: arriba solo el grupo o la persona; debajo, pequeño y gris, con quién es (sin repetirlo si el nombre ya lo dice). Cada
+                        // empresa abre su perfil y la comunidad, su página (CH125); lo demás, los detalles.
+                        val with = remember(data, meta, title) { com.tiecoms.app.core.Companies.headerPieces(data, meta, title) }
+                        val wideWith = remember(data, meta, title) { com.tiecoms.app.core.Companies.headerPieces(data, meta, title, wide = true) }
+                        val side = if (meta.isSide) listOfNotNull(stringResource(R.string.side_title), meta.parentId?.let { pid -> data.conversations.firstOrNull { it.id == pid } }?.let { titleOf(ctx, it, data) }).joinToString(" · ") else null
+                        val spoken = listOf(title, side ?: wideWith.joinToString("") { it.text }).filter { it.isNotEmpty() }.joinToString(", ")
+                        Row(Modifier.clickable(onClick = onDetails).semantics(mergeDescendants = true) { heading(); contentDescription = spoken }.testTag("details"), verticalAlignment = Alignment.CenterVertically) {
                             if (meta.kind == "internal") { Icon(Icons.Filled.Lock, stringResource(R.string.internal_cd), Modifier.size(16.dp)); Spacer(Modifier.width(4.dp)) }
                             if (meta.level == "directivo") Text("◆ ", color = Brand.Orange)
                             Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f, fill = false).testTag("chatTitle"))
                             if (meta.kind == "direct" && !meta.isSide) Names.otherInDirect(meta, data)?.let { AvailabilityBadge(it.availability) }
                             if (muted) MutedMark(16.dp, tag = "chatMuted")
                         }
-                        }
-                        // 1.7.1: arriba solo el grupo; debajo, pequeña y gris, la empresa (sin repetirla si el nombre ya la lleva).
-                        val ws = data.workspaces.firstOrNull { it.id == meta.workspaceId }
-                        if (ws != null && !meta.isSide) {
-                            val org = com.tiecoms.app.core.HomeTree.counterpartOrg(data, ws)
-                            // Relación pendiente: el nombre que se escribió.
-                            val place = com.tiecoms.app.core.GroupsTree.place(data, ws)
-                            val orgName = com.tiecoms.app.core.GroupsTree.companyLine(place.pendingName ?: org?.name, title)
-                            if (orgName != null) Text(orgName, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, fontWeight = FontWeight.Normal,
-                                maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.clickable { onOpenWorkspace(ws.id) }.testTag("chatPath"))
-                        } else {
-                            val parent = meta.parentId?.let { pid -> data.conversations.firstOrNull { it.id == pid } }
-                            val head = when {
-                                meta.isSide -> listOfNotNull(ctx.getString(R.string.side_title), parent?.let { titleOf(ctx, it, data) }).joinToString(" · ")
-                                meta.kind == "multi" -> Names.multiSubtitle(meta, data)
-                                meta.kind == "direct" -> Names.directCompany(meta, data) ?: orgs.ifEmpty { null }
-                                else -> orgs.ifEmpty { null }
-                            }
-                            if (!head.isNullOrEmpty()) Text(head, style = MaterialTheme.typography.labelSmall,
-                                color = if (meta.isSide) com.tiecoms.app.ui.theme.LocalSideColors.current.fg else MaterialTheme.colorScheme.onSurfaceVariant,
-                                fontWeight = if (meta.isSide) FontWeight.SemiBold else FontWeight.Normal, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.testTag("chatPath"))
-                        }
+                        if (side != null) Text(side, style = MaterialTheme.typography.labelSmall, color = com.tiecoms.app.ui.theme.LocalSideColors.current.fg, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.clickable(interactionSource = null, indication = null, onClick = onDetails).clearAndSetSemantics { testTag = "chatPath" })
+                        else if (with.isNotEmpty()) ChatWithLine(with, wideWith, { companies?.open(it, id) }, onDetails, Modifier.testTag("chatPath"))
                     }
                 } },
                 actions = {
@@ -1011,6 +999,7 @@ fun ConversationScreen(
                     val openConvStable = remember<(String, Long?) -> Unit> { { c, seq -> openConvNow(c, seq) } }
                     val canPostHere = meta.canPost && !blockedDirect
                     val showAvatars = meta.kind != "direct"
+                    val roles = remember(data.people, meta.kind, meta.memberIds, meta.memberTags) { com.tiecoms.app.core.MemberTags.shown(data, meta) }
                     LazyColumn(
                         state = listState, reverseLayout = true, modifier = Modifier.fillMaxSize().onGloballyPositioned { listRect = it.boundsInRoot() }.dismissKeyboardOnTouch().testTag("messages"),
                         // Con la hoja del sidechat a medias (teléfono), el relleno deja el ancla por encima de la hoja.
@@ -1046,7 +1035,7 @@ fun ConversationScreen(
                                     onVoiceIssue = if (myWsRole != "guest") ({ t -> voiceIssue = t to item.m }) else null,
                                     isAnchor = sideMeta?.parentMessageId == item.m.id && !embedded,
                                     onAnchorBounds = { r -> anchorRect = r },
-                                    onPerson = { pid -> personCard = pid },
+                                    onPerson = openPerson, onOrg = openOrg,
                                     // 1.7.1: deslizar a la derecha = responder citando (como WhatsApp); el sidechat queda en el menú.
                                     onSwipeReply = if (item.m.deletedAt == null && canPostHere) ({ replyTo = item.m; editing = null; replyFocus++ }) else null,
                                     onOpenFile = { a -> scope.launch { openAttachment(ctx, client, a) } },
@@ -1055,7 +1044,7 @@ fun ConversationScreen(
                                     onReact = { e, on -> react(item.m, e, on) }, onMoreReactions = { pickerFor = item.m },
                                     topic = if (!showTopics || item.m.deletedAt != null) null else item.m.topicId?.let { topicById[it] },
                                     highlightQuery = searchHighlight,
-                                    role = com.tiecoms.app.core.MemberTags.of(meta, item.m.authorId),
+                                    role = roles[item.m.authorId],
                                     topicBy = com.tiecoms.app.core.Topics.setBy(item.m)?.let { by -> if (by == me) stringResource(R.string.common_you_short) else Names.person(rowData, by)?.name?.substringBefore(' ') ?: "" },
                                 ) }
                                 is ChatItem.Pending -> PendingBubble(item.p, onRetry = { client.retry(item.p.clientMessageId) }, onDiscard = { client.discard(item.p.clientMessageId) })
@@ -1175,7 +1164,7 @@ fun ConversationScreen(
                 onAddPerson = { sideAdd = true }, onReturn = { sideReturn = true },
                 onLeave = { act { client.removeMember(sideMeta.id, me); sideOpen = null } },
                 onDetails = onDetails, onOpenConversation = onOpenConversation, onOpenIssue = onOpenIssue, onOpenEvent = onOpenEvent,
-                onTrazo = onTrazo, onOpenWorkspace = onOpenWorkspace, onPrivateReply = onPrivateReply, onCardBounds = { cardRect = it })
+                onTrazo = onTrazo, onPrivateReply = onPrivateReply, onCardBounds = { cardRect = it })
         }
     }
     }
@@ -1192,7 +1181,7 @@ fun ConversationScreen(
             onAddPerson = { sideAdd = true }, onReturn = { sideReturn = true },
             onLeave = { act { client.removeMember(sideMeta.id, me); sideOpen = null } },
             onDetails = onDetails, onOpenConversation = onOpenConversation, onOpenIssue = onOpenIssue, onOpenEvent = onOpenEvent,
-            onTrazo = onTrazo, onOpenWorkspace = onOpenWorkspace, onPrivateReply = onPrivateReply)
+            onTrazo = onTrazo, onPrivateReply = onPrivateReply)
     }
     if (sideAdd && sideMeta != null) SideAddPeopleSheet(sideMeta, meta) { sideAdd = false }
     if (sideAddHere && meta.isSide) SideAddPeopleSheet(meta, meta.parentId?.let { p -> data.conversations.firstOrNull { it.id == p } }) { sideAddHere = false }
@@ -1320,7 +1309,9 @@ fun ConversationScreen(
 }
 
 /** Menú de conversación (conversationMenu de la web): en el inicio (pulsación larga) y en la cabecera. */
-fun conversationMenu(ctx: android.content.Context, conv: ConversationDTO, data: BootstrapDTO, onMeeting: (() -> Unit)?, onRemindCustom: () -> Unit, onLeave: (() -> Unit)?, onOpen: (() -> Unit)? = null): List<SheetItem?> {
+fun conversationMenu(ctx: android.content.Context, conv: ConversationDTO, data: BootstrapDTO, onMeeting: (() -> Unit)?, onRemindCustom: () -> Unit, onLeave: (() -> Unit)?, onOpen: (() -> Unit)? = null,
+                     /** «Ver el perfil de U. de los Andes»: las empresas (o la comunidad) con las que es el chat. */
+                     onCompany: ((com.tiecoms.app.core.Company) -> Unit)? = null): List<SheetItem?> {
     val container = (ctx.applicationContext as com.tiecoms.app.TieComsApp).container
     val client = container.client.value
     fun act(block: suspend () -> Unit) = container.scope.launch { runCatching { block() }.onFailure { container.toast(errorText(ctx, it)) } }
@@ -1343,6 +1334,7 @@ fun conversationMenu(ctx: android.content.Context, conv: ConversationDTO, data: 
         add(remindMenu(ctx, conv, null, onRemindCustom))
         if (onMeeting != null && conv.canPost) add(SheetItem(ctx.getString(R.string.menu_meeting), "📅", onClick = onMeeting))
         add(null)
+        if (onCompany != null) com.tiecoms.app.core.Companies.who(data, conv).places.take(4).forEach { co -> add(SheetItem(co.viewLabel, if (co.isCommunity) "◍" else if (co.personId != null) "ⓘ" else "🏢", tag = "menuCompany-" + co.id) { onCompany(co) }) }
         add(SheetItem(ctx.getString(R.string.menu_copy_link), "⛓") { copyToClipboard(ctx, convLink(conv.id)); container.toast(ctx.getString(R.string.toast_link_copied)) })
         if (conv.kind != "direct" && onLeave != null) { add(null); add(SheetItem(ctx.getString(R.string.menu_leave), "⎋", danger = true, onClick = onLeave)) }
     }
@@ -1614,6 +1606,13 @@ private fun Composer(
         withFrameNanos { }; runCatching { focus.requestFocus() }
     }
     LaunchedEffect(text.isBlank()) { if (text.isBlank()) ggLabel = false }
+    // CH125 · «Me interesa»: el mensaje queda escrito después de lo que hubiera en la caja. Tampoco se envía solo.
+    val waiting by com.tiecoms.app.core.Prefills.pending.collectAsStateWithLifecycle()
+    LaunchedEffect(waiting[id]) {
+        val t = com.tiecoms.app.core.Prefills.take(id, after = text) ?: return@LaunchedEffect
+        text = t; sel = androidx.compose.ui.text.TextRange(t.length)
+        withFrameNanos { }; runCatching { focus.requestFocus() }
+    }
     fun sendNow() {
         if (uploading != null || converting) return
         if (text.length > com.tiecoms.app.core.LongContent.MAX_BODY) { attError = ctx.getString(R.string.long_limit); return }
@@ -2013,8 +2012,10 @@ internal fun MessageBubble(
     topicBy: String? = null,
     /** Búsqueda en el chat abierta (tanda 1.7): resalta lo que coincide. */
     highlightQuery: String? = null,
-    /** CH125: qué hace en este grupo quien escribió; va junto a su nombre, en lugar de la empresa. */
+    /** CH125: qué hace en este grupo quien escribió; va junto a su nombre, después de la institución. */
     role: String? = null,
+    /** Tocar la institución de quien escribió: su perfil. */
+    onOrg: ((String) -> Unit)? = null,
 ) {
     com.tiecoms.app.platform.Perf.composed("bubble")
     val haptic = androidx.compose.ui.platform.LocalHapticFeedback.current
@@ -2024,14 +2025,16 @@ internal fun MessageBubble(
     val ctx = LocalContext.current
     val m = item.m
     val chat = LocalChatColors.current
-    val author = Names.person(data, m.authorId)
-    val authorName = author?.name ?: stringResource(R.string.former_participant)
+    // Detrás de un alias no hay ficha ni empresa que abrir. Un mensaje guardado por una versión anterior llega sin `anon`.
+    val author = if (m.isAnonymous) null else Names.person(data, m.authorId)
+    val authorName = m.anon?.shown ?: author?.name ?: stringResource(if (m.isAnonymous) R.string.anon_tag else R.string.former_participant)
     val orgName = Names.org(data, author?.orgId)?.name ?: if (author?.guest == true) stringResource(R.string.common_guest) else null
+    val tag = if (m.anon != null) stringResource(R.string.anon_tag) else role
     val deleted = m.deletedAt != null
     val body = if (deleted) stringResource(R.string.deleted) else m.displayBody ?: com.tiecoms.app.core.LongContent.visibleBody(m.body, m.attachments)
     val time = timeText(m.createdAt)
     val menuLabel = stringResource(R.string.menu_more)
-    val a11y = (if (item.mine) "" else "$authorName${(role ?: orgName)?.let { " ($it)" } ?: ""}: ") + body + ". " + time + if (m.editedAt != null && !deleted) ". " + stringResource(R.string.msg_edited) else ""
+    val a11y = (if (item.mine) "" else "${listOfNotNull(authorName, orgName, tag).joinToString(", ")}: ") + body + ". " + time + if (m.editedAt != null && !deleted) ". " + stringResource(R.string.msg_edited) else ""
     val hl by animateColorAsState(if (highlighted) Brand.Orange.copy(alpha = 0.18f) else Color.Transparent, label = "hl")
     Column(
         Modifier.fillMaxWidth().background(hl, RoundedCornerShape(8.dp)).padding(top = if (item.showAuthor) 8.dp else 2.dp),
@@ -2041,22 +2044,18 @@ internal fun MessageBubble(
         // En un grupo, tocar el nombre o la foto de quien escribió abre su ficha (CH125: la misma de los participantes).
         val tapAuthor = if (showAvatars && !item.mine && author != null) Modifier.clickable(onClickLabel = stringResource(R.string.person_view)) { onPerson(m.authorId) } else Modifier
         if (!item.mine && item.showAuthor) {
-            Row(Modifier.padding(start = 12.dp + avatarGap, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text(authorName, style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold,
-                    color = if (showAvatars) personColor(m.authorId) else MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false).then(tapAuthor).testTag("author-${m.seq}"))
-                // Con tope: un rol largo no deja sin sitio al nombre.
-                if (role != null) RolePill(role, Modifier.padding(start = 6.dp).widthIn(max = 168.dp).testTag("role-${m.seq}"))
-                Text(buildString { if (role == null) orgName?.let { append(" · "); append(it) }; if (pinnedHere) append("  📌") },
-                    style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
+            AuthorHeader(authorName, orgName, tag, if (showAvatars) authorInk(m) else MaterialTheme.colorScheme.onSurfaceVariant,
+                Modifier.padding(start = 12.dp + avatarGap, bottom = 2.dp), nameModifier = tapAuthor.testTag("author-${m.seq}"),
+                orgModifier = Modifier.testTag("org-${m.seq}"), roleModifier = Modifier.testTag("role-${m.seq}"), pinned = pinnedHere,
+                onOrg = author?.orgId?.let { o -> onOrg?.let { open -> { open(o) } } })
         }
         val maxW = ((LocalConfiguration.current.screenWidthDp * 0.8f).coerceAtMost(480f)).dp - avatarGap
         val shape = if (item.mine) RoundedCornerShape(18.dp, 18.dp, 4.dp, 18.dp) else RoundedCornerShape(18.dp, 18.dp, 18.dp, 4.dp)
         val fg = if (item.mine) chat.onMine else chat.onOther
         Row(verticalAlignment = Alignment.Bottom) {
         if (showAvatars && !item.mine) {
-            if (item.showAuthor) AuthorAvatar(author, m.authorId, 28.dp, Modifier.clip(CircleShape).then(tapAuthor).testTag("avatar-${m.seq}")) else Spacer(Modifier.width(28.dp))
+            if (!item.showAuthor) Spacer(Modifier.width(28.dp))
+            else m.anon?.let { AliasFace(it, 28.dp, Modifier.testTag("avatar-${m.seq}")) } ?: AuthorAvatar(author, m.authorId, 28.dp, Modifier.clip(CircleShape).then(tapAuthor).testTag("avatar-${m.seq}"))
             Spacer(Modifier.width(6.dp))
         }
         var swipe by remember(m.id) { androidx.compose.runtime.mutableFloatStateOf(0f) }

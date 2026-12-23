@@ -67,6 +67,16 @@ object Media {
         return s
     }
 
+    /** Cómo se lee una foto que va a llenar una caja: de a cuántos píxeles se salta y el tamaño en que queda. */
+    data class Fill(val sample: Int, val width: Int, val height: Int)
+    /** CH125: lo justo para cubrir una caja de [boxW]×[boxH] (lo que sobre se recorta), y nunca más grande de lo que vino. */
+    fun fill(w: Int, h: Int, boxW: Int, boxH: Int): Fill {
+        val k = maxOf(boxW.toDouble() / w, boxH.toDouble() / h).coerceAtMost(1.0)
+        var s = 1
+        while (1.0 / (s * 2) >= k) s *= 2
+        return Fill(s, Math.ceil(w * k).toInt(), Math.ceil(h * k).toInt())
+    }
+
     /** Tamaño legible (como la web): B, KB o MB. */
     fun sizeText(n: Long): String = when {
         n < 1024 -> "$n B"

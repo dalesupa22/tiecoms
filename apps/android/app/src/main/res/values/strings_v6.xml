@@ -5,11 +5,7 @@
     <string name="nav_dms">DMs</string>
     <string name="nav_calendar">Calendar</string>
     <string name="nav_you">You</string>
-    <string name="grp_your_org">Your organization · %1$s</string>
-    <string name="grp_relations">Relationships</string>
-    <string name="grp_guest_in">Guest in</string>
     <string name="grp_pending">Invitation pending</string>
-    <string name="grp_internal_only">Only %1$s</string>
     <string name="grp_empty_title">No groups yet</string>
     <string name="grp_empty_body">Create a group with your team or with another company, or join with the code you received.</string>
     <string name="grp_empty_filter">Nothing matches this filter.</string>
@@ -62,7 +58,6 @@
     <string name="ginv_link">Link and code</string>
     <string name="ginv_link_create">Create link</string>
     <string name="ginv_link_hint">For several people, for 14 days.</string>
-    <string name="ginv_company">Invite to the company…</string>
     <string name="ginv_colleague_hint">Invite someone to %1$s by email.</string>
     <string name="ginv_space_hint">Whoever accepts joins the space as a person from their company.</string>
     <string name="menu_invite_group">Invite to this group</string>
@@ -84,7 +79,6 @@
     <string name="invite_expired">This invitation has expired or is no longer available</string>
     <string name="dm_new">New message</string>
     <string name="dm_sidechat">Sidechat</string>
-    <string name="dm_from">from #%1$s</string>
     <string name="dm_empty">No direct messages or chats yet.</string>
     <string name="ov_title">Oversight of %1$s</string>
     <string name="ov_read_only">Read only</string>

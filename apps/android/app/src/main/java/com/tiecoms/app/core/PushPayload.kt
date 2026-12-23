@@ -41,12 +41,17 @@ data class PushMessage(
 )
 
 object PushPayload {
-    /** reaction: reaccionaron a un mensaje mío (un aviso agrupado por mensaje; abre la conversación en él). */
-    val TYPES = setOf("message", "reminder", "event", "side", "mention", "reaction", "issue", "call")
+    /**
+     * reaction: reaccionaron a un mensaje mío (un aviso agrupado por mensaje; abre la conversación en él).
+     * group_join, store (CH125, comunidades): alguien pide entrar a un grupo privado o ya lo aceptaron; un pago confirmado o pendiente.
+     */
+    val TYPES = setOf("message", "reminder", "event", "side", "mention", "reaction", "issue", "call", "group_join", "store")
+    /** Llegan como «reminder», que las versiones anteriores sí muestran, con lo que son en `what`. */
+    private val WHAT = setOf("group_join", "store")
 
     fun parse(data: Map<String, String?>): PushMessage? {
         fun s(k: String) = data[k]?.trim()?.takeIf { it.isNotEmpty() }
-        val type = s("type") ?: "message"
+        val type = s("what")?.takeIf { it in WHAT } ?: s("type") ?: "message"
         if (type !in TYPES) return null
         val conv = s("conversationId") ?: return null
         if (type == "call" && s("callId") == null) return null

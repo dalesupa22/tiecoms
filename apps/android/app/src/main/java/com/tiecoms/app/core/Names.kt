@@ -34,7 +34,10 @@ object Names {
         // gg siempre se llama «gg» (docs/GG-CHAT.md).
         if (Gg.isGg(p.id, data)) p.copy(name = Gg.NAME, kind = "agent") else p
     } ?: if (Gg.isGg(id, data)) PersonDTO(id = id, name = Gg.NAME, kind = "agent") else null
-    fun org(data: BootstrapDTO?, id: String?): OrganizationDTO? = id?.let { oid -> data?.organizations?.firstOrNull { it.id == oid } }
+    /** Una empresa. Quien entró a su nombre no tiene ninguna, aunque por dentro lleve un espacio propio ([BootstrapDTO.organization]). */
+    fun org(data: BootstrapDTO?, id: String?): OrganizationDTO? = data?.organization(id)?.takeIf { it.personId == null }
+    /** La que escribió en su perfil alguien que aquí no tiene ninguna: nadie la ha comprobado, así que su ficha dice que lo dice («Dice ser de…»). */
+    fun saysFrom(data: BootstrapDTO?, p: PersonDTO): String? = p.company?.trim()?.takeIf { it.isNotEmpty() && org(data, p.orgId) == null }
 
     fun otherInDirect(c: ConversationDTO, data: BootstrapDTO?): PersonDTO? {
         val me = data?.me?.id
@@ -62,11 +65,23 @@ object Names {
      * Título de las notificaciones: «Empresa - Grupo» (p. ej. «Xertify - General») para las conversaciones de un
      * espacio; directos y chats grupales (y sus sidechats) llevan su título de siempre. La empresa es la misma que
      * en el árbol de Grupos (GroupsTree.place / placeWorkspace de la web): tercero → la anfitriona; si no, una empresa
-     * del espacio que no es mía; si no, la relación pendiente (counterpartName); si no, la dueña (la mía).
+     * del espacio que no es mía; si no, la relación pendiente (counterpartName); si no, la dueña (la mía). Un grupo de una
+     * comunidad se nombra con ella, igual que en el push.
+     *
+     * Con gente de fuera manda quién está adentro (CH125), como en la lista y en el push (groupLabels): «Los Andes + Rosario - Comité».
      */
     fun notificationTitle(c: ConversationDTO, data: BootstrapDTO?, internalFallback: String, directFallback: String, labels: Labels = this.labels): String {
         val title = conversationTitle(c, data, internalFallback, directFallback, labels)
-        return companyOf(c, data)?.let { "$it - $title" } ?: title
+        return (insideOf(c, data) ?: companyOf(c, data))?.let { "$it - $title" } ?: title
+    }
+
+    /** Las empresas de fuera que hay en un grupo, para el título de un aviso; una sola va completa. Quien está a su nombre no es una empresa: cuenta solo si el grupo es con esa persona. */
+    private fun insideOf(c: ConversationDTO, data: BootstrapDTO?): String? {
+        if (data == null || c.isChat || data.workspaces.none { it.id == c.workspaceId }) return null
+        val who = Companies.who(data, c)
+        if (who.community != null) return null
+        val inside = who.others.filter { it.personId == null || it.id == who.home?.id }
+        return if (inside.size > 1) Companies.plus(inside.map { it.name }) else inside.firstOrNull()?.name
     }
 
     /**
@@ -74,14 +89,12 @@ object Names {
      * null en directos y chats grupales (no se inventa un grupo).
      */
     fun meetingPlace(c: ConversationDTO?, data: BootstrapDTO?, internalFallback: String, directFallback: String): String? =
-        c?.takeIf { companyOf(it, data) != null }?.let { notificationTitle(it, data, internalFallback, directFallback) }
+        c?.takeIf { !it.isChat && data?.workspaces?.any { w -> w.id == it.workspaceId } == true }?.let { notificationTitle(it, data, internalFallback, directFallback) }
 
-    /** Empresa que va delante del grupo en las notificaciones; null si no es de un espacio conocido. */
+    /** Empresa o comunidad que va delante del grupo en las notificaciones; null si no es de un espacio conocido o es de los que hice a mi nombre. */
     fun companyOf(c: ConversationDTO, data: BootstrapDTO?): String? {
         if (data == null || c.isChat || c.workspaceId == null) return null
-        val ws = data.workspaces.firstOrNull { it.id == c.workspaceId } ?: return null
-        val p = GroupsTree.place(data, ws)
-        return (p.pendingName ?: org(data, p.orgId)?.name)?.trim()?.takeIf { it.isNotEmpty() }
+        return GroupsTree.companyName(data, c)
     }
 
     /** 1.7.1: empresa de la otra persona en un directo 1:1 (línea pequeña bajo su nombre); null si no se sabe. */
@@ -132,9 +145,11 @@ object Names {
     /** «cargo · área» de una persona (vacío si no tiene ninguno). */
     fun roleLine(p: PersonDTO): String = listOfNotNull(p.title, p.area).filter { it.isNotBlank() }.joinToString(" · ")
 
-    /** Personas agrupadas por empresa para elegir en un chat nuevo. [key] = id de la empresa o [GUESTS]. */
+    /** Personas agrupadas por empresa para elegir en un chat nuevo. [key] = id de la empresa, [GUESTS] o [ALONE]. */
     data class OrgGroup(val key: String, val org: OrganizationDTO?, val isMine: Boolean, val people: List<PersonDTO>)
     const val GUESTS = "_guests"
+    /** Personas que están a su nombre, sin empresa. */
+    const val ALONE = "_alone"
 
     private fun fold(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
@@ -142,7 +157,7 @@ object Names {
     /**
      * Personas para un chat nuevo (PeoplePicker de la web): solo humanas, sin mí ni [exclude], filtradas por
      * nombre, cargo, área o empresa (sin tildes ni mayúsculas) y agrupadas: primero mi empresa, luego las demás
-     * por nombre y al final los terceros (sin empresa conocida).
+     * por nombre y al final los terceros (sin empresa conocida) y quienes están a su nombre.
      */
     fun peopleByOrg(data: BootstrapDTO, query: String, exclude: Set<String> = emptySet()): List<OrgGroup> {
         val q = fold(query.trim())
@@ -153,15 +168,17 @@ object Names {
             .sortedWith { a, b -> coll.compare(a.name, b.name) }
         val groups = LinkedHashMap<String, MutableList<PersonDTO>>()
         for (p in people) {
-            val k = p.orgId?.takeIf { org(data, it) != null } ?: GUESTS
+            // Con una empresa que no conozco sigue siendo tercero; sin ninguna, está a su nombre.
+            val k = p.orgId?.takeIf { org(data, it) != null } ?: if (p.guest || p.orgId != null && data.organization(p.orgId) == null) GUESTS else ALONE
             groups.getOrPut(k) { mutableListOf() }.add(p)
         }
         val mine = data.me.primaryOrgId
+        fun last(g: OrgGroup) = when (g.key) { ALONE -> 2; GUESTS -> 1; else -> 0 }
         return groups.map { (k, list) -> OrgGroup(k, org(data, k), k == mine, list) }
             .sortedWith { a, b ->
                 when {
                     a.isMine != b.isMine -> if (a.isMine) -1 else 1
-                    (a.key == GUESTS) != (b.key == GUESTS) -> if (b.key == GUESTS) -1 else 1
+                    last(a) != last(b) -> last(a) - last(b)
                     else -> coll.compare(a.org?.name ?: "", b.org?.name ?: "")
                 }
             }

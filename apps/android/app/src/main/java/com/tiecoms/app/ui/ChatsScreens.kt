@@ -192,13 +192,11 @@ fun PeoplePicker(data: BootstrapDTO, picked: List<String>, onToggle: (String) ->
 }
 
 /**
- * Persona con su foto, cargo o empresa. Con [on] (true/false) se elige con casilla; con null se abre de un toque
+ * Persona con su foto, su cargo y su empresa. Con [on] (true/false) se elige con casilla; con null se abre de un toque
  * (búsqueda rápida y «Mensaje nuevo»: abre su directo) y lleva un globito.
  */
 @Composable
 internal fun PersonPickRow(p: PersonDTO, data: BootstrapDTO, on: Boolean?, tag: String = "person-${p.id}", onToggle: () -> Unit) {
-    val org = Names.org(data, p.orgId)
-    val line = Names.roleLine(p).ifEmpty { if (p.guest) stringResource(R.string.common_guest) else org?.name ?: "" }
     val opens = stringResource(R.string.search_opens_chat)
     val click = if (on != null) Modifier.toggleable(on, role = Role.Checkbox) { onToggle() } else Modifier.clickable(onClickLabel = opens, role = Role.Button, onClick = onToggle)
     Row(
@@ -210,7 +208,7 @@ internal fun PersonPickRow(p: PersonDTO, data: BootstrapDTO, on: Boolean?, tag: 
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(p.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (line.isNotBlank()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            RoleAndOrg(p, data)
         }
         if (on == null) { Spacer(Modifier.width(8.dp)); OpensChatIcon() }
     }
@@ -379,8 +377,6 @@ private fun ToField(data: BootstrapDTO, picked: List<String>, query: String, onQ
 @OptIn(androidx.compose.foundation.ExperimentalFoundationApi::class)
 @Composable
 private fun ComposePersonRow(p: PersonDTO, data: BootstrapDTO, on: Boolean, onToggle: () -> Unit, onOpen: () -> Unit) {
-    val org = Names.org(data, p.orgId)
-    val line = Names.roleLine(p).ifEmpty { if (p.guest) stringResource(R.string.common_guest) else org?.name ?: "" }
     val openCd = stringResource(R.string.compose_open_direct, p.name)
     Row(
         Modifier.fillMaxWidth().combinedClickable(onClick = onToggle, onLongClick = onOpen, onLongClickLabel = openCd, role = Role.Checkbox)
@@ -393,7 +389,7 @@ private fun ComposePersonRow(p: PersonDTO, data: BootstrapDTO, on: Boolean, onTo
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
             Text(p.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            if (line.isNotBlank()) Text(line, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            RoleAndOrg(p, data)
         }
         androidx.compose.material3.IconButton(onClick = onOpen, modifier = Modifier.testTag("picker.open.${p.id}")) { Text("💬", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { contentDescription = openCd }) }
     }
@@ -415,7 +411,7 @@ private fun OrgHeader(g: Names.OrgGroup) {
     Row(Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 4.dp).semantics(mergeDescendants = true) { heading() },
         verticalAlignment = Alignment.CenterVertically) {
         if (g.org != null) { OrgMark(g.org, size = 20.dp); Spacer(Modifier.width(8.dp)) }
-        SectionHeader(g.org?.name ?: stringResource(R.string.common_guests), Modifier.weight(1f, fill = false))
+        SectionHeader(g.org?.name ?: stringResource(if (g.key == Names.ALONE) R.string.co_own_name else R.string.common_guests), Modifier.weight(1f, fill = false))
         if (g.isMine) {
             Spacer(Modifier.width(8.dp))
             Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(8.dp)) {

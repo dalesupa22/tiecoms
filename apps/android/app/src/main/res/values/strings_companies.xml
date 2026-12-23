@@ -1,0 +1,158 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- CH125 · Con quién es cada grupo, perfiles de empresa y comunidades. Estos los escriben las reglas de core (platform/CoreLabels). -->
+    <string name="co_shared">Across several companies</string>
+    <string name="co_inside">internal</string>
+    <string name="co_with">with %1$s</string>
+    <string name="co_mine">My company</string>
+    <string name="co_my_groups">My groups</string>
+    <string name="co_guest">Guest</string>
+    <string name="co_pending">Pending</string>
+    <string name="co_waiting">not here yet</string>
+    <string name="co_community">Community</string>
+    <string name="co_people_of">%1$s from %2$s</string>
+    <string name="co_view">See %1$s’s profile</string>
+    <string name="co_view_community">See the %1$s community</string>
+    <string name="co_open_community">Open community</string>
+    <string name="co_runs">Runs it</string>
+    <string name="co_from_it">%1$s from there</string>
+    <string name="co_since">Since %1$s</string>
+    <string name="co_announcements">Announcements</string>
+    <string name="co_announce_hint">Everyone reads it. Admins write.</string>
+    <string name="co_ask_who">run by %1$s</string>
+    <string name="co_net_of">%2$s on %1$s</string>
+    <string name="co_person">person</string>
+    <string name="co_persons">people</string>
+    <string name="co_group">group</string>
+    <string name="co_groups">groups</string>
+    <string name="co_company">company</string>
+    <string name="co_companies">companies</string>
+    <string name="co_unread_one">unread chat</string>
+    <string name="co_unread">unread chats</string>
+    <string name="co_paper_rut">Tax ID (RUT)</string>
+    <string name="co_paper_existence">Certificate of existence</string>
+    <string name="co_paper_bank">Bank certificate</string>
+    <string name="co_paper_brochure">Portfolio</string>
+    <string name="co_paper_other">Other document</string>
+    <string name="co_paper_today">From today</string>
+    <string name="co_paper_yesterday">From yesterday</string>
+    <string name="co_paper_days">From %1$d days ago</string>
+    <string name="co_paper_months">From %1$d months ago</string>
+    <string name="co_paper_years">From over a year ago</string>
+    <!-- Quien está a su nombre y los dos avisos de escribir en anónimo. -->
+    <string name="co_own_name">On their own, no company</string>
+    <string name="co_my_own_name">On your own, no company</string>
+    <string name="co_says_from">Says they’re from %1$s</string>
+    <string name="co_my_name">Just mine</string>
+    <string name="co_my_name_hint">Invite anyone you like</string>
+    <string name="co_anon_on">From now on you can choose to write here with your name or anonymously.</string>
+    <string name="co_anon_off">Writing anonymously is no longer possible here.</string>
+    <string name="anon_tag">Anonymous</string>
+    <string name="cm_can_anon">You can post anonymously here</string>
+    <string name="cm_anon_phone">From your phone, you always post with your name.</string>
+    <string name="co_and_more">and %1$d more</string>
+    <!-- Grupos: «Recientes | Por empresa», las tarjetas y sus menús. -->
+    <string name="gh_view">How to view groups</string>
+    <string name="gh_search">Search groups, companies or people</string>
+    <string name="search_companies">Companies</string>
+    <string name="gh_recent">Recent</string>
+    <string name="gh_by_company">By company</string>
+    <string name="gh_fold">Collapse %1$s</string>
+    <string name="gh_unfold">Expand %1$s</string>
+    <string name="gh_invite_to">Invite to %1$s…</string>
+    <string name="gh_new_with">New group with %1$s</string>
+    <string name="gh_first_own">Create your team’s first group</string>
+    <string name="gh_with_company">Group with another company</string>
+    <string name="gh_also_with">Also with other companies</string>
+    <string name="gh_also_in">Also in</string>
+    <string name="gh_unseen">%1$s can’t see these</string>
+    <string name="gh_none">You don’t have groups with just %1$s yet.</string>
+    <string name="gh_none_own">Your team has no groups yet.</string>
+    <string name="gh_meet">Work with another company in the same chat</string>
+    <string name="gh_meet_how">Create a group and share the link. Everyone joins as part of their company, and here you can see who each conversation is with.</string>
+    <plurals name="gh_communities">
+        <item quantity="one">%1$d community</item>
+        <item quantity="other">%1$d communities</item>
+    </plurals>
+    <plurals name="gh_chats">
+        <item quantity="one">%1$d chat</item>
+        <item quantity="other">%1$d chats</item>
+    </plurals>
+    <plurals name="gh_shared">
+        <item quantity="one">%1$d more with other companies</item>
+        <item quantity="other">%1$d more with other companies</item>
+    </plurals>
+    <plurals name="gh_extra">
+        <item quantity="one">%1$d more group</item>
+        <item quantity="other">%1$d more groups</item>
+    </plurals>
+    <plurals name="gh_explore">
+        <item quantity="one">Explore %1$d more group</item>
+        <item quantity="other">Explore %1$d more groups</item>
+    </plurals>
+    <plurals name="gh_requests">
+        <item quantity="one">%1$d person wants to join</item>
+        <item quantity="other">%1$d people want to join</item>
+    </plurals>
+    <string name="read_all">Mark all as read</string>
+    <string name="read_all_but_mentions">All except where I’m mentioned</string>
+    <plurals name="read_done">
+        <item quantity="one">%1$d chat marked as read</item>
+        <item quantity="other">%1$d chats marked as read</item>
+    </plurals>
+    <!-- Una fila: de dónde salió un sidechat y en qué hilo está lo nuevo. -->
+    <string name="row_side_of">Sidechat from %1$s</string>
+    <string name="row_in_thread">In the thread “%1$s”</string>
+    <string name="cm_private">Private</string>
+    <string name="cm_hidden">Hidden</string>
+    <!-- El perfil de una empresa. -->
+    <string name="co_open_chat">Open the chat “%1$s”</string>
+    <string name="co_gone">You no longer share anything with this company.</string>
+    <string name="co_verified">Verified company</string>
+    <string name="co_waiting_how">Nobody from %1$s has joined yet. Invite someone and you’ll all see the same chat.</string>
+    <string name="co_where">In which group?</string>
+    <string name="co_write">Message %1$s</string>
+    <string name="co_others">The rest</string>
+    <string name="co_open">Open</string>
+    <string name="co_in_common">Communities in common</string>
+    <string name="co_hosts">Communities it runs</string>
+    <string name="co_about">About %1$s</string>
+    <string name="co_only_mine">%1$s only</string>
+    <string name="gh_group">Group</string>
+    <string name="info_meetings">Meetings</string>
+    <string name="info_no_meetings">No upcoming meetings.</string>
+    <string name="sw_see_cover">View the cover</string>
+    <string name="sw_offers">What it offers</string>
+    <string name="sw_photos">Photos and cases</string>
+    <string name="sw_photo_n">Photo %1$d of %2$d</string>
+    <string name="sw_more_photos">View %1$d more photos</string>
+    <string name="sw_read_more">Read more</string>
+    <string name="sw_read_less">Read less</string>
+    <string name="sw_contacts">Who to write to</string>
+    <string name="sw_papers">Papers for contracting</string>
+    <string name="sw_papers_seen">You see them because you work together</string>
+    <string name="sw_paper_old">Get a new one</string>
+    <string name="sw_paper_old_how">Many companies ask for one less than %1$d days old.</string>
+    <string name="sw_interested">I’m interested</string>
+    <string name="sw_schedule">Schedule</string>
+    <string name="sw_visit">See on their site</string>
+    <string name="sw_ask_text">Hi, %1$s. I’m interested in “%2$s”. Can you tell me more?</string>
+    <string name="sw_ask_group">Hi. We’re interested in “%1$s”. Can you tell us more?</string>
+    <string name="sw_ask_where">Where do you want to ask?</string>
+    <string name="sw_ask_nobody">There’s no one to write to there yet.</string>
+    <string name="sw_ask_how">The chat opens with the message written. You decide whether to send it.</string>
+    <string name="sw_unproven">No confirmed email</string>
+    <string name="sw_unproven_how">Nobody has confirmed an email from this company: its name is just what they typed.</string>
+    <string name="sw_proven_how">Someone at the company confirmed an @%1$s email.</string>
+    <string name="sw_edit">Edit profile</string>
+    <string name="sw_progress">Your profile is at %1$d of %2$d</string>
+    <string name="sw_progress_how">It’s what other companies see when they tap your name.</string>
+    <string name="sw_gap_cover">Cover</string>
+    <string name="sw_gap_logo">Logo</string>
+    <string name="sw_gap_about">What you do</string>
+    <string name="sw_gap_website">Website</string>
+    <string name="sw_gap_offers">What you offer</string>
+    <string name="sw_gap_contacts">Who to write to</string>
+    <string name="sw_gap_papers">Papers</string>
+    <string name="info_see_all_f">See all %1$d</string>
+</resources>

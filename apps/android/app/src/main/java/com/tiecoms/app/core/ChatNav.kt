@@ -5,7 +5,7 @@ package com.tiecoms.app.core
  * y las menciones a mí sin leer para el botón «@». Sin servidor: solo con los mensajes cargados.
  */
 object ChatNav {
-    private fun countable(m: MessageDTO, me: String) = m.authorId != me && m.deletedAt == null && !ReadProgress.isThreadMarker(m)
+    private fun countable(m: MessageDTO, me: String, own: Set<String>) = !Alias.isMine(m, me, own) && m.deletedAt == null && !ReadProgress.isThreadMarker(m)
 
     /**
      * Seq del primer mensaje no leído de otra persona después de un prefijo continuo desde [lastReadSeq].
@@ -21,16 +21,16 @@ object ChatNav {
         data class Ready(val seq: Long?) : Position
         data object Incomplete : Position
     }
-    /** A terminal page is not proof that skipped sequence numbers were read. */
+    /** A terminal page is not proof that skipped sequence numbers were read. [own]: mis alias en este chat; lo que escribí con ellos no es nuevo para mí. */
     fun position(messages: List<MessageDTO>, floor: Long, unread: Int, me: String, lastMessageSeq: Long,
-                 blocked: Set<String> = emptySet()): Position {
+                 blocked: Set<String> = emptySet(), own: Set<String> = emptySet()): Position {
         if (unread <= 0) return Position.Ready(null)
         var cursor = floor
         for (message in messages) {
             if (message.seq <= floor) continue
             if (message.seq != cursor + 1) return Position.Incomplete
             cursor = message.seq
-            if (countable(message, me) && message.authorId !in blocked) return Position.Ready(message.seq)
+            if (countable(message, me, own) && message.authorId !in blocked) return Position.Ready(message.seq)
         }
         return if (cursor >= lastMessageSeq) Position.Ready(null) else Position.Incomplete
     }
@@ -43,6 +43,6 @@ object ChatNav {
         unread > 0 && hasMore && !loadedFrom(messages, lastReadSeq)
 
     /** Menciones a mí (o a todos) sin leer, después de [afterSeq], en orden cronológico. */
-    fun unreadMentionSeqs(messages: List<MessageDTO>, afterSeq: Long, me: String): List<Long> =
-        messages.filter { it.seq > afterSeq && countable(it, me) && it.mentions.any { m -> m.userId == me || m.userId == "all" } }.map { it.seq }
+    fun unreadMentionSeqs(messages: List<MessageDTO>, afterSeq: Long, me: String, own: Set<String> = emptySet()): List<Long> =
+        messages.filter { it.seq > afterSeq && countable(it, me, own) && it.mentions.any { m -> m.userId == me || m.userId == "all" } }.map { it.seq }
 }

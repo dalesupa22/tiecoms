@@ -12,8 +12,6 @@
     <string name="grp_issues_show">Show tasks</string>
     <string name="grp_issues_hide">Hide tasks</string>
     <string name="menu_expand_all">Expand all</string>
-    <string name="menu_show_all_issues">Show all tasks</string>
-    <string name="menu_hide_all_issues">Collapse all tasks</string>
 
     <string name="issue_act_done">Complete</string>
     <string name="issue_act_in_progress">Mark in progress</string>

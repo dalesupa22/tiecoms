@@ -25,6 +25,13 @@ class FeedbackV3Test {
         }
     }
 
+    /** El «#» de un grupo de mi gente lleva el mismo color en la web, el iPhone y aquí (docs/AGENDA-COLORES.md). */
+    @Test fun `color por grupo, igual en todas partes y legible`() {
+        assertEquals(listOf(1, 4), listOf("3a916cc9-0411-4068-be9d-f22075045494", "e1c94905-862f-4e70-9653-5d0e195910e9").map { GroupColors.index(it) })
+        assertEquals("usa toda la paleta", (0..9).toSet(), (1..300).map { GroupColors.index("grupo-$it") }.toSet())
+        for (t in GroupColors.LIGHT + GroupColors.DARK) assertTrue("${t.fill.toString(16)}/${t.ink.toString(16)}", Contrast.ratio(t.ink, t.fill) >= 4.5)
+    }
+
     @Test fun `rachas de 5 minutos del mismo autor`() {
         val t = 1_000_000L
         assertTrue(Runs.startsRun(null, null, null, "a", "human", t, false, false))

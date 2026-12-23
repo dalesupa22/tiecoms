@@ -6,6 +6,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.LocalTextStyle
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -21,6 +23,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.fromHtml
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.R
@@ -97,6 +106,34 @@ fun LegalLinks() {
     TextButton(onClick = { openUrl(ctx, if (es) "${com.tiecoms.app.core.DeepLinks.WEB_URL}/privacidad/" else "${com.tiecoms.app.core.DeepLinks.WEB_URL}/en/privacy/") }) {
         Text(stringResource(R.string.legal_privacy))
     }
+}
+
+/** «Al entrar aceptas los Términos y la Política de privacidad», con sus enlaces. No hay nada que marcar. */
+@Composable
+fun LegalNote(text: Int, modifier: Modifier = Modifier, style: TextStyle = LocalTextStyle.current) {
+    val ctx = LocalContext.current
+    val es = LocalConfiguration.current.locales[0].language == "es"
+    val web = com.tiecoms.app.core.DeepLinks.WEB_URL
+    fun link(path: String, label: String) = "<a href=\"$web$path\">$label</a>"
+    val html = stringResource(text, link(if (es) "/terminos/" else "/en/terms/", stringResource(R.string.legal_terms)),
+        link(if (es) "/privacidad/" else "/en/privacy/", stringResource(R.string.legal_privacy)))
+    val links = TextLinkStyles(SpanStyle(color = MaterialTheme.colorScheme.primary, textDecoration = TextDecoration.Underline))
+    Text(AnnotatedString.fromHtml(html, links) { l -> (l as? LinkAnnotation.Url)?.let { openUrl(ctx, it.url) } }, modifier, style = style)
+}
+
+/**
+ * Las normas, una sola vez y justo al crear la cuenta. Antes eran una casilla arriba de los botones que los dejaba
+ * apagados, y al entrar con Google o Microsoft se preguntaban cada vez (pedido del 22-dic-2026).
+ */
+@Composable
+fun LegalConsentDialog(onAccept: () -> Unit, onClose: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onClose,
+        title = { Text(stringResource(R.string.legal_before_title)) },
+        text = { Column { Text(stringResource(R.string.legal_rules)); LegalNote(R.string.legal_signup, Modifier.padding(top = 12.dp)) } },
+        confirmButton = { TextButton(onClick = onAccept, modifier = Modifier.testTag("acceptTerms")) { Text(stringResource(R.string.legal_accept_continue)) } },
+        dismissButton = { TextButton(onClick = onClose, modifier = Modifier.testTag("cancelTerms")) { Text(stringResource(R.string.cancel)) } },
+    )
 }
 
 @Composable

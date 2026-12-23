@@ -123,13 +123,26 @@ class ImageLoader(context: Context, base: OkHttpClient, private val privacyCheck
                 kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { decode(bytes, px) }
             }?.also { img -> keep?.let { privateThumbs.put(it, key(url, px), img) } }
         }
-        val k = key(url, px)
+        return shared(url, key(url, px), retry) { decode(it, px) }
+    }
+
+    /**
+     * CH125: una foto pública que llena una caja de [width]×[height] píxeles (la portada, lo que ofrece una empresa, sus casos), leída a ese
+     * tamaño y no al que vino. Todo pasa lejos del hilo principal: abrir una ficha no espera por sus fotos.
+     */
+    suspend fun loadFill(url: String, width: Int, height: Int, retry: Boolean = false): ImageBitmap? = shared(url, fillKey(url, width, height), retry) { decodeFill(it, width, height) }
+    /** La que ya se había visto: sale en el primer cuadro. */
+    fun cachedFill(url: String, width: Int, height: Int): ImageBitmap? = memory.get(fillKey(url, width, height))
+    private fun fillKey(url: String, width: Int, height: Int) = "$url#${width}x$height"
+
+    /** Una sola descarga por clave a la vez; lo que llega queda en memoria. */
+    private suspend fun shared(url: String, k: String, retry: Boolean, decode: (ByteArray) -> ImageBitmap?): ImageBitmap? {
         memory.get(k)?.let { return it }
         if (!retry) failedAt[k]?.let { if (System.currentTimeMillis() - it < 60_000) return null }
         val fresh = scope.async(start = CoroutineStart.LAZY) {
                 try {
                     val bytes = loadBytes(url, null)
-                    val img = bytes?.let { decode(it, px) }
+                    val img = bytes?.let(decode)
                     if (img != null) { memory.put(k, img); failedAt.remove(k) } else failedAt[k] = System.currentTimeMillis()
                     img
                 } catch (_: Exception) {
@@ -146,6 +159,16 @@ class ImageLoader(context: Context, base: OkHttpClient, private val privacyCheck
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
         val opts = BitmapFactory.Options().apply { inSampleSize = Media.sampleSize(bounds.outWidth, bounds.outHeight, px.coerceAtLeast(1)) }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
+    }
+
+    /** [Media.fill]: salta de a potencias de dos y lo que falte lo encoge al leer, sin pasar por una foto más grande. */
+    internal fun decodeFill(bytes: ByteArray, width: Int, height: Int): ImageBitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || width <= 0 || height <= 0) return null
+        val f = Media.fill(bounds.outWidth, bounds.outHeight, width, height)
+        val opts = BitmapFactory.Options().apply { inSampleSize = f.sample; inScaled = true; inDensity = bounds.outWidth / f.sample; inTargetDensity = f.width }
         return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
     }
 }

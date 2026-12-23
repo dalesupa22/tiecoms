@@ -242,6 +242,25 @@ class GroupsTreeTest {
         assertEquals(listOf<GroupsTree.Row>(GroupsTree.Empty(filtered = false)), GroupsTree.build(empty, emptyList(), "", null, emptySet(), { it.id }, nowMs = 0))
     }
 
+    /** CH125: una comunidad es otro cuento; va en su sección aunque adentro haya muchas empresas. */
+    @Test fun `las comunidades van aparte`() {
+        val red = ws("w-c", "mine", listOf("mine", "acme", "beta")).copy(name = "Red de Registro", community = CommunityInfoDTO())
+        val d = data.copy(workspaces = data.workspaces + red, conversations = data.conversations + g("g-c", "w-c", "2026-09-26T10:00:00Z"))
+        assertEquals("community:w-c", GroupsTree.place(d, red).companyId); assertEquals("Red de Registro", GroupsTree.companyName(d, d.conversations.last()))
+        val keys = build(d = d).map { it.key }
+        assertEquals("entre las relaciones y donde soy invitado", listOf("s:COMMUNITY", "o:COMMUNITY:community:w-c", "c:g-c", "s:GUEST"), keys.subList(keys.indexOf("s:COMMUNITY"), keys.indexOf("s:GUEST") + 1))
+        assertEquals("sus grupos no se cuentan como de Acme", build().map { it.key }, keys.filter { "COMMUNITY" !in it && it != "c:g-c" })
+        assertEquals("Red de Registro", build(d = d).filterIsInstance<GroupsTree.Company>().first { it.kind == GroupsTree.Kind.COMMUNITY }.name)
+        assertEquals("ni para «Nuevo grupo»", listOf("acme", "beta", "pending:nestlé"), GroupsTree.companyChoices(d).map { it.id })
+    }
+
+    /** Lo que se lee bajo el título y en los avisos: la empresa, la comunidad o nada si el grupo está a mi nombre. */
+    @Test fun `el nombre del lugar de un grupo`() {
+        fun name(id: String, d: BootstrapDTO = data) = GroupsTree.companyName(d, d.conversations.first { it.id == id })
+        assertEquals(listOf("Ongoing", "Acme", "Beta", "Nestlé", "Beta"), listOf("g-home", "g-a1", "g-b", "g-p", "g-g").map { name(it) })
+        assertNull("entré a mi nombre: mi casa no es una empresa", name("g-home", data.copy(organizations = listOf(mine.copy(personId = "u1"), acme, beta))))
+    }
+
     @Test fun `empresas para Nuevo grupo`() {
         val choices = GroupsTree.companyChoices(data)
         assertEquals(listOf("acme", "beta", "pending:nestlé"), choices.map { it.id })

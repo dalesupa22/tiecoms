@@ -46,6 +46,13 @@ object CompanySetup {
         return here.firstOrNull { it == d.me.primaryOrgId } ?: here.firstOrNull()
     }
 
+    /**
+     * Las dos partes de un grupo entre empresas: la dueña del espacio y la que llega. Son las mismas sin importar de cuál sea quien mira; sin
+     * la segunda, todavía no entra nadie de allá.
+     */
+    fun parts(d: BootstrapDTO, ws: WorkspaceDTO?): Pair<OrganizationDTO?, OrganizationDTO?> =
+        d.organization(ws?.owningOrgId) to d.organization(ws?.organizationIds?.firstOrNull { it != ws.owningOrgId })
+
     fun setups(d: BootstrapDTO): List<Setup> {
         val mine = mine(d)
         // Empresa de cada persona (los terceros no cuentan); la mía se resuelve por espacio.
@@ -54,10 +61,12 @@ object CompanySetup {
         peopleOrg[d.me.id] = null
         val out = mutableListOf<Setup>()
         for (w in d.workspaces) {
-            // Solo relaciones que abrió otra empresa (ni casas ni espacios donde soy tercero).
-            if (w.isOrgHome || w.myRole == "guest" || w.owningOrgId in mine) continue
+            // Solo relaciones que abrió otra empresa (ni casas, ni comunidades, ni espacios donde soy tercero).
+            if (w.isOrgHome || w.community != null || w.myRole == "guest" || w.owningOrgId in mine) continue
             val orgId = myOrgIn(d, w) ?: continue
             val org = d.organizations.firstOrNull { it.id == orgId }
+            // Entré a mi nombre: no hay empresa que configurar.
+            if (org?.personId != null) continue
             val host = d.organizations.firstOrNull { it.id == w.owningOrgId }
             fun orgOf(id: String?): String? = when {
                 id == null -> null
@@ -71,7 +80,7 @@ object CompanySetup {
             val group = convs.any { orgOf(it.createdBy) == orgId }
             // 3. Otra empresa: mi empresa ya abrió una relación propia (con alguien más).
             val company = d.workspaces.any { x ->
-                x.owningOrgId == orgId && !x.isOrgHome && (!x.counterpartName.isNullOrEmpty() || x.organizationIds.any { it != orgId })
+                x.owningOrgId == orgId && !x.isOrgHome && x.community == null && (!x.counterpartName.isNullOrEmpty() || x.organizationIds.any { it != orgId })
             }
             val steps = listOf(StepState(Step.TEAM, team), StepState(Step.GROUP, group), StepState(Step.COMPANY, company))
             val doneCount = steps.count { it.done }

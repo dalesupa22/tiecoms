@@ -92,7 +92,19 @@ data class ClientState(
     val mails: Map<String, SharedMailDTO> = emptyMap(),
     /** Mis conexiones de correo (null = aún no se pidieron). */
     val mailConnections: List<MailConnectionDTO>? = null,
-)
+    /** Lo que cada empresa cuenta de sí misma, por id (CH125, docs/GRUPOS.md). Sin él, su perfil sale con lo que ya se sabe. */
+    val orgProfiles: Map<String, OrgProfileDTO> = emptyMap(),
+    /** Páginas de comunidades ya abiertas, por id, y las empresas de cada comunidad que se ha mirado. */
+    val communities: Map<String, CommunityDTO> = emptyMap(),
+    val directories: Map<String, List<OrgProfileDTO>> = emptyMap(),
+    /** Por chat, las claves de los alias que son míos: solo en memoria, para reconocer lo que escribí en anónimo. */
+    val anonMine: Map<String, Set<String>> = emptyMap(),
+) {
+    /** Sin lo que colgaba de unos chats que perdí: así se cierran su tarea y su reunión si estaban abiertas, y el globo de Tareas deja de contarlas. */
+    fun without(chats: Set<String>): ClientState = if (chats.isEmpty()) this else copy(
+        issues = issues.filterValues { it.conversationId !in chats }, events = events.filterValues { it.conversationId !in chats },
+        pins = pins - chats, topics = topics - chats, mails = mails.filterValues { it.conversationId !in chats }, anonMine = anonMine - chats)
+}
 
 /** Avisos puntuales para sonidos y notificaciones. */
 sealed interface ClientSignal {
@@ -146,6 +158,8 @@ class TieComsClient(
     private val onNoticeSessionEnded: () -> Unit = {},
     /** Velocidad (1.7.0): copia local de la sesión por usuario (en Android, un archivo privado sin respaldo). */
     private val snapshots: SnapshotCache = NoSnapshotCache,
+    /** Un respiro de entre dos tiempos (ms), distinto en cada teléfono: así no piden todos a la vez lo que cambió para todos. */
+    private val pause: (Long, Long) -> Long = Random::nextLong,
 ) {
     val http = HttpApi(baseUrl, okHttp)
     val baseUrl: String get() = http.baseUrl
@@ -247,7 +261,17 @@ class TieComsClient(
     }
     private var refreshing: Deferred<RefreshOutcome>? = null
     private var flushJob: Job? = null
-    private var bootstrapJob: Job? = null
+    /**
+     * Lo que se vuelve a pedir cuando algo cambia, de a una petición: varios cambios seguidos la piden una sola vez, y lo que cambie
+     * con ella en camino no viene en esa respuesta, así que da otra vuelta (como en iOS). Una respuesta vieja nunca pisa a la nueva.
+     */
+    private inner class Again(private val wait: () -> Long, private val load: suspend () -> Unit) {
+        private var stale = false
+        private var job: Job? = null
+        fun ask() { stale = true; if (job?.isActive != true) job = scope.launch { while (stale) { delay(wait()); stale = false; runCatching { load() } } } }
+        fun cancel() { stale = false; job?.cancel() }
+    }
+    private val bootstrapAgain = Again({ 250 }) { loadBootstrapInternal() }
     private var startRetryJob: Job? = null
     private data class ReadTarget(val from: Long, val through: Long)
     private val readJobs = HashMap<String, Deferred<Unit>>()
@@ -313,6 +337,11 @@ class TieComsClient(
     private fun patchMeta(id: String, f: ConversationDTO.() -> ConversationDTO) = setState {
         val d = data ?: return@setState this
         copy(data = d.copy(conversations = d.conversations.map { if (it.id == id) it.f() else it }))
+    }
+
+    private fun patchWorkspace(id: String, f: WorkspaceDTO.() -> WorkspaceDTO) = setState {
+        val d = data ?: return@setState this
+        copy(data = d.copy(workspaces = d.workspaces.map { if (it.id == id) it.f() else it }))
     }
 
     fun meta(id: String): ConversationDTO? = s.data?.conversations?.firstOrNull { it.id == id }
@@ -405,7 +434,8 @@ class TieComsClient(
         val nextOwner = r.user.id.takeIf(String::isNotBlank)
         if (myId != null && nextOwner != null && myId != nextOwner) {
             // Shared chat IDs must not retain the previous account's authorized history or drafts.
-            socket.stop(); flushJob?.cancel(); prefetchJob?.cancel(); bootstrapJob?.cancel()
+            socket.stop(); flushJob?.cancel(); prefetchJob?.cancel(); bootstrapAgain.cancel()
+            communityAgain.values.forEach { it.cancel() }; communityAgain.clear(); aliasDay.clear(); aliasAsk.clear()
             readJobs.values.forEach { it.cancel() }; readJobs.clear(); queuedReads.clear(); readIntents.clear()
             paintedFromCache = false; live = false
             _state.value = ClientState(status = SessionStatus.LOADING)
@@ -570,7 +600,8 @@ class TieComsClient(
         cancelMeetingConnect(); meetingAttempts.clear(); meetingOwner = null; meetingStore.set(null)
         val me = s.data?.me?.id
         socket.stop()
-        flushJob?.cancel(); bootstrapJob?.cancel(); startRetryJob?.cancel()
+        flushJob?.cancel(); bootstrapAgain.cancel(); startRetryJob?.cancel()
+        communityAgain.values.forEach { it.cancel() }; communityAgain.clear(); aliasDay.clear(); aliasAsk.clear()
         readJobs.values.forEach { it.cancel() }; readJobs.clear(); queuedReads.clear(); readIntents.clear()
         accessToken = null
         authenticatedOwner = null
@@ -641,7 +672,8 @@ class TieComsClient(
         val sorted = data.copy(conversations = data.conversations.sortedByDescending { it.lastMessageAt ?: "" })
         // Conversaciones que ya no están en mi alcance: se purgan de la caché local.
         val allowed = sorted.conversations.map { it.id }.toSet()
-        if (s.data?.conversations.orEmpty().any { it.id !in allowed }) issuesAccessRevision++
+        val lost = s.data?.conversations.orEmpty().mapNotNullTo(HashSet()) { c -> c.id.takeIf { it !in allowed } }
+        if (lost.isNotEmpty()) issuesAccessRevision++
         // «No molestar»: si el servidor manda me.dndUntil (aunque sea null), manda él; si no lo conoce, queda el del dispositivo.
         val serverKnowsDnd = ((raw as? JsonObject)?.get("me") as? JsonObject)?.containsKey("dndUntil") == true
         val dnd = if (serverKnowsDnd) data.me.dndUntil else storage.get(DND_KEY)
@@ -657,8 +689,10 @@ class TieComsClient(
             // CH035: si el snapshot es el mismo (solo cambia la hora del servidor) se conserva el anterior: no se emite nada.
             val next = merged.copy(waInbox = rows.filter { privacy.allows(WaInbox.key(it)) })
             copy(data = if (ResyncRule.unchanged(this.data, next)) this.data else next, waPrivacy = privacy,
-                conversations = conversations.filterKeys { it in allowed }, dndUntil = dnd, dndLocalOnly = localOnly)
+                conversations = conversations.filterKeys { it in allowed }, dndUntil = dnd, dndLocalOnly = localOnly).without(lost)
         }
+        // Una tarea restringida se puede ver sin estar en su chat: esas vuelven a llegar.
+        if (lost.isNotEmpty()) scope.launch { runCatching { loadOpenIssues() } }
         // 1.7.1: la llamada en la que estoy desde otro dispositivo (con myDevices) entra al estado de llamadas.
         sorted.myActiveCall?.takeIf { !it.ended }?.let { c -> setState { copy(calls = Calls.put(calls, c)) } }
         // Si el servidor conoce el campo, manda él: una llamada que ya no es «la mía en otro dispositivo» pierde sus myDevices.
@@ -697,10 +731,7 @@ class TieComsClient(
         if (tz != sl.tz) scope.launch { runCatching { setSleep(tz = tz, tzAuto = true) } }
     }
 
-    private fun scheduleBootstrap() {
-        if (bootstrapJob?.isActive == true) return
-        bootstrapJob = scope.launch { delay(250); runCatching { loadBootstrapInternal() } }
-    }
+    private fun scheduleBootstrap() = bootstrapAgain.ask()
 
     // ---------- Tiempo real ----------
     private fun onSocketEvent(name: String, args: List<JsonElement>) {
@@ -713,7 +744,8 @@ class TieComsClient(
                 val o = payload as? JsonObject ?: return
                 val conv = (o["conversationId"] as? JsonPrimitive)?.contentOrNull ?: return
                 val user = (o["userId"] as? JsonPrimitive)?.contentOrNull ?: return
-                if (user == myId) return
+                // Donde se puede escribir en anónimo no se muestra: «escribiendo…» diría quién es.
+                if (user == myId || meta(conv)?.anonAllowed == true) return
                 val t = now()
                 setState {
                     val list = (typing[conv] ?: emptyList()).filter { it.until > t && it.userId != user } + TypingEntry(user, t + 4000)
@@ -822,6 +854,7 @@ class TieComsClient(
             }
             // Perdidas sin ver: el número del servidor reemplaza al local (la pestaña Llamadas abierta lo vuelve a marcar visto).
             is AccountEvent.CallsMissed -> setMissedCalls(e.missedCalls)
+            is AccountEvent.CommunityUpdated -> communityChanged(e.communityId)
             is AccountEvent.Unknown -> Unit
         }
     }
@@ -865,15 +898,19 @@ class TieComsClient(
             // Silenciada: sin sonido ni notificación. Una mención a mí (o @todos) avisa aunque esté silenciada,
             // salvo el silencio «siempre» (como el push del servidor). «No molestar» apaga todo (SPEC-silencio).
             val mentioned = Mentions.mentionsMe(e.message, myId)
-            if (fresh && e.message.authorId != myId && e.message.kind != "system" && createdAt >= liveSince) {
+            // Lo que escribí yo con un alias llega firmado por otra cuenta: no es de otra persona.
+            if (fresh && isOwnAlias(e.message)) seenOwnAnon(e.message)
+            else if (fresh && e.message.authorId != myId && e.message.kind != "system" && createdAt >= liveSince) {
                 // La decisión «sin aviso» también se anuncia: un FCM tardío del mismo mensaje no debe aparecer (Notices).
-                messageNotice = if (e.message.authorId !in s.blockedUserIds && !dndActive() && Silence.notifies(meta.mutedUntil, mentioned, null, now()))
+                val notice = if (e.message.authorId !in s.blockedUserIds && !dndActive() && Silence.notifies(meta.mutedUntil, mentioned, null, now()))
                     ClientSignal.Incoming(e.message, noticeGeneration) else ClientSignal.Silenced(e.message.id, noticeGeneration)
+                if (e.message.anon != null && aliasDay[e.conversationId] != aliasToday()) unlessMine(e.message, notice) else messageNotice = notice
             }
         }
         val local = s.conversations[e.conversationId]
         if (local?.loaded != true) {
             patchMeta(e.conversationId) { copy(lastEventSeq = maxOf(lastEventSeq, e.eventSeq)) }
+            if (e is ConversationEvent.MessageUpdated) patchPreviewIfLast(e.message)
             messageNotice?.let { _signals.tryEmit(it) }
             return
         }
@@ -888,11 +925,15 @@ class TieComsClient(
         messageNotice?.let { _signals.tryEmit(it) }
     }
 
+    private fun humanPreview(m: MessageDTO) = LastHumanPreviewDTO(m.id, m.seq, m.authorId, m.body,
+        m.attachments.takeIf { it.isNotEmpty() }?.let { a -> AttachmentSummaryDTO(a.size, a.count { it.isImage }, a.count { it.isVideo }, a.count { !it.isImage && !it.isVideo && !it.isVoice },
+            a.firstOrNull()?.name, a.count { it.isVoice }, a.firstOrNull { it.isVoice }?.durationMs) }, m.createdAt, viewOnce = m.viewOnce, anon = m.anon)
+
     /** Actualiza la vista previa y los no leídos. Devuelve true si el mensaje es nuevo. */
     private fun bumpMeta(m: MessageDTO): Boolean {
         val c = meta(m.conversationId) ?: return false
         if (m.seq <= c.lastMessageSeq) return false
-        val mine = m.authorId == myId
+        val mine = m.authorId == myId || isOwnAlias(m)
         val readThroughPrevious = maxOf(c.lastReadSeq, c.historyFromSeq) >= c.lastMessageSeq && m.seq == c.lastMessageSeq + 1
         val lastRead = if (mine && readThroughPrevious) m.seq else c.lastReadSeq
         patchMeta(c.id) {
@@ -900,9 +941,7 @@ class TieComsClient(
                 lastMessageSeq = m.seq, lastMessageAt = m.createdAt, lastMessagePreview = if (m.viewOnce) "①" else m.body.take(140), lastReadSeq = lastRead,
                 unread = maxOf(0L, m.seq - maxOf(lastRead, historyFromSeq)).toInt(),
                 unreadMentions = if (mine && readThroughPrevious) 0 else unreadMentions + if (!mine && Mentions.mentionsMe(m, myId)) 1 else 0,
-                lastHumanPreview = if (m.kind == "system") lastHumanPreview else LastHumanPreviewDTO(m.id, m.seq, m.authorId, m.body,
-                    m.attachments.takeIf { it.isNotEmpty() }?.let { a -> AttachmentSummaryDTO(a.size, a.count { it.isImage }, a.count { it.isVideo }, a.count { !it.isImage && !it.isVideo && !it.isVoice },
-                        a.firstOrNull()?.name, a.count { it.isVoice }, a.firstOrNull { it.isVoice }?.durationMs) }, m.createdAt, viewOnce = m.viewOnce),
+                lastHumanPreview = if (m.kind == "system") lastHumanPreview else humanPreview(m),
             )
         }
         setState { copy(data = data?.copy(conversations = data.conversations.sortedByDescending { it.lastMessageAt ?: "" })) }
@@ -954,7 +993,7 @@ class TieComsClient(
 
     private suspend fun openInternal(id: String, force: Boolean) {
         val local = s.conversations[id]
-        if (local?.loaded == true && !force) { scope.launch { catchUp(id) }; return }
+        if (local?.loaded == true && !force) { scope.launch { catchUp(id) }; refreshAnonMine(id); return }
         if (local?.loading == true) return
         setConv(id) { copy(loading = true) }
         try {
@@ -962,6 +1001,7 @@ class TieComsClient(
             setConv(id) { copy(messages = page.messages.sortedBy { it.seq }, hasMore = page.hasMore, lastEventSeq = page.lastEventSeq, loaded = true, loading = false) }
             // Eventos que llegaron mientras cargábamos.
             scope.launch { catchUp(id) }
+            refreshAnonMine(id)
         } catch (e: Exception) {
             setConv(id) { copy(loading = false) }
             throw e
@@ -1015,20 +1055,24 @@ class TieComsClient(
     suspend fun markRead(id: String, throughSeq: Long) = withContext(dispatcher) {
         val c = meta(id) ?: return@withContext
         val seq = minOf(throughSeq, c.lastMessageSeq)
-        if (seq <= c.lastReadSeq) return@withContext
+        if (seq > c.lastReadSeq) tellRead(id, seq)
+    }
+
+    private suspend fun tellRead(id: String, seq: Long) {
         val generation = sessionGeneration
         val intent = nextReadIntent(id)
         val payload = request("POST", "/conversations/$id/read", TcJson.encodeToString(ReadBody.serializer(), ReadBody(seq)), JsonElement.serializer())
-        if (generation != sessionGeneration) return@withContext
+        if (generation != sessionGeneration) return
         // Old API may acknowledge with {}; newer API returns its authoritative cursor and revision.
         val result = if ((payload as? JsonObject)?.containsKey("lastReadSeq") == true)
             TcJson.decodeFromJsonElement(ReadResult.serializer(), payload) else ReadResult(seq)
         applyReadCursor(id, result.lastReadSeq, result.readRevision, intent, unreadMentions = result.unreadMentions)
     }
 
-    /** Aviso de escritura: como máximo uno cada 2 s. */
+    /** Aviso de escritura: como máximo uno cada 2 s. Donde se puede escribir en anónimo no se avisa: diría quién es. */
     fun typing(conversationId: String) {
         scope.launch {
+            if (meta(conversationId)?.anonAllowed == true) return@launch
             val t = now()
             if (t - lastTypingSent < 2000) return@launch
             lastTypingSent = t
@@ -1572,9 +1616,17 @@ class TieComsClient(
         marked
     }
 
+    /**
+     * Editaron o borraron lo último: la lista lo dice ya, no al recargar (como la web y el iPhone). Si lo borraron, muestra lo anterior
+     * que haya aquí, igual que el servidor, que no cuenta los borrados.
+     */
     private fun patchPreviewIfLast(m: MessageDTO) {
         val c = meta(m.conversationId) ?: return
-        if (c.lastMessageSeq == m.seq) patchMeta(c.id) { copy(lastMessagePreview = m.body.take(140)) }
+        val gone = m.deletedAt != null
+        val human = if (c.lastHumanPreview?.messageId != m.id) c.lastHumanPreview
+            else (if (gone) s.conversations[c.id]?.messages?.lastOrNull { it.kind == "text" && it.deletedAt == null && it.seq < m.seq } else m)?.let(::humanPreview)
+        val next = c.copy(lastMessagePreview = if (c.lastMessageSeq != m.seq) c.lastMessagePreview else if (gone) "" else if (m.viewOnce) "①" else m.body.take(140), lastHumanPreview = human)
+        if (next != c) patchMeta(c.id) { next }
     }
     private fun upsertLocal(m: MessageDTO) {
         if (s.conversations[m.conversationId]?.loaded == true) setConv(m.conversationId) { copy(messages = upsertMessage(messages, m)) }
@@ -1898,7 +1950,7 @@ class TieComsClient(
      * Devuelve cuántos destinos quedaron en cola.
      */
     fun forward(source: MessageDTO, targets: List<String>, comment: String?): Int {
-        val author = Names.person(s.data, source.authorId)?.name
+        val author = Alias.author(s.data, source)
         val plan = Forwarding.plan(source, targets, comment, author)
         plan.forEach { send(it.conversationId, it.body, null, it.forwarded, forwardAttachments = it.forwardAttachments) }
         return plan.map { it.conversationId }.distinct().size
@@ -2185,7 +2237,7 @@ class TieComsClient(
         val generation = sessionGeneration
         val url = driveFileLink(id)
         requireSession(generation)
-        http.downloadSignedPdf(url, dest)
+        http.downloadSigned(url, dest)
         requireSession(generation)
     }
     /** Enlace firmado (unos minutos) para abrir o descargar un archivo. */
@@ -2221,6 +2273,124 @@ class TieComsClient(
         requireSession(expectedSession)
         patchMeta(conversationId) { copy(memberTags = r.memberTags) }
         r.memberTags
+    }
+
+    // ---------- Empresas y comunidades (CH125, docs/GRUPOS.md) ----------
+    /** Lo que mejora una pantalla pero no hace falta para verla: sin red, o con un servidor que aún no tiene la ruta, null. */
+    private suspend fun <T> orNull(path: String, ser: KSerializer<T>, denied: () -> Unit = {}): T? =
+        try { req("GET", path, null, ser) } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) { if ((e as? ApiException)?.status in setOf(403, 404)) denied(); null }
+
+    /** El perfil de una empresa. Sin red queda lo que ya se sabía de ella; si ya no me dejan verla no queda nada, tampoco la lista de sus papeles. */
+    suspend fun loadOrgProfile(id: String) = withContext(dispatcher) {
+        val p = orNull("/organizations/${enc(id)}/profile", OrgProfileDTO.serializer()) { if (id in s.orgProfiles) setState { copy(orgProfiles = orgProfiles - id) } }
+        if (p != null && p.id == id && s.orgProfiles[id] != p) setState { copy(orgProfiles = orgProfiles + (id to p)) }
+    }
+
+    /** Un papel de una empresa. El enlace dura cinco minutos y no se guarda; el servidor anota quién lo pidió. */
+    suspend fun orgDocumentLink(orgId: String, documentId: String): OrgDocumentLinkDTO = withContext(dispatcher) {
+        req("GET", "/organizations/${enc(orgId)}/documents/${enc(documentId)}", null, OrgDocumentLinkDTO.serializer())
+    }
+    /** El papel, en [dest]. Se pide sin credenciales (el enlace ya trae su permiso) y nada queda en la caché. Devuelve su nombre y su tipo. */
+    suspend fun downloadOrgDocument(orgId: String, documentId: String, dest: java.io.File): OrgDocumentLinkDTO = withContext(dispatcher) {
+        val generation = sessionGeneration
+        val link = orgDocumentLink(orgId, documentId)
+        requireSession(generation)
+        http.downloadSigned(mediaUrl(link.url) ?: throw ApiException(404, "not_found", "Sin enlace"), dest)
+        requireSession(generation)
+        link
+    }
+
+    private val communityAgain = HashMap<String, Again>()
+    /** Cambió una comunidad. Si no la tengo, me acaban de sumar. */
+    private fun communityChanged(id: String) {
+        if (s.data?.workspaces?.any { it.id == id } != true) scheduleBootstrap()
+        else communityAgain.getOrPut(id) { Again({ pause(300, 1_500) }) { loadCommunity(id) } }.ask()
+    }
+
+    suspend fun loadCommunity(id: String): CommunityDTO = withContext(dispatcher) {
+        val c = try { req("GET", "/communities/${enc(id)}", null, CommunityDTO.serializer()) } catch (e: ApiException) {
+            // Me sacaron, me salí o la archivaron.
+            if (e.status == 404) { setState { copy(communities = communities - id) }; scheduleBootstrap() }
+            throw e
+        }
+        if (s.communities[id] != c) setState { copy(communities = communities + (id to c)) }
+        // Lo que se ve de ella en Grupos, sin esperar la próxima lista.
+        val w = s.data?.workspaces?.firstOrNull { it.id == id }
+        if (w?.community != null && (w.name != c.name || w.memberIds != c.memberIds || w.community != c.info)) patchWorkspace(id) { copy(name = c.name, memberIds = c.memberIds, community = c.info) }
+        if (c.memberIds.any { it != myId && Names.person(s.data, it) == null }) scheduleBootstrap()
+        c
+    }
+
+    /** Qué empresas hay en una comunidad. De paso queda lo que cada una cuenta de sí misma: su perfil abre ya lleno. */
+    suspend fun loadDirectory(id: String): List<OrgProfileDTO> = withContext(dispatcher) {
+        val list = req("GET", "/communities/${enc(id)}/companies", null, CommunityCompaniesDTO.serializer()).companies
+        // La mía no: aquí llega incompleta y parecería que le falta lo que ya tiene.
+        val fresh = list.filter { it.id !in s.orgProfiles && s.data?.organization(it.id)?.myRole == null }
+        if (s.directories[id] != list || fresh.isNotEmpty()) setState { copy(directories = directories + (id to list), orgProfiles = orgProfiles + fresh.associateBy { it.id }) }
+        list
+    }
+
+    /** Tras un cambio mío: la comunidad y, si entré a un grupo, la lista de chats. Que una de las dos no llegue no lo deshace. */
+    private suspend fun afterCommunity(id: String, lists: Boolean) = kotlinx.coroutines.coroutineScope {
+        launch { runCatching { loadCommunity(id) } }
+        if (lists) launch { runCatching { loadBootstrapInternal() } }
+    }
+    private fun communityGroup(id: String, conversationId: String, what: String) = "/communities/${enc(id)}/groups/${enc(conversationId)}/$what"
+
+    /** Entrar a un grupo abierto. */
+    suspend fun joinCommunityGroup(id: String, conversationId: String) = withContext(dispatcher) {
+        req("POST", communityGroup(id, conversationId, "join"), null, CommunityEntryDTO.serializer())
+        afterCommunity(id, lists = true)
+    }
+    /** Pedir entrar a un grupo privado, o a uno público del que me sacaron. `true`: mientras miraba la lista lo volvieron público, así que ya entré. */
+    suspend fun requestCommunityGroup(id: String, conversationId: String): Boolean = withContext(dispatcher) {
+        val joined = req("POST", communityGroup(id, conversationId, "request"), null, CommunityEntryDTO.serializer()).joined
+        afterCommunity(id, lists = joined)
+        joined
+    }
+    suspend fun cancelCommunityRequest(id: String, conversationId: String) = withContext(dispatcher) {
+        req("DELETE", communityGroup(id, conversationId, "request"), null, CommunityEntryDTO.serializer())
+        afterCommunity(id, lists = false)
+    }
+    /** Contestarle a quien pide entrar. [accept] null deshace un «Ahora no». */
+    suspend fun answerCommunityRequest(id: String, conversationId: String, userId: String, accept: Boolean?) = withContext(dispatcher) {
+        req("POST", communityGroup(id, conversationId, "requests/${enc(userId)}"), buildJsonObject { put("accept", accept?.let { JsonPrimitive(it) } ?: JsonNull) }, CommunityEntryDTO.serializer())
+        afterCommunity(id, lists = false)
+    }
+
+    /** Qué alias de este chat son míos. Nunca toca el disco: ni la caché de red ni la copia local dicen quién escribió qué. */
+    suspend fun loadAnonMine(conversationId: String) = withContext(dispatcher) {
+        val keys = orNull("/anon/conversations/${enc(conversationId)}/me", AnonMineDTO.serializer())?.keys ?: return@withContext
+        aliasDay[conversationId] = aliasToday()
+        if (s.anonMine[conversationId] != keys) setState { copy(anonMine = anonMine + (conversationId to keys)) }
+    }
+    /** Donde se puede (o se pudo) escribir en anónimo, cada vez que se abre: el alias cambia cada día. */
+    private fun refreshAnonMine(id: String) {
+        if (meta(id)?.anonAllowed == true || s.conversations[id]?.messages.orEmpty().any { it.anon != null }) scope.launch { loadAnonMine(id) }
+    }
+    /** ¿Lo escribí yo con un alias? */
+    fun isOwnAlias(m: MessageDTO): Boolean = m.anon != null && m.anon.key in s.anonMine[m.conversationId].orEmpty()
+    /** De qué día son los alias que conozco en cada chat. El mío cambia a las 4 de la mañana (hora de Bogotá), igual que en el servidor. */
+    private val aliasDay = HashMap<String, String>()
+    private fun aliasToday() = Instant.ofEpochMilli(now() + serverOffset - 9 * 3_600_000L).toString().take(10)
+    /** Preguntando cuál es mi alias, por chat: lo que llega mientras tanto espera la misma respuesta y avisa en su orden. */
+    private val aliasAsk = HashMap<String, Job>()
+    /** Avisa de un mensaje con alias, menos si es mío: pude escribirlo en la web. Si aquí aún no sé cuál es mi alias de hoy, lo pregunto una vez. */
+    private fun unlessMine(m: MessageDTO, notice: ClientSignal) {
+        val id = m.conversationId; val generation = sessionGeneration
+        val asked = aliasAsk[id]?.takeIf { it.isActive } ?: scope.launch { delay(pause(0, 1_200)); if (generation == sessionGeneration && aliasDay[id] != aliasToday()) loadAnonMine(id) }.also { aliasAsk[id] = it }
+        scope.launch { asked.join(); if (generation == sessionGeneration) { if (isOwnAlias(m)) seenOwnAnon(m) else _signals.tryEmit(notice) } }
+    }
+    /**
+     * Mi propio mensaje anónimo no es nuevo para mí. El servidor no mueve mi lectura al escribirlo (la hora diría quién fue), así que se la
+     * cuento yo un rato después, y solo si no tenía nada más por leer ni lo dejé «no leído» entretanto.
+     */
+    private fun seenOwnAnon(m: MessageDTO) {
+        val id = m.conversationId; val generation = sessionGeneration
+        val c = meta(id) ?: return
+        if (maxOf(c.lastReadSeq, c.historyFromSeq) < m.seq - 1) return
+        patchMeta(id) { ReadTree.applyRead(this, m.seq) }; syncBadges()
+        scope.launch { delay(pause(20_000, 60_000)); if (generation == sessionGeneration && (meta(id)?.lastReadSeq ?: 0) >= m.seq) runCatching { tellRead(id, m.seq) } }
     }
 
     // ---------- Seguridad de la comunidad ----------
@@ -2346,6 +2516,13 @@ class TieComsClient(
         }
         merged
     }
+    /** Lo que falta por leer de un chat de WhatsApp de mi lista, solo aquí: el servidor lo sabe con [waTellRead]. */
+    fun waShowUnread(c: WaChatDTO, n: Int) = setState {
+        val d = data ?: return@setState this
+        copy(data = d.copy(waInbox = d.waInbox.map { if (WaInbox.key(it) == WaInbox.key(c)) it.copy(unread = n) else it }))
+    }
+    /** Para el servidor, un chat de WhatsApp queda leído al pedir sus mensajes: con uno basta. */
+    suspend fun waTellRead(c: WaChatDTO): Unit = withContext(dispatcher) { req("GET", "/whatsapp/chats/${c.accountId}/${enc(c.jid)}/messages?limit=1", null, JsonElement.serializer()); Unit }
     suspend fun waMessages(c: WaChatDTO): List<WaMessageDTO> = withContext(dispatcher) {
         req("GET", "/whatsapp/chats/${c.accountId}/${enc(c.jid)}/messages?limit=80", null, WaMessagesPage.serializer()).messages
     }

@@ -27,14 +27,30 @@ object PersonColors {
     }
 }
 
+/** Color de un grupo, el mismo en web, iOS y Android (docs/AGENDA-COLORES.md): el «#» de un grupo de mi gente. */
+object GroupColors {
+    /** Fondo y letra. */
+    data class Tone(val fill: Long, val ink: Long)
+    val LIGHT = listOf(Tone(0xFFDCE8FB, 0xFF1E4E9C), Tone(0xFFD7F0E2, 0xFF17603D), Tone(0xFFE9DEFB, 0xFF5B32A8), Tone(0xFFD3EEF0, 0xFF0A5F67), Tone(0xFFFBDDEB, 0xFF962868),
+        Tone(0xFFFDE8CF, 0xFF8A4B0B), Tone(0xFFE2E4F8, 0xFF3C4196), Tone(0xFFF9DADA, 0xFF9B2525), Tone(0xFFEEF3C9, 0xFF5B6412), Tone(0xFFF6EDC4, 0xFF735600))
+    /** Los mismos diez tonos para el tema oscuro. */
+    val DARK = listOf(Tone(0xFF1F2C42, 0xFF98AED1), Tone(0xFF1D3125, 0xFF90B3A2), Tone(0xFF312345, 0xFFB4A1D7), Tone(0xFF193132, 0xFF8EB5B9), Tone(0xFF432032, 0xFFCF9CBA),
+        Tone(0xFF3F2B16, 0xFFC7A98A), Tone(0xFF282840, 0xFFA5A8CF), Tone(0xFF441F1E, 0xFFD19B9B), Tone(0xFF313218, 0xFFB0B58D), Tone(0xFF382E13, 0xFFBCAE85))
+
+    /** h = h·31 + cada carácter (UTF-16) del id, en 32 bits sin signo, módulo 10. */
+    fun index(id: String): Int = (id.fold(0) { h, ch -> h * 31 + ch.code }.toUInt() % LIGHT.size.toUInt()).toInt()
+}
+
 /** Agrupado de rachas: nombre y avatar solo en el primer mensaje de una racha del mismo autor (< 5 min). */
 object Runs {
     const val WINDOW_MS = 5 * 60_000L
 
-    fun startsRun(prevAuthor: String?, prevKind: String?, prevAtMs: Long?, author: String, kind: String, atMs: Long, reply: Boolean, forwarded: Boolean): Boolean {
+    /** [prevAlias] y [alias]: con qué alias firmaron. Quienes escriben en anónimo comparten autor: dos alias seguidos son dos personas. */
+    fun startsRun(prevAuthor: String?, prevKind: String?, prevAtMs: Long?, author: String, kind: String, atMs: Long, reply: Boolean, forwarded: Boolean,
+                  prevAlias: String? = null, alias: String? = null): Boolean {
         if (kind == "system") return false
         if (prevAuthor == null || prevKind == "system" || prevKind == null || prevAtMs == null) return true
-        if (prevAuthor != author || reply || forwarded) return true
+        if (prevAuthor != author || prevAlias != alias || reply || forwarded) return true
         return atMs - prevAtMs >= WINDOW_MS
     }
 }

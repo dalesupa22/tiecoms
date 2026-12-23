@@ -122,7 +122,7 @@ fun SwipePin(pinned: Boolean, onToggle: () -> Unit, tag: String, content: @Compo
                     fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onPrimaryContainer)
             }
         },
-    ) { Box(Modifier.background(MaterialTheme.colorScheme.background)) { content() } }
+    ) { Box(Modifier.background(ground)) { content() } }
 }
 
 /** Avatar del chat de WhatsApp con el logo verde pequeño en la esquina inferior derecha. */

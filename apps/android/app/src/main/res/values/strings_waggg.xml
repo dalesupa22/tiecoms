@@ -16,8 +16,6 @@
     <string name="wa_inbox_unsupported">The server is not ready for this yet. Try again after the update.</string>
     <string name="swipe_pin">Pin</string>
     <string name="swipe_unpin">Unpin</string>
-    <string name="view_toggle_tree">Show as tree</string>
-    <string name="view_toggle_list">Show as list</string>
     <string name="reminders_chip_cd">Reminders: %1$d due</string>
     <string name="access_whatsapp_cd">WhatsApp, %1$d unread</string>
     <string name="access_mail_cd">%1$s, %2$d unread</string>

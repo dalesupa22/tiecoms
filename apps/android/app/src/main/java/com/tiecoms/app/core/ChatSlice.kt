@@ -19,10 +19,11 @@ object ChatSlice {
         val typing = st.typing[id]
         val pins = st.pins[id]
         val topics = st.topics[id]
+        val anonMine = st.anonMine[id]
         val pending = st.pending.filter { it.conversationId == id }
         if (prev != null && prev.status == st.status && prev.connection == st.connection && prev.data === data &&
             prev.conversations[id] === conv && prev.pending == pending && prev.typing[id] == typing &&
-            prev.issues === st.issues && prev.pins[id] == pins && prev.topics[id] == topics && prev.events === st.events &&
+            prev.issues === st.issues && prev.pins[id] == pins && prev.topics[id] == topics && prev.anonMine[id] == anonMine && prev.events === st.events &&
             prev.blockedUserIds == st.blockedUserIds
         ) return prev
         return ClientState(
@@ -33,6 +34,7 @@ object ChatSlice {
             issues = st.issues,
             pins = if (pins != null) mapOf(id to pins) else emptyMap(),
             topics = if (topics != null) mapOf(id to topics) else emptyMap(),
+            anonMine = if (anonMine != null) mapOf(id to anonMine) else emptyMap(),
             events = st.events, blockedUserIds = st.blockedUserIds,
         )
     }

@@ -20,7 +20,7 @@ import org.junit.runner.RunWith
 
 /**
  * 1.7.1: en las filas, arriba solo el grupo o la persona y abajo, pequeña y gris, la empresa (sin repetirla);
- * la píldora «Sidechat» es verde azulado (#1F7A74 sobre #E0F2EF; oscuro #7FD3CA sobre #16312E).
+ * el sidechat va en verde azulado (#1F7A74 sobre #E0F2EF; oscuro #7FD3CA sobre #16312E) y dice de qué grupo salió (CH125).
  */
 @RunWith(AndroidJUnit4::class)
 class NamesSideUiTest {
@@ -45,9 +45,7 @@ class NamesSideUiTest {
             TieComsTheme(dark = dark) {
                 Column {
                     data.conversations.forEach { c ->
-                        ConversationRow(c, data, "Interno", "Chat", indent = 16.dp, iconSize = 44.dp, menuOpen = false, menuItems = { emptyList() },
-                            onDismissMenu = {}, onLongPress = {}, onIssues = {},
-                            companyLine = Names.rowCompany(c, data, "Interno", "Chat"), badge = if (c.isSide) "Sidechat" else null) {}
+                        ConversationRow(c, data, menuOpen = false, menuItems = { emptyList() }, onDismissMenu = {}, onLongPress = {}, onIssues = {}) {}
                     }
                 }
             }
@@ -57,24 +55,27 @@ class NamesSideUiTest {
 
     @Test fun companyGoesBelowTheNameAndSidechatIsTeal() {
         rows(dark = false)
-        compose.onNodeWithTag("company-g1", useUnmergedTree = true).assertTextEquals("Acme")
+        fun company(id: String) = compose.onNode(hasTestTag("name-o-acme") and hasAnyAncestor(hasTestTag("company-$id")), useUnmergedTree = true)
+        company("g1").assertTextEquals("Acme")
         compose.onNodeWithText("Mentorías", useUnmergedTree = true).assertExists()
         assertTrue("Sin «Empresa · Grupo» en la línea principal", compose.onAllNodesWithText("·", substring = true, useUnmergedTree = true)
             .fetchSemanticsNodes().none { n -> n.config.toString().contains("Mentorías") })
-        compose.onNodeWithTag("company-g2", useUnmergedTree = true).assertDoesNotExist()    // el nombre ya lleva «Xertify»
-        compose.onNodeWithTag("company-d1", useUnmergedTree = true).assertTextEquals("Acme") // 1:1 → empresa de la otra persona
+        compose.onNodeWithTag("company-g2", useUnmergedTree = true).assertDoesNotExist()    // CH125: el de mi equipo no nombra a nadie
+        company("d1").assertTextEquals("Acme")                                              // 1:1 → empresa de la otra persona
         compose.onNodeWithTag("company-s1", useUnmergedTree = true).assertDoesNotExist()
-        assertBadge(SideLight.bg.toArgb())
+        compose.onNodeWithTag("sideTag-s1", useUnmergedTree = true).assertTextContains("Mentorías", substring = true) // de qué grupo salió
+        assertFace(SideLight.bg.toArgb())
     }
 
     @Test fun sidechatBadgeDark() {
         rows(dark = true)
-        assertBadge(SideDark.bg.toArgb())
+        assertFace(SideDark.bg.toArgb())
     }
 
-    private fun assertBadge(expected: Int) {
-        val img = compose.onNodeWithTag("sideBadge-s1", useUnmergedTree = true).onParent().captureToImage()
-        val px = img.asAndroidBitmap().getPixel(2, img.height / 2)
-        assertEquals("Fondo de la píldora %08X".format(px), expected, px)
+    /** El color va en su cara, a la izquierda de la fila. */
+    private fun assertFace(expected: Int) {
+        val img = compose.onNodeWithTag("conv-s1").captureToImage()
+        val px = img.asAndroidBitmap().getPixel((19 * compose.density.density).toInt(), img.height / 2)
+        assertEquals("Fondo de la cara %08X".format(px), expected, px)
     }
 }

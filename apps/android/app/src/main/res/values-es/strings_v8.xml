@@ -11,6 +11,5 @@
     <string name="search_groups">Grupos</string>
     <string name="search_chats">Chats</string>
     <string name="search_opens_chat">Abre el chat</string>
-    <string name="grp_fold_menu">Plegar y desplegar</string>
     <string name="dm_search">Buscar personas, grupos o chats</string>
 </resources>

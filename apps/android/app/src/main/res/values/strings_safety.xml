@@ -16,8 +16,10 @@
     <string name="safety_blocked_chat">You blocked this person. Open conversation details to unblock them.</string>
     <string name="legal_terms">Terms of use</string>
     <string name="legal_privacy">Privacy policy</string>
-    <string name="legal_accept">I accept the terms of use and privacy policy, including the rules against abusive content.</string>
-    <string name="legal_required">Read and accept the terms and privacy policy to create an account.</string>
+    <string name="legal_login">By logging in you agree to the %1$s and the %2$s.</string>
+    <string name="legal_signup">By continuing you agree to the %1$s and the %2$s.</string>
+    <string name="legal_before_title">Before you create your account</string>
+    <string name="legal_rules">Abusive, discriminatory, sexual, violent or illegal content is not allowed. You can report messages and block people.</string>
     <string name="legal_accept_continue">Accept and continue</string>
     <string name="safety_blocked_users">Blocked users</string>
     <string name="safety_none_blocked">You have no blocked users.</string>

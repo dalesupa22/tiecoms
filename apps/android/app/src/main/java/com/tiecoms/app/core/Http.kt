@@ -87,10 +87,12 @@ class HttpApi(val baseUrl: String, private val client: OkHttpClient) {
         }
     }
 
-    /** Enlace temporal de Mis archivos. El almacén recibe solo la URL firmada, sin credenciales de Chaggu. */
-    suspend fun downloadSignedPdf(url: String, dest: java.io.File) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+    /** Enlace temporal de Mis archivos o de un papel de una empresa. El almacén recibe solo la URL firmada, sin credenciales de Chaggu. */
+    suspend fun downloadSigned(url: String, dest: java.io.File) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
         val signed = url.toHttpUrl()
-        require(signed.isHttps && signed.username.isEmpty() && signed.password.isEmpty())
+        // Sin https, solo mi propio servidor (uno de pruebas guarda los archivos ahí mismo).
+        val home = baseUrl.toHttpUrl()
+        require((signed.isHttps || signed.scheme == home.scheme && signed.host == home.host) && signed.username.isEmpty() && signed.password.isEmpty())
         val request = Request.Builder().url(signed).header("cache-control", "no-store").build()
         privateClient.newCall(request).await().use { response ->
             if (!response.isSuccessful) throw ApiException(response.code, "unavailable", "HTTP ${response.code}")
@@ -153,7 +155,7 @@ class HttpApi(val baseUrl: String, private val client: OkHttpClient) {
             else -> null
         }
         b.method(method, body)
-        val private = path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap"
+        val private = path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap" || path.startsWith("/anon/") || path.contains("/documents/")
         if (private) b.header("cache-control", "no-store")
         (if (private) privateClient else if (raw != null) uploadClient else client).newCall(b.build()).await().use { res ->
             val text = try { res.body?.string() ?: "" } catch (e: IOException) { throw NetworkException(e) }

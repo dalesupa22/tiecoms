@@ -10,19 +10,23 @@ import java.util.Locale
  * Una persona sin directo también sale: al tocarla se abre (POST /chats {userIds:[id]}, idempotente con una persona).
  */
 object QuickSearch {
-    data class Results(val people: List<PersonDTO> = emptyList(), val groups: List<ConversationDTO> = emptyList(), val chats: List<ConversationDTO> = emptyList()) {
-        val isEmpty: Boolean get() = people.isEmpty() && groups.isEmpty() && chats.isEmpty()
+    data class Results(
+        val people: List<PersonDTO> = emptyList(), val groups: List<ConversationDTO> = emptyList(), val chats: List<ConversationDTO> = emptyList(),
+        val companies: List<Company> = emptyList(),
+    ) {
+        val isEmpty: Boolean get() = people.isEmpty() && groups.isEmpty() && chats.isEmpty() && companies.isEmpty()
     }
 
     /** Sin tildes ni mayúsculas («Ánalía» → «analia»). */
-    fun fold(s: String): String = Normalizer.normalize(s, Normalizer.Form.NFD).replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT)
+    fun fold(s: String): String = (if (s.all { it.code < 128 }) s else Normalizer.normalize(s, Normalizer.Form.NFD).replace(MARKS, "")).lowercase(Locale.ROOT)
+    private val MARKS = Regex("\\p{M}+")
 
     /** Palabras con las que también me encuentro a mí («Tú», notas para ti), como en la web, iOS, WhatsApp o Slack. */
     private val SELF_WORDS = listOf("tu", "yo", "notas", "conmigo", "you", "me", "notes", "self", "myself")
 
     /** Yo como persona (por si el directorio no me trae). */
     fun mePerson(d: BootstrapDTO): PersonDTO = Names.person(d, d.me.id)
-        ?: PersonDTO(id = d.me.id, name = d.me.name, kind = "human", orgId = d.me.primaryOrgId, title = d.me.title, area = d.me.area, avatarUrl = d.me.avatarUrl)
+        ?: PersonDTO(id = d.me.id, name = d.me.name, kind = "human", orgId = Names.org(d, d.me.primaryOrgId)?.id, title = d.me.title, area = d.me.area, avatarUrl = d.me.avatarUrl)
 
     /** ¿Lo escrito (ya plegado) me nombra a mí? Mi nombre, cargo, área o empresa, o «tú», «yo», «notas»… */
     fun matchesMe(d: BootstrapDTO, q: String): Boolean {
@@ -54,17 +58,39 @@ object QuickSearch {
             }
     }
 
-    /** Grupos (con espacio, sin hilos ni sidechats) por nombre, espacio o empresa de la otra parte; en el orden de Inicio. */
+    /**
+     * Empresas por su nombre, desde dos letras (con una saldría casi cualquiera): las de fuera antes que la mía y, entre ellas, las
+     * que empiezan así. También las que invité y todavía no entran. Quien está a su nombre sale en Personas, no aquí.
+     */
+    fun companies(d: BootstrapDTO, query: String): List<Company> {
+        val q = fold(query.trim())
+        if (q.length < 2) return emptyList()
+        val all = d.organizations.filter { it.personId == null }.mapTo(ArrayList()) { Company(it) }
+        val names = all.mapTo(HashSet()) { fold(it.name) }
+        for (w in d.workspaces) if (w.community == null && w.organizationIds.size < 2) {
+            val p = GroupsTree.place(d, w)
+            if (p.pendingName != null && names.add(fold(p.pendingName))) all += Company(p.companyId, p.pendingName)
+        }
+        val by = Companies.byName()
+        fun rank(c: Company) = (if (c.org?.myRole != null) 2 else 0) + if (fold(c.name).startsWith(q)) 0 else 1
+        return all.filter { q in fold(it.name) }.sortedWith(compareBy<Company> { rank(it) }.thenComparing { a, b -> by.compare(a.name, b.name) }.thenBy { it.id })
+    }
+
+    /** Grupos (con espacio, sin hilos ni sidechats) por nombre, espacio o cualquier empresa que esté adentro; en el orden de Inicio. */
     fun groups(d: BootstrapDTO, query: String, title: (ConversationDTO) -> String, nowMs: Long = System.currentTimeMillis()): List<ConversationDTO> {
         val q = fold(query.trim())
         if (q.isEmpty()) return emptyList()
-        return HomeTree.order(d.conversations.filter { GroupsTree.isGroup(d, it) && it.parentId == null }.filter { c ->
+        val spaces = d.workspaces.associateBy { it.id }
+        val index = Companies.index(d)
+        return HomeTree.order(d.conversations.filter { it.parentId == null && !it.isChat && !it.isSide && it.workspaceId in spaces }.filter { c ->
             val hay = mutableListOf(title(c))
-            d.workspaces.firstOrNull { it.id == c.workspaceId }?.let { ws ->
+            spaces[c.workspaceId]?.let { ws ->
                 hay += ws.name
                 ws.counterpartName?.let { hay += it }
-                HomeTree.counterpartOrg(d, ws)?.let { hay += it.name }
+                // Una comunidad no es de ninguna de sus empresas.
+                if (ws.community == null) HomeTree.counterpartOrg(d, ws)?.let { hay += it.name }
             }
+            index.of(c).mapTo(hay) { it.name }
             hay.any { fold(it).contains(q) }
         }, nowMs)
     }
@@ -74,7 +100,7 @@ object QuickSearch {
         if (query.isBlank()) emptyList() else GroupsTree.dms(d, query, title, nowMs)
 
     fun run(d: BootstrapDTO, query: String, title: (ConversationDTO) -> String, nowMs: Long = System.currentTimeMillis()): Results =
-        Results(people(d, query), groups(d, query, title, nowMs), chats(d, query, title, nowMs))
+        Results(people(d, query), groups(d, query, title, nowMs), chats(d, query, title, nowMs), companies(d, query))
 
     /** Personas cuyo directo ya está en [convs] (no se repiten en «Personas»). Yo solo si «Tú» está entre ellos. */
     fun directPeople(d: BootstrapDTO, convs: List<ConversationDTO>): Set<String> = convs.filter { it.kind == "direct" }
@@ -108,8 +134,6 @@ object QuickSearch {
      */
     fun issueLabel(d: BootstrapDTO, c: ConversationDTO, title: (ConversationDTO) -> String): String {
         val ws = d.workspaces.firstOrNull { it.id == c.workspaceId } ?: return title(c)
-        val p = GroupsTree.place(d, ws)
-        val company = p.pendingName ?: Names.org(d, p.orgId)?.name ?: ws.name
-        return "${title(c)} · $company"
+        return "${title(c)} · ${GroupsTree.place(d, ws).name(d) ?: ws.name}"
     }
 }

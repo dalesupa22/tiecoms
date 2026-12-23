@@ -23,7 +23,7 @@ class ReadProgress {
     private val seen = TreeSet<Long>()
 
     /** The log is sorted by seq. Never manufacture a missing page or index the entire chat on scroll. */
-    fun observe(cursor: Long, historyFrom: Long, loaded: List<MessageDTO>, visible: Set<Long>, myId: String, blocked: Set<String>): Long {
+    fun observe(cursor: Long, historyFrom: Long, loaded: List<MessageDTO>, visible: Set<Long>, myId: String, blocked: Set<String>, own: Set<String> = emptySet()): Long {
         val base = maxOf(cursor, historyFrom)
         seen.headSet(base, true).clear()
         for (seq in visible) if (seq > base && loaded.binarySearchBy(seq) { it.seq } >= 0) seen.add(seq)
@@ -33,7 +33,7 @@ class ReadProgress {
         while (index < loaded.size) {
             val message = loaded[index++]
             if (message.seq != next + 1) break
-            if (message.seq !in seen && message.authorId != myId && message.authorId !in blocked &&
+            if (message.seq !in seen && !Alias.isMine(message, myId, own) && message.authorId !in blocked &&
                 message.deletedAt == null && !isThreadMarker(message)) break
             next = message.seq
         }

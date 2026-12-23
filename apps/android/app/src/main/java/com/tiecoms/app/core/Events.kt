@@ -74,6 +74,8 @@ sealed interface AccountEvent {
      * abrí Llamadas en otro dispositivo ([callId] null). Reemplaza el número, no lo suma.
      */
     data class CallsMissed(val callId: String?, val missedCalls: Int) : AccountEvent
+    /** Cambió una comunidad: su información, sus grupos, su gente o quién pide entrar. Se vuelve a pedir ([TieComsClient.communityChanged]). */
+    data class CommunityUpdated(val communityId: String) : AccountEvent
     data class Unknown(val type: String) : AccountEvent
 }
 
@@ -131,6 +133,7 @@ fun decodeAccountEvent(el: JsonElement): AccountEvent {
         "wa.inbox" -> AccountEvent.WaInboxUpdated(obj(o, "chat", WaChatDTO.serializer())?.takeIf { it.accountId.isNotEmpty() && it.jid.isNotEmpty() })
         "drive.updated" -> AccountEvent.DriveUpdated(o.str("workspaceId"))
         "reminders.changed" -> AccountEvent.RemindersChanged
+        "community.updated" -> o.str("communityId")?.takeIf { it.isNotEmpty() }?.let { AccountEvent.CommunityUpdated(it) } ?: AccountEvent.Unknown(type)
         "scheduled.updated" -> obj(o, "scheduled", ScheduledMessageDTO.serializer())?.takeIf { it.id.isNotEmpty() }?.let { AccountEvent.ScheduledUpdated(it) } ?: AccountEvent.Unknown(type)
         "issue.updated" -> obj(o, "issue", IssueDTO.serializer())?.takeIf { it.id.isNotEmpty() }?.let { AccountEvent.IssueUpdated(it) } ?: AccountEvent.Unknown(type)
         "issue.personal" -> obj(o, "issue", IssueDTO.serializer())?.takeIf { it.id.isNotEmpty() }?.let { AccountEvent.IssuePersonal(it.copy(conversationId = null)) } ?: AccountEvent.Unknown(type)

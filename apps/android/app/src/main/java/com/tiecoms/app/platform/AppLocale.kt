@@ -42,6 +42,7 @@ object AppLocale {
             Locale.setDefault(loc)
             @Suppress("DEPRECATION")
             ctx.applicationContext.resources.let { r -> r.updateConfiguration(Configuration(r.configuration).apply { setLocale(loc) }, r.displayMetrics) }
+            CoreLabels.load(ctx.applicationContext) // en 13+ el sistema avisa (TieComsApp.onConfigurationChanged)
         }
     }
 

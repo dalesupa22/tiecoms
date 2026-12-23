@@ -16,8 +16,6 @@
     <string name="wa_inbox_unsupported">El servidor todavía no tiene esto. Inténtalo después de la actualización.</string>
     <string name="swipe_pin">Fijar</string>
     <string name="swipe_unpin">Quitar</string>
-    <string name="view_toggle_tree">Ver como árbol</string>
-    <string name="view_toggle_list">Ver como lista</string>
     <string name="reminders_chip_cd">Recordatorios: %1$d vencidos</string>
     <string name="access_whatsapp_cd">WhatsApp, %1$d sin leer</string>
     <string name="access_mail_cd">%1$s, %2$d sin leer</string>

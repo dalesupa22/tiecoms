@@ -22,6 +22,18 @@ object MemberTags {
     fun supported(c: ConversationDTO?): Boolean = c != null && c.kind != "direct" && c.memberTags != null
     /** El rol de una persona en el grupo; null si no tiene. */
     fun of(c: ConversationDTO?, userId: String?): String? = if (!supported(c)) null else c?.memberTags?.get(userId)?.takeIf { it.isNotBlank() }
+    /**
+     * Lo que va junto al nombre de cada persona en los mensajes, después de su institución: el rol que escogió en el grupo y,
+     * si no puso ninguno y hay gente de varias empresas, su cargo. Entre colegas solo el que alguien escogió: ya se conocen.
+     */
+    fun shown(d: BootstrapDTO, c: ConversationDTO?): Map<String, String> {
+        if (c == null || c.kind == "direct") return emptyMap()
+        val own = c.memberTags.orEmpty().filterValues { it.isNotBlank() }
+        val ids = c.memberIds.toHashSet()
+        val here = d.people.filter { it.id in ids && !GroupAdmins.isBot(it) }
+        if (here.distinctBy { it.orgId.orEmpty() }.size < 2) return own
+        return own + here.filter { it.id !in own }.mapNotNull { p -> clean(p.title)?.let { p.id to it } }
+    }
     /** El mío siempre; el de otra persona del grupo, quien lo administra. */
     fun canEdit(c: ConversationDTO?, userId: String, meId: String): Boolean =
         c != null && supported(c) && userId in c.memberIds && (userId == meId || c.canManage)

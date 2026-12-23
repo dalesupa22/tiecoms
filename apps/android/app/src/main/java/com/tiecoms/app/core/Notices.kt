@@ -65,7 +65,7 @@ class NoticeLedger(private val capacity: Int = 300) {
 object Notices {
     enum class Outcome { SHOW, DUPLICATE, DND, MUTED, BLOCKED, OPEN, LIVE_ONLY, NOT_DELIVERED }
     val MESSAGE_TYPES = setOf("message", "mention", "side")
-    private val IGNORE_MUTE = setOf("event", "reminder", "issue")
+    private val IGNORE_MUTE = setOf("event", "reminder", "issue", "group_join", "store")
 
     data class PushContext(
         val foreground: Boolean, val live: Boolean, val dnd: Boolean,

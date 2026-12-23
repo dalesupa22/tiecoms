@@ -632,7 +632,7 @@ private fun eventText(ctx: Context, d: BootstrapDTO, e: IssueEventDTO): String {
         "owner" -> ctx.getString(R.string.issue_ev_owner) + " → " + (Names.person(d, to ?: "")?.name ?: ctx.getString(R.string.common_none))
         "due" -> ctx.getString(R.string.issue_ev_due, to?.let { fmtDate(it, "d MMM") } ?: ctx.getString(R.string.issue_no_due))
         "title" -> ctx.getString(R.string.issue_ev_title) + " → «$to»"
-        "waiting" -> ctx.getString(R.string.issue_ev_waiting) + (to?.let { ": " + (Names.org(d, it)?.name ?: "") } ?: "")
+        "waiting" -> ctx.getString(R.string.issue_ev_waiting) + (to?.let { ": " + (d.organization(it)?.name ?: "") } ?: "")
         "visibility" -> ctx.getString(R.string.task_ev_vis) + " → " + ctx.getString(when (to) { "all" -> R.string.task_vis_all; "org" -> R.string.task_vis_org_short; else -> R.string.task_vis_private })
         else -> ""
     }
@@ -679,6 +679,7 @@ fun IssueDetailScreen(id: String, onBack: () -> Unit, onOpenOrigin: (String, Lon
     suspend fun load() { runCatching { events = client.issueDetail(id).events }.onFailure { error = errorText(ctx, it) } }
     // En vivo: issue.updated trae updatedAt/commentCount nuevos y se recarga el historial.
     LaunchedEffect(id, live?.updatedAt, live?.commentCount) { load() }
+    CloseIfGone(live != null, onBack)
     val conv = live?.let { i -> data.conversations.firstOrNull { it.id == i.conversationId } }
     // Asunto personal (1.6.6): sin «¿Quién lo hace?» (siempre eres tú), sin tareas y sin sidechat.
     val personal = live?.personal == true
@@ -808,7 +809,7 @@ fun IssueDetailScreen(id: String, onBack: () -> Unit, onOpenOrigin: (String, Lon
                         Text(stringResource(R.string.issue_waiting_on) + ":", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.align(Alignment.CenterVertically))
                         orgIds.forEach { o ->
-                            Chip(i.waitingOnOrgId == o, Names.org(data, o)?.name ?: "", "waitOn-$o") { update("waitingOnOrgId", if (i.waitingOnOrgId == o) null else o) }
+                            Chip(i.waitingOnOrgId == o, data.organization(o)?.name ?: "", "waitOn-$o") { update("waitingOnOrgId", if (i.waitingOnOrgId == o) null else o) }
                         }
                     }
                 }

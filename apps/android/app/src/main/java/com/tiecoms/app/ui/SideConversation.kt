@@ -531,7 +531,7 @@ fun SidechatContent(
     onClose: () -> Unit, onMinimize: (() -> Unit)?, onFull: () -> Unit, onSeeInChat: () -> Unit,
     onAddPerson: () -> Unit, onReturn: () -> Unit, onLeave: () -> Unit,
     onDetails: () -> Unit, onOpenConversation: (String, Long?) -> Unit, onOpenIssue: (String) -> Unit, onOpenEvent: (String) -> Unit,
-    onTrazo: () -> Unit, onOpenWorkspace: (String) -> Unit, onPrivateReply: (MessageDTO) -> Unit,
+    onTrazo: () -> Unit, onPrivateReply: (MessageDTO) -> Unit,
     onCardBounds: (androidx.compose.ui.geometry.Rect) -> Unit = {},
 ) {
     val st = LocalClient.current.state.collectAsStateWithLifecycle().value
@@ -540,7 +540,7 @@ fun SidechatContent(
         onAddPerson = onAddPerson, onReturn = if (side.parentId != null && data.conversations.any { it.id == side.parentId }) onReturn else null, onLeave = onLeave,
         onCardBounds = onCardBounds)
     ConversationScreen(side.id, null, onBack = onClose, onDetails = onDetails, onOpenConversation = onOpenConversation, onOpenIssue = onOpenIssue,
-        onOpenEvent = onOpenEvent, onTrazo = onTrazo, onOpenWorkspace = onOpenWorkspace, onPrivateReply = onPrivateReply, embedded = true)
+        onOpenEvent = onOpenEvent, onTrazo = onTrazo, onPrivateReply = onPrivateReply, embedded = true)
 }
 
 /**

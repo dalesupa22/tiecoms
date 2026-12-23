@@ -56,6 +56,12 @@ class TieComsApp : Application() {
         container = AppContainer(this)
         container.init()
     }
+
+    /** Cambió el idioma con la app viva: lo que escriben las reglas de core no se queda en el anterior. */
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        com.tiecoms.app.platform.CoreLabels.load(this)
+    }
 }
 
 val Context.container: AppContainer get() = (applicationContext as TieComsApp).container
@@ -174,13 +180,14 @@ class AppContainer(private val app: Application) {
     }
     private suspend fun <T> withContextIO(block: suspend () -> T): T = kotlinx.coroutines.withContext(Dispatchers.IO) { block() }
 
+    private fun forgetPapers() { scope.launch(Dispatchers.IO) { runCatching { com.tiecoms.app.platform.PaperFiles.forget(app.cacheDir) } } }
+
     fun init() {
-        // Títulos de chats grupales sin nombre, en el idioma del teléfono (código puro de core/Names).
-        Names.labels = Names.Labels(app.getString(R.string.chat_group_chat), app.getString(R.string.chat_and_more), app.getString(R.string.side_default_name),
-            app.getString(R.string.common_you_short))
+        com.tiecoms.app.platform.CoreLabels.load(app)
         notifier.ensureChannel()
         sounds.hashCode() // precarga SoundPool: el sonido del splash debe estar listo en t = 0,35 s
         scope.launch { _client.value.start() }
+        forgetPapers()
         scope.launch { client.flatMapLatest { c -> c.signals.map { c to it } }.collect { (origin, sig) -> onSignal(origin, sig) } }
         // Direct Share (SPEC-v4 §B): las conversaciones recientes como atajos de la hoja de compartir.
         scope.launch {
@@ -301,14 +308,14 @@ class AppContainer(private val app: Application) {
                 val origin = p.sideOfConversationId
                 val open = if (origin != null) "chaggu://c/$origin?side=${p.conversationId}" else null
                 notifier.showConversation(p.conversationId, listOf(p.title, p.subtitle).filter { it.isNotBlank() }.joinToString(" · "), true,
-                    p.authorId?.takeIf { it.isNotBlank() } ?: author, author, p.body, cachedPushAvatar(p.authorAvatarUrl),
+                    com.tiecoms.app.core.Alias.senderKey(p.authorId, author), author, p.body, cachedPushAvatar(p.authorAvatarUrl),
                     silent = !settings.soundsEnabled, badge = p.badge, messageId = p.messageId, seq = p.seq, openUri = open)
             }
             "message", "mention" -> {
                 val isGroup = p.subtitle.isNotBlank()
                 val author = p.authorName?.takeIf { it.isNotBlank() } ?: p.title
                 // El servidor manda «Empresa - Grupo» en title; el atajo usa la misma etiqueta local si ya hay snapshot.
-                notifier.showConversation(p.conversationId, p.title, isGroup, p.authorId?.takeIf { it.isNotBlank() } ?: author, author, p.body,
+                notifier.showConversation(p.conversationId, p.title, isGroup, com.tiecoms.app.core.Alias.senderKey(p.authorId, author), author, p.body,
                     cachedPushAvatar(p.authorAvatarUrl), silent = !settings.soundsEnabled, badge = p.badge, messageId = p.messageId,
                     shortcutLabel = if (isGroup) conversationName(p.conversationId).ifBlank { p.title } else p.title,
                     // Sonido del chat si ya hay snapshot (el push remoto todavía no trae el nombre: docs/SONIDOS.md › pendiente).
@@ -324,6 +331,9 @@ class AppContainer(private val app: Application) {
             "reaction" -> notifier.showMessage(p.conversationId, p.title, listOf(p.subtitle, p.body).filter { it.isNotBlank() }.joinToString(" · "),
                 silent = !settings.soundsEnabled, tag = "react-" + (p.messageId ?: p.conversationId),
                 openUri = com.tiecoms.app.core.DeepLinks.conversationUri(p.conversationId, p.seq, p.messageId, p.topicId))
+            // Comunidades (CH125): una solicitud por persona, no una encima de la otra. Tocar abre ese chat.
+            "group_join", "store" -> notifier.showMessage(p.conversationId, p.title, listOf(p.subtitle, p.body).filter { it.isNotBlank() }.joinToString(" · "),
+                silent = !settings.soundsEnabled, tag = listOfNotNull(p.type, p.conversationId, p.authorId).joinToString(":"))
             else -> notifier.showMessage(p.conversationId, p.title, listOf(p.subtitle, p.body).filter { it.isNotBlank() }.joinToString(" · "),
                 silent = !settings.soundsEnabled, tag = p.type + ":" + (if (p.minutes != null) "soon:" else "") + (p.reminderId ?: p.eventId ?: p.messageId))
         }
@@ -511,8 +521,9 @@ class AppContainer(private val app: Application) {
                     val ctx = noticeContext(c, m.conversationId, m.id, m.authorId)
                     val data = c.state.value.data
                     val conv = c.meta(m.conversationId)
-                    val author = Names.person(data, m.authorId)
-                    val authorName = author?.name ?: app.getString(R.string.former_participant)
+                    // En anónimo firma el alias, con su emoji porque aquí no va su cara, igual que el push.
+                    val author = Names.person(data, m.authorId).takeIf { !m.isAnonymous }
+                    val authorName = m.anon?.signature ?: author?.name ?: app.getString(R.string.former_participant)
                     val isGroup = conv != null && conv.kind != "direct"
                     // Sidechat: «💬 Sidechat de <autor>» y, al tocar, el chat de origen con el sidechat desplegado.
                     val side = conv?.takeIf { it.isSide }
@@ -531,7 +542,7 @@ class AppContainer(private val app: Application) {
                         opened = { sounds.play(Sound.RECEIVE) }, present = {
                             // No avatar request can postpone publication, escape logout, or consume FCM's fallback.
                             notifier.showConversation(m.conversationId, chatTitle, isGroup || side != null,
-                                m.authorId ?: "?", authorName, if (m.viewOnce) com.tiecoms.app.core.ViewOnce.preview(m, app.getString(R.string.vo_photo), app.getString(R.string.vo_voice), app.getString(R.string.vo_message)) else m.body.take(300), cachedPushAvatar(author?.avatarUrl),
+                                com.tiecoms.app.core.Alias.senderKey(m.authorId, authorName), authorName, if (m.viewOnce) com.tiecoms.app.core.ViewOnce.preview(m, app.getString(R.string.vo_photo), app.getString(R.string.vo_voice), app.getString(R.string.vo_message)) else m.body.take(300), cachedPushAvatar(author?.avatarUrl),
                                 silent = ctx.foreground || !settings.soundsEnabled, badge = c.badge(), messageId = m.id, seq = m.seq, openUri = open,
                                 shortcutLabel = if (isGroup && side == null) conversationName(m.conversationId) else chatTitle, sound = chatSound,
                                 topicId = m.topicId)
@@ -595,6 +606,7 @@ class AppContainer(private val app: Application) {
             is ClientSignal.SignedOut -> {
                 voice.stop()
                 notifier.cancelSession(origin to sig.generation)
+                forgetPapers()
                 origin.clearNoticesIfSignedOut {
                     if (client.value === origin) com.tiecoms.app.platform.ConversationShortcuts.clear(app)
                 }

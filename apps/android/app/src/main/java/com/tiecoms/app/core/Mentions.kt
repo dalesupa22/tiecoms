@@ -48,7 +48,7 @@ object Mentions {
         val people = c.memberIds.filter { it != d.me.id }.mapNotNull { Names.person(d, it) }
             .filter { p -> f.isEmpty() || fold(p.name).split(' ').any { it.startsWith(f) } || fold(p.name).startsWith(f) }
             .sortedWith(compareByDescending<PersonDTO> { count[it.id] ?: 0 }.thenBy { fold(it.name) })
-            .map { p -> Candidate(p.id, p.name, listOfNotNull(Names.roleLine(p).ifBlank { null }, Names.org(d, p.orgId)?.name).joinToString(" · ")) }
+            .map { p -> Candidate(p.id, p.name, listOfNotNull(Names.org(d, p.orgId)?.name, MemberTags.of(c, p.id) ?: Names.roleLine(p).ifBlank { null }).joinToString(" · ")) }
         val group = c.kind != "direct"
         val all = if (group && (f.isEmpty() || fold(allLabel).startsWith(f) || "all".startsWith(f) || "todos".startsWith(f))) listOf(Candidate(ALL, allLabel, "")) else emptyList()
         return people.take(8) + all

@@ -72,14 +72,12 @@
     <string name="yesterday">Yesterday</string>
     <string name="jump_latest">Jump to latest</string>
     <string name="participants">Participants</string>
-    <string name="guests">Guests</string>
     <string name="guest_until">Guest until %1$s</string>
     <string name="guest">Guest</string>
     <string name="scope">Scope</string>
     <string name="scope_internal">Only people from %1$s.</string>
     <string name="scope_group">Only people in this group can read it. Joining later does not grant access to the history unless explicitly allowed.</string>
     <string name="scope_direct">Only the two of you can read this conversation.</string>
-    <string name="space">Space</string>
     <string name="account">Account</string>
     <string name="sounds">Sounds</string>
     <string name="sounds_desc">Send, receive and new message sounds. They follow the phone\'s silent mode.</string>

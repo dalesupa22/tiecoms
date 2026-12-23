@@ -200,7 +200,7 @@ fun ThreadChip(threads: List<ConversationDTO>, onOpen: (String) -> Unit) {
     threads.forEach { c ->
         val n = (c.lastMessageSeq - 1).coerceAtLeast(0).toInt()
         val last = c.lastHumanPreview?.let { h ->
-            val who = if (h.authorId == data.me.id) stringResource(R.string.common_you_short) else Names.person(data, h.authorId)?.name?.substringBefore(' ')
+            val who = if (h.authorId == data.me.id) stringResource(R.string.common_you_short) else com.tiecoms.app.core.Alias.authorShort(data, h)
             val text = com.tiecoms.app.core.Attachments.preview(h.attachments, h.body, attLabels(ctx))
             if (text.isBlank()) null else listOfNotNull(who?.let { "$it:" }, text).joinToString(" ")
         }

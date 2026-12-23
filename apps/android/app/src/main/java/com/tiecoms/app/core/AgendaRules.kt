@@ -78,14 +78,38 @@ object AgendaRules {
     /** [mine]: me toca a mí y me lo pidió o lo creó esa persona. [theirs]: lo que tiene ella. */
     data class Tasks(val theirs: List<IssueDTO>, val mine: List<IssueDTO>)
     private fun assignees(i: IssueDTO): List<String> = i.assigneeIds.ifEmpty { listOfNotNull(i.ownerId) }
+    private fun isOpen(i: IssueDTO) = !i.closed && i.conversationId != null
+    private val byDue: Comparator<IssueDTO> = compareBy<IssueDTO> { it.dueDate ?: "9" }.thenByDescending { it.updatedAt }.thenBy { it.id }
     fun tasksWith(issues: Collection<IssueDTO>, me: String, other: String): Tasks {
-        val open = issues.filter { it.status != "done" && it.status != "cancelled" && it.conversationId != null }
-            .sortedWith(compareBy<IssueDTO> { it.dueDate ?: "9" }.thenByDescending { it.updatedAt }.thenBy { it.id })
+        val open = issues.filter { isOpen(it) }.sortedWith(byDue)
         return Tasks(
             theirs = open.filter { other in assignees(it) },
             mine = open.filter { val who = assignees(it); me in who && other !in who && (it.createdBy == other || it.requestedBy == other) },
         )
     }
+    // ---------- En común con una empresa ----------
+    /** Su gente y los grupos que son de ella ([GroupBox.reach]). En uno de varias empresas cuenta solo aquello donde está su gente. */
+    data class Reach(val people: Set<String> = emptySet(), val groups: Set<String> = emptySet())
+
+    /** Reuniones con una empresa: las de sus grupos y las que organiza o a las que va alguien de allá. */
+    fun meetingsWith(events: Collection<CalendarEventDTO>, reach: Reach, now: Long): Meetings {
+        val (next, past) = events.filter { e ->
+            e.cancelledAt == null && (e.conversationId in reach.groups || e.organizerId in reach.people || e.invitees.any { it.rsvp != "no" && it.userId in reach.people })
+        }.partition { end(it) > now }
+        return Meetings(next.sortedWith(byStart), past.sortedWith(byStart.reversed()))
+    }
+
+    /** [mine]: lo que me toca. [theirs]: lo que le toca a su gente. [rest]: lo demás de sus grupos. */
+    data class CompanyTasks(val mine: List<IssueDTO>, val theirs: List<IssueDTO>, val rest: List<IssueDTO>)
+    /** Tareas abiertas con una empresa. Una derivada sale solo si la principal no está. */
+    fun tasksWith(issues: Collection<IssueDTO>, me: String, reach: Reach): CompanyTasks {
+        val open = issues.filter { i -> isOpen(i) && (i.conversationId in reach.groups || (assignees(i) + i.createdBy + i.requestedBy).any { it in reach.people }) }
+        val here = open.mapTo(HashSet()) { it.id }
+        val list = open.filter { it.parentIssueId == null || it.parentIssueId !in here }.sortedWith(byDue)
+        return CompanyTasks(list.filter { me in assignees(it) }, list.filter { val who = assignees(it); me !in who && who.any { p -> p in reach.people } },
+            list.filter { i -> assignees(i).none { it == me || it in reach.people } })
+    }
+
     /** Grupos donde estamos los dos (sin hilos ni sidechats), el más activo primero. */
     fun groupsWith(d: BootstrapDTO, other: String): List<ConversationDTO> =
         d.conversations.filter { it.kind != "direct" && it.parentId == null && other in it.memberIds && d.me.id in it.memberIds }

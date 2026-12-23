@@ -25,13 +25,14 @@ object InviteRules {
     // ---------- Candidatos ----------
     /**
      * Personas que se pueden sumar (como el diálogo de la web): las del espacio y mis colegas que no están en el grupo; en un chat
-     * grupal sin espacio, cualquiera con quien comparto algo; en un grupo interno, solo las de esa empresa.
+     * grupal sin espacio, cualquiera con quien comparto algo; en un grupo interno, solo las de esa empresa. A una comunidad entra
+     * quien decida quien la administra: los demás suman a sus grupos solo a quien ya está en ella.
      */
     fun candidates(data: BootstrapDTO, conv: ConversationDTO): List<PersonDTO> {
         val ws = data.workspaces.firstOrNull { it.id == conv.workspaceId }
         val myOrg = data.me.primaryOrgId
         // Del espacio y, si participo en él como parte de mi empresa, también mis colegas (el API los suma al espacio).
-        val mates = if (ws != null && myOrg != null && myOrg in ws.organizationIds && ws.myRole != "guest")
+        val mates = if (ws != null && myOrg != null && myOrg in ws.organizationIds && ws.myRole != "guest" && (ws.community == null || runsCommunity(ws)))
             data.people.filter { it.orgId == myOrg && !it.guest }.map { it.id } else emptyList()
         val inScope: Set<String> = if (conv.kind == "multi" || ws == null) data.people.map { it.id }.toSet() else ws.memberIds.toSet() + mates
         val members = conv.memberIds.toSet()
@@ -61,6 +62,9 @@ object InviteRules {
         return low
     }
 
+    /** Una comunidad la administran quien la creó y los administradores que nombre. */
+    fun runsCommunity(ws: WorkspaceDTO): Boolean = ws.community != null && (ws.myRole == "lead" || ws.myRole == "admin")
+
     // ---------- Tipo de persona ----------
     sealed interface Kind {
         /** Clave estable (chips, testTag y caché de enlaces). */
@@ -75,11 +79,12 @@ object InviteRules {
 
     /**
      * Chips de tipo para invitar a [conv]: «De {mi empresa}», una por cada empresa contraparte del espacio (o la
-     * pendiente, con su counterpartName) y «Tercero». En un grupo interno solo la mía; sin espacio, ninguno.
+     * pendiente, con su counterpartName) y «Tercero». En un grupo interno solo la mía; sin espacio, ninguno. En uno de una comunidad
+     * tampoco: se invita a la comunidad, con su propio enlace, desde la web.
      */
     fun kinds(data: BootstrapDTO, conv: ConversationDTO): List<Kind> {
         val ws = data.workspaces.firstOrNull { it.id == conv.workspaceId } ?: return emptyList()
-        if (conv.kind == "direct" || conv.kind == "multi") return emptyList()
+        if (conv.kind == "direct" || conv.kind == "multi" || ws.community != null) return emptyList()
         val myOrg = data.me.primaryOrgId?.let { Names.org(data, it) }
         val out = mutableListOf<Kind>()
         if (myOrg != null) out += Kind.Mine(myOrg.id, myOrg.name)
@@ -107,7 +112,7 @@ object InviteRules {
     /** Un tercero (guest) del espacio no invita: «Solo los miembros pueden invitar». */
     fun canInvite(data: BootstrapDTO, conv: ConversationDTO): Boolean {
         val ws = data.workspaces.firstOrNull { it.id == conv.workspaceId } ?: return false
-        return ws.myRole != "guest" && data.people.firstOrNull { it.id == data.me.id }?.guest != true
+        return ws.myRole != "guest" && ws.community == null && data.people.firstOrNull { it.id == data.me.id }?.guest != true
     }
 
     // ---------- Compartir ----------

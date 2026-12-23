@@ -30,6 +30,28 @@ class NotificationTitleTest {
         assertEquals("Xertify - Interno", t(ConversationDTO(id = "f", workspaceId = "w-home", kind = "internal")))
     }
 
+    @Test fun `con varias empresas manda quien esta adentro`() {
+        val andes = OrganizationDTO(id = "andes", name = "Universidad de los Andes")
+        val rosario = OrganizationDTO(id = "ros", name = "Universidad del Rosario")
+        val kiggu = OrganizationDTO(id = "kig", name = "Kiggu S.A.S.")
+        val laura = OrganizationDTO(id = "p-lau", name = "Laura Gómez", personId = "lau")
+        val rel = WorkspaceDTO(id = "w", name = "Andes", owningOrgId = "mine", organizationIds = listOf("mine", "andes"), myRole = "admin")
+        val club = WorkspaceDTO(id = "club", name = "Red de Registro", owningOrgId = "mine", organizationIds = listOf("mine", "andes", "ros"), myRole = "admin", community = CommunityInfoDTO())
+        val many = d.copy(organizations = listOf(mine, andes, rosario, kiggu, laura), workspaces = listOf(rel, club),
+            people = listOf("a1" to "andes", "a2" to "andes", "r1" to "ros", "k1" to "kig", "lau" to "p-lau", "u1" to "mine").map { (id, org) -> PersonDTO(id = id, name = id, orgId = org) })
+        fun title(name: String, vararg who: String, ws: String = "w", kind: String = "group") = Names.notificationTitle(ConversationDTO(id = name, workspaceId = ws, kind = kind, name = name, memberIds = listOf("u1") + who), many, "Interno", "Conversación")
+        assertEquals("Los Andes + Rosario - Comité de credenciales", title("Comité de credenciales", "r1", "a1", "a2"))
+        assertEquals("Los Andes + 2 - Mesa", title("Mesa", "r1", "k1", "a1"))
+        // Una sola va completa; si no hay nadie de fuera, la de la relación, como siempre.
+        assertEquals("Universidad de los Andes - Soporte", title("Soporte", "a1"))
+        assertEquals("Universidad de los Andes - Nuevo", title("Nuevo"))
+        // Su canal interno habla de ella, aunque nadie de allá esté adentro.
+        assertEquals("Universidad de los Andes - Interno", title("Interno", kind = "internal"))
+        // Quien está a su nombre no es una empresa, y una comunidad se nombra con ella.
+        assertEquals("Universidad de los Andes - Tesis", title("Tesis", "a1", "lau"))
+        assertEquals("Red de Registro - Dudas", title("Dudas", "a1", "r1", "k1", ws = "club"))
+    }
+
     @Test fun `directos, chats y espacios desconocidos sin empresa`() {
         assertEquals("Laura Gómez", t(ConversationDTO(id = "d", kind = "direct", memberIds = listOf("u1", "u2"))))
         assertEquals("Obra", t(ConversationDTO(id = "m", kind = "multi", name = "Obra")))

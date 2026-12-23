@@ -23,7 +23,6 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -124,7 +123,6 @@ fun LoginScreen(onSignup: () -> Unit) {
     var error by rememberSaveable { mutableStateOf<String?>(null) }
     var busy by remember { mutableStateOf(false) }
     var serverDialog by rememberSaveable { mutableStateOf(false) }
-    var pendingSso by remember { mutableStateOf<SsoProvider?>(null) }
     val container = LocalContainer.current
     val sso by container.sso.collectAsStateWithLifecycle()
     val exchanging = sso == com.tiecoms.app.AppContainer.SsoUi.Exchanging
@@ -153,11 +151,11 @@ fun LoginScreen(onSignup: () -> Unit) {
         Spacer(Modifier.height(28.dp))
         // SSO arriba del formulario.
         SsoButton(stringResource(R.string.sso_google), "G", enabled = !busy && !exchanging, tag = "ssoGoogle") {
-            error = null; pendingSso = SsoProvider.GOOGLE
+            error = null; container.startSso(ctx, SsoProvider.GOOGLE)
         }
         Spacer(Modifier.height(10.dp))
         SsoButton(stringResource(R.string.sso_microsoft), "M", enabled = !busy && !exchanging, tag = "ssoMicrosoft") {
-            error = null; pendingSso = SsoProvider.MICROSOFT
+            error = null; container.startSso(ctx, SsoProvider.MICROSOFT)
         }
         if (exchanging) {
             Row(Modifier.padding(top = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -188,21 +186,14 @@ fun LoginScreen(onSignup: () -> Unit) {
         Spacer(Modifier.height(28.dp))
         Text(stringResource(R.string.no_account), color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
         TextButton(onClick = onSignup, modifier = Modifier.testTag("goSignup")) { Text(stringResource(R.string.create_account), fontWeight = FontWeight.SemiBold) }
-        LegalLinks()
+        Spacer(Modifier.height(16.dp))
+        LegalNote(R.string.legal_login, Modifier.testTag("legalLogin"),
+            MaterialTheme.typography.bodySmall.copy(color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center))
         if (BuildConfig.DEBUG) {
             Text(client.baseUrl, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
         }
     }
     if (serverDialog) ServerDialog(onDismiss = { serverDialog = false })
-    pendingSso?.let { provider ->
-        AlertDialog(
-            onDismissRequest = { pendingSso = null },
-            title = { Text(stringResource(R.string.legal_terms)) },
-            text = { Column { Text(stringResource(R.string.legal_accept)); LegalLinks() } },
-            confirmButton = { TextButton(onClick = { pendingSso = null; container.startSso(ctx, provider) }, modifier = Modifier.testTag("acceptSsoTerms")) { Text(stringResource(R.string.legal_accept_continue)) } },
-            dismissButton = { TextButton(onClick = { pendingSso = null }) { Text(stringResource(R.string.cancel)) } },
-        )
-    }
 }
 
 @Composable
@@ -261,6 +252,9 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
     var preview by remember { mutableStateOf<OrgInvitationPreviewDTO?>(null) }
     var previewFailed by remember { mutableStateOf(false) }
     var acceptedTerms by rememberSaveable { mutableStateOf(false) }
+    var afterTerms by remember { mutableStateOf<(() -> Unit)?>(null) }
+    /** Toda forma de crear la cuenta pasa por aquí: la primera vez muestra las normas y sigue solo si las acepta. */
+    fun withTerms(next: () -> Unit) { if (acceptedTerms) next() else afterTerms = next }
 
     LaunchedEffect(orgToken) {
         if (orgToken == null) return@LaunchedEffect
@@ -274,14 +268,16 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
 
     fun submit() {
         if (busy) return
-        if (!acceptedTerms) { error = ctx.getString(R.string.legal_required); return }
         if (name.isBlank() || email.isBlank() || (!joining && company.isBlank())) { error = ctx.getString(R.string.fill_required); return }
         if (password.length < 10) { error = ctx.getString(R.string.password_short); return }
-        busy = true; error = null
-        scope.launch {
-            try {
-                client.signup(name, email, password, if (joining) null else company, if (joining) orgToken else null, title)
-            } catch (e: Exception) { error = errorText(ctx, e) } finally { busy = false }
+        error = null
+        withTerms {
+            busy = true
+            scope.launch {
+                try {
+                    client.signup(name, email, password, if (joining) null else company, if (joining) orgToken else null, title)
+                } catch (e: Exception) { error = errorText(ctx, e) } finally { busy = false }
+            }
         }
     }
 
@@ -301,7 +297,7 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
             Spacer(Modifier.height(16.dp))
         }
         val fieldMod = Modifier.fillMaxWidth()
-        // «Siguiente» salta de campo en campo explícitamente (entre empresa y nombre hay enlaces, casilla y botones SSO).
+        // «Siguiente» salta de campo en campo explícitamente (entre empresa y nombre están los botones SSO).
         val nameFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val emailFocus = remember { androidx.compose.ui.focus.FocusRequester() }
         val passwordFocus = remember { androidx.compose.ui.focus.FocusRequester() }
@@ -311,24 +307,18 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
         val container = LocalContainer.current
         val sso by container.sso.collectAsStateWithLifecycle()
         fun ssoSignup(p: SsoProvider) {
-            if (!acceptedTerms) { error = ctx.getString(R.string.legal_required); return }
             if (!joining && company.isBlank()) { error = ctx.getString(R.string.auth_sso_needs_company); return }
             error = null
-            container.startSso(ctx, p, orgInviteToken = if (joining) orgToken else null, orgName = if (joining) null else company.trim())
+            withTerms { container.startSso(ctx, p, orgInviteToken = if (joining) orgToken else null, orgName = if (joining) null else company.trim()) }
         }
         if (!joining) {
             OutlinedTextField(company, { company = it }, label = { Text(stringResource(R.string.company)) }, singleLine = true, modifier = fieldMod.testTag("company"),
                 keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Words, imeAction = ImeAction.Next), keyboardActions = nextTo(nameFocus))
             Spacer(Modifier.height(10.dp))
         }
-        LegalLinks()
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Checkbox(checked = acceptedTerms, onCheckedChange = { acceptedTerms = it }, modifier = Modifier.testTag("acceptTerms"))
-            Text(stringResource(R.string.legal_accept), style = MaterialTheme.typography.bodySmall)
-        }
-        SsoButton(stringResource(R.string.sso_google), "G", enabled = !busy && acceptedTerms, tag = "ssoGoogleSignup") { ssoSignup(SsoProvider.GOOGLE) }
+        SsoButton(stringResource(R.string.sso_google), "G", enabled = !busy, tag = "ssoGoogleSignup") { ssoSignup(SsoProvider.GOOGLE) }
         Spacer(Modifier.height(8.dp))
-        SsoButton(stringResource(R.string.sso_microsoft), "M", enabled = !busy && acceptedTerms, tag = "ssoMicrosoftSignup") { ssoSignup(SsoProvider.MICROSOFT) }
+        SsoButton(stringResource(R.string.sso_microsoft), "M", enabled = !busy, tag = "ssoMicrosoftSignup") { ssoSignup(SsoProvider.MICROSOFT) }
         ErrorText((sso as? com.tiecoms.app.AppContainer.SsoUi.Failed)?.message)
         Row(Modifier.fillMaxWidth().padding(vertical = 14.dp), verticalAlignment = Alignment.CenterVertically) {
             HorizontalDivider(Modifier.weight(1f))
@@ -348,7 +338,7 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
             keyboardActions = KeyboardActions(onDone = { submit() }))
         ErrorText(error)
         Spacer(Modifier.height(12.dp))
-        Button(onClick = ::submit, enabled = !busy && acceptedTerms, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("signup")) {
+        Button(onClick = ::submit, enabled = !busy, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp).testTag("signup")) {
             if (busy) CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 2.dp)
             else Text(stringResource(if (joining) R.string.signup_join else R.string.signup), fontWeight = FontWeight.SemiBold)
         }
@@ -357,5 +347,8 @@ fun SignupScreen(orgToken: String?, onLogin: () -> Unit) {
             Text(stringResource(R.string.have_account), color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = onLogin) { Text(stringResource(R.string.login), fontWeight = FontWeight.SemiBold) }
         }
+    }
+    afterTerms?.let { next ->
+        LegalConsentDialog(onAccept = { acceptedTerms = true; afterTerms = null; next() }, onClose = { afterTerms = null })
     }
 }

@@ -85,7 +85,7 @@ internal fun ChatRead(
                     val state = client.state.value
                     val loaded = state.conversations[id]?.messages ?: break
                     if (current.lastReadSeq < read) break
-                    val through = progress.observe(current.lastReadSeq, current.historyFromSeq, loaded, viewed, me, state.blockedUserIds)
+                    val through = progress.observe(current.lastReadSeq, current.historyFromSeq, loaded, viewed, me, state.blockedUserIds, state.anonMine[id].orEmpty())
                     if (through > current.lastReadSeq) pending = ReadTarget(current.lastReadSeq, through)
                     delay(dwell.nextDelay(now) ?: break)
                 }

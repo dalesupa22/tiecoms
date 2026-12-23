@@ -15,6 +15,14 @@ object GroupInfo {
             else -> 2
         } }.thenBy { QuickSearch.fold(it.name) }.thenBy { it.id })
 
+    /** La gente de una empresa. [org]: null, quien no tiene o está a su nombre. */
+    data class Side(val org: OrganizationDTO?, val people: List<PersonDTO>)
+    /** Los participantes por empresa: la mía, las demás por nombre y al final quien no tiene. Cada una conserva el orden de [people]. */
+    fun byCompany(d: BootstrapDTO, people: List<PersonDTO>): List<Side> = people.groupBy { Names.org(d, it.orgId)?.id }.map { (id, all) -> Side(id?.let { Names.org(d, it) }, all) }
+        .sortedWith(compareBy({ when (it.org?.id) { null -> 2; d.me.primaryOrgId -> 0; else -> 1 } }, { QuickSearch.fold(it.org?.name.orEmpty()) }))
+    /** Las primeras [n] personas de esa lista. */
+    fun first(sides: List<Side>, n: Int): List<Side> { var room = n; return sides.mapNotNull { s -> s.people.take(room).takeIf { it.isNotEmpty() }?.let { room -= it.size; Side(s.org, it) } } }
+
     /** Con más gente que esta sale el buscador. */
     const val SEARCH_FROM = 9
     /** Por nombre, rol en el grupo, cargo, área o empresa; sin importar tildes ni mayúsculas. */

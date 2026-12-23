@@ -36,7 +36,7 @@ import java.time.LocalDate
 /**
  * 1.6.1 contra el API de pruebas (fixture de scripts/mobile-fixture.mjs): asuntos plegados por defecto bajo el
  * grupo, el chip los despliega sin abrir el chat y se recuerda al volver a abrir la app; completar con pulsación
- * larga los saca al instante; Plegar todo / Expandir todo / todos los asuntos; y reacciones en el chat.
+ * larga los saca al instante; Plegar todo / Desplegar todo encima de las tarjetas (CH125: el ≡ se fue); y reacciones en el chat.
  *
  *   adb shell am instrument -w -e apiUrl http://10.0.2.2:3047 -e email … -e password … -e conversationId … \
  *     -e class com.tiecoms.app.PlegarUiTest com.chaggu.app.test/androidx.test.runner.AndroidJUnitRunner
@@ -73,7 +73,7 @@ class PlegarUiTest {
         }
         // Empieza sin preferencias de plegado de otra corrida.
         app.container.settings.collapsed = emptySet()
-        // Plegar / Expandir todo viven en el Árbol (1.6.4: Grupos abre en Lista por defecto).
+        // Plegar todo vive en «Por empresa» (1.6.4: Grupos abre en Recientes por defecto).
         app.container.settings.groupsView = "tree"
         var scenario = ActivityScenario.launch(MainActivity::class.java)
         try {
@@ -123,19 +123,15 @@ class PlegarUiTest {
             shot("04-completado")
             log("Completar con pulsación larga: sale de Grupos y baja el conteo")
 
-            // Menú ⋮: contraer todos los asuntos, plegar todo, expandir todo.
-            compose.onNodeWithTag("home.fold").performClick()
-            compose.waitUntilAtLeastOneExists(hasTestTag("menuHideAllIssues"), 5_000)
-            shot("05-menu-grupos")
-            compose.onNodeWithTag("menuHideAllIssues").performClick()
-            compose.waitUntil(5_000) { !exists("moreIssues-$conv") }
-            compose.onNodeWithTag("home.fold").performClick()
-            compose.onNodeWithTag("menuFoldAll").performClick()
+            // Plegar todas las tarjetas y volverlas a abrir: las tareas de cada grupo quedan como estaban.
+            assertFalse("sin el botón ≡", exists("home.fold"))
+            compose.onNodeWithTag("conversationList").performScrollToIndex(0)
+            compose.onNodeWithTag("home.cards.foldAll").performClick()
             compose.waitUntil(5_000) { !exists("conv-$conv") }
-            compose.onNodeWithTag("home.fold").performClick()
-            compose.onNodeWithTag("menuExpandAll").performClick()
+            shot("05-plegado-todo")
+            compose.onNodeWithTag("home.cards.foldAll").performClick()
             compose.waitUntilAtLeastOneExists(hasTestTag("moreIssues-$conv"), 5_000)
-            log("Plegar todo / Expandir todo / Contraer todos los asuntos")
+            log("Plegar todo / Desplegar todo")
 
             // Reacciones: barra rápida al mantener el mensaje, chip, quitar y selector completo.
             // 1.6.4: con el orden único el grupo puede quedar abajo, bajo el aviso «Asunto completado»: se sube la lista.

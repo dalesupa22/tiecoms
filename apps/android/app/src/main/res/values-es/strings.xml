@@ -71,14 +71,12 @@
     <string name="yesterday">Ayer</string>
     <string name="jump_latest">Ir al final</string>
     <string name="participants">Participantes</string>
-    <string name="guests">Terceros</string>
     <string name="guest_until">Tercero hasta %1$s</string>
     <string name="guest">Tercero</string>
     <string name="scope">Alcance</string>
     <string name="scope_internal">Solo personas de %1$s.</string>
     <string name="scope_group">Solo quienes están en este grupo pueden leerlo. Entrar después no da acceso al historial salvo concesión explícita.</string>
     <string name="scope_direct">Solo ustedes dos pueden leer esta conversación.</string>
-    <string name="space">Espacio</string>
     <string name="account">Cuenta</string>
     <string name="sounds">Sonidos</string>
     <string name="sounds_desc">Sonidos al enviar, recibir y de mensajes nuevos. Respetan el modo silencio del teléfono.</string>

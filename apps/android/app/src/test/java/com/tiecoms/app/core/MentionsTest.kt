@@ -42,6 +42,10 @@ class MentionsTest {
         val g = d.conversations[0]
         val recent = listOf("ana", "ana", "jose").map { MessageDTO(id = it + Math.random(), authorId = it) }
         assertEquals(listOf("ana", "jose", "lau", "all"), Mentions.candidates(d, g, "", recent, "todos").map { it.userId })
+        // Debajo del nombre: su institución y su rol aquí; si no puso ninguno, su cargo.
+        fun line(c: ConversationDTO, id: String) = Mentions.candidates(d, c, "", recent, "todos").first { it.userId == id }.line
+        assertEquals("Acme · Soporte", line(g, "lau")); assertEquals("Acme · Modera el grupo", line(g.copy(memberTags = mapOf("lau" to "Modera el grupo")), "lau"))
+        assertEquals("Acme", line(g, "jose")); assertEquals("", line(g, "ana"))
         assertEquals(listOf("jose"), Mentions.candidates(d, g, "nunez", recent, "todos").map { it.userId })
         assertEquals(listOf("lau"), Mentions.candidates(d, g, "GÓM", recent, "todos").map { it.userId })
         assertEquals(listOf("all"), Mentions.candidates(d, g, "tod", recent, "todos").map { it.userId })

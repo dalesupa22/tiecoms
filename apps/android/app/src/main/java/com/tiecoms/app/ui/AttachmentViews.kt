@@ -208,7 +208,7 @@ private fun FileChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, on
     }
 }
 
-private suspend fun attachmentToast(ctx: Context, text: CharSequence) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show() }
+internal suspend fun attachmentToast(ctx: Context, text: CharSequence) = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main) { Toast.makeText(ctx, text, Toast.LENGTH_SHORT).show() }
 
 /** Descarga (con caché) y abre con otra app: visor de PDF, hoja de cálculo, galería… */
 suspend fun openAttachment(ctx: Context, client: TieComsClient, a: AttachmentDTO) {
@@ -231,10 +231,13 @@ suspend fun openAttachment(ctx: Context, client: TieComsClient, a: AttachmentDTO
     }
 }
 
-/** Visor a pantalla completa: deslizar entre fotos y videos, pellizcar o doble toque para acercar, video con Media3. */
+/**
+ * Visor a pantalla completa: deslizar entre fotos y videos, pellizcar o doble toque para acercar, video con Media3. [plain]: fotos con las
+ * que se presenta una empresa; no son de un chat, así que solo se ven, con su pie arriba, y se abren con otra app.
+ */
 @OptIn(UnstableApi::class)
 @androidx.compose.runtime.Composable
-fun MediaViewer(media: List<AttachmentDTO>, start: Int, onClose: () -> Unit) {
+fun MediaViewer(media: List<AttachmentDTO>, start: Int, plain: Boolean = false, onClose: () -> Unit) {
     val ctx = LocalContext.current
     val client = LocalClient.current
     val scope = rememberCoroutineScope()
@@ -253,9 +256,9 @@ fun MediaViewer(media: List<AttachmentDTO>, start: Int, onClose: () -> Unit) {
             }
             Row(Modifier.fillMaxWidth().safeDrawingPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 IconButton(onClick = onClose, modifier = Modifier.testTag("viewerClose")) { Icon(Icons.Filled.Close, stringResource(R.string.close), tint = Color.White) }
-                Text(if (media.size > 1) stringResource(R.string.att_count, pager.currentPage + 1, media.size) else media.getOrNull(0)?.name ?: "",
+                Text(if (media.size > 1 && !plain) stringResource(R.string.att_count, pager.currentPage + 1, media.size) else media.getOrNull(pager.currentPage)?.name ?: "",
                     color = Color.White, style = MaterialTheme.typography.titleSmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f).testTag("viewerCount"))
-                androidx.compose.material3.TextButton(onClick = { media.getOrNull(pager.currentPage)?.takeIf { it.isImage }?.let { a -> scope.launch {
+                if (!plain) androidx.compose.material3.TextButton(onClick = { media.getOrNull(pager.currentPage)?.takeIf { it.isImage }?.let { a -> scope.launch {
                     try { com.tiecoms.app.platform.AttachmentActions.copyImage(ctx, client, a); attachmentToast(ctx, ctx.getString(R.string.toast_copied)) }
                     catch (e: Exception) { if (e is kotlinx.coroutines.CancellationException) throw e; attachmentToast(ctx, errorText(ctx, e)) }
                 } } }, enabled = media.getOrNull(pager.currentPage)?.isImage == true, modifier = Modifier.testTag("viewerCopyImage")) { Text(stringResource(R.string.copy_image), color = Color.White) }
@@ -263,7 +266,7 @@ fun MediaViewer(media: List<AttachmentDTO>, start: Int, onClose: () -> Unit) {
                     Icon(Icons.AutoMirrored.Outlined.OpenInNew, stringResource(R.string.att_open_with), tint = Color.White)
                 }
                 // 1.7.14: Preguntar a gg · Crear tarea · Compartir · Reenviar (lo que permita el chat de origen).
-                FileActionsButton(media.getOrNull(pager.currentPage), Color.White, onClose)
+                if (!plain) FileActionsButton(media.getOrNull(pager.currentPage), Color.White, onClose)
             }
         }
     }
@@ -274,23 +277,29 @@ private fun ZoomImage(a: AttachmentDTO, active: Boolean = true) {
     val thumb = if (!a.isGif) rememberAttachmentImage(a, full = false, px = 480) else null
     val fullSt = if (!a.isGif) rememberAttachmentImageState(a, full = true, px = 2048) else null
     val full = fullSt?.image
+    ZoomBox(a.id) { zoomed ->
+        val img = full ?: thumb
+        if (a.isGif) AnimatedMediaImage(a.url, a.name, zoomed.testTag("viewerImage"), fit = true, px = 2048, active = active)
+        else if (img != null) Image(img, a.name, contentScale = ContentScale.Fit, modifier = zoomed.testTag("viewerImage"))
+        else if (fullSt?.failed == true) ImageRetry(fullSt.retry, tint = Color.White)
+        else CircularProgressIndicator(color = Color.White)
+    }
+}
+
+/** Pellizcar o doble toque para acercar: lo que se acerca se pinta con el modificador que recibe [content]. */
+@Composable
+internal fun ZoomBox(key: Any, content: @Composable (Modifier) -> Unit) {
     var zoom by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     Box(Modifier.fillMaxSize()
-        .pointerInput(a.id) { detectTapGestures(onDoubleTap = { if (zoom > 1f) { zoom = 1f; offset = Offset.Zero } else zoom = 2.5f }) }
-        .pointerInput(a.id) {
+        .pointerInput(key) { detectTapGestures(onDoubleTap = { if (zoom > 1f) { zoom = 1f; offset = Offset.Zero } else zoom = 2.5f }) }
+        .pointerInput(key) {
             detectTransformGestures { _, pan, gz, _ ->
                 zoom = (zoom * gz).coerceIn(1f, 5f)
                 offset = if (zoom == 1f) Offset.Zero else offset + pan
             }
         }, contentAlignment = Alignment.Center) {
-        val img = full ?: thumb
-        if (a.isGif) AnimatedMediaImage(a.url, a.name, Modifier.fillMaxSize()
-            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = offset.x; translationY = offset.y }.testTag("viewerImage"), fit = true, px = 2048, active = active)
-        else if (img != null) Image(img, a.name, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize()
-            .graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = offset.x; translationY = offset.y }.testTag("viewerImage"))
-        else if (fullSt?.failed == true) ImageRetry(fullSt.retry, tint = Color.White)
-        else CircularProgressIndicator(color = Color.White)
+        content(Modifier.fillMaxSize().graphicsLayer { scaleX = zoom; scaleY = zoom; translationX = offset.x; translationY = offset.y })
     }
 }
 

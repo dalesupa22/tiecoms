@@ -284,7 +284,8 @@ fun DeriveDialog(conv: ConversationDTO, message: MessageDTO, onClose: () -> Unit
     // Fuera de un espacio (directos y chats grupales) solo hay hilo con los del chat: internal y directive dan 400.
     val options = listOfNotNull(
         Triple("same", stringResource(R.string.derive_same), stringResource(R.string.derive_same_note)),
-        if (conv.workspaceId != null) Triple("internal", stringResource(R.string.derive_internal, myOrg?.name ?: ""), stringResource(R.string.derive_internal_note)) else null,
+        // Si estoy a mi nombre no hay «solo mi empresa».
+        if (conv.workspaceId != null && myOrg != null) Triple("internal", stringResource(R.string.derive_internal, myOrg.name), stringResource(R.string.derive_internal_note)) else null,
         if (conv.workspaceId != null) Triple("directive", stringResource(R.string.derive_directive), stringResource(R.string.derive_directive_note)) else null,
     )
     FormSheet(stringResource(R.string.derive_title), onClose, tag = "deriveDialog") {
@@ -377,7 +378,7 @@ fun NewIssueDialog(conversationId: String?, originMessageId: String?, defaultTit
     var due by rememberSaveable { mutableStateOf(defaultDue) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
-    val you = stringResource(R.string.you); val guest = stringResource(R.string.common_guest)
+    val you = stringResource(R.string.you)
     FormSheet(stringResource(R.string.issue_new_title), onClose, tag = "issueDialog") {
         OutlinedTextField(title, { title = it.take(200) }, label = { Text(stringResource(R.string.issue_title)) }, modifier = Modifier.fillMaxWidth().testTag("issueTitle"))
         if (conversationId == null) Dropdown(stringResource(R.string.issue_where),
@@ -385,7 +386,7 @@ fun NewIssueDialog(conversationId: String?, originMessageId: String?, defaultTit
                 destinations.map { c -> c.id to com.tiecoms.app.core.QuickSearch.issueLabel(data, c) { Names.conversationTitle(it, data, internalFallback, convFallback) } },
             conv, { conv = it; owner = data.me.id; assignees = emptyList() }, modifier = Modifier.fillMaxWidth(), tag = "issue.where")
         if (personal) Text(stringResource(R.string.issue_personal_note), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.testTag("issuePersonalNote"))
-        else Dropdown(stringResource(R.string.issue_owner), members.map { p -> p.id to "${p.name}${if (p.id == data.me.id) " $you" else ""} · ${Names.org(data, p.orgId)?.name ?: guest}" }, owner, { owner = it })
+        else Dropdown(stringResource(R.string.issue_owner), members.map { p -> p.id to "${p.name}${if (p.id == data.me.id) " $you" else ""} · ${fromText(p, data)}" }, owner, { owner = it })
         if (!personal) AssigneesPicker(members, (assignees + owner).distinct()) { assignees = it; owner = it.firstOrNull() ?: data.me.id }
         DateField(stringResource(R.string.issue_due), due?.let { LocalDate.parse(it) }, { due = it?.toString() }, allowClear = true, modifier = Modifier.fillMaxWidth())
         ErrorText(error)

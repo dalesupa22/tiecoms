@@ -56,6 +56,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.tiecoms.app.R
 import com.tiecoms.app.core.ConversationDTO
 import com.tiecoms.app.core.CreateGroupResultDTO
+import com.tiecoms.app.core.GroupBox
 import com.tiecoms.app.core.GroupsTree
 import com.tiecoms.app.core.InviteCodes
 import com.tiecoms.app.core.Names
@@ -83,7 +84,21 @@ data class NewGroupPreset(
     val company: Boolean = false, val relationId: String? = null, val workspaceId: String? = null,
     /** CH102 «Trae a otra empresa»: abre con «Empresa nueva…» elegida. */
     val newCompany: Boolean = false,
-)
+    /** Con «Empresa nueva…», su nombre ya puesto. */
+    val companyName: String = "",
+    /** De cuál de mis empresas es. null: la principal. */
+    val orgId: String? = null,
+) {
+    companion object {
+        /** Desde la tarjeta o el perfil de una empresa. null: ahí no se crea (varias empresas, una comunidad). */
+        fun of(b: GroupBox): NewGroupPreset? = when (b.kind) {
+            GroupBox.Kind.OWN -> NewGroupPreset(orgId = b.id)
+            // Con una a la que solo encuentro en grupos de varias todavía no hay relación: el primer grupo la abre.
+            GroupBox.Kind.COMPANY -> if (b.space != null) NewGroupPreset(company = true, relationId = b.id) else NewGroupPreset(company = true, newCompany = true, companyName = b.company?.name.orEmpty())
+            GroupBox.Kind.SHARED, GroupBox.Kind.COMMUNITY -> null
+        }
+    }
+}
 
 private const val NEW_COMPANY = "_new"
 
@@ -99,8 +114,10 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
     val client = LocalClient.current
     val scope = rememberCoroutineScope()
     val data = client.state.collectAsStateWithLifecycle().value.data ?: return
-    val myOrg = Names.org(data, data.me.primaryOrgId)
-    val myName = myOrg?.name ?: stringResource(R.string.common_no_company)
+    // Si entré a mi nombre no hay «mi empresa»: el grupo es mío e invito a quien quiera.
+    val myOrgId = preset.orgId ?: data.me.primaryOrgId
+    val alone = data.organization(myOrgId)?.personId != null
+    val myName = Names.org(data, myOrgId)?.name ?: stringResource(if (alone) R.string.co_my_groups else R.string.common_no_company)
     // Relaciones donde no soy tercero (los terceros no crean grupos).
     val choices = remember(data) {
         GroupsTree.companyChoices(data).map { r -> r.copy(workspaces = r.workspaces.filter { it.myRole != "guest" }) }.filter { it.workspaces.isNotEmpty() }
@@ -112,7 +129,7 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
     var company by rememberSaveable { mutableStateOf(preset.company || presetRelation != null) }
     var relationId by rememberSaveable { mutableStateOf(presetRelation ?: (if (preset.newCompany) NEW_COMPANY else null) ?: choices.firstOrNull()?.id ?: NEW_COMPANY) }
     var wsId by rememberSaveable { mutableStateOf(presetWs?.id) }
-    var newCompany by rememberSaveable { mutableStateOf("") }
+    var newCompany by rememberSaveable { mutableStateOf(preset.companyName) }
     var name by rememberSaveable { mutableStateOf("") }
     var picked by rememberSaveable { mutableStateOf(listOf<String>()) }
     var emails by rememberSaveable { mutableStateOf("") }
@@ -133,7 +150,7 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
         val base = when {
             company && ws != null -> ws.memberIds.mapNotNull { Names.person(data, it) }
             fixedOwnWs != null -> fixedOwnWs.memberIds.mapNotNull { Names.person(data, it) }
-            else -> data.people.filter { it.orgId != null && it.orgId == data.me.primaryOrgId && !it.guest }
+            else -> data.people.filter { it.orgId != null && it.orgId == myOrgId && !it.guest }
         }
         base.filter { it.kind == "human" && it.id != data.me.id }.sortedBy { it.name.lowercase() }
     }
@@ -149,7 +166,7 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
         if (fixedOwnWs == null) {
             FieldTitle(stringResource(R.string.grp_for_whom))
             SingleChoiceSegmentedButtonRow(Modifier.fillMaxWidth().testTag("groupForWhom")) {
-                listOf(false to (stringResource(R.string.grp_only_mine, myName) to stringResource(R.string.grp_only_mine_hint)),
+                listOf(false to (if (alone) stringResource(R.string.co_my_name) to stringResource(R.string.co_my_name_hint) else stringResource(R.string.grp_only_mine, myName) to stringResource(R.string.grp_only_mine_hint)),
                     true to (stringResource(R.string.grp_with_company) to stringResource(R.string.grp_with_company_hint))).forEachIndexed { i, (v, labels) ->
                     SegmentedButton(
                         selected = company == v, onClick = { company = v; shareLink = v; if (!v) role = "member" },
@@ -202,8 +219,9 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
 
         // 4. Personas de mi empresa (o del espacio, en una relación existente).
         val peopleTitle = if (company && ws != null || fixedOwnWs != null) stringResource(R.string.grp_people_space) else stringResource(R.string.grp_people_of, myName)
-        FieldTitle(peopleTitle + if (picked.isNotEmpty()) " · ${picked.size}" else "")
-        if (candidates.isEmpty()) Text(stringResource(R.string.grp_nobody), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val nobody = alone && ws == null && fixedOwnWs == null && candidates.isEmpty()
+        if (!nobody) FieldTitle(peopleTitle + if (picked.isNotEmpty()) " · ${picked.size}" else "")
+        if (candidates.isEmpty() && !nobody) Text(stringResource(R.string.grp_nobody), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         Column(Modifier.fillMaxWidth().testTag("groupPeople")) {
             candidates.forEach { p -> PersonPickRow(p, data, p.id in picked) { picked = if (p.id in picked) picked - p.id else picked + p.id } }
         }
@@ -236,9 +254,9 @@ fun NewGroupSheet(preset: NewGroupPreset, onClose: () -> Unit, onCreated: (Creat
             if (bad.isNotEmpty()) { error = ctx.getString(R.string.grp_bad_emails, bad.joinToString(", ")); return@DialogButtons }
             val target = when {
                 fixedOwnWs != null -> TieComsClient.GroupTarget.Workspace(fixedOwnWs.id)
-                !company -> TieComsClient.GroupTarget.Org(data.me.primaryOrgId)
+                !company -> TieComsClient.GroupTarget.Org(myOrgId)
                 ws != null -> TieComsClient.GroupTarget.Workspace(ws.id)
-                else -> TieComsClient.GroupTarget.Company(newCompany.trim(), data.me.primaryOrgId)
+                else -> TieComsClient.GroupTarget.Company(newCompany.trim(), myOrgId)
             }
             busy = true; error = null
             val groupName = name.trim()
@@ -331,6 +349,11 @@ sealed interface InviteTarget {
     data class Group(val ws: WorkspaceDTO, val conv: ConversationDTO) : InviteTarget
     data class Space(val ws: WorkspaceDTO, val label: String) : InviteTarget
     data class Org(val org: OrganizationDTO) : InviteTarget
+
+    companion object {
+        /** Traer gente de una empresa a la relación, o a mi equipo si es la mía. null: no me toca invitar ahí. */
+        fun of(b: GroupBox): InviteTarget? = if (!b.canInvite) null else if (b.kind == GroupBox.Kind.OWN) b.company?.org?.let { Org(it) } else b.space?.let { Space(it, b.company?.name ?: it.name) }
+    }
 }
 
 /**

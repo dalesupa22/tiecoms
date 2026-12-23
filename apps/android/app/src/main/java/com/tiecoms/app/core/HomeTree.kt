@@ -38,7 +38,8 @@ object HomeTree {
     fun counterpartOrg(d: BootstrapDTO, ws: WorkspaceDTO): OrganizationDTO? {
         val mine = d.organizations.filter { it.myRole != null }.map { it.id }.toSet()
         val other = ws.organizationIds.firstOrNull { it !in mine }
-        return Names.org(d, other ?: ws.owningOrgId)
+        // La otra parte puede ser alguien que está a su nombre; mi casa a mi nombre, en cambio, no es una empresa.
+        return if (other != null) d.organization(other) else Names.org(d, ws.owningOrgId)
     }
 
     /** Espacios agrupados por empresa contraparte, en el orden de /bootstrap (groupWorkspaces de la web). */

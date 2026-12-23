@@ -475,6 +475,7 @@ struct ConversationView: View {
                         guard let d = store.data, let m = store.conversations[conversationId]?.messages.first(where: { $0.id == id }) else { return }
                         showGgPill(); gg.quotes = [ggQuote(d, m)]; gg.open = true
                     })
+                    .officeEditorHost()
             } else {
                 ContentUnavailableView(L("chat.notFound"), systemImage: "lock.slash")
             }

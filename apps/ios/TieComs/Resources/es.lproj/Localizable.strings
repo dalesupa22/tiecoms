@@ -164,6 +164,8 @@
 "att.remove" = "Quitar adjunto";
 "att.retry" = "Reintentar";
 "att.signBtn" = "Firmar";
+"att.editBtn" = "Editar";
+"att.editFailed" = "No se pudo abrir el documento";
 "att.signedBy" = "✓ Firmado por {name}";
 "att.tooBig" = "«{name}» pesa más de 25 MB";
 "att.tooBigLarge" = "«{name}» pesa más de 150 MB";

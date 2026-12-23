@@ -164,6 +164,8 @@
 "att.remove" = "Remove attachment";
 "att.retry" = "Retry";
 "att.signBtn" = "Sign";
+"att.editBtn" = "Edit";
+"att.editFailed" = "Couldn't open the document";
 "att.signedBy" = "✓ Signed by {name}";
 "att.tooBig" = "“{name}” is larger than 25 MB";
 "att.tooBigLarge" = "“{name}” is larger than 150 MB";

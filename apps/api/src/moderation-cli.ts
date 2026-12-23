@@ -3,7 +3,7 @@ import { pool, tx, audit, enqueueOutbox } from './db.ts';
 import { ANON_USER_ID } from '@tiecoms/contracts';
 import { hangUp, type CallExit } from './modules/calls.ts';
 import { leadGone } from './modules/communities.ts';
-import { closeDoors } from './modules/leaving.ts';
+import { closeDoors, holdDoors } from './modules/leaving.ts';
 import { appendEvent, toMessageDTO } from './modules/messages.ts';
 import { z } from 'zod';
 
@@ -36,6 +36,7 @@ try {
         if (!r.reported_user_id) throw new Error('El reporte no tiene una persona activa');
         // Esa cuenta la comparten todos los mensajes anónimos: suspenderla no saca a nadie y rompe los de los demás.
         if (r.reported_user_id === ANON_USER_ID) throw new Error('El mensaje es anónimo: usa remove-message. Quien administra el grupo puede pausar ese alias');
+        await holdDoors(c, r.reported_user_id);
         await c.query('UPDATE users SET disabled_at = COALESCE(disabled_at, now()) WHERE id = $1', [r.reported_user_id]);
         const sessions = await c.query('UPDATE sessions SET revoked_at = now() WHERE user_id = $1 AND revoked_at IS NULL RETURNING id', [r.reported_user_id]);
         for (const s of sessions.rows) await enqueueOutbox(c, 'session.revoke', { sessionId: s.id });

@@ -16,7 +16,7 @@ import { leadGone } from './communities.ts';
 import { joinRequests } from './company-match.ts';
 import { ensureCompany, orgVerification, tellOrg } from './domains.ts';
 import { ORG_TZ } from './chat-notices.ts';
-import { closeDoors } from './leaving.ts';
+import { closeDoors, holdDoors } from './leaving.ts';
 import { avatarUrl, checkImage } from './profile.ts';
 import { addPhoto, cleanUrl, dropUnused, nextShow, offersOf, showOf, type StoredShow } from './showcase.ts';
 
@@ -237,7 +237,9 @@ export async function suspendMember(actorId: string, orgId: string, targetId: st
     if (them.suspended_at) return { status: 'suspended' as const, sessions: 0 };
     if ((RANK[them.role] ?? 0) >= (RANK[me.role] ?? 0) && me.role !== 'owner') throw forbidden('No puedes desactivar a alguien con tu mismo rol o uno mayor');
     if (them.role === 'owner' && (await activeOwners(c, orgId)) <= 1) throw conflict('La empresa necesita al menos un dueño activo');
-    const u = await c.query('SELECT primary_org_id FROM users WHERE id = $1 FOR UPDATE', [targetId]);
+    // Si estaba sacando una clave o entrando a una llamada, se la espera y se le cierra; si no había empezado, ya no puede (lockAccount).
+    await holdDoors(c, targetId);
+    const u = await c.query('SELECT primary_org_id FROM users WHERE id = $1 FOR NO KEY UPDATE', [targetId]);
     if (u.rows[0]?.primary_org_id !== orgId) throw badRequest('Su cuenta es de otra empresa: sácalo de los grupos en lugar de desactivarlo');
     await c.query('UPDATE organization_memberships SET suspended_at = now() WHERE org_id = $1 AND user_id = $2', [orgId, targetId]);
     await c.query('UPDATE users SET disabled_at = now() WHERE id = $1 AND disabled_at IS NULL', [targetId]);

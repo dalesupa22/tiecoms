@@ -168,7 +168,8 @@ describe('lo que se puede y lo que no', () => {
     await fails(ana, 403, `/anon/messages/${m.id}`, undefined, 'DELETE');
     for (const a of [beto, ana]) expect((await call(`/messages/${m.id}`, { method: 'DELETE', token: a.token })).status).toBeGreaterThanOrEqual(400);
     const gone = (await ok(beto, `/anon/messages/${m.id}`, undefined, 'DELETE')).message;
-    expect(gone).toMatchObject({ body: '', deletedAt: expect.any(String) });
+    // No queda la hora en que se quitó: la de dos borrados seguidos diría que son de la misma persona.
+    expect(gone).toMatchObject({ body: '', deletedAt: m.createdAt });
     expect((await message(caro, abierto, m.id)).body).toBe('');
     // Uno con nombre no se toca por aquí.
     const conNombre = await send(beto, abierto, 'Con mi nombre');

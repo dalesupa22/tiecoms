@@ -1061,6 +1061,13 @@ select.link-act { appearance: none; padding-right: 10px; }
 .jump-btn.is-mention { color: var(--badge-ink); font-size: 17px; }
 .jump-btn .pill { position: absolute; top: -6px; right: -6px; }
 .jump-new { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 5; border: 0; border-radius: 99px; padding: 6px 14px; background: var(--accent-fill); color: #fff; font-weight: 700; font-size: 12.5px; box-shadow: 0 4px 14px rgba(0, 0, 0, .16); cursor: pointer; white-space: nowrap; }
+.unread-bar { display: flex; align-items: center; gap: 2px; padding: 3px; max-width: calc(100% - 16px); cursor: default; }
+.unread-bar button { display: flex; align-items: center; justify-content: center; gap: 5px; min-width: 32px; height: 32px; border: 0; border-radius: 99px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.unread-bar button:hover { background: rgb(255 255 255 / .18); }
+.unread-bar button:focus-visible { outline: 2px solid #fff; outline-offset: -2px; }
+.unread-bar .count { padding: 0 4px; min-width: 0; font-variant-numeric: tabular-nums; }
+.unread-bar .all { padding: 0 11px; margin-left: 4px; background: rgb(255 255 255 / .2); }
+.unread-bar .up { display: grid; transform: rotate(180deg); }
 .jump-next-topic { background: var(--surface); color: var(--ink); border: 1px solid var(--line); font-weight: 600; }
 
 /* ---------- Silenciar chats, «No molestar» y sonido (28-sep-2026) ---------- */
@@ -2907,3 +2914,9 @@ button.co-author:hover span { text-decoration: underline; }
 :root[data-theme="dark"] .att-file-type--excel { color: #a9ebc7; background: #194b32; }
 :root[data-theme="dark"] .att-file-type--pdf { color: #ffc4bd; background: #592b29; }
 :root[data-theme="dark"] .att-file-type--archive { color: #f1d292; background: #514027; }
+
+/* Editor de documentos (office-editor.tsx): pantalla completa, por encima de los visores. */
+.office-editor { position: fixed; inset: 0; z-index: 90; display: flex; flex-direction: column; justify-content: center; background: var(--surface); }
+.office-editor iframe { flex: 1; width: 100%; border: 0; }
+.att-edit { border: 1px solid var(--line); background: var(--surface); color: var(--ink); border-radius: 8px; padding: 5px 10px; font-size: 12.5px; font-weight: 700; white-space: nowrap; }
+.att-edit:hover { border-color: var(--ink-2); }

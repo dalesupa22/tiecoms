@@ -5,7 +5,7 @@ import {
   type AcceptInvitationInput, type AddMembersInput, type CreateConversationInput, type CreateInvitationInput, type CreateWorkspaceInput, type InvitationPreviewDTO,
 } from '@tiecoms/contracts';
 import { signupMode } from '../config.ts';
-import { CLOSED_GROUP, conversationAccess, ifAllowed, workspaceAccess } from '../access.ts';
+import { CLOSED_GROUP, conversationAccess, ifAllowed, lockChats, workspaceAccess } from '../access.ts';
 import { audit, enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { inviteCodeHash, maskEmail, normalizeInviteCode, randomInviteCode, randomToken, sha256 } from '../security.ts';
@@ -18,7 +18,7 @@ import { consumeHistoricalSide, type HistoricalSideContext } from './recovery-si
 import { verifyHistoricalSide } from './recovery-side-verify.ts';
 import { hangUp } from './calls.ts';
 import { adoptGroup, communityOf, isAnnouncements, joinedCommunity } from './communities.ts';
-import { closeDoors, leaveThreads } from './leaving.ts';
+import { closeDoors, leaveThreads, threadsBelow } from './leaving.ts';
 import { spaceNameFor, spaceNameOpen } from './space-name.ts';
 import { isContactFor } from './company-profile.ts';
 
@@ -166,7 +166,7 @@ export async function addConversationMembers(c: Tx, conversationId: string, user
   const { rows } = await c.query(
     `SELECT c.last_message_seq AS now, (SELECT m.history_from_seq FROM conversation_memberships m WHERE m.conversation_id = c.id AND m.user_id = $2) AS mine,
             COALESCE((SELECT g.open_from_seq FROM community_groups g WHERE g.conversation_id = c.id), 0) AS open
-       FROM conversations c WHERE c.id = $1 FOR UPDATE OF c`, [conversationId, addedBy]);
+       FROM conversations c WHERE c.id = $1 FOR NO KEY UPDATE OF c`, [conversationId, addedBy]);
   const from = history === 'now' ? rows[0].now : history === 'all' ? rows[0].mine ?? rows[0].open : rows[0].open;
   const added: string[] = [];
   for (const uid of userIds) {
@@ -253,7 +253,7 @@ export async function createConversation(userId: string, workspaceId: string, in
 
 export async function addMembers(userId: string, conversationId: string, input: z.infer<typeof AddMembersInput>) {
   return tx(async (c) => {
-    const a = await conversationAccess(c, userId, conversationId, 'manage');
+    const a = await conversationAccess(c, userId, conversationId, 'manage', true);
     if (a.kind === 'direct') throw badRequest('Los directos no admiten más personas');
     await ensureNotBlocked(c, userId, input.userIds);
     if (a.closed) {
@@ -316,14 +316,17 @@ export async function addMembers(userId: string, conversationId: string, input: 
 /** Salir de un grupo o sacar a alguien. Sale también de la llamada en curso y, si la sacan, de los hilos que cuelgan del grupo. */
 export async function removeMember(userId: string, conversationId: string, targetId: string) {
   const exits = await tx(async (c) => {
+    // A quien sacan sale también de los hilos: se toman todos juntos y antes que su cuenta. Si no, se traba con lo que ella esté haciendo en uno.
+    await lockChats(c, [conversationId, ...(targetId === userId ? [] : await threadsBelow(c, [conversationId]))]);
     const a = await conversationAccess(c, userId, conversationId, targetId === userId ? 'read' : 'manage');
     if (a.kind === 'direct') throw badRequest('No se puede salir de un directo');
     if (await isAnnouncements(c, conversationId)) throw badRequest(targetId === userId ? 'Los avisos van con la comunidad: para dejar de recibirlos, sal de ella o siléncialos' : 'Los avisos son de todas las personas: sácala de la comunidad');
-    const conv = (await c.query('SELECT created_by FROM conversations WHERE id = $1 FOR UPDATE', [conversationId])).rows[0];
+    const conv = (await c.query('SELECT created_by FROM conversations WHERE id = $1', [conversationId])).rows[0];
     // Como WhatsApp: los admins sacan a cualquiera (también a otros admins) menos a quien creó el grupo.
     if (targetId !== userId && conv?.created_by === targetId && a.kind !== 'multi') throw forbidden('A quien creó el grupo no se le puede sacar');
+    // La hora de ahora y no la de cuando empezó la petición: un enlace hecho mientras esperaba el turno es de antes.
     const r = await c.query(
-      'UPDATE conversation_memberships SET removed_at = now(), removed_by = $3 WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL RETURNING user_id',
+      'UPDATE conversation_memberships SET removed_at = clock_timestamp(), removed_by = $3 WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL RETURNING user_id',
       [conversationId, targetId, userId],
     );
     if (!r.rowCount) throw notFound('Participante');
@@ -697,6 +700,8 @@ export async function acceptInvitation(userId: string, by: string | { id: string
     const me = await c.query('SELECT email, name FROM users WHERE id = $1', [userId]), valid = inviteValid(inv);
     if (valid && inv.email && !sameMailbox(inv.email, String(me.rows[0].email))) throw otherMailbox(inv.email);
     const { orgId } = await primaryOrg(c, userId, input.orgId);
+    const lobbyId = (await communityOf(c, inv.workspace_id))?.announcementsId;
+    await lockChats(c, [...inv.conversation_ids, ...(lobbyId ? [lobbyId] : [])]);
     const opens = valid ? await inviteOpens(c, inv, { userId, since: madeAt(inv) }) : null;
     // Ya se usó, venció o no abre nada: a quien vuelve por el mismo enlace y sigue adentro lo lleva a su grupo.
     if (!opens) {
@@ -919,6 +924,9 @@ export async function consumeOrgInvite(c: Tx, inv: { id: string; multi_use: bool
 export async function acceptOrgInvite(c: Tx, userId: string, by: string | { id: string }) {
   const inv = await findOrgInvite(c, by, true);
   if (!inv) throw notFound('Invitación');
+  // Los chats que abre se toman antes de mirar si todavía vale: a quien están sacando no la vuelve a meter.
+  const lobby = inv.workspace_id ? (await communityOf(c, inv.workspace_id))?.announcementsId : null;
+  await lockChats(c, [...(inv.conversation_ids ?? []), ...(lobby ? [lobby] : [])]);
   /** No le abre nada: si ya está en uno de sus grupos, la lleva allá. */
   const nothing = async () => {
     const here = await alreadyIn(c, userId, inv.conversation_ids ?? []);
@@ -1235,7 +1243,7 @@ export async function suggestSideReturn(userId: string, sideId: string, lang: 'e
   if (!side?.parent_conversation_id) throw badRequest('Esta conversación no se derivó de otra');
   const me = (await pool.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
   // Al resumen va solo lo que quien lo pide puede leer: aquí, y en el chat de origen.
-  const origin = await conversationAccess(pool, userId, side.parent_conversation_id, 'read').catch(() => null);
+  const origin = await ifAllowed(conversationAccess(pool, userId, side.parent_conversation_id, 'read'));
   const anchor = origin && side.anchor_seq > origin.historyFromSeq && !side.anchor_deleted;
   const msgs = (await pool.query(
     `SELECT m.author_id, m.body, u.name FROM messages m JOIN users u ON u.id = m.author_id

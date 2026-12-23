@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 
 vi.mock('../src/app-client.ts', () => ({ client: {}, isDesktop: true }));
 vi.mock('../src/menu.tsx', () => ({ toast: vi.fn() }));
-vi.mock('../src/asking.tsx', () => ({ askYes: vi.fn() }));
 vi.mock('../src/i18n.ts', () => ({ t: (k: string, v?: { v?: string }) => (v?.v ? `${k}:${v.v}` : k), locale: () => 'es' }));
 const { createUpdater, desktopCode } = await import('../src/updater.ts');
 const { UpdateBar, backAfterUpdate } = await import('../src/update-desktop.tsx');

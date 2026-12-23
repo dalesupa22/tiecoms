@@ -38,6 +38,22 @@ export interface ConversationAccess {
 }
 
 /**
+ * Toma esos chats, siempre en el mismo orden. Va antes de mirar quién puede y en su propia instrucción: en la misma, quien espera a que terminen
+ * de sacarla se decide con la membresía de antes y vuelve a entrar. Un chat se toma con NO KEY: al escribir en un hilo la base comprueba que
+ * su grupo exista, y si eso esperara, quien toma el grupo con sus hilos y quien escribe en uno se quedarían esperándose.
+ */
+export const lockChats = (db: Db, ids: string[]) => db.query('SELECT 1 FROM conversations WHERE id = ANY($1) ORDER BY id FOR NO KEY UPDATE', [ids]);
+
+/**
+ * Toma la cuenta de quien entra a una llamada o saca una clave o la llave de un agente. Quien la suspende también la toma: o la espera y le cierra lo
+ * que alcanzó a sacar, o ella ya no saca nada. Va después de los chats, como al entrar o salir de uno.
+ */
+export async function lockAccount(db: Db, userId: string) {
+  const { rowCount } = await db.query('SELECT 1 FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE', [userId]);
+  if (!rowCount) throw new ApiError(403, 'account_disabled', 'Esta cuenta está desactivada');
+}
+
+/**
  * Único punto de autorización para conversaciones. Comprueba membresía activa
  * en la conversación y, si pertenece a un espacio, que la membresía del
  * espacio no esté revocada ni vencida (terceros). Se usa en HTTP, sockets y
@@ -46,6 +62,7 @@ export interface ConversationAccess {
 export async function conversationAccess(
   db: Db, userId: string, conversationId: string, need: 'read' | 'post' | 'manage', lock = false,
 ): Promise<ConversationAccess> {
+  if (lock) await lockChats(db, [conversationId]);
   const { rows } = await db.query(
     `SELECT c.id, c.kind, c.workspace_id, c.internal_org_id, c.last_message_seq, c.last_event_seq,
             m.can_post, m.can_manage, m.history_from_seq, wm.role AS workspace_role, ${CLOSED_GROUP} AS closed
@@ -57,8 +74,7 @@ export async function conversationAccess(
          ON wm.workspace_id = c.workspace_id AND wm.user_id = $2
       WHERE c.id = $1 AND c.archived_at IS NULL
         AND (c.workspace_id IS NULL OR (wm.user_id IS NOT NULL AND wm.revoked_at IS NULL
-             AND (wm.expires_at IS NULL OR wm.expires_at > now())))
-      ${lock ? 'FOR UPDATE OF c' : ''}`,
+             AND (wm.expires_at IS NULL OR wm.expires_at > now())))`,
     [conversationId, userId],
   );
   const r = rows[0];

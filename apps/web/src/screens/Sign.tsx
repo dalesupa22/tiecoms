@@ -6,6 +6,7 @@
  * coordenadas son proporciones de la página tal como se ve, igual que las espera el servidor, que
  * estampa el PDF y responde en el hilo con el firmado.
  */
+import { useLoose } from '../unsaved.ts';
 import { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type PointerEvent as RPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import type { AttachmentDTO, SignatureDTO, SignInfoDTO, SignPlacementInput } from '@tiecoms/contracts';
@@ -16,7 +17,6 @@ import { PDF_ZOOM_MIN, PDF_ZOOM_MAX, pdfFitZoom, pdfZoomStep } from '../pdf-view
 import workerSrc from 'pdfjs-dist/legacy/build/pdf.worker.min.mjs?url';
 import SignaturePad from 'signature_pad';
 import { client, useClient } from '../app-client.ts';
-import { useLoose } from '../unsaved.ts';
 import { askYes, onYes } from '../asking.tsx';
 import { errorText, getLang, t } from '../i18n.ts';
 import { toast } from '../menu.tsx';

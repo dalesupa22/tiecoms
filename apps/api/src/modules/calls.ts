@@ -18,7 +18,7 @@ import type { RoomDTO, ActiveCallDTO, CallDTO, CallHistoryItemDTO, CallJoinDTO, 
 import { LEGACY_DEVICE_KEY, callUserId, guestExternalId } from '@tiecoms/contracts';
 import type { z } from 'zod';
 import type { CallTranscriptInput } from '@tiecoms/contracts';
-import { conversationAccess, sinceEntered } from '../access.ts';
+import { conversationAccess, lockAccount, sinceEntered } from '../access.ts';
 import { config } from '../config.ts';
 import { randomToken, sha256 } from '../security.ts';
 import { pool, tx, type Db, type Tx, enqueueOutbox } from '../db.ts';
@@ -329,6 +329,8 @@ export async function history(userId: string, q: { before?: string; limit: numbe
         AND (EXISTS (SELECT 1 FROM call_participants p WHERE p.call_id = c.id AND p.user_id = $1)
              OR EXISTS (SELECT 1 FROM call_ringees r WHERE r.call_id = c.id AND r.user_id = $1)
              OR (cm.user_id IS NOT NULL AND ${sinceEntered('cm')} AND ${seesCallSql('$1')}))
+        -- La que sigue en curso dice quién está ahora: a quien sacaron del chat le aparece cuando termina.
+        AND (c.ended_at IS NOT NULL OR ${reachesCallSql('$1')})
       ORDER BY c.started_at DESC LIMIT $3`,
     [userId, q.before ?? null, q.limit + 1],
   );
@@ -406,15 +408,16 @@ async function ensureMeeting(callId: string) {
 /**
  * Toma el chat de la llamada antes que nada suyo: así lo hace quien saca a alguien (`exitCalls`), y al revés cada uno esperaría lo que tiene el otro.
  */
-const holdChat = (c: Tx, callId: string) => c.query('SELECT 1 FROM conversations WHERE id = (SELECT conversation_id FROM calls WHERE id = $1) FOR UPDATE', [callId]);
+const holdChat = (c: Tx, callId: string) => c.query('SELECT 1 FROM conversations WHERE id = (SELECT conversation_id FROM calls WHERE id = $1) FOR NO KEY UPDATE', [callId]);
 
 async function joinCall(userId: string, callId: string, created: boolean, device: CallDevice): Promise<CallJoinDTO> {
   const row = await ensureMeeting(callId);
   // Un attendee por dispositivo: la misma persona puede estar desde dos sin que Chime saque al primero.
   const attendee = await getProvider().attendee(row.external_id, externalUserIdOf(userId, device.key));
   const call = await tx(async (c) => {
-    // Mientras se conectaba la pudieron sacar: con el chat tomado, se mira de nuevo.
+    // Mientras se conectaba la pudieron sacar o suspender: con el chat y su cuenta tomados, se mira de nuevo.
     await holdChat(c, callId);
+    await lockAccount(c, userId);
     if (!(await c.query(`SELECT 1 FROM calls c WHERE c.id = $1 AND ${reachesCallSql('$2')}`, [callId, userId])).rowCount) throw notFound('Llamada');
     const ses = device.sessionId ? (await c.query('SELECT platform, device_name FROM sessions WHERE id = $1', [device.sessionId])).rows[0] : null;
     const platform = ses?.platform ?? 'web', label = ses?.device_name ?? '';
@@ -553,7 +556,8 @@ export async function leave(userId: string, callId: string, deviceKey: string = 
 export interface CallExit { callId: string; externalId: string | null; attendees: string[] }
 /**
  * Quien sale de un chat sale de su llamada en curso (`conversationIds` null: de todas). Si la sacaron, salen también los invitados que entraron
- * por su enlace, y los enlaces de esa llamada dejan de servir todos: con uno pegado en el chat volvería a oírla. Devuelve lo que falta colgar en el proveedor: va después del commit, con `hangUp`.
+ * por su enlace, y los enlaces de esa llamada dejan de servir todos: con uno pegado en el chat volvería a oírla. Devuelve lo que falta colgar en el
+ * proveedor: va después del commit, con `hangUp`.
  */
 export async function exitCalls(c: Tx, userId: string, conversationIds: string[] | null, kicked: boolean): Promise<CallExit[]> {
   const { rows } = await c.query(
@@ -566,7 +570,7 @@ export async function exitCalls(c: Tx, userId: string, conversationIds: string[]
     if (kicked) {
       await c.query('UPDATE call_links SET revoked_at = now() WHERE call_id = $1 AND revoked_at IS NULL', [call.id]);
       const guests = await c.query(
-        `UPDATE call_guests q SET left_at = now() FROM call_links l WHERE l.id = q.link_id AND q.call_id = $1 AND l.created_by = $2 AND q.left_at IS NULL RETURNING q.attendee_id`, [call.id, userId]);
+        'UPDATE call_guests q SET left_at = now() FROM call_links l WHERE l.id = q.link_id AND q.call_id = $1 AND l.created_by = $2 AND q.left_at IS NULL RETURNING q.attendee_id', [call.id, userId]);
       left.rows.push(...guests.rows);
     }
     if (!left.rows.length) continue;
@@ -874,6 +878,7 @@ export async function setTranscription(userId: string, callId: string, on: boole
     throw new ApiError(502, 'transcription_failed', on ? 'No se pudo iniciar la transcripción' : 'No se pudo detener la transcripción');
   }
   const dto = await tx(async (c) => {
+    await holdChat(c, callId);
     await c.query(`UPDATE calls SET transcribing = $2, ai_summary = ai_summary OR $3, transcription_stopped_at = CASE WHEN $2 THEN NULL ELSE now() END WHERE id = $1`, [callId, on, on && aiSummary]);
     const name = (await c.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
     // Queda en el chat quién la prendió o la apagó: todos saben que se está transcribiendo.
@@ -1184,6 +1189,7 @@ export async function enterRoom(userId: string, id: string, device: CallDevice =
 async function roomAgendaEvent(callId: string, room: { id: string; owner_id: string; title: string; code: string; source: string }) {
   if (room.source !== 'manual') return;
   await tx(async (c) => {
+    await holdChat(c, callId);
     const call = (await c.query('SELECT c.conversation_id, c.calendar_event_id, cv.workspace_id FROM calls c JOIN conversations cv ON cv.id = c.conversation_id WHERE c.id = $1 FOR UPDATE OF c', [callId])).rows[0];
     if (!call || call.calendar_event_id) return;
     // La zona horaria del dispositivo de su dueño (la que guarda el modo dormir, automática por defecto).

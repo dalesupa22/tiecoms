@@ -767,8 +767,9 @@ export const en: Record<Key, string> = {
   'inbox.pinned': 'Pinned', 'inbox.recent': 'Recent',
   'inbox.tab.all': 'All', 'inbox.tab.groups': 'Groups', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Inbox', 'inbox.filters': 'Filters',
   'inbox.fUnread': 'Unread', 'inbox.fMentions': 'Mentions', 'inbox.nothing': 'Nothing here.', 'inbox.internal': 'Your company only',
-  'chat.newMessages': '{n} new messages', 'chat.newHere': 'New', 'chat.newMessagesOne': '1 new message', 'chat.newAbove': '↑ {n} new', 'chat.newAboveOne': '↑ 1 new',
-  'chat.jumpLatest': 'Jump to latest', 'chat.jumpNew': 'Jump to new messages', 'chat.jumpMention': 'Jump to mention',
+  'chat.newMessages': '{n} new messages', 'chat.newHere': 'New', 'chat.newMessagesOne': '1 new message', 
+  'chat.unreadBar': 'Unread messages', 'chat.unreadCount': '{n} unread', 'chat.unreadOne': '1 unread', 'chat.unreadFirstHint': 'Go to the newest unread', 'chat.unreadPrev': 'Previous unread', 'chat.unreadNext': 'Next unread', 'chat.readAll': 'Read all', 'chat.readAllHint': 'Mark this chat as read', 'chat.unreadNoneHere': 'No unread messages in this filter. Choose All to see other topics.',
+  'chat.jumpLatest': 'Jump to latest', 'chat.jumpMention': 'Jump to mention',
   // Invite from «Add to group» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Name or email', 'add.searchEmail': "Type the person's email", 'add.addN': 'Add ({n})',
   'add.inviteEmail': 'Invite {email}', 'add.send': 'Send invite', 'add.sent': 'Invite sent to {email}', 'add.pendingTag': 'Pending',
@@ -845,7 +846,7 @@ export const en: Record<Key, string> = {
   'sign.acceptBreak': 'I understand the PDF’s existing digital signature will no longer be valid.',
   'sign.legal': 'This is an electronic signature. Chaggu keeps the fingerprint of the original and the signed file.',
   'sign.signing': 'Signing…', 'sign.signSend': 'Sign and send', 'sign.done': 'Document signed and sent ✓',
-  'att.signBtn': 'Sign', 'att.signedBy': '✓ Signed by {name}', 'att.preview': 'View PDF',
+  'att.signBtn': 'Sign', 'att.editBtn': 'Edit', 'att.signedBy': '✓ Signed by {name}', 'att.preview': 'View PDF',
   'err.has_digital_signature': 'This PDF already has a digital signature', 'err.encrypted_pdf': 'This PDF is password-protected and cannot be signed',
   'err.not_pdf': 'This file is not a PDF', 'err.invalid_pdf': 'Could not read this PDF', 'err.too_many_signatures': 'You already have too many saved signatures',
   // ---------- Calls 1.7.1 ----------

@@ -19,6 +19,8 @@ function read(me: string): ReadonlySet<string> {
 /** Cada cuenta lo suyo: quien entre después en este computador no hereda lo que prendió ni lo que empezó a escribir otra persona. Lo llama app-client.ts. */
 export function anonModeOf(me: string | null) { account = me ?? ''; on = me ? read(me) : new Set(); drafts.clear(); outgoing.clear(); listeners.forEach((l) => l()); }
 
+/** Borrados juntos quedan pegados en el historial del chat: mezclar mi nombre y un alias, o dos alias, dice que son la misma persona. */
+export const tellsItIsMe = (mine: readonly Pick<MessageDTO, 'anon'>[]) => new Set(mine.map((m) => m.anon?.key ?? '')).size > 1;
 export const writesAnon = (conversationId: string) => on.has(conversationId);
 export function setWritesAnon(conversationId: string, yes: boolean) {
   if (yes === on.has(conversationId)) return;

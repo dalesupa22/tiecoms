@@ -528,16 +528,19 @@ describe('quien entra «desde ahora»', () => {
     expect(workspaceId).toBeTruthy();
   });
 
-  it('y a quien sacan en plena llamada le queda en su historial como terminada, sin quién entró después', async () => {
+  it('y a quien sacan en plena llamada le queda en su historial cuando termina, sin quién entró después', async () => {
     const g = await group(beto, 'Despachos', [caro, elsa]), id = (await ok(beto, `/conversations/${g}/call`, { kind: 'audio' })).call.id;
     await ok(elsa, `/calls/${id}/join`, {});
     await out(beto, g, elsa);
     await ok(caro, `/calls/${id}/join`, {});
     const de = async (a: Actor) => (await ok(a, '/calls?limit=50')).calls.find((x: any) => x.call.id === id);
+    // Mientras sigue en curso no le aparece.
+    expect(await de(elsa)).toBeUndefined();
+    for (const a of [beto, caro]) await ok(a, `/calls/${id}/leave`, {});
     const suya = await de(elsa), viva = await de(beto);
     expect([suya.call.activeUserIds, !!suya.call.endedAt, [...suya.participantIds].sort(), suya.durationSec >= 0]).toEqual([[], true, ids([beto, elsa]), true]);
     expect(JSON.stringify(suya)).not.toContain(caro.id);
-    expect([viva.call.endedAt ?? null, [...viva.participantIds].sort()]).toEqual([null, ids([beto, caro, elsa])]);
+    expect([...viva.participantIds].sort()).toEqual(ids([beto, caro, elsa]));
   });
 });
 
@@ -581,7 +584,9 @@ describe('lo que pasó antes', () => {
     await out(beto, g, dani);
     await add(beto, g, dani.id);
     await out(dani, g, dani);
-    await sql('UPDATE conversation_memberships SET removed_by = NULL WHERE conversation_id = $1', [g]);
+    // Como lo dejaba el API de antes: sin quién, y con la salida a la misma hora que su renglón de auditoría.
+    await sql(`UPDATE conversation_memberships m SET removed_by = NULL, removed_at = COALESCE((SELECT max(a.created_at) FROM audit_events a
+      WHERE a.target_id = m.conversation_id AND a.meta->>'targetId' = m.user_id::text AND a.action = 'conversation.member_removed'), m.removed_at) WHERE m.conversation_id = $1`, [g]);
     await sql(/UPDATE conversation_memberships m SET removed_by[\s\S]*?;/.exec(readFileSync(new URL('../migrations/137_social.sql', import.meta.url), 'utf8'))![0]);
     const rows = await sql('SELECT user_id, removed_by FROM conversation_memberships WHERE conversation_id = $1 AND removed_at IS NOT NULL', [g]);
     expect(Object.fromEntries(rows.map((r) => [r.user_id, r.removed_by]))).toEqual({ [caro.id]: beto.id, [elsa.id]: elsa.id, [dani.id]: dani.id });

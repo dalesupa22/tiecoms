@@ -5,10 +5,10 @@
  * - Transcripción: el SDK entrega frases parciales (subtítulos en vivo) y finales; las finales se mandan
  *   al API en lotes para guardarlas (el API deduplica, todos los participantes las reportan).
  */
+import { calling } from './leaving.ts';
 import type { AccountEvent, CallDTO, CallJoinDTO, CallKind, CallTranscriptSegmentInput, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
 import { callUserId } from '@tiecoms/contracts';
 import { apiUrl, client } from './app-client.ts';
-import { calling } from './leaving.ts';
 
 export interface CallTile { tileId: number; local: boolean; userId: string | null; active: boolean }
 export interface Caption { resultId: string; userId: string | null; text: string; partial: boolean; /** Pedazo de audio en Groq: «Procesando…». */ processing?: boolean }

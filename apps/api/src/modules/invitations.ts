@@ -4,7 +4,7 @@
  * workspaces.ts (espacio); aquí se envía el correo y se lleva su estado.
  */
 import { isSchoolDomain, mailTarget, mainDomain, type PendingInvitationDTO } from '@tiecoms/contracts';
-import { workspaceAccess } from '../access.ts';
+import { lockChats, workspaceAccess } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
@@ -14,7 +14,7 @@ import { ORG_TZ } from './chat-notices.ts';
 import { communityOf } from './communities.ts';
 import { emailDomain, isPublicDomain, orgVerification } from './domains.ts';
 import { spaceNameOpen } from './space-name.ts';
-import { inviteOpens, orgInviteStands, workEmailOnly } from './workspaces.ts';
+import { inviteOpens, opensGroups, orgInviteStands, workEmailOnly } from './workspaces.ts';
 
 export type InvitationKind = 'org' | 'workspace';
 
@@ -171,13 +171,18 @@ export async function resendInvitation(kind: InvitationKind, userId: string, sco
     if (inv.email_sent_at && Date.now() - new Date(inv.email_sent_at).getTime() < RESEND_COOLDOWN_S * 1000) {
       throw new ApiError(429, 'resend_too_soon', 'Acabamos de enviarla; espera un minuto antes de reenviar');
     }
+    await lockChats(c, inv.conversation_ids);
     const stands = async (by: string) => !!(await (kind === 'org' ? orgInviteStands : inviteOpens)(c, { ...inv, invited_by: by }));
     const by = (await stands(inv.invited_by)) ? inv.invited_by : userId;
     if (by !== inv.invited_by && !(await stands(by))) throw conflict('Quien la envió ya no puede invitar a esos grupos, y tú no estás en ellos. Crea una invitación nueva', { reason: 'resend_dead' });
     await spendInviteMails(c, userId, [inv.email]);
+    // Reenviar es volver a invitar, también a quien ya habían sacado. Solo si quien reenvía está en esos grupos: si no, a quien sacan le bastaría con reenviarse la suya.
+    const mine = (await opensGroups(c, userId, inv.conversation_ids)).map((g) => g.id);
+    const again = (await opensGroups(c, by, inv.conversation_ids)).every((g) => mine.includes(g.id));
     await c.query(
-      `UPDATE ${TABLE[kind]} SET token_hash = $2, expires_at = GREATEST(expires_at, now() + make_interval(days => $3)), invited_by = $4, renewed_at = now() WHERE id = $1`,
-      [invitationId, sha256(token), RESEND_DAYS[kind], by],
+      `UPDATE ${TABLE[kind]} SET token_hash = $2, expires_at = GREATEST(expires_at, now() + make_interval(days => $3)), invited_by = $4,
+              renewed_at = CASE WHEN $5 THEN now() ELSE renewed_at END WHERE id = $1`,
+      [invitationId, sha256(token), RESEND_DAYS[kind], by, again],
     );
     await audit(c, userId, `${kind === 'org' ? 'org_invitation' : 'invitation'}.resent`,
       kind === 'org' ? { type: 'organization', id: scopeId } : { type: 'invitation', id: invitationId, workspaceId: scopeId }, { email: inv.email });

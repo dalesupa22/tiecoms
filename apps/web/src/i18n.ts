@@ -808,8 +808,9 @@ const es = {
   'inbox.pinned': 'Fijados', 'inbox.recent': 'Recientes',
   'inbox.tab.all': 'Todo', 'inbox.tab.groups': 'Grupos', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Bandeja', 'inbox.filters': 'Filtros',
   'inbox.fUnread': 'Sin leer', 'inbox.fMentions': 'Menciones', 'inbox.nothing': 'Nada por aquí.', 'inbox.internal': 'Solo tu empresa',
-  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 'chat.newAbove': '↑ {n} nuevos', 'chat.newAboveOne': '↑ 1 nuevo',
-  'chat.jumpLatest': 'Ir al final', 'chat.jumpNew': 'Ir a los mensajes nuevos', 'chat.jumpMention': 'Ir a la mención',
+  'chat.newMessages': '{n} mensajes nuevos', 'chat.newHere': 'Nuevos', 'chat.newMessagesOne': '1 mensaje nuevo', 
+  'chat.unreadBar': 'Mensajes sin leer', 'chat.unreadCount': '{n} sin leer', 'chat.unreadOne': '1 sin leer', 'chat.unreadFirstHint': 'Ir al más nuevo sin leer', 'chat.unreadPrev': 'Sin leer anterior', 'chat.unreadNext': 'Siguiente sin leer', 'chat.readAll': 'Leer todo', 'chat.readAllHint': 'Marcar este chat como leído', 'chat.unreadNoneHere': 'No hay pendientes en este filtro. Elige Todo para ver otros temas.',
+  'chat.jumpLatest': 'Ir al final', 'chat.jumpMention': 'Ir a la mención',
   // Invitar desde «Agregar al grupo» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Nombre o correo', 'add.searchEmail': 'Escribe el correo de la persona', 'add.addN': 'Agregar ({n})',
   'add.inviteEmail': 'Invitar a {email}', 'add.send': 'Enviar invitación', 'add.sent': 'Invitación enviada a {email}', 'add.pendingTag': 'Pendiente',
@@ -886,7 +887,7 @@ const es = {
   'sign.acceptBreak': 'Entiendo que la firma digital que ya trae el PDF deja de ser válida.',
   'sign.legal': 'Es una firma electrónica (Ley 527 de 1999). Chaggu guarda la huella del original y del firmado.',
   'sign.signing': 'Firmando…', 'sign.signSend': 'Firmar y enviar', 'sign.done': 'Documento firmado y enviado ✓',
-  'att.signBtn': 'Firmar', 'att.signedBy': '✓ Firmado por {name}', 'att.preview': 'Ver PDF',
+  'att.signBtn': 'Firmar', 'att.editBtn': 'Editar', 'att.signedBy': '✓ Firmado por {name}', 'att.preview': 'Ver PDF',
   'err.has_digital_signature': 'Este PDF ya tiene una firma digital', 'err.encrypted_pdf': 'Este PDF tiene contraseña: no se puede firmar',
   'err.not_pdf': 'Este archivo no es un PDF', 'err.invalid_pdf': 'No pude leer este PDF', 'err.too_many_signatures': 'Ya tienes demasiadas firmas guardadas',
   // ---------- Llamadas 1.7.1 ----------

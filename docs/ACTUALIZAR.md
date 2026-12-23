@@ -30,7 +30,7 @@ Cada build de la web publica `/version.json` con su id (`__BUILD_ID__`). Una pes
 
 ## Escritorio (Mac y Windows)
 
-La web va empaquetada dentro de la app, así que `/version.json` no sirve: la app compara su versión (`getVersion()` de Tauri, `tauri.conf.json`) con `GET /api/v1/app-version?platform=mac|windows`. En escritorio `latest_build` es la versión como número (0.3.0 → 300). Si hay una más nueva, muestra una franja fija: «chaggu X está lista» con «Actualizar» (siguiente sección) o, si no se puede poner sola, «Actualización disponible» con «Descargar», que abre `url` en el navegador. También sale en la pantalla de entrar. Revisa al abrir, al volver a la ventana y cada 5 minutos (migración 046, pedido de Danny 30-sep-2026: «siempre visible en las 5 versiones»).
+La web va empaquetada dentro de la app, así que `/version.json` no sirve: la app compara su versión (`getVersion()` de Tauri, `tauri.conf.json`) con `GET /api/v1/app-version?platform=mac|windows`. En escritorio `latest_build` es la versión como número (0.3.0 → 300). Si hay una más nueva, muestra una franja fija: «chaggu X está lista» con «Actualizar» (siguiente sección) o, si no se puede poner sola, «Actualización disponible» con «Descargar», que abre `url` en el navegador. Sale con la sesión iniciada. Revisa al abrir, al volver a la ventana y cada 5 minutos (migración 046, pedido de Danny 30-sep-2026: «siempre visible en las 5 versiones»).
 
 ```
 ssh xertiflow-fidel-pruebas 'docker exec chaggu-new-api-1 node /app/ops.js app-version mac 0.3.32 https://www.chaggu.com/descargas/chaggu-mac.dmg'
@@ -100,7 +100,7 @@ Quien ya la instaló no vuelve atrás sola: se publica una nueva con número may
 
 ### Qué se probó
 
-En Mac, con una copia de la app real bajo otro nombre (`com.chaggu.desktop.prueba`) y firmada con nuestro certificado: la 0.3.90 bajó la 0.3.91, se reemplazó y volvió a abrir en unos 2 segundos, sin abrirse dos veces y recibiendo enlaces `chaggu://`. Sin red, con el paquete alterado, con otra versión anunciada, con la bajada cortada y sin paquete para ese computador, quedó la 0.3.90 funcionando.
+En Mac se repite con `node apps/desktop/pruebas/actualizar-mac.mjs` (pasó el 23 de diciembre sobre la 0.3.33, antes de publicarla). La primera vez se probó con una copia de la app real bajo otro nombre (`com.chaggu.desktop.prueba`) y firmada con nuestro certificado: la 0.3.90 bajó la 0.3.91, se reemplazó y volvió a abrir en unos 2 segundos, sin abrirse dos veces y recibiendo enlaces `chaggu://`. Sin red, con el paquete alterado, con otra versión anunciada, con la bajada cortada y sin paquete para ese computador, quedó la 0.3.90 funcionando.
 
 **En Windows no se ha probado:** el código compila, pero en este Mac la app no abre en Wine. Hasta probarlo en un Windows de verdad, corre el script con `mac` al final: en Windows la franja sigue ofreciendo «Descargar».
 

@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react';
 import { client } from './app-client.ts';
-import { askYes } from './asking.tsx';
 import { locale, t } from './i18n.ts';
 import { calling, holding, loose, unsaved } from './leaving.ts';
 import { toast } from './menu.tsx';
@@ -16,6 +15,9 @@ import { createUpdater, desktopCode, type Busy, type Release, type Step } from '
 const EVERY = 5 * 60_000, SLOW = 15_000;
 let step: Step = { at: 'none' };
 const listeners = new Set<() => void>(), listen = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l); }; };
+const emit = () => listeners.forEach((l) => l());
+/** Hay una pregunta abierta en la franja («se pierde lo que no has enviado»). */
+let answer: ((ok: boolean) => void) | null = null;
 const within = <T,>(job: Promise<T>) => new Promise<T>((ok, no) => { const timer = setTimeout(() => no(new Error('demora')), SLOW); job.then(ok, no).finally(() => clearTimeout(timer)); });
 
 async function published(): Promise<Release | null> {
@@ -44,9 +46,9 @@ const updater = createUpdater({
       await native.install(version);
     },
   },
-  ask: () => askYes(t('update.loose'), t('update.now'), false, t('update.wait')),
+  ask: () => new Promise<boolean>((done) => { answer = (ok) => { answer = null; emit(); done(ok); }; emit(); }),
   say: (why) => toast(t(why === 'call' ? 'update.inCall' : why === 'offline' ? 'update.offline' : 'update.gone')),
-  show: (s) => { step = s; listeners.forEach((l) => l()); },
+  show: (s) => { step = s; emit(); },
 });
 /** Al volver a abrir después de actualizarse, una sola vez: la pantalla en la que estaba (desktop.ts). */
 export function backAfterUpdate(): string | null {
@@ -70,7 +72,15 @@ function watch() {
 }
 export function DesktopUpdateBanner() {
   const now = useSyncExternalStore(listen, () => step);
+  const asking = useSyncExternalStore(listen, () => answer);
   useEffect(watch, []);
+  if (asking) return (
+    <div className="update-bar" role="alertdialog" aria-label={t('update.loose')}>
+      <span className="grow">{t('update.loose')}</span>
+      <button type="button" className="btn small" autoFocus onClick={() => asking(false)}>{t('update.wait')}</button>
+      <button type="button" className="btn small primary" onClick={() => asking(true)}>{t('update.now')}</button>
+    </div>
+  );
   return <UpdateBar step={now} go={() => void updater.go()} />;
 }
 

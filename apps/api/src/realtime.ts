@@ -60,8 +60,7 @@ export function createRealtime(httpServer: HttpServer) {
       ({ rows } = await pool.query(
       `SELECT m.conversation_id FROM conversation_memberships m JOIN conversations c ON c.id = m.conversation_id
          LEFT JOIN workspace_memberships wm ON wm.workspace_id = c.workspace_id AND wm.user_id = m.user_id
-        WHERE m.user_id = $1 AND m.removed_at IS NULL AND c.archived_at IS NULL
-          AND ${IN_SPACE}`,
+        WHERE m.user_id = $1 AND m.removed_at IS NULL AND c.archived_at IS NULL AND ${IN_SPACE}`,
       [userId],
       ));
     } catch (e: any) {

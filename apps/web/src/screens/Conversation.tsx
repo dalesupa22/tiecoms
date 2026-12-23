@@ -4,7 +4,7 @@ import { PaneSizeControl, type PaneSizing } from './PaneSizeControl.tsx';
 import { showDialogUntilClosed } from '../actions.tsx';
 import { usePersonalPreferences, chatAppearanceStyle } from '../personal-prefs.ts';
 import { isTaskActivity } from '../chat-activity.ts';
-import { TOPIC_ALL, filterForEntry, filterForMessage, firstPendingIn, nextTopicWithPending, orderTopicsForDock, pendingInView, topicUnreadCounts } from '../topic-order.ts';
+import { TOPIC_ALL, filterForEntry, filterForMessage, countsAsUnread, firstPendingIn, nextTopicWithPending, orderTopicsForDock, pendingInView, topicUnreadCounts } from '../topic-order.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ConversationDTO, IssueDTO, MessageDTO } from '@tiecoms/contracts';
 import { QUICK_REACTIONS } from '@tiecoms/contracts';
@@ -27,7 +27,7 @@ import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable
 import { SplitPicker } from './SplitPicker.tsx';
 import { directOtherId, Avatar, ConvAvatar, Modal, authorOf, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, sameAuthor } from '../ui.tsx';
 import { leakIn } from '../anon.ts';
-import { writesAnon } from '../anon-mode.ts';
+import { tellsItIsMe, writesAnon } from '../anon-mode.ts';
 import { aliasMenu, asMyself, type AnonNote } from './AnonMode.tsx';
 import { mayContactAuthor } from '../historical-author.ts';
 import { useDrafts } from './Attachments.tsx';
@@ -46,7 +46,7 @@ import { CallBanner, CallButtons, callIn } from './Call.tsx';
 import { isClosed } from '../issue-bits.tsx';
 import { DeriveDialog, LineageBar } from './Lineage.tsx';
 import { ChatBar } from './ChatBar.tsx';
-import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway } from '../chat-nav.ts';
+import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway, unreadStep } from '../chat-nav.ts';
 import { TopicDock, activeTopicIdsNow, newTopicDialog, openTopicMenu, topicMenu, useTopics } from './Topics.tsx';
 import { ChatSearchBar } from './Chat17.tsx';
 import { refsFor, type RefToken } from '../chat17.ts';
@@ -716,6 +716,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const newWhileAway = awaySeq.current != null && !nav.bottom
     ? unreadWhileAway(awaySeq.current, readNow, conv.lastMessageSeq, conv.unread, transparent.length ? new Set([...visibleRead, ...transparent]) : visibleRead) : 0;
   const showJump = nav.far || newWhileAway > 0;
+  // Mientras quede algo de lo que había al abrir, esté arriba o abajo: antes solo salía con la línea por encima.
+  const showUnreadBar = !!entry && newLine != null && pendingHere > 0;
   const jumpToMention = () => {
     const seq = pendingMentions[0];
     if (seq == null) return;
@@ -729,12 +731,50 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     setTopicFilter(nextTopic.id || null);
     if (seq != null) setTimeout(() => document.getElementById(`msg-${id}-${seq}`)?.scrollIntoView({ block: 'center' }), 60);
   };
-  const jumpToNewLine = () => {
+  /** Barra de sin leer. ±1: uno por uno. 0 (tocar el número): al pendiente más nuevo; si ya estás ahí, al anterior. */
+  const stepUnread = (dir: 1 | -1 | 0) => {
+    const el = scroller.current;
+    if (!el || !entry) return;
     input.current?.blur();
-    const visiblePending = rows.find((row) => row.kind === 'msg' && row.m.seq > (entry?.readFrom ?? 0));
-    // Keep topic/activity filters: an unread from another topic must not silently change context.
-    if (visiblePending?.kind === 'msg') jumpTo(visiblePending.m.seq);
-    else toast(locale().startsWith('en') ? 'No unread messages in this filter. Choose All to see other topics.' : 'No hay pendientes en este filtro. Elige Todo para ver otros temas.');
+    // Solo lo que está en este filtro: un pendiente de otro tema no cambia el contexto sin avisar.
+    const unread = new Set((local?.messages ?? []).filter((m) => countsAsUnread(m, entry.readFrom, d.me.id)).map((m) => m.seq));
+    const prefix = `msg-${id}-`;
+    const nodes = new Map<number, HTMLElement>();
+    for (const row of el.children) {
+      const seq = row.id.startsWith(prefix) ? Number(row.id.slice(prefix.length)) : 0;
+      if (unread.has(seq)) nodes.set(seq, row as HTMLElement);
+    }
+    const line = el.getBoundingClientRect().top + (parseFloat(getComputedStyle(el).scrollPaddingTop) || 0);
+    let seq: number | null = null;
+    if (dir === 0) {
+      const newest = [...nodes].filter(([n]) => n > readNow && !visibleRead.has(n)).at(-1);
+      const there = !newest || el.scrollHeight - el.scrollTop - el.clientHeight < 2 || Math.abs(newest[1].getBoundingClientRect().top - line) <= 40;
+      // Sin `scrollToBottom`: ese da por leído todo lo cargado, y lo de en medio todavía no se ha visto.
+      if (newest && !there) seq = newest[0];
+      else dir = -1;
+    }
+    const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    if (!nodes.size) { toast(t('chat.unreadNoneHere')); return; }
+    if (seq == null && dir !== 0) seq = unreadStep([...nodes].map(([n, node]) => ({ seq: n, top: node.getBoundingClientRect().top })), line, dir, atEnd);
+    placing.current = false;
+    atBottom.current = false;
+    userScrollAt.current = Date.now();
+    // ↓ sin otro pendiente por debajo: al final.
+    if (seq == null) { scrollToBottom(); return; }
+    scrollWithin(el, nodes.get(seq)!, 'vertical', 'start');
+    setHighlight(seq);
+    const request = ++lastJump.current;
+    setTimeout(() => { if (lastJump.current === request) setHighlight(null); }, 1600);
+    scheduleNav();
+  };
+  /** Todo el chat queda leído sin recorrerlo; se puede deshacer, como en la lista. */
+  const readEverything = () => {
+    const from = readNow;
+    client.releaseUnreadHold(id);
+    client.markRead(id, conv.lastMessageSeq);
+    setSeenTick((n) => n + 1);
+    scrollToBottom();
+    toast(t('toast.markedRead'), { label: t('common.undo'), run: () => void client.markUnread(id, from + 1).catch((e) => toast(errorText(e))) }, 6500);
   };
 
   const saveEdit = async (orig: MessageDTO, text: string, sure = false): Promise<AnonNote | null> => {
@@ -905,6 +945,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     const mine = list.filter(isMine);
     if (!mine.length) return;
     const others = list.length - mine.length;
+    if (tellsItIsMe(mine)) { toast(t('am.deleteMixed'), undefined, 9000); return; }
     if (!(await askYes((mine.length === 1 ? t('menu.deleteConfirm') : t('sel.deleteConfirm', { n: mine.length })) + (others ? `\n\n${t('sel.deleteSkip', { n: mine.length, k: others })}` : ''), t('files.delete')))) return;
     let done = 0;
     for (const m of mine) {
@@ -1032,11 +1073,16 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         </div>
         <div className="msgs-wrap">
         <ChatSleigh />
-        {/* El número es el de ahora (no el de al abrir): baja al leer y la píldora se va cuando no queda nada. */}
-        {nav.lineAbove && entry && newLine != null && pendingHere > 0 && (
-          <button className="jump-new" onClick={jumpToNewLine} aria-label={t('chat.jumpNew')} title={t('chat.jumpNew')}>{pendingHere === 1 ? t('chat.newAboveOne') : t('chat.newAbove', { n: pendingHere })}</button>
+        {/* El número es el de ahora (no el de al abrir): baja al leer y la barra se va cuando no queda nada. */}
+        {showUnreadBar && (
+          <div className="jump-new unread-bar" role="toolbar" aria-label={t('chat.unreadBar')} data-testid="unread-bar">
+            <button onClick={() => stepUnread(-1)} aria-label={t('chat.unreadPrev')} title={t('chat.unreadPrev')}><i className="up"><Icon name="down" size={16} /></i></button>
+            <button className="count" onClick={() => stepUnread(0)} title={t('chat.unreadFirstHint')}>{pendingHere === 1 ? t('chat.unreadOne') : t('chat.unreadCount', { n: pendingHere })}</button>
+            <button onClick={() => stepUnread(1)} aria-label={t('chat.unreadNext')} title={t('chat.unreadNext')}><Icon name="down" size={16} /></button>
+            <button className="all" onClick={readEverything} title={t('chat.readAllHint')}><Icon name="checks" size={16} />{t('chat.readAll')}</button>
+          </div>
         )}
-        {nextTopic && !(nav.lineAbove && pendingHere > 0) && (
+        {nextTopic && !showUnreadBar && (
           <button className="jump-new jump-next-topic" onClick={goNextTopic} data-testid="next-topic">
             {t('topic.nextPending', { name: nextTopic.id ? topicById.get(nextTopic.id)?.name ?? '' : t('topic.general'), n: nextTopic.n })}
           </button>
@@ -1082,7 +1128,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         <div className="conv-bottom" ref={bottomBar}>
         {isSide && local?.loaded && !(local.messages ?? []).some((m) => m.kind === 'text') && <div className="side-empty">💬 {t('side.emptyChat')}</div>}
         {isSide && conv.canPost && composerEmpty && lastText && lastText.authorId !== d.me.id && (
-          <QuickReplies onSend={(q) => { atBottom.current = true; setCatchingUp(false); const { to, blocked } = answerFor(owedIn(conv), null); if (blocked) toast(t('ask.firstConfirm')); else void client.send(id, q, to?.messageId ?? null); }} onAsk={() => setAdding(true)} />
+          <QuickReplies onSend={(q) => { atBottom.current = true; setCatchingUp(false); const { to, blocked } = answerFor(owedIn(conv), null); if (blocked) toast(t('ask.firstConfirm')); else asMyself(id, 'do', () => void client.send(id, q, to?.messageId ?? null)); }} onAsk={() => setAdding(true)} />
         )}
         <div className="typing">{typers.length ? t(typers.length > 1 ? 'chat.typingMany' : 'chat.typingOne', { names: typers.join(', ') }) : ''}</div>
         <Composer conv={conv} title={title} input={input} handle={composer} embedded={!!embedded} isSide={isSide} ggDm={ggDm} canOpenIssues={canOpenIssues}

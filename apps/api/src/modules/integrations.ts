@@ -15,7 +15,7 @@ import type {
   CreateIntegrationInput, IncomingWebhookInput, IntegrationCommentInput, IntegrationCreateIssueInput, IntegrationDTO,
   IntegrationSecretDTO, IntegrationUpdateIssueInput, UpdateIntegrationInput, WebhookTaskInput,
 } from '@tiecoms/contracts';
-import { CLOSED_GROUP, conversationAccess } from '../access.ts';
+import { CLOSED_GROUP, conversationAccess, lockAccount, lockChats } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, forbidden, notFound, unauthorized, taskNotFound } from '../errors.ts';
@@ -68,7 +68,9 @@ async function assertIntegrationAdmin(c: Db, userId: string, conversationId: str
   return { workspaceId: r.workspace_id as string, owningOrgId: r.owning_org_id as string };
 }
 
-async function loadOwned(c: Db, userId: string, integrationId: string) {
+async function loadOwned(c: Tx, userId: string, integrationId: string) {
+  await c.query('SELECT 1 FROM conversations WHERE id = (SELECT conversation_id FROM integrations WHERE id = $1) FOR NO KEY UPDATE', [integrationId]);
+  await lockAccount(c, userId);
   const { rows } = await c.query(`${SELECT} WHERE ig.id = $1 AND ig.revoked_at IS NULL`, [integrationId]);
   if (!rows[0]) throw notFound('Integración');
   await assertIntegrationAdmin(c, userId, rows[0].conversation_id);
@@ -100,8 +102,9 @@ export async function listIntegrations(userId: string, conversationId: string) {
 export async function createIntegration(userId: string, conversationId: string, input: z.infer<typeof CreateIntegrationInput>) {
   if (input.outgoingUrl) validateOutgoingUrl(input.outgoingUrl);
   return tx(async (c) => {
+    await lockChats(c, [conversationId]);
+    await lockAccount(c, userId);
     const { workspaceId } = await assertIntegrationAdmin(c, userId, conversationId);
-    await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [conversationId]);
     const n = (await c.query('SELECT count(*)::int AS n FROM integrations WHERE conversation_id = $1 AND revoked_at IS NULL', [conversationId])).rows[0].n;
     if (n >= MAX_PER_GROUP) throw badRequest(`Máximo ${MAX_PER_GROUP} integraciones por grupo`);
     // El bot: participante del grupo (y del espacio, que es lo que exige el control de acceso), sin empresa y sin sesión.
@@ -162,7 +165,6 @@ export async function revokeIntegration(userId: string, integrationId: string) {
   await tx(async (c) => {
     const cur = await loadOwned(c, userId, integrationId);
     await c.query('UPDATE integrations SET revoked_at = now() WHERE id = $1', [integrationId]);
-    await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [cur.conversation_id]);
     await c.query('UPDATE conversation_memberships SET removed_at = now() WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [cur.conversation_id, cur.bot_user_id]);
     await c.query('UPDATE workspace_memberships SET revoked_at = now() WHERE workspace_id = $1 AND user_id = $2', [cur.workspace_id, cur.bot_user_id]);
     await appendMessage(c, { conversationId: cur.conversation_id, authorId: userId, kind: 'system', body: sys('integration.removed', { name: cur.name }) });

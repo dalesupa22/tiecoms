@@ -1,3 +1,4 @@
+import { useLoose } from '../unsaved.ts';
 import { Icon } from '../icons.tsx';
 import { useEffect, useRef, useState, type PointerEvent as RPointerEvent, type ReactNode } from 'react';
 import type { AskInput, AttachmentDTO } from '@tiecoms/contracts';
@@ -8,7 +9,6 @@ import { errorText, t, voiceDuration } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
 import { acquireBlob } from './Attachments.tsx';
 import { Modal } from '../ui.tsx';
-import { useLoose } from '../unsaved.ts';
 
 function VoicePreview({ blob }: { blob: Blob }) {
   const [url, setUrl] = useState<string | null>(null);

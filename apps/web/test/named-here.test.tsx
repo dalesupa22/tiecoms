@@ -15,7 +15,7 @@ vi.mock('../src/later.tsx', () => ({ openAnonHow: vi.fn() }));
 vi.mock('../src/asking.tsx', () => ({ onYes: vi.fn() }));
 vi.mock('../src/ui.tsx', () => ({ Avatar: () => null, personById: () => null }));
 
-const { anonModeOf, setWritesAnon } = await import('../src/anon-mode.ts');
+const { anonModeOf, setWritesAnon, tellsItIsMe } = await import('../src/anon-mode.ts');
 const { asMyself, comesFrom, NamedHere } = await import('../src/screens/AnonMode.tsx');
 const { shareToChat } = await import('../src/grid-actions.ts');
 const { toast } = await import('../src/menu.tsx');
@@ -61,6 +61,18 @@ describe('lo que sale con mi nombre', () => {
     expect(comesFrom({ id: 'hilo del hilo', parentId: 'hilo' } as any)).toEqual(['hilo', 'oculto']);
     expect(renderToStaticMarkup(<NamedHere id={comesFrom({ id: 'hilo del hilo', parentId: 'hilo' } as any)} />)).toContain(t('am.doName'));
     expect(comesFrom({ id: 'oculto', parentId: null } as any)).toEqual([]);
+  });
+  it('en un hilo de un grupo donde escribo en anónimo también pregunta y avisa: llamar, reaccionar, comentar', () => {
+    const run = vi.fn();
+    asMyself('hilo del hilo', 'do', run);
+    expect(run).not.toHaveBeenCalled();
+    expect(asked()).toHaveLength(1);
+    expect(renderToStaticMarkup(<NamedHere id="hilo" />)).toContain(t('am.doName'));
+  });
+  it('no se borra de una vez lo de mi nombre con lo de un alias, ni lo de dos alias', () => {
+    const named = { }, fox = { anon: { key: 'a' } } as any, deer = { anon: { key: 'b' } } as any;
+    for (const together of [[named, fox], [fox, deer]]) expect(tellsItIsMe(together)).toBe(true);
+    for (const together of [[named, named], [fox, fox], [fox], []]) expect(tellsItIsMe(together)).toBe(false);
   });
   it('la ventana desde donde se manda lo dice, para uno o para varios', () => {
     expect(renderToStaticMarkup(<NamedHere id="oculto" />)).toContain(t('am.doName'));

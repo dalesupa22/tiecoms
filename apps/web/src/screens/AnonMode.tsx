@@ -88,7 +88,7 @@ export function AnonBar({ mode, note, onName, onSend }: { mode: AnonMode; note: 
  * una caja (un hilo, una tarea, un comentario), se dice ahí mismo: <NamedHere>.
  */
 export function asMyself(where: string | null | readonly string[], what: 'react' | 'vote' | 'do', run: () => void) {
-  if ([where ?? []].flat().some(writesAnon)) askNamed(what, run); else run();
+  if (withParents(where).some(writesAnon)) askNamed(what, run); else run();
 }
 export const askNamed = (what: 'react' | 'vote' | 'do', run: () => void) => onYes(`${t(`am.${what}Ask`)} ${t(`am.${what}Name`)}`, t(`am.${what}Go`), run, true);
 
@@ -101,7 +101,13 @@ export function comesFrom(conv: ConversationDTO): string[] {
 
 /** Donde se escribe o se escoge algo que sale a un chat (o a varios) en el que escribo en anónimo: va con mi nombre. Se oye al salir: el foco cae más abajo. */
 export function NamedHere({ id }: { id?: string | null | readonly string[] }) {
-  return useWritesAnon(id ?? '') ? <p className="am-named" role="alert"><Icon name="person" size={16} />{t('am.doName')}</p> : null;
+  return useWritesAnon(withParents(id)) ? <p className="am-named" role="alert"><Icon name="person" size={16} />{t('am.doName')}</p> : null;
+}
+
+/** En un hilo vale lo del grupo del que cuelga: lo lee la misma gente. */
+function withParents(where: string | null | undefined | readonly string[]): string[] {
+  const all = client.getState().data?.conversations ?? [];
+  return [where ?? []].flat().flatMap((id) => { const conv = all.find((c) => c.id === id); return conv ? [id, ...comesFrom(conv)] : [id]; });
 }
 
 /** Pausar a quien lo escribió, sin saber quién es, y quitarle la pausa. `run` lo hace en el servidor. */

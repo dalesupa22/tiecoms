@@ -3,7 +3,7 @@
  * Con cerrarle el chat no basta: seguiría en la llamada, en los hilos que cuelgan del grupo, y adentro por la clave de una integración o la
  * llave de un agente.
  */
-import { CLOSED_GROUP, conversationAccess, ifAllowed } from '../access.ts';
+import { CLOSED_GROUP, conversationAccess, ifAllowed, lockChats } from '../access.ts';
 import { audit, enqueueOutbox, pool, tx, type Tx } from '../db.ts';
 import { exitCalls, hangUp, type CallExit } from './calls.ts';
 import { dropKey } from './integrations.ts';
@@ -11,7 +11,7 @@ import { appendMessage } from './messages.ts';
 import { ensureAdmin, membersChanged } from './workspaces.ts';
 
 /** Los hilos que cuelgan de esos chats, a cualquier nivel. Los sidechats no: son chats aparte. */
-async function threadsBelow(c: Tx, chats: string[]): Promise<string[]> {
+export async function threadsBelow(c: Tx, chats: string[]): Promise<string[]> {
   const { rows } = await c.query(
     `WITH RECURSIVE t AS (
        SELECT id FROM conversations WHERE parent_conversation_id = ANY($1) AND derive_kind IN ('same','internal','directive')
@@ -22,19 +22,20 @@ async function threadsBelow(c: Tx, chats: string[]): Promise<string[]> {
 
 /**
  * A quien sacan de un grupo sale también de los hilos que cuelgan de él, a cualquier nivel y aunque los haya abierto: ahí manda ahora alguien
- * que se queda. Sin aviso en cada uno: el del grupo lo cuenta.
+ * que se queda. Sin aviso en cada uno: el del grupo lo cuenta. Devuelve todos los hilos, también los que ya había dejado: ahí pudo quedar su
+ * clave o su agente, y para volver a entrar cuenta igual que la sacaron.
  */
 export async function leaveThreads(c: Tx, conversationId: string, targetId: string, actorId: string): Promise<string[]> {
-  const { rows } = await c.query(
-    `SELECT c.id FROM conversations c JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL
-      WHERE c.id = ANY($1) ORDER BY c.id FOR UPDATE OF c`, [await threadsBelow(c, [conversationId]), targetId]);
+  const threads = await threadsBelow(c, [conversationId]);
+  await lockChats(c, threads);
+  const { rows } = await c.query('SELECT conversation_id AS id FROM conversation_memberships WHERE conversation_id = ANY($1) AND user_id = $2 AND removed_at IS NULL', [threads, targetId]);
+  await c.query('UPDATE conversation_memberships SET removed_at = clock_timestamp(), removed_by = $3, can_manage = false, tag = NULL WHERE conversation_id = ANY($1) AND user_id = $2', [threads, targetId, actorId]);
   for (const { id } of rows) {
-    await c.query('UPDATE conversation_memberships SET removed_at = now(), removed_by = $3, can_manage = false, tag = NULL WHERE conversation_id = $1 AND user_id = $2', [id, targetId, actorId]);
     await enqueueOutbox(c, 'rooms.leave', { conversationId: id, userIds: [targetId] });
     await ensureAdmin(c, id);
     await membersChanged(c, id);
   }
-  return rows.map((r) => r.id);
+  return threads;
 }
 
 /** El agente sale de esos chats y queda escrito en cada uno, porque deja de contestar ahí (en texto: las apps instaladas no conocen una clave `sys` nueva). */
@@ -54,6 +55,18 @@ async function agentLeaves(c: Tx, agentId: string, conversationIds: string[], ac
 /** Quién tiene la llave de cada integración y de cada agente: quien la sacó de último, según la auditoría. */
 const HOLDERS = `(SELECT DISTINCT ON (a.target_id) a.target_id, a.actor_id FROM audit_events a
    WHERE a.action IN ('integration.created','integration.token_rotated','agent.created','agent.token_rotated') ORDER BY a.target_id, a.id DESC)`;
+
+/**
+ * Antes de suspenderla: toma los chats donde habrá que cerrarle algo. Van antes que su cuenta, que es el orden de todos (cuando alguien entra o sale
+ * de un chat, la base también toma a la persona después del chat); al revés, cada uno espera lo que tiene el otro, y a quien no para de pedir cosas
+ * no habría cómo suspenderla.
+ */
+export async function holdDoors(c: Tx, targetId: string) {
+  const { rows } = await c.query(
+    `SELECT ig.conversation_id AS id FROM integrations ig LEFT JOIN ${HOLDERS} h ON h.target_id = ig.id WHERE ig.revoked_at IS NULL AND ig.token_hint <> '' AND $1 = COALESCE(h.actor_id, ig.created_by)
+     UNION SELECT k.conversation_id FROM calls k JOIN call_participants p ON p.call_id = k.id AND p.user_id = $1 WHERE k.ended_at IS NULL`, [targetId]);
+  await lockChats(c, rows.map((r) => r.id));
+}
 
 /**
  * Le cierra lo que tenía en esos chats (`chats` null: la suspendieron, en todos) y devuelve lo que falta colgar después del commit (`hangUp`):
@@ -101,7 +114,7 @@ export async function expireGuests(): Promise<number> {
     const exits = await tx(async (c) => {
       const { rows } = await c.query(
         `SELECT c.id FROM conversations c JOIN conversation_memberships m ON m.conversation_id = c.id AND m.user_id = $2 AND m.removed_at IS NULL
-          WHERE c.workspace_id = $1 ORDER BY c.id FOR UPDATE OF c`, [g.space, g.id]);
+          WHERE c.workspace_id = $1 ORDER BY c.id FOR NO KEY UPDATE OF c`, [g.space, g.id]);
       const chats = rows.map((r) => r.id);
       // Pudieron darle más plazo mientras se esperaba el turno.
       if (!(await c.query('UPDATE workspace_memberships SET revoked_at = now() WHERE workspace_id = $1 AND user_id = $2 AND revoked_at IS NULL AND expires_at <= now()', [g.space, g.id])).rowCount) return null;
@@ -127,7 +140,7 @@ export async function keyChangesHands(c: Tx, agentId: string, holderId: string) 
   if ((await c.query(`SELECT 1 FROM ${HOLDERS} h WHERE h.target_id = $1 AND h.actor_id = $2`, [agentId, holderId])).rowCount) return;
   const { rows } = await c.query(
     `SELECT c.id, c.kind, c.last_message_seq AS now FROM conversation_memberships m JOIN conversations c ON c.id = m.conversation_id AND c.archived_at IS NULL
-      WHERE m.user_id = $1 AND m.removed_at IS NULL ORDER BY c.parent_conversation_id NULLS FIRST, c.id FOR UPDATE OF c`, [agentId]);
+      WHERE m.user_id = $1 AND m.removed_at IS NULL ORDER BY c.parent_conversation_id NULLS FIRST, c.id FOR NO KEY UPDATE OF c`, [agentId]);
   const lost: string[] = [];
   for (const chat of rows) {
     const a = await ifAllowed(conversationAccess(c, holderId, chat.id, 'read'));

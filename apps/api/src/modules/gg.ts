@@ -1,4 +1,4 @@
-import { conversationAccess } from '../access.ts';
+import { conversationAccess, ifAllowed } from '../access.ts';
 import { upload,claimForMessage,linkToMessage,fileInfo } from './attachments.ts';
 import { getObject } from '../storage.ts';
 import type { AssistantActionDTO, MessageDTO } from '@tiecoms/contracts';
@@ -69,6 +69,9 @@ export async function reply(messageId: string) {
       : `${asker.name.split(' ')[0]}, para responder aquí necesito tu permiso para usar IA. Ábreme en tu chat con gg y toca «Autorizar gg».`, replyTo));
     return;
   }
+  // gg responde con lo que puede leer quien pregunta: si entró «desde ahora», nada de antes.
+  const access = await ifAllowed(conversationAccess(pool, asker.id, conv.id, 'read'));
+  if (!access || Number(m.seq) <= access.historyFromSeq) return;
   let history: { role: 'user' | 'assistant'; content: string }[];
   let scopeName: string | null = null;
   if (inDm) {

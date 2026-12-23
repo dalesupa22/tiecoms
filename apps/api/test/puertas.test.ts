@@ -1,11 +1,14 @@
 /**
  * CH125 Las puertas que quedaban abiertas al sacar a alguien o suspenderlo. El número de cada prueba es el de docs/CH125-PUERTAS.md.
- * Necesita la base (DATABASE_URL) y el API (API_URL) con CALLS_PROVIDER=fake, su worker y fake-s3; lo de gg, fake-voice (FAKE_VOICE_URL).
+ * Necesita la base (DATABASE_URL) y el API (API_URL) con CALLS_PROVIDER=fake, su worker y fake-s3; lo de gg, fake-voice (FAKE_VOICE_URL); la transcripción,
+ * CALLS_STT_PROVIDER=fake.
  */
-import { execFileSync } from 'node:child_process';
+import { execFile } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
+import type { PoolClient } from 'pg';
 import { io } from 'socket.io-client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { BootstrapDTO, ConversationDTO, MessageDTO } from '@tiecoms/contracts';
@@ -80,6 +83,11 @@ const add = (a: Actor, conv: string, id: string, history = 'all') => ok(a, `/con
 const out = (a: Actor, conv: string, who: Actor) => ok(a, `/conversations/${conv}/members/${who.id}`, undefined, 'DELETE');
 const role = (who: Actor, r: string) => ok(ana, `/organizations/${ana.orgId}/members/${who.id}/role`, { role: r }, 'PUT');
 const suspend = (who: Actor) => ok(ana, `/organizations/${ana.orgId}/members/${who.id}/suspend`, {});
+/** La suspende quien modera por SSH, por un reporte de `by`. */
+const moderate = async (by: Actor, who: Actor) => {
+  const [{ id }] = await sql("INSERT INTO safety_reports (reporter_id, reported_user_id, reason) VALUES ($1, $2, 'Prueba') RETURNING id", [by.id, who.id]);
+  await promisify(execFile)(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/moderation-cli.ts', import.meta.url)), 'resolve', id, 'suspend-user', 'Motivo de prueba'], { timeout: 20_000 });
+};
 const reactivate = async (who: Actor) => {
   await ok(ana, `/organizations/${ana.orgId}/members/${who.id}/reactivate`, {});
   who.token = (await call('/auth/login', { body: { email: mail(who.name), password: 'clave-segura-123', device: device() } })).json.accessToken;
@@ -100,6 +108,26 @@ async function settled() {
   for (let i = 0; i < 200 && (await sql('SELECT 1 FROM outbox WHERE dispatched_at IS NULL AND created_at <= $1 LIMIT 1', [at])).length; i++) await wait(50);
   await wait(80);
 }
+/** Deja `before` a medias, pide `attempt`, hace `after` y termina: lo que se cruza, se cruza siempre igual. Si `after` tiene que esperar a la petición, es que cada uno tiene lo del otro. */
+async function crossing<T>(before: (c: PoolClient) => Promise<unknown>, attempt: () => Promise<T>, after?: (c: PoolClient) => Promise<unknown>): Promise<T> {
+  const c = await pool.connect();
+  try {
+    await c.query("BEGIN; SET LOCAL lock_timeout = '300ms'");
+    await before(c);
+    const trying = attempt();
+    await wait(700);
+    await after?.(c);
+    await c.query('COMMIT');
+    return await trying;
+  } finally { await c.query('ROLLBACK'); c.release(); }
+}
+const hold = (conv: string) => (c: PoolClient) => c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [conv]);
+/** Ana la está sacando de ese chat y todavía no termina. */
+const removing = (conv: string, who: Actor) => async (c: PoolClient) => {
+  await hold(conv)(c);
+  await c.query('UPDATE conversation_memberships SET removed_at = clock_timestamp(), removed_by = $3 WHERE conversation_id = $1 AND user_id = $2', [conv, who.id, ana.id]);
+};
+const isIn = async (conv: string, id: string) => (await sql('SELECT 1 FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2 AND removed_at IS NULL', [conv, id])).length > 0;
 /** Una app conectada: junta lo que le llega en vivo. */
 async function live(a: Actor) {
   const events: any[] = [], socket = io(API, { path: '/api/socket.io', transports: ['websocket'], auth: { token: a.token } });
@@ -190,6 +218,26 @@ describe('1 · un enlace vale mientras quien lo hizo pueda hacerlo hoy', () => {
     await enter(yan, (await resend(c.id)).token);
     expect(await people(ana, g.conv)).toContain(yan.id);
   });
+
+  it('reenviarse su invitación no le devuelve el grupo a quien sacaron; a una persona nueva se la reenvía quien dirige, aunque no esté en él', async () => {
+    const g = await client(ana, 'Glorieta', [beto]), S = `/workspaces/${g.ws}/invitations`, invite = (name: string) => ok(ana, S, { role: 'member', conversationIds: [g.conv], email: mail(name), history: 'all' });
+    const [suya, deNina] = [await invite('Leo'), await invite('Nina')], leo = await signup('Leo'), nina = await signup('Nina');
+    // Entró por otro enlace y es la primera persona de su empresa: queda dirigiendo el espacio, y ve y reenvía las invitaciones pendientes.
+    await enter(leo, await spaceLink(ana, g.ws, [g.conv], { multiUse: false }));
+    await out(ana, g.conv, leo);
+    await sql('UPDATE invitations SET email_sent_at = NULL WHERE workspace_id = $1', [g.ws]);
+    await dead(leo, (await ok(leo, `${S}/${suya.id}/resend`, {})).token);
+    await enter(nina, (await ok(leo, `${S}/${deNina.id}/resend`, {})).token);
+    expect([await isIn(g.conv, leo.id), await isIn(g.conv, nina.id)]).toEqual([false, true]);
+  });
+
+  it('abrir el enlace de otro grupo no le quita el cargo a quien dirige el espacio', async () => {
+    const g = await client(ana, 'Torre'), otro = await inSpace(ana, g.ws, 'Sótano', []), rosa = await signup('Rosa'), link = (conv: string) => spaceLink(ana, g.ws, [conv], { multiUse: false });
+    // Es la primera persona de su empresa en ese espacio.
+    await enter(rosa, await link(g.conv));
+    for (const who of [rosa, ana]) await enter(who, await link(otro));
+    expect((await sql('SELECT role FROM workspace_memberships WHERE workspace_id = $1 AND user_id = ANY($2) ORDER BY role', [g.ws, [ana.id, rosa.id]])).map((r) => r.role)).toEqual(['admin', 'lead']);
+  });
 });
 
 describe('2 · a quien sacó otra persona', () => {
@@ -212,10 +260,16 @@ describe('2 · a quien sacó otra persona', () => {
     expect(await people(ana, g.conv)).toEqual(ids([ana, beto, dani, otto]));
   });
 
+  it('un enlace hecho mientras la sacaban es de antes', async () => {
+    const g = await client(ana, 'Muelle', [caro]), hilo = await derive(ana, g.conv, (await send(ana, g.conv, 'Tema')).id), links: string[] = [];
+    await crossing(hold(g.conv), () => out(ana, g.conv, caro), async () => { for (const conv of [g.conv, hilo]) links.push(await spaceLink(ana, g.ws, [conv])); });
+    for (const link of links) await dead(caro, link);
+  });
+
   it('la migración llena quién sacó a quienes salieron antes, y se puede repetir', async () => {
     const g = await group(beto, 'Archivo', [caro, dani, elsa]), who = async () => Object.fromEntries(
       (await sql('SELECT user_id, removed_by FROM conversation_memberships WHERE conversation_id = $1', [g])).map((r) => [r.user_id, r.removed_by]));
-    const fill = /UPDATE conversation_memberships m SET removed_by[\s\S]*?;/.exec(readFileSync(new URL('../migrations/142_puertas.sql', import.meta.url), 'utf8'))![0];
+    const [fill, clean] = readFileSync(new URL('../migrations/142_puertas.sql', import.meta.url), 'utf8').match(/^UPDATE [\s\S]*?;$/gm) as [string, string];
     await out(beto, g, caro);
     await out(elsa, g, elsa);
     // Lo sacaron, volvió y se fue solo: cuenta lo último.
@@ -224,13 +278,26 @@ describe('2 · a quien sacó otra persona', () => {
     await out(dani, g, dani);
     const said = { [beto.id]: null, [caro.id]: beto.id, [elsa.id]: elsa.id, [dani.id]: dani.id };
     expect(await who()).toEqual(said);
-    await sql('UPDATE conversation_memberships SET removed_by = NULL WHERE conversation_id = $1', [g]);
+    // El API anterior no toca la columna, y la hora de salida es la misma que deja en la auditoría.
+    await sql(`UPDATE conversation_memberships m SET removed_by = NULL, removed_at = (SELECT max(a.created_at) FROM audit_events a
+      WHERE a.action = 'conversation.member_removed' AND a.target_id = m.conversation_id AND a.meta->>'targetId' = m.user_id::text) WHERE m.conversation_id = $1`, [g]);
     await sql(fill);
     expect(await who()).toEqual(said);
-    // El API anterior no toca la columna: lo que dejó viejo también se corrige al repetirla.
-    await sql('UPDATE conversation_memberships SET removed_by = $2 WHERE conversation_id = $1 AND removed_at IS NOT NULL', [g, ana.id]);
-    await sql(fill);
+    // Lo que dejó viejo también se corrige al repetirla: a quién sacó otra persona, y a quién volvió a sumar.
+    await sql('UPDATE conversation_memberships SET removed_by = $2 WHERE conversation_id = $1', [g, ana.id]);
+    for (const q of [fill, clean]) await sql(q);
     expect(await who()).toEqual(said);
+  });
+
+  it('a quien se le vence el acceso al espacio no la sacó nadie: al renovárselo, el enlace de siempre le abre', async () => {
+    const g = await client(ana, 'Vigía', [elsa]);
+    // La había sacado otra persona y el API anterior la volvió a sumar sin borrar quién.
+    await sql('UPDATE conversation_memberships SET removed_by = $3 WHERE conversation_id = $1 AND user_id = $2', [g.conv, elsa.id, ana.id]);
+    await sql("UPDATE workspace_memberships SET expires_at = now() - interval '1 minute' WHERE workspace_id = $1 AND user_id = $2", [g.ws, elsa.id]);
+    await sql("INSERT INTO jobs (kind, dedupe_key) VALUES ('housekeeping.expire_guests', $1)", [randomUUID()]);
+    for (let i = 0; i < 100 && await isIn(g.conv, elsa.id); i++) await wait(100);
+    expect(await sql('SELECT removed_at IS NULL AS sigue, removed_by FROM conversation_memberships WHERE conversation_id = $1 AND user_id = $2', [g.conv, elsa.id])).toEqual([{ sigue: false, removed_by: null }]);
+    await enter(elsa, g.link);
   });
 });
 
@@ -324,10 +391,12 @@ describe('6 · al sacar a alguien', () => {
   const guestIn = async (link: string, name: string) => call(`/call-links/${link}/join`, { body: { name } });
   const guestBeat = async (g: any) => (await call(`/call-guests/${g.guestId}/heartbeat`, { body: { secret: g.secret } })).json.error?.code;
 
-  it('sale de la llamada con sus invitados y su enlace; quien está invitado a la llamada sigue', async () => {
+  const listed = async (a: Actor, id: string) => (await ok(a, '/calls')).calls.some((x: any) => x.call.id === id);
+
+  it('sale de la llamada con sus invitados, y los enlaces de esa llamada ya no le sirven; quien está invitado a la llamada sigue', async () => {
     const g = await group(beto, 'Turno', [caro, elsa]), id = (await ok(beto, `/conversations/${g}/call`, { kind: 'audio' })).call.id;
     await ok(caro, `/calls/${id}/join`, {});
-    const link = (await ok(caro, `/calls/${id}/link`, {})).token, suyo = (await guestIn(link, 'Visita')).json, deBeto = (await guestIn((await ok(beto, `/calls/${id}/link`, {})).token, 'Otra')).json;
+    const link = (await ok(caro, `/calls/${id}/link`, {})).token, pegado = (await ok(beto, `/calls/${id}/link`, {})).token, suyo = (await guestIn(link, 'Visita')).json, deBeto = (await guestIn(pegado, 'Otra')).json;
     await ok(beto, `/calls/${id}/invite`, { userIds: [dani.id] });
     await ok(dani, `/calls/${id}/join`, {});
     const l = await live(caro);
@@ -339,6 +408,9 @@ describe('6 · al sacar a alguien', () => {
     expect([no.status, no.json.error?.code]).toEqual([409, 'not_in_call']);
     await fails(caro, 404, `/calls/${id}/join`, {});
     expect([(await guestIn(link, 'Una más')).status, (await call(`/call-links/${link}`)).json.active, await guestBeat(suyo), await guestBeat(deBeto)]).toEqual([410, false, 'not_in_call', undefined]);
+    // Con el que otra persona había pegado en el chat tampoco; uno nuevo sí sirve. Y en su lista no ve quién está ahora.
+    expect([(await guestIn(pegado, 'Yo no fui')).status, (await guestIn((await ok(beto, `/calls/${id}/link`, {})).token, 'Nueva')).status]).toEqual([410, 200]);
+    expect([await listed(caro, id), await listed(dani, id)]).toEqual([false, true]);
     l.events.length = 0;
     await ok(elsa, `/calls/${id}/join`, {});
     await settled();
@@ -346,12 +418,12 @@ describe('6 · al sacar a alguien', () => {
     l.close();
     expect((await beat(dani, id)).status).toBe(200);
     const now = await inCall(beto, g);
-    expect([[...now.activeUserIds].sort(), now.guests.map((x: any) => x.name)]).toEqual([ids([beto, dani, elsa]), ['Otra']]);
+    expect([[...now.activeUserIds].sort(), now.guests.map((x: any) => x.name)]).toEqual([ids([beto, dani, elsa]), ['Otra', 'Nueva']]);
     // Al proveedor se le pide quitar todo lo de quien sale: su dispositivo y el invitado de su enlace.
     const c = await pool.connect();
     try {
       await c.query('BEGIN');
-      expect((await exitCalls(c, beto.id, [g], true)).map((x) => x.attendees.length)).toEqual([2]);
+      expect((await exitCalls(c, beto.id, [g], true)).map((x) => x.attendees.length)).toEqual([3]);
     } finally { await c.query('ROLLBACK'); c.release(); }
   });
 
@@ -369,24 +441,25 @@ describe('6 · al sacar a alguien', () => {
     // Sale la última: termina ya, sin esperar al que limpia.
     await out(ana, g, ana);
     expect((await sql('SELECT ended_at FROM calls WHERE id = $1', [otra]))[0].ended_at).not.toBeNull();
+    expect(await listed(elsa, otra)).toBe(true);
     const c = await client(beto, 'Ronda', [caro]), id = (await ok(caro, `/conversations/${c.conv}/call`, { kind: 'audio' })).call.id;
     expect((await beat(caro, id)).status).toBe(200);
     await sql('UPDATE workspace_memberships SET revoked_at = now() WHERE workspace_id = $1 AND user_id = $2', [c.ws, caro.id]);
     expect((await beat(caro, id)).json.error?.code).toBe('not_in_call');
   });
 
-  it('entrar a la llamada justo cuando lo sacan no lo deja dentro', async () => {
-    const g = await group(beto, 'Relevo', [caro]), id = (await ok(beto, `/conversations/${g}/call`, { kind: 'audio' })).call.id, c = await pool.connect();
-    try {
-      await c.query('BEGIN');
-      await c.query('SELECT 1 FROM conversations WHERE id = $1 FOR UPDATE', [g]);
-      await c.query('UPDATE conversation_memberships SET removed_at = now() WHERE conversation_id = $1 AND user_id = $2', [g, caro.id]);
-      const joining = call(`/calls/${id}/join`, { token: caro.token, body: {} });
-      await wait(700);
-      await c.query('COMMIT');
-      expect((await joining).status).toBe(404);
-    } finally { c.release(); }
-    expect((await inCall(beto, g)).activeUserIds).toEqual([beto.id]);
+  it('entrar a la llamada justo cuando la sacan no la deja dentro, ni al invitado que entra por un enlace que muere en ese momento', async () => {
+    const g = await group(beto, 'Relevo', [caro]), id = (await ok(beto, `/conversations/${g}/call`, { kind: 'audio' })).call.id;
+    expect((await crossing(hold(g), () => call(`/calls/${id}/join`, { token: caro.token, body: {} }), removing(g, caro))).status).toBe(404);
+    const link = async () => (await ok(beto, `/calls/${id}/link`, {})).token as string, kill = (c: PoolClient) => c.query('UPDATE call_links SET revoked_at = now() WHERE call_id = $1', [id]);
+    const [uno, dos] = [await link(), await link()];
+    // El enlace muere antes de anotarlo; y después, mientras se conecta.
+    const got = [await crossing(kill, () => guestIn(uno, 'Primero'))];
+    await sql('UPDATE call_links SET revoked_at = NULL WHERE call_id = $1', [id]);
+    got.push(await crossing(hold(g), () => guestIn(dos, 'Segundo'), async (c) => { await kill(c); await c.query('UPDATE call_guests SET left_at = now() WHERE call_id = $1', [id]); }));
+    expect(got.map((r) => r.status)).toEqual([410, 410]);
+    const now = await inCall(beto, g);
+    expect([now.activeUserIds, now.guests]).toEqual([[beto.id], undefined]);
   });
 
   it('sale de los hilos, a cualquier nivel, y el que abrió queda en manos de quien sigue', async () => {
@@ -438,6 +511,20 @@ describe('6 · al sacar a alguien', () => {
     expect(JSON.stringify(await ok(elsa, `/issues/${suya}`))).toContain('Liquidación final');
   });
 
+  it('moverla a otro chat o volverla restringida no se la devuelve; volver a dársela, sí', async () => {
+    const [g, otro] = [await group(beto, 'Obra', [caro, elsa]), await group(beto, 'Patio', [caro])], S = (id: string) => `/issues/${id}`, edit = (id: string, body: object) => ok(beto, S(id), body, 'PATCH');
+    const task = async (title: string, visibility: string) => { const t = await ok(beto, `/conversations/${g}/issues`, { title, visibility, assigneeIds: [elsa.id] }); return (t.id ?? t.issue.id) as string; };
+    const [movida, abierta, devuelta] = [await task('Planos', 'private'), await task('Cemento', 'all'), await task('Pintura', 'private')];
+    await out(beto, g, elsa);
+    await edit(movida, { conversationId: otro });
+    await edit(abierta, { visibility: 'private' });
+    for (const id of [movida, abierta, devuelta]) await fails(elsa, 404, S(id));
+    // A quien ya no la ve no la muestra entre quienes la ven.
+    expect((await ok(beto, S(devuelta))).issue.viewerIds).toEqual([beto.id]);
+    await edit(devuelta, { assigneeIds: [elsa.id] });
+    expect((await ok(elsa, S(devuelta))).issue.viewerIds.sort()).toEqual(ids([beto, elsa]));
+  });
+
   it('a quien se le venció el acceso al espacio tampoco le quedan', async () => {
     const g = await client(beto, 'Mudanza', [elsa]), title = `Inventario ${run}`, t = await ok(beto, `/conversations/${g.conv}/issues`, { title, visibility: 'private', assigneeIds: [elsa.id] }), id = t.id ?? t.issue.id, l = await live(elsa);
     await ok(elsa, `/issues/${id}`);
@@ -451,17 +538,20 @@ describe('6 · al sacar a alguien', () => {
     l.close();
   });
 
-  it('las tareas en común de un grupo de WhatsApp son solo las que todavía puede ver', async () => {
+  it('la ficha de un grupo de WhatsApp muestra solo las tareas que todavía puede ver', async () => {
     const g = await group(beto, 'Despacho', [caro, elsa]), phone = `57301${String(Date.now()).slice(-7)}`, jid = `120363${Date.now()}@g.us`;
     await ok(beto, `/conversations/${g}/issues`, { title: 'Guías del lunes', assigneeIds: [elsa.id, caro.id] });
+    await ok(elsa, `/conversations/${g}/issues`, { title: 'Peajes del martes' });
     await sql('UPDATE users SET profile_phone = $2 WHERE id = $1', [caro.id, `+${phone}`]);
     const [{ id: account }] = await sql(
       "INSERT INTO wa_accounts (user_id, label, kind, status, privacy_synced_at, lease_owner, lease_until) VALUES ($1,'Personal','personal','connected',now(),'prueba',now() + interval '1 hour') RETURNING id", [elsa.id]);
     await sql('INSERT INTO wa_chats (account_id, jid, name, is_group, wa_locked, members) VALUES ($1,$2,$3,true,false,$4)', [account, jid, 'Ruta', JSON.stringify([{ jid: `${phone}@s.whatsapp.net`, pn: `${phone}@s.whatsapp.net` }])]);
-    const common = async () => JSON.stringify(await ok(elsa, `/whatsapp/chats/${account}/${encodeURIComponent(jid)}/companies`)).includes('Guías del lunes');
-    expect(await common()).toBe(true);
+    // La que ella creó desde ese grupo de WhatsApp.
+    await sql("UPDATE issues SET wa_account_id = $1, wa_chat_jid = $2 WHERE title = 'Peajes del martes' AND conversation_id = $3", [account, jid, g]);
+    const shown = async () => { const page = JSON.stringify(await ok(elsa, `/whatsapp/chats/${account}/${encodeURIComponent(jid)}/companies`)); return ['Guías del lunes', 'Peajes del martes'].map((t) => page.includes(t)); };
+    expect(await shown()).toEqual([true, true]);
     await out(beto, g, elsa);
-    expect(await common()).toBe(false);
+    expect(await shown()).toEqual([false, false]);
   });
 });
 
@@ -489,6 +579,8 @@ describe('7 · el agente que maneja con su llave', () => {
     await out(beto, g, pia);
     expect(await inside()).toEqual([false, false, false]);
     expect((await mcpRead(bot.token, g)).includes('La cifra es 900')).toBe(false);
+    // El aviso va en el grupo y no en cada hilo.
+    expect((await messages(beto, hilo)).filter((m) => /salió del chat/.test(m.body))).toEqual([]);
   });
 
   it('una llave nueva no le abre a quien la saca los chats donde no está; a quien ya la tenía no le cambia nada', async () => {
@@ -549,6 +641,24 @@ describe('8 · integraciones y enlaces de archivos', () => {
     expect([await opens(deElsa), await opens(sinMandar)]).toEqual([200, 200]);
   });
 
+  it('también se cierra lo que dejó en un hilo del que se había ido antes: su clave, su agente y los enlaces', async () => {
+    const ciro = await colleague(ana, 'Ciro'), { ws } = await client(ciro, 'Fundición', [beto]);
+    await role(ciro, 'admin');
+    const bot = await ok(ciro, `/organizations/${ana.orgId}/agents`, { name: `fogón ${run}` }), g = await inSpace(beto, ws, 'Moldes', [ciro]);
+    await role(ciro, 'member');
+    const hilo = await derive(beto, g, (await send(beto, g, 'La cifra es 400')).id);
+    await add(beto, hilo, bot.agentId);
+    await send(beto, hilo, 'La cifra es 400');
+    const ig = await ok(ciro, `/conversations/${hilo}/integrations`, { name: 'Horno' }), link = await spaceLink(beto, ws, [hilo]);
+    await out(ciro, hilo, ciro);
+    // Se fue por su cuenta: sigue en el grupo, y lo suyo sigue andando.
+    const works = async () => [await igStatus(ig.token), (await mcpRead(bot.token, hilo)).includes('La cifra es 400')];
+    expect(await works()).toEqual([200, true]);
+    await out(beto, g, ciro);
+    expect(await works()).toEqual([401, false]);
+    await dead(ciro, link);
+  });
+
   it('al suspender a quien tenía la clave deja de servir; si otra persona la había renovado, no', async () => {
     const ugo = await colleague(ana, 'Ugo'), { conv } = await client(ugo, 'Planta', [beto]);
     const [una, otra] = [await ok(ugo, `/conversations/${conv}/integrations`, { name: 'Horno' }), await ok(ugo, `/conversations/${conv}/integrations`, { name: 'Banda' })];
@@ -563,10 +673,120 @@ describe('8 · integraciones y enlaces de archivos', () => {
     const ig = await ok(iris, `/conversations/${conv}/integrations`, { name: 'Balanza' }), bot = await ok(iris, `/organizations/${ana.orgId}/agents`, { name: `farol ${run}` });
     await ok(iris, `/conversations/${conv}/call`, { kind: 'audio' });
     expect([await igStatus(ig.token), await mcpStatus(bot.token), (await current()).activeUserIds]).toEqual([200, 200, [iris.id]]);
-    const [{ id }] = await sql("INSERT INTO safety_reports (reporter_id, reported_user_id, reason) VALUES ($1, $2, 'Prueba') RETURNING id", [beto.id, iris.id]);
-    execFileSync(process.execPath, ['--import', 'tsx', fileURLToPath(new URL('../src/moderation-cli.ts', import.meta.url)), 'resolve', id, 'suspend-user', 'Motivo de prueba'], { timeout: 20_000 });
+    await moderate(beto, iris);
     expect([await igStatus(ig.token), await mcpStatus(bot.token), await current()]).toEqual([401, 401, null]);
     expect((await messages(beto, conv)).at(-1)).toMatchObject({ kind: 'system', body: expect.stringMatching(/^La clave de la integración «Balanza» dejó de servir/) });
+  });
+});
+
+describe('lo que se cruza con sacarla o suspenderla', () => {
+  const agents = () => `/organizations/${ana.orgId}/agents`;
+  const asks = (a: Actor, path: string, body: object = {}, method?: string) => () => call(path, { token: a.token, body, method });
+
+  it('lo que pide mientras la sacan no la deja adentro ni con una clave', async () => {
+    const { ws } = await client(beto, 'Rampa', [ana, caro]), g = await inSpace(ana, ws, 'Turnos', [beto, caro]), mesa = (await ok(ana, '/chats', { userIds: ids([beto, caro]), name: 'Mesa' })).id;
+    const m = await send(beto, g, 'Un tema'), ig = await ok(beto, `/conversations/${g}/integrations`, { name: 'Mesa' });
+    const suya = (await ok(ana, `/workspaces/${ws}/invitations`, { role: 'member', conversationIds: [g], email: mail('Leo2'), history: 'all' })).id;
+    await sql('UPDATE invitations SET email = $2, email_sent_at = NULL WHERE id = $1', [suya, mail('Beto')]);
+    const tries: [string, string, string, object][] = [
+      ['clave nueva', g, `/conversations/${g}/integrations`, { name: 'Otra' }],
+      ['renovar la clave', g, `/integrations/${ig.integration.id}/rotate`, {}],
+      ['enlace', g, `/invitations/${await spaceLink(ana, ws, [g])}/accept`, {}],
+      ['enlace de la empresa', g, `/invitations/${await orgLink(ana, [g])}/accept`, {}],
+      ['sumarse sola', mesa, `/conversations/${mesa}/members`, { userIds: [beto.id], history: 'all' }],
+      ['abrir un hilo', g, `/conversations/${g}/derive`, { messageId: m.id, kind: 'same', name: 'Aparte' }],
+    ];
+    // Pide cuando ya la estaban sacando; y antes, con su petición esperando.
+    const got: Record<string, unknown> = {};
+    for (const [what, conv, path, body] of tries) for (const [when, before, after] of [['ya', removing(conv, beto)], ['antes', hold(conv), removing(conv, beto)]] as const) {
+      const r = await crossing(before, asks(beto, path, body), after).catch((e) => ({ status: e.message }));
+      got[`${what}, ${when}`] = [r.status, await isIn(conv, beto.id)];
+      await sql('UPDATE conversation_memberships SET removed_at = NULL, removed_by = NULL WHERE conversation_id = $1 AND user_id = $2', [conv, beto.id]);
+    }
+    const no: Record<string, number> = { 'clave nueva': 403, 'renovar la clave': 403, enlace: 409, 'enlace de la empresa': 409, 'sumarse sola': 404, 'abrir un hilo': 404 };
+    expect(got).toEqual(Object.fromEntries(Object.entries(no).flatMap(([what, status]) => ['ya', 'antes'].map((when) => [`${what}, ${when}`, [status, false]]))));
+    // Reenviarse la invitación sale, pero ese enlace a ella no le abre.
+    const again = await crossing(removing(g, beto), asks(beto, `/workspaces/${ws}/invitations/${suya}/resend`));
+    expect(again.status).toBe(200);
+    await dead(beto, again.json.token);
+    // Otra persona abre un «Con quien dirige» desde un mensaje de quien están sacando: ya no entra.
+    const deCaro = await send(caro, g, 'Otro tema');
+    const aparte = await crossing(removing(g, caro), asks(ana, `/conversations/${g}/derive`, { messageId: deCaro.id, kind: 'directive', name: 'Aparte' }));
+    expect(aparte.status).toBe(200);
+    expect([await isIn(aparte.json.id, caro.id), await isIn(aparte.json.id, beto.id)]).toEqual([false, true]);
+  });
+
+  it('mientras la suspenden no saca llaves ni claves ni entra a una llamada; la que alcanzó a sacar deja de servir', async () => {
+    const max = await colleague(ana, 'Max'), { conv } = await client(max, 'Caldera', [ana]);
+    await role(max, 'admin');
+    const bot = await ok(max, agents(), { name: `chispa ${run}` }), id = (await ok(ana, `/conversations/${conv}/call`, { kind: 'audio' })).call.id;
+    const disable = (c: PoolClient) => c.query('UPDATE users SET disabled_at = now() WHERE id = $1', [max.id]), got: unknown[] = [];
+    for (const ask of [asks(max, agents(), { name: `brasa ${run}` }), asks(max, `${agents()}/${bot.agentId}/token`), asks(max, `/conversations/${conv}/integrations`, { name: 'Mesa' }), asks(max, `/calls/${id}/join`)]) {
+      const r = await crossing(disable, ask);
+      got.push([r.status, r.json.error?.code]);
+      await sql('UPDATE users SET disabled_at = NULL WHERE id = $1', [max.id]);
+    }
+    expect(got).toEqual(Array(4).fill([403, 'account_disabled']));
+    // Sacaba otra llave cuando llegó la suspensión: la espera, y se la cierra.
+    const [rotated, suspended] = await crossing((c) => c.query('SELECT 1 FROM users WHERE id = $1 FOR UPDATE', [bot.agentId]), async () => {
+      const rotating = asks(max, `${agents()}/${bot.agentId}/token`)();
+      await wait(300);
+      return Promise.all([rotating, asks(ana, `/organizations/${ana.orgId}/members/${max.id}/suspend`)()]);
+    });
+    expect([rotated.status, suspended.status, await mcpStatus(rotated.json.token)]).toEqual([200, 200, 401]);
+  });
+
+  it('quien escribe en un hilo no espera a quien tiene tomado el chat de donde salió', async () => {
+    const { ws } = await client(ana, 'Prensa', [beto]), g = await inSpace(ana, ws, 'Turno', [beto]), id = (await ok(ana, `/conversations/${g}/call`, { kind: 'audio' })).call.id, directo = (await ok(ana, '/directs', { userId: beto.id })).id;
+    const ig = (await ok(ana, `/conversations/${g}/integrations`, { name: 'Mesa' })).integration.id, { id: tarea } = await ok(ana, `/conversations/${g}/issues`, { title: 'Algo' });
+    // Al escribir en él, la base comprueba que ese chat exista. Si eso espera, y quien tiene el chat está esperando el hilo, como al sacar a alguien, se traban.
+    for (const ask of [asks(ana, `/integrations/${ig}/rotate`), asks(ana, `/calls/${id}/join`), asks(ana, `/issues/${tarea}/comments`, { body: 'hola' }), asks(ana, `/conversations/${g}/topics`, { name: 'Caja' }),
+      asks(ana, `/blocks/${beto.id}`, {}, 'PUT'), asks(ana, `/conversations/${g}/members/${beto.id}`, {}, 'DELETE')])
+      expect((await crossing((c) => c.query('LOCK TABLE audit_events, conversation_events, call_participants IN SHARE MODE'), ask, (c) => c.query('SELECT 1 FROM conversations WHERE id = ANY($1) FOR KEY SHARE', [[g, directo]]))).status).toBe(200);
+    await ok(ana, `/blocks/${beto.id}`, undefined, 'DELETE');
+    expect(await isIn(g, beto.id)).toBe(false);
+  });
+
+  it('en una llamada, cada petición toma el chat antes que nada de la llamada, como quien la está sacando', async () => {
+    const g = await group(ana, 'Central', [beto]), id = (await ok(ana, `/conversations/${g}/call`, { kind: 'audio' })).call.id;
+    await ok(beto, `/calls/${id}/join`, {});
+    const { guestId, secret } = (await call(`/call-links/${(await ok(ana, `/calls/${id}/link`, {})).token}/join`, { body: { name: 'Visita' } })).json;
+    const free = async (c: PoolClient) => { for (const rows of ['calls WHERE id', 'call_participants WHERE call_id', 'call_guests WHERE call_id']) await c.query(`SELECT 1 FROM ${rows} = $1 FOR UPDATE`, [id]); };
+    for (const ask of [...(process.env.CALLS_STT_PROVIDER ? [asks(beto, `/calls/${id}/transcription`, { on: true })] : []), asks(beto, `/calls/${id}/leave`), () => call(`/call-guests/${guestId}/leave`, { body: { secret } }), asks(ana, `/calls/${id}/end`)])
+      expect((await crossing(hold(g), ask, free)).status).toBe(200);
+  });
+
+  it.each([['su empresa', 'Lola'], ['quien modera por SSH', 'Lila']])('a quien no para de pedir cosas se la puede sacar del grupo y la puede suspender %s, y no le queda nada andando', async (from, name) => {
+    const lola = await colleague(ana, name), { ws, conv: suyo } = await client(lola, 'Molino', [ana]), g = await inSpace(ana, ws, 'Tolva', [lola]), hilo = await derive(lola, g, (await send(lola, g, 'Un tema')).id);
+    await role(lola, 'admin');
+    const bots: string[] = [], keys: string[] = [], calls: string[] = [];
+    for (const n of [1, 2]) bots.push((await ok(lola, agents(), { name: `mecha ${n} ${name} ${run}` })).agentId);
+    for (const conv of [suyo, g, hilo]) {
+      keys.push((await ok(lola, `/conversations/${conv}/integrations`, { name: 'Mesa' })).integration.id);
+      calls.push((await ok(ana, `/conversations/${conv}/call`, { kind: 'audio' })).call.id);
+    }
+    const { id: tarea } = await ok(ana, `/conversations/${hilo}/issues`, { title: 'Algo' });
+    // Cuántas veces la base encontró a dos esperándose y tuvo que tumbar a uno. Lo cuenta con un segundo de demora.
+    const crossed = async () => { await wait(1100); return (await sql('SELECT deadlocks::int AS n FROM pg_stat_database WHERE datname = current_database()'))[0].n as number; };
+    const before = await crossed(), paths = [...bots.map((b) => `${agents()}/${b}/token`), ...keys.map((k) => `/integrations/${k}/rotate`), ...calls.flatMap((id) => [`/calls/${id}/join`, `/calls/${id}/leave`])];
+    let going = true;
+    const loops = [...paths, ...paths].map(async (path) => { while (going) await asks(lola, path)(); });
+    // Y en el hilo, además, llama y cuelga para todos, comenta y crea tareas.
+    loops.push(...[1, 2].map(async () => { while (going) {
+      const { json } = await asks(lola, `/conversations/${hilo}/call`)();
+      if (json.call) await asks(lola, `/calls/${json.call.id}/end`)();
+      await asks(lola, `/issues/${tarea}/comments`, { body: 'hola' })();
+      await asks(lola, `/conversations/${hilo}/issues`, { title: 'Otra' })();
+    } }));
+    await wait(400);
+    const removed = await call(`/conversations/${g}/members/${lola.id}`, { token: ana.token, method: 'DELETE' });
+    await wait(200);
+    await (from === 'su empresa' ? suspend(lola) : moderate(ana, lola));
+    going = false;
+    await Promise.all(loops);
+    expect([removed.status, await crossed() - before]).toEqual([200, 0]);
+    expect(await sql(`SELECT (SELECT count(*) FROM mcp_tokens WHERE user_id = ANY($1) AND revoked_at IS NULL)::int AS llaves, (SELECT count(*) FROM integrations WHERE id = ANY($2) AND token_hint <> '')::int AS claves,
+      (SELECT count(*) FROM call_participants WHERE call_id = ANY($3) AND user_id = $4 AND left_at IS NULL)::int AS llamadas`, [bots, keys, calls, lola.id])).toEqual([{ llaves: 0, claves: 0, llamadas: 0 }]);
   });
 });
 

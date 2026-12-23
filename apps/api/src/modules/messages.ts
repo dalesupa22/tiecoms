@@ -493,9 +493,10 @@ export async function wipeMessage(c: Tx, m: any): Promise<MessageDTO> {
   if (sharedKind(m)) await c.query('DELETE FROM shared_emails WHERE message_id = $1', [messageId]);
   if (m.ask) await dropAsk(c, m.conversation_id, messageId);
   if (m.poll) await c.query('DELETE FROM polls WHERE message_id = $1', [messageId]);
+  // En uno anónimo no se guarda cuándo se quitó: la hora juntaría lo que una persona borra seguido.
   // Borrado lógico: se conserva el orden y queda la marca; el contenido deja de servirse. Queda como texto
   // borrado para que todas las apps (web, escritorio, iOS, Android) lo pinten como «Mensaje eliminado».
-  const { rows } = await c.query("UPDATE messages SET kind = 'text', body = '', attachments = NULL, mentions = NULL, refs = NULL, view_once_body = NULL, link_preview = NULL, link_previews = NULL, poll = NULL, ask = NULL, reactions = NULL, external_reactions = NULL, deleted_at = now() WHERE id = $1 RETURNING *", [messageId]);
+  const { rows } = await c.query("UPDATE messages SET kind = 'text', body = '', attachments = NULL, mentions = NULL, refs = NULL, view_once_body = NULL, link_preview = NULL, link_previews = NULL, poll = NULL, ask = NULL, reactions = NULL, external_reactions = NULL, deleted_at = CASE WHEN anon IS NULL THEN now() ELSE created_at END WHERE id = $1 RETURNING *", [messageId]);
   await c.query('DELETE FROM message_mentions WHERE message_id = $1', [messageId]);
   await c.query('DELETE FROM message_reactions WHERE message_id = $1', [messageId]);
   await dropLinks(c, messageId);

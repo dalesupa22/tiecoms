@@ -194,7 +194,7 @@ Pedido de Danny. César lo llamó, contestó en el iPhone y el PC siguió sonand
   - `POST /call-guests/:id/heartbeat {secret}` cada 15 s (también trae quién está: el invitado no tiene socket) y `/leave`.
 - Reglas:
   - Del token y del secreto solo se guarda el hash (`call_links`, `call_guests`).
-  - Máximo 10 invitados a la vez. El enlace muere cuando la llamada termina.
+  - Máximo 10 invitados a la vez. El enlace muere cuando la llamada termina, o cuando sacan a alguien del chat: con uno pegado ahí volvería a oírla. Se crea otro.
   - Los invitados no sostienen la llamada: cuando sale el último de chaggu, termina y se les corta.
   - A los 45 s sin latir, el worker los saca.
   - Desde el 7-oct-2026 también transcriben su micrófono: `POST /call-guests/:id/audio` (cuerpo `application/octet-stream`, secreto en `x-guest-secret`, mismos encabezados y límites que `/calls/:id/audio`). La frase queda con `speaker_user_id` vacío, `speaker_name` = su nombre y `reported_by` = quien empezó la llamada; en los eventos `call.processing`/`call.transcript` el `userId` es `guest:{id}`. Solo mientras está dentro (60 s de margen para el último pedazo). `GuestCallStateDTO.startedAt` ubica sus pedazos en la llamada.

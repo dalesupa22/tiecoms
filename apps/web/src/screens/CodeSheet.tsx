@@ -52,8 +52,8 @@ export default function CodeSheet({ a, conversationId, onClose }: { a: Attachmen
   const [editing, setEditing] = useState(false);
   const [wrapped, setWrapped] = useState(() => /\.(md|markdown|txt|text|log|csv|tsv|rst)$/i.test(a.name));
   const [dirty, setDirty] = useState(false);
-  const [sending, setSending] = useState(false);
   useLoose(dirty);
+  const [sending, setSending] = useState(false);
   const html = isHtmlFile(a);
   // En HTML se abre en «Vista»; preview guarda el texto que se está mostrando (el editado, si lo hay).
   const [preview, setPreview] = useState<string | null>(null);

@@ -59,7 +59,10 @@ const kinds = {
 let bad = 0;
 for (const [kind, it] of Object.entries(kinds)) {
   console.log(`\n${kind}: ${OLD} -> ${it.end}`); notes = [];
+  // El .msi instala donde diga el registro que quedó de la instalación anterior (la del .exe): se borra para que sea una instalación limpia.
+  ps(`Remove-Item -Recurse -Force 'HKCU:\\Software\\*\\${NAME}' -ErrorAction SilentlyContinue; exit 0`);
   it.put(packs[OLD][kind]);
+  if (!existsSync(it.exe)) console.log(`   no está en ${it.exe}; el registro dice: ${ps(`(Get-ItemProperty 'HKCU:\\Software\\*\\${NAME}' -ErrorAction SilentlyContinue | Out-String); (Get-ChildItem $env:ProgramFiles,$env:LOCALAPPDATA -Filter '${NAME}*' -ErrorAction SilentlyContinue).FullName; exit 0`)}`);
   spawn(it.exe, [], { detached: true, stdio: 'ignore' }).unref();
   for (let i = 0; i < 240 && !notes.includes(`fin de la ${it.end}`); i++) await sleep(500);
   await sleep(3000);

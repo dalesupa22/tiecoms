@@ -4,7 +4,7 @@ import Foundation
 // hace sin querer, así que marcar como leído siempre se puede deshacer.
 extension AppStore {
     /// Abre lo que la fila muestra: el chat o, si lo nuevo está en un hilo, ese hilo.
-    func openRow(_ chat: InboxChat) { push(.conversation(chat.lead.id)) }
+    func openRow(_ chat: InboxChat) { openChat(chat.lead.id) }
 
     /// Fijar o quitar, con «Deshacer».
     func togglePin(_ c: ConversationDTO) {

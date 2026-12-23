@@ -1,13 +1,14 @@
 import Foundation
 
-/// Búsqueda rápida de Grupos, DMs y «Mensaje nuevo»: personas, grupos y chats a la vez, para escribirle a alguien
-/// o entrar a un grupo sin pasar por su empresa. Una persona sin directo también sale: al tocarla se abre (POST /chats).
+/// Búsqueda rápida de Grupos, DMs y «Mensaje nuevo»: empresas, personas, grupos y chats a la vez, para ir al perfil de una
+/// empresa, escribirle a alguien o entrar a un grupo. Una persona sin directo también sale: al tocarla se abre (POST /chats).
 enum QuickSearch {
     struct Results: Equatable {
+        var companies: [Company] = []
         var people: [PersonDTO] = []
         var groups: [ConversationDTO] = []
         var chats: [ConversationDTO] = []
-        var isEmpty: Bool { people.isEmpty && groups.isEmpty && chats.isEmpty }
+        var isEmpty: Bool { companies.isEmpty && people.isEmpty && groups.isEmpty && chats.isEmpty }
     }
 
     private static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
@@ -35,6 +36,21 @@ enum QuickSearch {
             }
     }
 
+    /// Empresas por su nombre, desde dos letras (con una saldría casi cualquiera): las de fuera antes que la mía y, entre ellas,
+    /// las que empiezan así. También las que invité y todavía no entran.
+    static func companies(_ d: BootstrapDTO, query: String) -> [Company] {
+        let q = fold(query.trimmingCharacters(in: .whitespaces))
+        guard q.count >= 2 else { return [] }
+        var all = d.organizations.filter { $0.personId == nil }.map { Company($0) }, names = Set(all.map { fold($0.name) })
+        for w in d.workspaces where !w.isCommunity && w.organizationIds.count < 2 {
+            if case .pending(let name) = Naming.placement(d, w), names.insert(fold(name)).inserted { all.append(Company(id: Naming.placement(d, w).companyKey, name: name)) }
+        }
+        func rank(_ c: Company) -> Int { (c.org?.myRole != nil ? 2 : 0) + (fold(c.name).hasPrefix(q) ? 0 : 1) }
+        return all.filter { fold($0.name).contains(q) }.sorted { a, b in
+            rank(a) == rank(b) ? a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending : rank(a) < rank(b)
+        }
+    }
+
     /// Grupos (con espacio, sin hilos) por nombre, espacio o empresa de la otra parte.
     static func groups(_ d: BootstrapDTO, query: String) -> [ConversationDTO] {
         let q = fold(query.trimmingCharacters(in: .whitespaces))
@@ -54,7 +70,7 @@ enum QuickSearch {
     }
 
     static func run(_ d: BootstrapDTO, query: String) -> Results {
-        Results(people: people(d, query: query), groups: groups(d, query: query), chats: Naming.dms(d, query: query))
+        Results(companies: companies(d, query: query), people: people(d, query: query), groups: groups(d, query: query), chats: Naming.dms(d, query: query))
     }
 
     /// El directo que ya tengo con esa persona (si existe); conmigo mismo es «Tú» (todos sus miembros soy yo).

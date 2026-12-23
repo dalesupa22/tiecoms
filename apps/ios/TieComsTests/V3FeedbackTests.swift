@@ -382,6 +382,6 @@ final class HierarchyTests: XCTestCase {
         XCTAssertEqual(p.forwarded?.fromConversationId, "c1")
         XCTAssertEqual(p.forwarded?.source, .tiecoms)
         XCTAssertEqual(s.badgeCount, InboxCount.totals(d).all, "el ícono dice cuántos chats hay por leer")
-        XCTAssertEqual(s.badgeCount, Naming.groupsList(d).filter(\.tree.isUnread).count + Naming.dmChats(d).filter(\.tree.isUnread).count, "los mismos de las dos listas")
+        XCTAssertEqual(s.badgeCount, Naming.groupRows(d).filter(\.isPending).count + Naming.dmChats(d).filter(\.tree.isUnread).count, "los mismos de las dos listas")
     }
 }

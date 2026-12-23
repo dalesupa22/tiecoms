@@ -14,6 +14,71 @@ Especificación común: `SPEC.md`, `SPEC-v2.md` y `SPEC-v3.md` (feedback de Test
 | Idiomas | es, en (inglés si el sistema no está en español) |
 | API | `https://app.chaggu.com` por defecto (web: `https://www.chaggu.com`); `-TCApiURL <url>` al lanzar (pruebas) |
 
+## Sin publicar: grupos por empresa, comunidades, vitrina y entrar desde un enlace (CH125)
+
+Las mismas reglas que la web (`apps/web/src/groups-home.ts`); sus pruebas están portadas en `GroupsHomeTests`.
+
+- **Dónde vive cada grupo** (`Core/Companies.swift`, `Core/GroupsHome.swift`): uno solo. La empresa con la que es, la mía, «Entre
+  varias empresas» o su comunidad. Desde cada empresa también se llega a los que comparte con otras («2 más con otras
+  empresas»), sin contarlos dos veces en «No leídos».
+- **Pestaña Grupos** (`UI/HomeView.swift`, `UI/GroupsHomeViews.swift`): «Recientes | Por empresa» (reemplaza Lista y Árbol; se guarda
+  en la misma preferencia `groupsView`), «Sin leer» y «@». No hay una fila de logos arriba: se confundía con estados. «Por empresa»
+  es una tarjeta por empresa, con su color; la flecha la pliega, «Plegar todo» las pliega todas y el nombre abre su perfil. Las
+  tareas de cada grupo se abren con su chip.
+- **✓ de la barra** (`MarkAllReadButton`): el mismo en Grupos y en Directos. Solo está si hay algo por leer, contando los chats de
+  WhatsApp que están en esa pestaña, y los marca todos. Reemplaza el menú ≡, que mezclaba leer con plegar.
+- **Perfil de una empresa** (`UI/CompanyProfileView.swift`, `Core/CompanyProfile.swift`): una hoja encima de donde se esté, con lo
+  que cuenta de sí misma (`GET organizations/:id/profile`; sin esa ruta sale con lo que ya se sabe), lo que ofrece, sus grupos, los que
+  comparte con otras, los que ella no ve, fotos, a quién escribirle, su gente, reuniones, tareas, comunidades y papeles. Lo que no
+  tiene no aparece. Se abre tocando su nombre en su tarjeta, el encabezado del chat, un mensaje, la info del grupo, la ficha de
+  alguien y la búsqueda (desde dos letras). También tiene perfil la que aún no entra. Quien muestre nombres que se tocan dentro de
+  una hoja le pone su propio `.companySheets()`. Editarlo se hace en la web.
+- **La vitrina** (`Core/Showcase.swift`, `UI/ShowcaseViews.swift`; web: `src/showcase.ts`, `src/showcase-ui.tsx`): lo que comparten el
+  perfil de una empresa y la página de una comunidad. Portada (sin foto se dibuja con su color y su logo), página web, un botón por
+  red según el dominio, lo que ofrece y fotos. «Me interesa» abre el chat con quien atiende ventas y deja el mensaje escrito
+  (`AppStore.openChat(_:writing:)`): nunca lo envía ni borra lo que ya había. Las fotos se piden en segundo plano y se decodifican al
+  tamaño en que se pintan (`ShowPhotos`). Un papel se pide al tocarlo, se abre en un archivo temporal y se borra al cerrarlo; quién
+  los ve lo decide el servidor.
+- **Directorio de una comunidad** (`UI/CommunityDirectory.swift`): empresas (`GET communities/:id/companies`), que se buscan por lo que
+  ofrecen, y personas. Con una sola empresa salen de una vez las personas.
+- **Personas a su nombre** (`OrganizationDTO.personId`): quien entró con un correo personal tiene un espacio propio que no es una
+  empresa. `Naming.org` no lo devuelve; quien lo necesite usa `data.organization(id:)`. No sale en tarjetas, búsqueda ni directorio,
+  no se le pide configurar la empresa ni invitar a su equipo, y tocar su nombre abre su ficha.
+- **Crear la cuenta desde un enlace** (`UI/AuthViews.swift`, `Core/SignupRules.swift`): al registro, a Google o Microsoft y al reto de
+  Apple les llega `next` con la invitación, y sin él el servidor no deja entrar a un correo personal. Al quedar adentro la invitación
+  se acepta sola (`AppStore.joinOnEntry`) y cae en ese grupo; quien ya tenía cuenta la ve y decide. `GET auth/signup/options` dice qué
+  se puede en ese servidor; `mail` muestra «¿Olvidaste tu contraseña?», que abre `<web>/clave` en el navegador. Con qué llega
+  (`SignupWay`, la misma regla de `signup.ts`) decide qué correo sirve: lo que alguien hizo a su nombre no le abre cuenta a un correo
+  personal. Debajo de quien invita se dice si su empresa comprobó su dominio (`OrgProofLine`). Los errores salen con el texto del
+  servidor; en inglés, con el de su motivo (`details.reason` → `err.why.<motivo>`) o el de su código.
+- **Tocar una fila** (`Core/NameTap.swift`, `UI/CompanyNames.swift`): manda abrir el chat. Solo las letras de la empresa o la
+  comunidad abren su perfil o su página, con un toque de menos de 0,4 s que no se mueva 8 pt, y sin su 30 % de arriba. `TouchWatch`
+  mira el dedo en la ventana sin reconocer nada: no toca el deslizar ni los gestos de la fila. En una fila de un renglón siempre se
+  abre el chat. Con VoiceOver es una acción aparte, y también está en el menú de mantener presionado.
+- **Comunidad** (`Core/Communities.swift`, `UI/CommunityView.swift`): qué es, cuánta gente hay y sus grupos. A los públicos se entra;
+  a los privados, y a un público del que me sacaron (`mustAsk`), se pide entrar (y se puede retirar); quien administra un grupo
+  acepta o no. Su ficha no dice que la empresa puede leerlo: esa supervisión no llega a las comunidades. Llega con
+  `communities/:id` y se refresca con `community.updated`. Crear y editar comunidades o sus grupos se hace en la web. Los grupos
+  anónimos, los tableros y la tienda no están en el iPhone ni se mencionan.
+- **Mensajes con alias** (`AnonAliasDTO`, `Naming.author`, `AliasFace`): el servidor manda `authorId = AnonAliasDTO.userId` y `anon`. Se
+  ve el alias en el idioma del teléfono, con su emoji y su color; no abre perfil, directo ni llamada, y dos alias seguidos no se
+  juntan. También en un grupo normal con `anonAllowed`: ahí no se envía ni se muestra «escribiendo…» y la info del grupo lo dice. Lo
+  que escribí yo va de mi lado: las claves llegan con `GET anon/conversations/:id/me` y solo están en memoria (`AppStore.anonMine`).
+  Escribir con alias solo se puede en la web.
+- **Quién escribe** (`AuthorHeader` en `UI/InfoViews.swift`): encima de cada mensaje van el nombre, la institución y el rol, siempre los tres;
+  en la 1.7.32 el rol tapaba la institución. Si no caben en un renglón, la institución y el rol bajan juntos; con la letra muy grande,
+  cada uno al suyo. Es un `Layout` que mide cada parte una vez, porque son las filas del chat (con `ViewThatFits` costaba casi el
+  doble). Sin rol escogido y con gente de varias empresas sale el cargo (`MemberTags.shown`). Tocar la institución abre su perfil. La
+  foto queda a la altura de la burbuja (`VerticalAlignment.bubbleTop`), no del nombre.
+- **Título de los avisos** (`Naming.notificationTitle`): manda quién está adentro, como en la lista. Con dos empresas de fuera, «Los Andes + Rosario - Comité»; con más, «Los Andes + 2 - Mesa» (`Companies.names`). Igual que `groupLabels` en el servidor.
+- **Servidor anterior**: `community`, `requests`, `more`, `anon`, `anonAllowed`, `show`, `personId` y `signup/options` son opcionales.
+  Sin ellos no hay comunidades, alias ni vitrina, el registro pide la empresa como antes, y lo demás funciona igual.
+- **Velocidad**: el orden y las tarjetas se guardan por aquello de lo que salen (`GroupsDerived`); con un mensaje nuevo solo se pinta
+  la tarjeta que cambió. Se mide con `-TCPerfOut <ruta>` (`groups.card.body`, `groups.line.body`).
+- **Pruebas**: `CompaniesTests`, `GroupsHomeTests`, `CompanyProfileTests`, `ShowcaseTests`, `OwnNameTests`, `AliasTests` y
+  `EmpresasUITests` (toca la fila punto por punto) con `tools/fixtures/empresas-fixture.mjs`
+  (`TEST_RUNNER_TC_FIXTURE_EMPRESAS`, una fixture nueva por corrida).
+
 ## 1.7.32 (73): no leídos en chats, ficha del grupo, rol, foto y eventos (CH125)
 
 Las mismas reglas que la web (`docs/CH125-CHATS-NO-LEIDOS-Y-ROLES.md` en `principal`) y que Android.
@@ -186,7 +251,9 @@ La app de App Store Connect, sus tres App IDs, App Group y perfiles ya existen; 
 - **Dominios de empresa** (solo owner/admin, en Ajustes → Tu empresa): listar, agregar y verificar por
   TXT.
 - **Seguridad**: reportar mensajes/personas, bloquear mensajes directos y ocultar contenido de personas
-  bloqueadas; lista para desbloquear en Ajustes. El registro requiere aceptar términos y normas.
+  bloqueadas; lista para desbloquear en Ajustes. Al entrar no hay nada que marcar: una línea
+  avisa que se aceptan los términos y la política de privacidad. Al crear la cuenta se aceptan una sola vez, con las normas,
+  en una hoja (`LegalConsentSheet`).
 - **Eliminar cuenta** (Ajustes): pantalla que explica qué se borra y qué se conserva, pide el correo y
   la contraseña (si la cuenta tiene), y ejecuta `DELETE /api/v1/account`. Al terminar borra las
   credenciales locales y vuelve al login.

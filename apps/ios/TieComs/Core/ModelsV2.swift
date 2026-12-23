@@ -712,6 +712,8 @@ struct HumanPreview: Codable, Equatable, Sendable {
     var messageId: String?
     var seq: Int
     var authorId: String?
+    /// Lo escribió alguien con un alias.
+    var anon: AnonAliasDTO?
     var body: String
     var attachments: Counts?
     var createdAt: String?
@@ -721,7 +723,7 @@ struct HumanPreview: Codable, Equatable, Sendable {
     /// El «último mensaje de una persona» a partir de un mensaje (como humanPreviewOf de client-core, web 51b7536).
     /// Con una sola vista el cuerpo va vacío.
     init(_ m: MessageDTO) {
-        messageId = m.id; seq = m.seq; authorId = m.authorId; body = m.viewOnce ? "" : m.body; createdAt = m.createdAt; viewOnce = m.viewOnce
+        messageId = m.id; seq = m.seq; authorId = m.authorId; anon = m.anon; body = m.viewOnce ? "" : m.body; createdAt = m.createdAt; viewOnce = m.viewOnce
         let voice = m.attachments.filter { $0.kind == "voice" }
         let rest = m.attachments.filter { $0.kind != "voice" }
         let images = rest.filter { $0.contentType.hasPrefix("image/") }.count
@@ -733,7 +735,7 @@ struct HumanPreview: Codable, Equatable, Sendable {
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
         viewOnce = c.v("viewOnce", false)
-        messageId = c.o("messageId"); seq = c.int("seq"); authorId = c.o("authorId"); body = c.v("body", "")
+        messageId = c.o("messageId"); seq = c.int("seq"); authorId = c.o("authorId"); anon = c.o("anon"); body = c.v("body", "")
         attachments = c.o("attachments"); createdAt = c.o("createdAt")
     }
 }

@@ -9,6 +9,9 @@ struct ApiRequestError: Error, Equatable, LocalizedError {
     /// details.userIds del error (personas que no se pueden sumar).
     var userIds: [String] = []
     var meetingId: String? = nil
+    var orgName: String? = nil
+    var joinOrg: String? = nil
+    var reason: String? = nil
 
     /// Errores que no se arreglan reintentando (permiso, validación, conflicto).
     var permanent: Bool { status >= 400 && status < 500 && status != 408 && status != 429 && status != 401 }
@@ -31,6 +34,7 @@ enum AuthRoutes {
     static var refresh: String { base + "/refresh" }
     static var logout: String { base + "/logout" }
     static var ssoExchange: String { base + "/sso/exchange" }
+    static var signupOptions: String { base + "/signup/options" }
     static func ssoStart(_ provider: SSOProvider) -> String { base + "/\(provider.rawValue)/start" }
 }
 
@@ -203,7 +207,7 @@ final class APIClient {
     }
 
     private func raw(_ path: String, method: String = "GET", json: [String: Any]? = nil, body: RawBody? = nil, auth: Bool = true, uncached: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        let uncached = uncached || path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap" || path.hasPrefix(AuthRoutes.base + "/apple/")
+        let uncached = uncached || path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap" || path.hasPrefix("/anon/") || path.hasPrefix(AuthRoutes.base + "/apple/")
         var req = URLRequest(url: url(path))
         if uncached { req.cachePolicy = .reloadIgnoringLocalCacheData; req.setValue("no-store", forHTTPHeaderField: "cache-control") }
         req.httpMethod = method
@@ -233,7 +237,7 @@ final class APIClient {
     nonisolated static func parseError(_ data: Data, status: Int) -> ApiRequestError {
         if let body = try? JSONDecoder().decode(ApiErrorBody.self, from: data) {
             return ApiRequestError(status: status, code: body.code.isEmpty ? "http_\(status)" : body.code, message: body.message,
-                                   paths: body.details.compactMap(\.path), userIds: body.userIds, meetingId: body.meetingId)
+                                   paths: body.details.compactMap(\.path), userIds: body.userIds, meetingId: body.meetingId, orgName: body.orgName, joinOrg: body.joinOrg, reason: body.reason)
         }
         // 502/503/504 sin JSON: lo responde el proxy mientras el API se reinicia (despliegue). En vez del «bad gateway»
         // del sistema, un texto propio en el idioma de la app.
@@ -420,10 +424,11 @@ final class APIClient {
     }
 
     #if !SHARE_EXTENSION
-    func appleChallenge(proof: PKCE, linking: Bool = false, orgInviteToken: String? = nil, orgName: String? = nil) async throws -> AppleChallenge {
+    func appleChallenge(proof: PKCE, linking: Bool = false, orgInviteToken: String? = nil, orgName: String? = nil, next: String? = nil) async throws -> AppleChallenge {
         var body: [String: Any] = ["codeChallenge": proof.challenge, "device": device()]
         if let orgInviteToken { body["orgInviteToken"] = orgInviteToken }
         else if let orgName, !orgName.isEmpty { body["orgName"] = orgName }
+        if let next { body["next"] = next }
         let path = AuthRoutes.base + (linking ? "/apple/link/challenge" : "/apple/challenge")
         if linking { return try await request(path, method: "POST", json: body) }
         return try await publicRequest(path, method: "POST", json: body)

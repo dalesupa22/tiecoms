@@ -51,6 +51,9 @@ enum L10n {
     static var bundle: Bundle { (lang == "es" ? spanishBundle : englishBundle) ?? .main }
     static var locale: Locale { Locale(identifier: lang == "es" ? "es-CO" : "en-US") }
 
+    /// «1 grupo», «5 grupos».
+    static func count(_ n: Int, _ one: String, _ many: String) -> String { "\(n) " + L(n == 1 ? one : many) }
+
     /// Mensaje legible a partir del código de error del API.
     static func errorText(_ error: Error) -> String {
         guard let e = error as? ApiRequestError else { return L("common.error") }
@@ -58,13 +61,13 @@ enum L10n {
         if e.code == "bad_request", !e.paths.isEmpty {
             return L("err.bad_request") + ": " + Array(Set(e.paths)).sorted().joined(separator: ", ")
         }
-        return codeText(e.code, message: e.message)
+        return codeText(e.code, message: e.message, reason: e.reason)
     }
 
-    /// Texto por código de error (err.<código> de la web). El servidor responde en español:
-    /// en español se usa su texto, que es más preciso; en inglés, la traducción del código.
-    static func codeText(_ code: String, message: String?) -> String {
-        let key = "err.\(code)"
+    /// Texto por código de error (err.<código> de la web), o por su motivo si lo trae (err.why.<motivo>). El servidor responde en
+    /// español: en español se usa su texto, que es más preciso; en inglés, la traducción.
+    static func codeText(_ code: String, message: String?, reason: String? = nil) -> String {
+        let why = "err.why." + (reason ?? ""), key = L(why) != why ? why : "err.\(code)"
         if L(key) != key {
             if lang == "es", let message, !message.isEmpty { return message }
             return L(key)
@@ -73,9 +76,12 @@ enum L10n {
         return L("common.error")
     }
 
+    /// Avisos que el servidor manda ya escritos en español, para que también los lean las versiones anteriores.
+    private static let notices = ["Ahora aquí puedes escoger si escribes con tu nombre o en anónimo.": "am.noticeOn", "Aquí ya no se puede escribir en anónimo.": "am.noticeOff"]
+
     /// Los mensajes de sistema llegan como {"k": clave, ...datos}; los antiguos, como texto plano.
     static func systemText(_ body: String) -> String {
-        guard body.hasPrefix("{") else { return body }
+        guard body.hasPrefix("{") else { return notices[body].map { L($0) } ?? body }
         var obj: [String: Any]
         if let data = body.data(using: .utf8), let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
             obj = o

@@ -6,82 +6,39 @@ import Foundation
 //     └── Grupo (conversación group/internal dentro de un espacio)
 //           └── Asuntos abiertos
 
-// MARK: - Árbol de Grupos
+// MARK: - Dónde va cada espacio
 
-struct GroupsTree {
-    enum Kind: String { case mine, relations, guest, other }
-    /// Fila de grupo. `label`: «{espacio} · {grupo}» si otro grupo de la misma empresa se llama igual.
-    /// `threadUnread`: respuestas sin leer de sus hilos (los hilos no se listan: viven en la barra del chat).
-    struct ConvNode: Identifiable {
-        /// La fila con lo de sus hilos sumado: con `chat.sum` se ordena y se separa.
-        var chat: InboxChat
-        var label: String? = nil
-        /// Vista Lista (1.7.1): empresa junto al nombre (nil en el Árbol, que ya agrupa por empresa).
-        var company: String? = nil
-        var conv: ConversationDTO { chat.conv }
-        /// Pendientes del árbol de la fila (grupo + derivadas).
-        var tree: TreePending { chat.tree }
-        var threadUnread: Int { chat.tree.derivedUnread }
-        var id: String { chat.id }
-    }
-    /// Espacio de una empresa: no se muestra (solo hay grupos y asuntos); sirve para «Nuevo grupo» e «Invitar».
-    struct WsNode: Identifiable { var ws: WorkspaceDTO; var id: String { ws.id } }
-    struct CompanyNode: Identifiable {
-        /// id de la empresa, o "pending:<nombre>" para una relación cuya empresa aún no entra.
-        var id: String
-        var org: OrganizationDTO?
-        var name: String
-        /// «Invitación pendiente»: la otra empresa aún no entra (solo `counterpartName`).
-        var pending: Bool
-        var workspaces: [WsNode]
-        /// Los grupos de todos sus espacios, directo bajo la empresa.
-        var groups: [ConvNode] = []
-        /// Chats por leer de la empresa (lo que dice su fila plegada).
-        var unreadChats: Int { groups.filter(\.tree.isUnread).count }
-    }
-    struct Section: Identifiable {
-        /// "mine:<orgId>", "relations", "guest" u "other".
-        var id: String
-        var kind: Kind
-        /// Tu organización: la empresa de la sección.
-        var org: OrganizationDTO?
-        var companies: [CompanyNode]
-        /// Grupos cuyo espacio no está en el snapshot (sección «Otros»).
-        var orphans: [ConvNode] = []
-
-        var allConvs: [ConversationDTO] { companies.flatMap { $0.groups.map(\.conv) } + orphans.map(\.conv) }
-        /// Chats por leer de la sección (lo que dice su cabecera plegada).
-        var unreadChats: Int { companies.reduce(0) { $0 + $1.unreadChats } + orphans.filter(\.tree.isUnread).count }
-    }
-    var pinned: [InboxChat] = []
-    var sections: [Section] = []
-
-    /// Sin ningún grupo que mostrar (las secciones vacías de «Tu organización» y «Relaciones» no cuentan).
-    var isEmpty: Bool { pinned.isEmpty && sections.allSatisfy { $0.allConvs.isEmpty && $0.companies.isEmpty } }
-    var hasGroups: Bool { !pinned.isEmpty || sections.contains { !$0.allConvs.isEmpty } }
-    /// Firma del orden: cuando cambia (llega un mensaje y la fila sube) la lista se anima.
-    var orderSignature: [String] {
-        sections.flatMap { s in [s.id] + s.companies.flatMap { [$0.id] + $0.groups.map(\.id) } + s.orphans.map(\.id) }
-    }
+/// Una empresa con la que trabajo y los espacios donde se crean sus grupos («Nuevo grupo» e «Invitar»).
+struct Relation: Identifiable {
+    /// id de la empresa, o «pending:<nombre>» si aún no entra.
+    var id: String
+    /// nil: aún no entra (solo se conoce el nombre que alguien escribió).
+    var org: OrganizationDTO?
+    var name: String
+    var pending: Bool { org == nil }
+    var workspaces: [WorkspaceDTO]
 }
 
 extension Naming {
-    /// Dónde va un espacio en el árbol (regla exacta de docs/GRUPOS.md).
+    /// De quién es un espacio desde mi punto de vista (regla exacta de docs/GRUPOS.md).
     enum Placement: Equatable {
-        /// «Tu organización · org(owningOrgId)».
+        /// De mi empresa.
         case mine(orgId: String)
-        /// «Relaciones», bajo la empresa contraparte.
+        /// De la relación con otra empresa.
         case relation(orgId: String)
-        /// «Relaciones», bajo `counterpartName` (la empresa aún no entra).
+        /// De una relación cuya empresa aún no entra: `counterpartName`.
         case pending(name: String)
-        /// «Invitado en», bajo la empresa anfitriona.
+        /// De una comunidad: junta gente de varias empresas y no es una relación con ninguna.
+        case community(id: String, name: String)
+        /// De la empresa anfitriona, donde soy invitado.
         case guest(orgId: String)
 
-        /// Clave de la empresa dentro de su sección.
+        /// La clave de su tarjeta en Grupos.
         var companyKey: String {
             switch self {
             case .mine(let id), .relation(let id), .guest(let id): return id
             case .pending(let name): return "pending:" + name.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+            case .community(let id, _): return "community:" + id
             }
         }
     }
@@ -89,6 +46,7 @@ extension Naming {
     static func myOrgIds(_ d: BootstrapDTO) -> Set<String> { Set(d.organizations.filter { $0.myRole != nil }.map(\.id)) }
 
     static func placement(_ d: BootstrapDTO, _ w: WorkspaceDTO, myOrgs: Set<String>? = nil) -> Placement {
+        if w.isCommunity { return .community(id: w.id, name: w.name) }
         if w.myRole == "guest" { return .guest(orgId: w.owningOrgId) }
         let mine = myOrgs ?? myOrgIds(d)
         if let other = w.organizationIds.first(where: { !mine.contains($0) }) { return .relation(orgId: other) }
@@ -96,22 +54,25 @@ extension Naming {
         return .mine(orgId: w.owningOrgId)
     }
 
-    /// Empresa con la que se nombra un espacio (la misma del árbol): anfitriona si soy tercero, la otra empresa de
+    /// Empresa con la que se nombra un espacio (la misma de su tarjeta): anfitriona si soy tercero, la otra empresa de
     /// la relación, `counterpartName` si aún no entra, o la mía.
     static func companyName(_ d: BootstrapDTO, _ w: WorkspaceDTO) -> String? {
         switch placement(d, w) {
-        case .mine(let id), .relation(let id), .guest(let id): return org(d, id)?.name
-        case .pending(let name): return name
+        case .mine(let id): return org(d, id)?.name
+        case .relation(let id), .guest(let id): return d.organization(id: id)?.name
+        case .pending(let name), .community(_, let name): return name
         }
     }
 
     /// Título de los avisos (notificaciones locales, sugerencias de compartir): «Empresa - Grupo» para las
     /// conversaciones de un espacio, igual que el push del servidor; el título normal en directos y chats grupales.
+    /// Manda quién está adentro, como en la lista: con dos empresas o más, «Los Andes + Rosario - Comité».
     static func notificationTitle(_ d: BootstrapDTO, _ c: ConversationDTO) -> String {
         let name = title(d, c)
-        guard let wid = c.workspaceId, !c.kind.isChat, let w = d.workspaces.first(where: { $0.id == wid }),
-              let company = companyName(d, w)?.trimmingCharacters(in: .whitespaces), !company.isEmpty else { return name }
-        return "\(company) - \(name)"
+        guard let wid = c.workspaceId, !c.kind.isChat, let w = d.workspaces.first(where: { $0.id == wid }) else { return name }
+        let inside = w.community == nil ? Companies.of(d, c, in: w, mine: myOrgIds(d)).map(\.name) : []
+        let company = (inside.isEmpty ? companyName(d, w) : Companies.names(inside))?.trimmingCharacters(in: .whitespaces) ?? ""
+        return company.isEmpty ? name : "\(company) - \(name)"
     }
 
     /// Mi espacio casa de una empresa (si ya existe).
@@ -125,166 +86,28 @@ extension Naming {
         return d.workspaces.first { $0.id == wid }?.myRole == "guest"
     }
 
-    /// Mis empresas en el orden de las secciones: la principal primero.
+    /// Mis empresas en el orden en que se ven: la principal primero.
     static func myOrgsOrdered(_ d: BootstrapDTO) -> [OrganizationDTO] {
         let mine = d.organizations.filter { $0.myRole != nil }
         return mine.filter { $0.id == d.me.primaryOrgId } + mine.filter { $0.id != d.me.primaryOrgId }
     }
 
     /// Relaciones donde puedo crear grupos (las existentes y las pendientes), para «Nuevo grupo».
-    static func relations(_ d: BootstrapDTO) -> [GroupsTree.CompanyNode] {
+    static func relations(_ d: BootstrapDTO) -> [Relation] {
         let mine = myOrgIds(d)
-        var order: [String] = []
-        var map: [String: GroupsTree.CompanyNode] = [:]
+        var map: [String: Relation] = [:]
         for w in d.workspaces {
-            let p = placement(d, w, myOrgs: mine)
-            let name: String
-            var org: OrganizationDTO?
+            let p = placement(d, w, myOrgs: mine), key = p.companyKey
             switch p {
-            case .relation(let id): org = self.org(d, id); name = org?.name ?? w.name
-            case .pending(let n): name = n
-            default: continue
+            case .relation(let id): let org = d.organization(id: id); map[key, default: Relation(id: key, org: org, name: org?.name ?? w.name, workspaces: [])].workspaces.append(w)
+            // Dos veces el mismo nombre: queda como se escribió la primera.
+            case .pending(let name): map[key, default: Relation(id: key, org: nil, name: name, workspaces: [])].workspaces.append(w)
+            case .mine, .community, .guest: continue
             }
-            let key = p.companyKey
-            if map[key] == nil { order.append(key); map[key] = .init(id: key, org: org, name: name, pending: org == nil, workspaces: []) }
-            map[key]!.workspaces.append(.init(ws: w))
         }
-        return order.compactMap { map[$0] }
-            .map { var c = $0; c.workspaces.sort { $0.ws.name.localizedCaseInsensitiveCompare($1.ws.name) == .orderedAscending }; return c }
+        return map.values
+            .map { var r = $0; r.workspaces.sort { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }; return r }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
-    }
-
-    /// Grupos: Tu organización (una por cada empresa mía) · Relaciones · Invitado en (+ Otros).
-    /// `tab` es el filtro de chips (Todo/No leídos/Menciones/Asuntos); chats y sidechats viven en DMs.
-    /// Grupos: Tu organización (una por cada empresa mía) · Relaciones · Invitado en (+ Otros).
-    /// Solo hay grupos y asuntos: ningún espacio se muestra; los grupos de todos los espacios van bajo su empresa.
-    /// `tab` es el filtro de chips (Todo/No leídos/Menciones/Asuntos); chats y sidechats viven en DMs.
-    static func groupsTree(_ d: BootstrapDTO, query: String = "", filterWorkspace: String? = nil, tab: HomeFilter = .all) -> GroupsTree {
-        PerfCounters.bump("groups.tree.calls")
-        let fold: (String) -> String = { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
-        let q = fold(query.trimmingCharacters(in: .whitespaces))
-        let mine = myOrgIds(d)
-        func matches(_ c: ConversationDTO) -> Bool {
-            guard !q.isEmpty else { return true }
-            var hay = [title(d, c), subtitle(d, c)]
-            if let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) {
-                hay.append(ws.name)
-                if let n = ws.counterpartName { hay.append(n) }
-                if let o = counterpartOrg(d, ws) { hay.append(o.name) }
-            }
-            hay += c.memberIds.compactMap { person(d, $0)?.name }
-            return hay.contains { fold($0).contains(q) }
-        }
-        // Pendientes del árbol (grupo + derivadas): mandan en el orden, «No leídos», «Menciones» y la cifra de la fila.
-        let ix = ReadTree.Index(d)
-        // Lo archivado no sale en la lista; al buscar sí se encuentra.
-        let rows = d.conversations.filter { isGroupRow($0) && !ix.isNested($0) && (!$0.archived || !q.isEmpty) }
-        func node(_ c: ConversationDTO) -> GroupsTree.ConvNode? {
-            let chat = ix.chat(c)
-            guard matches(c) && tab.includes(c, tree: chat.tree) else { return nil }
-            return .init(chat: chat)
-        }
-        var tree = GroupsTree()
-        let showEmpty = filterWorkspace == nil && tab == .all && q.isEmpty
-        if filterWorkspace == nil && tab == .all {
-            tree.pinned = rows.filter { $0.pinnedAt != nil && matches($0) }.sorted { ($0.pinnedAt ?? "") < ($1.pinnedAt ?? "") }.map(ix.chat)
-        }
-        // Empresas por sección, en orden de aparición; luego se ordenan.
-        var companies: [GroupsTree.Kind: [String: GroupsTree.CompanyNode]] = [:]
-        var mineOrder: [String] = []
-        for ws in d.workspaces where filterWorkspace == nil || ws.id == filterWorkspace {
-            let convs = rows.filter { $0.workspaceId == ws.id }.compactMap(node)
-            let p = placement(d, ws, myOrgs: mine)
-            let kind: GroupsTree.Kind
-            let org: OrganizationDTO?
-            var name: String
-            var pending = false
-            switch p {
-            case .mine(let id): kind = .mine; org = self.org(d, id); name = org?.name ?? ""
-                if !mineOrder.contains(id) { mineOrder.append(id) }
-            case .relation(let id): kind = .relations; org = self.org(d, id); name = org?.name ?? L("common.noCompany")
-            case .pending(let n): kind = .relations; org = nil; name = n; pending = true
-            case .guest(let id): kind = .guest; org = self.org(d, id); name = org?.name ?? L("common.noCompany")
-            }
-            // Un espacio sin grupos no aparece; una relación pendiente sin grupos sí (con Todo y sin buscar, o si su nombre coincide).
-            if convs.isEmpty && !(pending && tab == .all && (q.isEmpty || fold(name).contains(q))) { continue }
-            let key = p.companyKey
-            // Un pendiente con el mismo nombre que otro: se muestra con el nombre tal como se escribió la primera vez.
-            if let prev = companies[kind]?[key] { name = prev.name }
-            var co = companies[kind]?[key] ?? .init(id: key, org: org, name: name, pending: pending, workspaces: [])
-            co.workspaces.append(.init(ws: ws))
-            co.groups += convs
-            companies[kind, default: [:]][key] = co
-        }
-        func finish(_ list: [GroupsTree.CompanyNode]) -> [GroupsTree.CompanyNode] {
-            list.map { var c = $0
-                c.groups.sort { HomeOrder.before($0.chat.sum, $1.chat.sum) }
-                // Dos grupos de la misma empresa con el mismo nombre: «{espacio} · {grupo}» (nunca en el espacio casa).
-                let counts = Dictionary(grouping: c.groups, by: { fold(title(d, $0.conv)) }).mapValues(\.count)
-                for i in c.groups.indices where (counts[fold(title(d, c.groups[i].conv))] ?? 0) > 1 {
-                    if let ws = d.workspaces.first(where: { $0.id == c.groups[i].conv.workspaceId }), !ws.isOrgHome {
-                        c.groups[i].label = "\(ws.name) · \(title(d, c.groups[i].conv))"
-                    }
-                }
-                return c
-            }
-            .sorted { a, b in
-                let ra = HomeOrder.rank(a.groups.map(\.chat.sum)), rb = HomeOrder.rank(b.groups.map(\.chat.sum))
-                return ra == rb ? a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending : HomeOrder.rankBefore(ra, rb)
-            }
-        }
-        // Tu organización: una sección por cada empresa mía (la principal primero) aunque aún no tenga grupos.
-        let mineMap = companies[.mine] ?? [:]
-        var mineIds = myOrgsOrdered(d).map(\.id)
-        mineIds += mineOrder.filter { !mineIds.contains($0) }
-        for id in mineIds {
-            let co = mineMap[id]
-            if co == nil && !showEmpty { continue }
-            tree.sections.append(.init(id: "mine:\(id)", kind: .mine, org: self.org(d, id), companies: co.map { finish([$0]) } ?? []))
-        }
-        let rel = finish(Array((companies[.relations] ?? [:]).values))
-        if !rel.isEmpty || showEmpty { tree.sections.append(.init(id: "relations", kind: .relations, org: nil, companies: rel)) }
-        let guest = finish(Array((companies[.guest] ?? [:]).values))
-        if !guest.isEmpty { tree.sections.append(.init(id: "guest", kind: .guest, org: nil, companies: guest)) }
-        if filterWorkspace == nil {
-            let wsIds = Set(d.workspaces.map(\.id))
-            let orphans = rows.filter { !($0.workspaceId.map(wsIds.contains) ?? false) }.compactMap(node).sorted { HomeOrder.before($0.chat.sum, $1.chat.sum) }
-            if !orphans.isEmpty { tree.sections.append(.init(id: "other", kind: .other, org: nil, companies: [], orphans: orphans)) }
-        }
-        return tree
-    }
-
-    // MARK: Vista Lista (1.6.4)
-
-    /// «{Empresa} · {Grupo}» de la vista Lista. Si el nombre del grupo ya empieza por la empresa, no se repite.
-    static func listLabel(company: String?, group: String) -> String {
-        let co = (company ?? "").trimmingCharacters(in: .whitespaces)
-        guard !co.isEmpty else { return group }
-        let fold: (String) -> String = { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
-        return fold(group).hasPrefix(fold(co)) ? group : "\(co) · \(group)"
-    }
-
-    /// Lista: las mismas filas de grupo del árbol (sin hilos) en una sola lista con el orden único (HomeOrder).
-    /// 1.7.1: arriba solo el nombre del grupo; la empresa del árbol (la mía, la contraparte o la anfitriona) va en
-    /// `company`, que la fila pinta debajo en gris pequeño (nil si el nombre ya empieza por la empresa).
-    static func groupsList(_ d: BootstrapDTO, query: String = "", filterWorkspace: String? = nil, tab: HomeFilter = .all) -> [GroupsTree.ConvNode] {
-        groupsList(d, from: groupsTree(d, query: query, filterWorkspace: filterWorkspace, tab: tab))
-    }
-
-    /// La Lista a partir de un árbol ya armado (Inicio lo arma una vez por pintada para Lista y Árbol).
-    static func groupsList(_ d: BootstrapDTO, from tree: GroupsTree) -> [GroupsTree.ConvNode] {
-        var out: [GroupsTree.ConvNode] = []
-        for s in tree.sections {
-            for co in s.companies {
-                let company = co.org?.name ?? co.name
-                for var n in co.groups {
-                    n.company = companyBelow(company: company, title: n.label ?? title(d, n.conv))
-                    out.append(n)
-                }
-            }
-            out += s.orphans
-        }
-        return out.sorted { HomeOrder.before($0.chat.sum, $1.chat.sum) }
     }
 
     /// Empresa para la línea pequeña bajo el nombre: nil si no hay o si el nombre ya empieza por ella
@@ -294,35 +117,6 @@ extension Naming {
         guard !co.isEmpty else { return nil }
         let fold: (String) -> String = { $0.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
         return fold(title.trimmingCharacters(in: .whitespaces)).hasPrefix(fold(co)) ? nil : co
-    }
-
-    /// Línea de empresa bajo el nombre (1.7.1) en listas, búsqueda y cabecera del chat: la empresa del árbol en un grupo
-    /// y la de la otra persona en un directo 1:1; en un chat de varias personas, sus empresas. Nada en sidechats.
-    static func companyLine(_ d: BootstrapDTO, _ c: ConversationDTO, title shown: String? = nil) -> String? {
-        let t = shown ?? title(d, c)
-        switch c.kind {
-        case .direct:
-            guard let o = otherInDirect(d, c) else { return nil }
-            return companyBelow(company: org(d, o.orgId)?.name ?? (o.guest ? L("common.guest") : nil), title: t)
-        case .multi:
-            // Chat de varias personas: sus empresas sin repetir, primero las de los demás, «+N» si son más de dos (web
-            // quick-search.ts companyOf). Los sidechats no llevan empresa.
-            guard !isSide(c) else { return nil }
-            return companyBelow(company: multiCompanies(d, c), title: t)
-        case .group, .internal:
-            guard !isSide(c), let w = d.workspaces.first(where: { $0.id == c.workspaceId }) else { return nil }
-            return companyBelow(company: companyName(d, w), title: t)
-        }
-    }
-
-    /// «Xertify · Uniandes +1»: empresas de un chat de varias personas (primero las de los demás).
-    static func multiCompanies(_ d: BootstrapDTO, _ c: ConversationDTO) -> String? {
-        var names: [String] = []
-        for id in c.memberIds.filter({ $0 != d.me.id }) + [d.me.id] {
-            if let n = org(d, person(d, id)?.orgId)?.name, !names.contains(n) { names.append(n) }
-        }
-        guard !names.isEmpty else { return nil }
-        return names.count > 2 ? names.prefix(2).joined(separator: " · ") + " +\(names.count - 2)" : names.joined(separator: " · ")
     }
 
     // MARK: DMs
@@ -361,22 +155,22 @@ extension Naming {
         return d.conversations.first { $0.id == p }
     }
 
-    /// Los globos de Grupos y DMs dicen cuántos chats hay por leer (InboxCount).
 }
 
 // MARK: - Bandeja: vista y separadores (1.6.4)
 
-/// Vista de Grupos: «Lista» (todos los grupos en una lista plana) o «Árbol» (por empresa). Por dispositivo.
+/// Cómo se ven los grupos: «Recientes» (todos en una lista, en el orden de la bandeja) o «Por empresa» (una tarjeta por
+/// empresa). Se recuerda en este dispositivo, con los nombres de antes: Lista y Árbol.
 enum GroupsViewMode: String, CaseIterable, Identifiable {
     case list, tree
     var id: String { rawValue }
-    var labelKey: String { "grp.view.\(rawValue)" }
+    var labelKey: String { self == .list ? "gh.recent" : "gh.byCompany" }
     static let key = "groupsView"
     static func load(_ defaults: UserDefaults = .standard) -> GroupsViewMode { GroupsViewMode(rawValue: defaults.string(forKey: key) ?? "") ?? .list }
     static func save(_ m: GroupsViewMode, _ defaults: UserDefaults = .standard) { defaults.set(m.rawValue, forKey: key) }
 }
 
-/// Separadores discretos de las listas planas (Lista de Grupos y DMs): Fijados · Sin leer · Recientes.
+/// Separadores discretos de las listas planas (Recientes de Grupos y DMs): Fijados · Sin leer · Recientes.
 enum InboxBucket: String, CaseIterable, Identifiable {
     case pinned, unread, recent
     var id: String { rawValue }

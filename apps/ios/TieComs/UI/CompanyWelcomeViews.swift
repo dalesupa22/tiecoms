@@ -271,18 +271,19 @@ struct CompanySetupList: View {
 
     var body: some View {
         ForEach(setups.filter { !hidden.contains($0.workspaceId) }) { s in
-            CompanySetupCard(setup: s) {
-                withAnimation(.easeInOut(duration: 0.2)) { CompanySetups.hide(s.workspaceId); hidden = CompanySetups.hidden() }
+            // Solo el paso que sigue: así las empresas quedan a la vista.
+            LooseSection {
+                CompanySetupCard(setup: s, compact: true) {
+                    withAnimation(.easeInOut(duration: 0.2)) { CompanySetups.hide(s.workspaceId); hidden = CompanySetups.hidden() }
+                }
+                .padding(.vertical, 6)
             }
-            .listRowBackground(Color.clear)
-            .listRowSeparator(.hidden)
-            .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 16))
         }
     }
 }
 
 /// Tarjeta «Configura {empresa} en Chaggu»: marca, cambiar nombre, n/3, barra de progreso, × y los tres pasos con su botón
-/// (el siguiente pendiente resaltado). `compact` (dentro del chat): solo el siguiente paso, con «Ver los 3 pasos».
+/// (el siguiente pendiente resaltado). `compact` (en Grupos y dentro del chat): solo el siguiente paso, con «Ver los 3 pasos».
 struct CompanySetupCard: View {
     @Environment(AppStore.self) private var store
     let setup: CompanySetup
@@ -326,7 +327,7 @@ struct CompanySetupCard: View {
                 Button(action: onHide) {
                     Image(systemName: "xmark").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
                         .frame(width: 28, height: 28)
-                        .contentShape(Rectangle())
+                        .padding(8).contentShape(Rectangle()).padding(-8) // 44 pt para el dedo, sin mover nada
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(L("setup.hide"))

@@ -61,13 +61,45 @@ extension View {
 
 // MARK: - Resultados de búsqueda en las pestañas
 
-/// Al buscar en Grupos o DMs también salen personas (tocar = abrir su directo), grupos y chats.
+/// Las empresas que se llaman como lo escrito: un toque abre su perfil. Van de primeras y son pocas.
+struct CompanyHits: View {
+    @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
+    let d: BootstrapDTO
+    let query: String
+    var body: some View {
+        let found = QuickSearch.companies(d, query: query).prefix(3)
+        if !found.isEmpty {
+            Section {
+                ForEach(found) { co in
+                    Button { companies?.open(co.id, store) } label: {
+                        HStack(spacing: 12) {
+                            CompanyMark(company: co, size: 38)
+                            Text(co.name).font(.body).foregroundStyle(Theme.textPrimary).lineLimit(2)
+                            if co.isPending { BoxTag(text: L("gh.pending")) } else if co.org?.myRole != nil { BoxTag(text: L("gh.mine")) }
+                            Spacer(minLength: 0)
+                            Image(systemName: "chevron.right").font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary).accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                        .accessibilityElement(children: .combine)
+                    }
+                    .accessibilityHint(co.viewLabel)
+                    .accessibilityIdentifier("search.company.\(co.id)")
+                }
+            } header: { HomeHeader(title: L("search.companies")) }
+        }
+    }
+}
+
+/// Al buscar en Grupos o DMs también salen empresas, personas (tocar = abrir su directo), grupos y chats.
 struct QuickSearchSections: View {
     @Environment(AppStore.self) private var store
     let d: BootstrapDTO
     let query: String
     var showGroups = true
     var showChats = true
+    /// Grupos las pone antes de sus propios resultados.
+    var showCompanies = true
     /// Personas cuyo directo ya aparece en la lista de la pestaña (no se repiten).
     var hidePeople: Set<String> = []
 
@@ -76,6 +108,7 @@ struct QuickSearchSections: View {
         let chats = showChats ? Naming.dms(d, query: query) : []
         // Quien ya tiene su directo entre los chats encontrados sale una sola vez (en Chats).
         let people = QuickSearch.people(d, query: query, exclude: hidePeople.union(QuickSearch.directPeople(d, chats)))
+        if showCompanies { CompanyHits(d: d, query: query) }
         if !people.isEmpty {
             Section {
                 ForEach(people.prefix(8)) { p in
@@ -97,7 +130,7 @@ struct QuickSearchSections: View {
     }
 
     private func convRow(_ c: ConversationDTO) -> some View {
-        NavigationLink(value: Route.conversation(c.id)) { HierarchyConvRow(d: d, chat: InboxChat(conv: c), showIssueChip: false, company: Naming.companyLine(d, c)) {} }
+        NavigationLink(value: Route.conversation(c.id)) { HierarchyConvRow(d: d, chat: InboxChat(conv: c), showIssueChip: false) {} }
             .accessibilityIdentifier("search.conv.\(c.id)")
     }
 
@@ -115,6 +148,8 @@ struct PersonPickRow: View {
     var selected: Bool?
     /// Sin el círculo ni la burbuja de la derecha (la fila de «Mensaje nuevo» pone los suyos).
     var trailing = true
+    /// Sin su empresa: donde ya está arriba (el perfil de una empresa).
+    var company = true
 
     var body: some View {
         let org = Naming.org(d, p.orgId)
@@ -125,9 +160,9 @@ struct PersonPickRow: View {
                 let isMe = p.id == d.me.id
                 Text(isMe ? "\(p.name) \(L("common.you"))" : p.name).font(.body).foregroundStyle(Theme.textPrimary).lineLimit(1)
                 let line = isMe ? L("self.rowHint") : Naming.roleLine(p)
-                let company = isMe ? "" : org?.name ?? (p.guest ? L("common.guest") : "")
-                Text([line, company].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1)
+                let from = isMe || !company ? "" : org?.name ?? (p.guest ? L("common.guest") : "")
+                let under = [line, from].filter { !$0.isEmpty }.joined(separator: " · ")
+                if company || !under.isEmpty { Text(under).font(.subheadline).foregroundStyle(Theme.textSecondary).lineLimit(1) }
             }
             Spacer()
             if !trailing {
@@ -148,7 +183,7 @@ struct PersonPickRow: View {
     }
 }
 
-/// Campo de búsqueda fijo arriba de una hoja (no se esconde al desplazar ni tapa el contenido).
+/// Campo de búsqueda fijo arriba de una hoja (no se esconde al desplazar ni tapa el contenido). El margen y el fondo los pone la barra.
 struct InlineSearchField: View {
     @Binding var text: String
     var prompt: String
@@ -170,7 +205,5 @@ struct InlineSearchField: View {
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
         .background(Capsule().fill(Color(uiColor: .tertiarySystemFill)))
-        .padding(.horizontal, 16).padding(.top, 6).padding(.bottom, 8)
-        .background(Color(uiColor: .systemGroupedBackground))
     }
 }

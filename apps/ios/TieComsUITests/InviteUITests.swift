@@ -69,7 +69,9 @@ final class InviteUITests: XCTestCase {
         dismissSystemPrompts(app)
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
         XCTAssertTrue(row.waitForExistence(timeout: 10), "fila del grupo")
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        // La barra de pestañas flota sobre la lista: lo que queda debajo se ve, pero no recibe el toque.
+        let bar = app.tabBars.firstMatch
+        for _ in 0..<4 where !row.isHittable || (bar.exists && row.frame.maxY > bar.frame.minY) { app.swipeUp() }
         row.tap()
         XCTAssertTrue(app.buttons["chat.header"].waitForExistence(timeout: 8))
         app.buttons["chat.header"].tap()

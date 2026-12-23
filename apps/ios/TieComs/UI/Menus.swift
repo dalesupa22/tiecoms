@@ -9,6 +9,7 @@ func conversationLink(_ id: String, seq: Int? = nil) -> String {
 /// Menú de conversación (clic derecho de la web = pulsación larga / botón ⋯).
 struct ConversationMenuItems: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     let conv: ConversationDTO
     var onRemindCustom: (() -> Void)?
     var onMeeting: (() -> Void)?
@@ -35,6 +36,15 @@ struct ConversationMenuItems: View {
         RemindMenu(conversationId: conv.id, message: nil, onCustom: onRemindCustom)
         if let onMeeting {
             Button(action: onMeeting) { Label(L("menu.meeting"), systemImage: "calendar.badge.plus") }
+        }
+        // Con quién es: el mismo perfil (o comunidad) que abre tocar su nombre en la fila.
+        if let companies, let d = store.data {
+            let places = Companies.who(d, conv).places.prefix(4)
+            if !places.isEmpty { Divider() }
+            ForEach(places) { co in
+                Button { companies.open(co.id, from: conv.id, store) } label: { Label(co.viewLabel, systemImage: co.icon) }
+                    .accessibilityIdentifier("menu.company.\(co.id)")
+            }
         }
         Divider()
         Button {

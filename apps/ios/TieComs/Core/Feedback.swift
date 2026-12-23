@@ -111,6 +111,8 @@ final class AppFeedback: NSObject, FeedbackSink, UNUserNotificationCenterDelegat
     var onOpenSide: ((String, String) -> Void)?
     /// Toque en un push de mensaje, mención o reacción (o en el aviso in-app): (conversación, mensaje, seq?, tema?).
     var onOpenMessage: ((String, String, Int?, String?) -> Void)?
+    /// Alguien pide entrar a un grupo que administro: la página de su comunidad.
+    var onOpenCommunity: ((String) -> Void)?
     /// Push de tarea asignada: (issueId, conversationId, inChat).
     var onOpenIssue: ((String, String, Bool) -> Void)?
     /// Acción «Responder» desde la notificación (envía por HTTP).
@@ -313,6 +315,7 @@ final class AppFeedback: NSObject, FeedbackSink, UNUserNotificationCenterDelegat
                 case .call(let id): AppFeedback.shared.onAnswerCall?(id)
                 case .issue(let issue, let c, let inChat): AppFeedback.shared.onOpenIssue?(issue, c, inChat)
                 case .side(let origin, let side): AppFeedback.shared.onOpenSide?(origin, side)
+                case .community(let id): AppFeedback.shared.onOpenCommunity?(id)
                 case .message(let c, let mid, let seq, let topic):
                     if let open = AppFeedback.shared.onOpenMessage { open(c, mid, seq, topic) } else { AppFeedback.shared.onOpenConversation?(c) }
                 case .conversation(let c): AppFeedback.shared.onOpenConversation?(c)

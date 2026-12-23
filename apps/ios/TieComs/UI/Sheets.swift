@@ -67,9 +67,9 @@ struct DeriveSheet: View {
             }
             Section {
                 // Fuera de un espacio (directos y chats grupales) solo hay hilo con las mismas personas.
-                let options = [("same", L("derive.same"), L("derive.sameNote")),
-                               ("internal", L("derive.internal", ["org": myOrg?.name ?? ""]), L("derive.internalNote")),
-                               ("directive", L("derive.directive"), L("derive.directiveNote"))]
+                let options = [("same", L("derive.same"), L("derive.sameNote"))]
+                    + (myOrg.map { [("internal", L("derive.internal", ["org": $0.name]), L("derive.internalNote"))] } ?? [])
+                    + [("directive", L("derive.directive"), L("derive.directiveNote"))]
                 ForEach(store.meta(conversationId)?.workspaceId == nil ? Array(options.prefix(1)) : options, id: \.0) { k, label, note in
                     Button { pick(k) } label: {
                         HStack {
@@ -404,11 +404,10 @@ struct PinsSheet: View {
                 if list?.filter({ !store.blockedUserIds.contains($0.authorId) }).isEmpty == true { Text(L("pins.empty")).foregroundStyle(Theme.textSecondary) }
                 if let d = store.data {
                     ForEach((list ?? []).filter { !store.blockedUserIds.contains($0.authorId) }) { m in
-                        let p = Naming.person(d, m.authorId)
                         HStack(alignment: .top, spacing: 10) {
-                            Avatar(name: p?.name ?? "?", org: Naming.org(d, p?.orgId), size: 30, photo: p?.avatarUrl)
+                            AuthorFace(d: d, message: m, size: 30)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(p?.name ?? L("common.participant")).font(.caption.weight(.semibold))
+                                Text(Naming.author(d, m) ?? L("common.participant")).font(.caption.weight(.semibold))
                                 Text(excerpt(m.body, 140)).font(.subheadline)
                             }
                         }

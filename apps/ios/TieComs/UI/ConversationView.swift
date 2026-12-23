@@ -131,6 +131,8 @@ private struct ChatRowKey: Equatable, Sendable {
     var forwarded: String?
     /// «Abrir» el chat de origen de una respuesta en privado.
     var origin = false
+    /// Lo escribí yo en anónimo (desde la web).
+    var ownAlias = false
     /// Día en curso: las etiquetas «Hoy» y «Ayer» cambian a medianoche.
     var today = 0
 }
@@ -364,6 +366,7 @@ private final class ChatModel {
 
 struct ConversationView: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     @Environment(\.scenePhase) private var scenePhase
     /// Enlaces que abre la propia pantalla (wa.me, mailto): directo al sistema. No se lee `openURL` del entorno: ese
     /// valor nunca compara igual y cada cambio del entorno de arriba volvía a evaluar el chat (CH035).
@@ -522,6 +525,11 @@ struct ConversationView: View {
                 group.addTask { _ = try? await app.loadEvents(from: Date().addingTimeInterval(-30 * 86400), to: Date().addingTimeInterval(90 * 86400), conversationId: id) }
             }
         }
+        // Qué mensajes en anónimo son míos: solo donde se puede (o se pudo) escribir así, y otra vez si cambia el día, porque
+        // el alias también.
+        .task(id: "\(conversationId)|\(anonHere)|\(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)") {
+            if anonHere { await store.loadAnonMine(conversationId) }
+        }
         .sheet(item: bind.sheet) { s in sheetView(s) }
         .modifier(GgChatSheets(gg: bind.gg, source: ggSource, conversationId: conversationId, chatTitle: store.data.flatMap { d in store.meta(conversationId).map { Naming.title(d, $0) } } ?? "",
                                messages: store.conversations[conversationId]?.messages ?? [], onDraft: putGgDraft))
@@ -538,7 +546,8 @@ struct ConversationView: View {
 
     private var composerLifecycle: some View {
         chatPresentation
-        .task(id: "\(conversationId)|\(store.foregroundOwner)") { await restoreComposerDraft() }
+        .task(id: "\(conversationId)|\(store.foregroundOwner)") { await restoreComposerDraft(); putPrefill() }
+        .onChange(of: store.prefills[conversationId]) { putPrefill() }
         // Guardar el borrador al cambiar el texto o los adjuntos: va en la sección del compositor (`composerSection`),
         // para que cada tecla no vuelva a evaluar la pantalla (CH035).
         .onDisappear {
@@ -566,7 +575,7 @@ struct ConversationView: View {
         // iPad / pantalla ancha: panel a la derecha; iPhone: hoja casi completa sobre el chat.
         .modifier(SidePanelPresenter(sideId: bind.sidePanel,
                                      anchorColor: activeAnchor.flatMap { id in store.conversations[conversationId]?.messages.first { $0.id == id } }
-                                        .map { PersonColor.text($0.authorId) } ?? Theme.orange,
+                                        .map(\.authorInk) ?? Theme.orange,
                                      onRevealAnchor: { reveal = $0 }))
         // «Buscar» desde la ficha del chat: al volver se abre la búsqueda.
         .onChange(of: store.searchInChat, initial: true) { _, v in
@@ -642,7 +651,7 @@ struct ConversationView: View {
         case .newEvent(let m): EventEditorSheet(conversationId: conversationId, origin: m, event: nil)
         case .forward(let m): ForwardSheet(source: m)
         case .reminder(let m): ReminderSheet(conversationId: conversationId, message: m)
-        case .report(let m): ReportContentSheet(userId: m.authorId, messageId: m.id)
+        case .report(let m): ReportContentSheet(userId: m.authorId, messageId: m.id, alias: m.anon?.shown)
         case .pins: PinsSheet(conversationId: conversationId)
         case .issuesHere: ConversationIssuesSheet(conversationId: conversationId)
         case .threads: ChatThreadsSheet(conversationId: conversationId) { id in openThread(id) }
@@ -839,28 +848,35 @@ struct ConversationView: View {
             if !embedded {
             ToolbarItem(placement: .principal) {
                 // 1.7.13: gg ya no va en la cabecera (vive abajo, en la píldora «✨ Preguntar a gg»): el nombre gana ese espacio.
-                NavigationLink(value: Route.details(conversationId)) {
-                    VStack(spacing: 1) {
-                        HStack(spacing: 4) {
-                            if c.avatarUrl != nil { ConvIcon(d: d, c: c, size: 20) }
-                            if c.kind == .internal { Image(systemName: "lock.fill").font(.caption2) }
-                            Text(Naming.title(d, c)).font(.headline).lineLimit(1)
-                            if c.isMuted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.textSecondary) }
+                // El nombre abre la info; debajo, cada empresa abre su perfil (CH125).
+                let with = Naming.headerPieces(d, c), wide = Naming.headerPieces(d, c, wide: true)
+                // Ancho según lo que queda entre ‹ y la píldora de botones: el nombre termina en «…» en vez de recortarse a los
+                // lados o montarse sobre la flecha de volver (2-oct-2026). Va dentro del botón: la barra le da lo que mida.
+                let width = headerTitleWidth(c)
+                VStack(spacing: 1) {
+                    NavigationLink(value: Route.details(conversationId)) {
+                        NoWider(width: width) {
+                            HStack(spacing: 4) {
+                                if c.avatarUrl != nil { ConvIcon(d: d, c: c, size: 20) }
+                                if c.kind == .internal { Image(systemName: "lock.fill").font(.caption2) }
+                                Text(Naming.title(d, c)).font(.headline).lineLimit(1)
+                                if c.isMuted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.textSecondary) }
+                            }
                         }
                         .foregroundStyle(Theme.textPrimary)
-                        // 1.7.1: arriba solo el grupo o la persona; debajo, pequeño y en gris, la empresa (grupos) o
-                        // «cargo · empresa» (directos); los chats de varias personas, sus empresas.
-                        let sub = headerSubtitle(d, c)
-                        if !sub.isEmpty { Text(sub).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail)
-                            .accessibilityIdentifier("chat.header.company") }
+                        // El dedo tiene todo el alto de la barra que no es de las empresas.
+                        .padding(.top, 9).padding(.bottom, with.isEmpty ? 9 : 0).contentShape(Rectangle())
+                        .padding(.top, -9).padding(.bottom, with.isEmpty ? -9 : 0)
                     }
-                    // Ancho según lo que queda entre ‹ y la píldora de botones: el nombre termina en «…» en vez de
-                    // recortarse a los lados o montarse sobre la flecha de volver (2-oct-2026).
-                    .frame(maxWidth: headerTitleWidth(c))
+                    .accessibilityLabel(([Naming.title(d, c)] + (with.isEmpty ? [] : [wide.map(\.text).joined()])).joined(separator: ", "))
+                    .accessibilityHint(L("chat.details"))
+                    .accessibilityIdentifier("chat.header")
+                    // 1.7.1: arriba solo el grupo o la persona; debajo, pequeño y en gris, la empresa (grupos) o
+                    // «cargo · empresa» (directos); los chats de varias personas, sus empresas.
+                    if !with.isEmpty {
+                        NoWider(width: width) { ChatWithLine(pieces: with, wide: wide) { store.push(.details(conversationId)) } }
+                    }
                 }
-                .accessibilityLabel([Naming.title(d, c), headerSubtitle(d, c)].filter { !$0.isEmpty }.joined(separator: ", "))
-                .accessibilityHint(L("chat.details"))
-                .accessibilityIdentifier("chat.header")
             }
             ToolbarItem(placement: .topBarTrailing) { CallHeaderButtons(conv: c, compact: true) }
             ToolbarItem(placement: .topBarTrailing) {
@@ -902,6 +918,12 @@ struct ConversationView: View {
         return max(72, min(280, screenWidth - leading - trailing - 12))
     }
 
+    /// Aquí se puede escribir en anónimo, o se pudo antes y quedaron mensajes con alias.
+    private var anonHere: Bool {
+        guard let c = store.meta(conversationId), c.canPost else { return false }
+        return c.anonAllowed || store.conversations[conversationId]?.messages.contains { $0.anon != nil } == true
+    }
+
     /// ¿Escondió la píldora gg de este chat con su ✕? (ggPillRev la vuelve a leer al cambiar).
     private var ggPillHidden: Bool { let _ = ggPillRev; return GgPillPrefs.hidden(ggSource) }
 
@@ -915,14 +937,6 @@ struct ConversationView: View {
     private func showGgPill() {
         guard ggPillHidden else { return }
         GgPillPrefs.setHidden(false, ggSource); ggPillRev += 1
-    }
-
-    /// Línea bajo el título del chat: la empresa en un grupo (sin repetirla si el nombre ya la trae).
-    private func headerSubtitle(_ d: BootstrapDTO, _ c: ConversationDTO) -> String {
-        switch c.kind {
-        case .group, .internal: return Naming.isSide(c) ? Naming.subtitle(d, c) : (Naming.companyLine(d, c) ?? "")
-        case .direct, .multi: return Naming.subtitle(d, c)
-        }
     }
 
     private func buildItems(_ state: ConversationState, pending: [PendingMessage]) -> [ChatItem] {
@@ -1271,6 +1285,7 @@ struct ConversationView: View {
 
     private func handleChatURL(_ url: URL) -> Bool {
         if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return true }
+        if url.scheme == "chaggu-company", let id = url.host { companies?.open(id, store); return true }
         if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return true }
         if let contact = MessageContact.from(url) { m.contact = contact; return true }
         return store.openChatLink(url, in: conversationId)
@@ -1727,7 +1742,8 @@ struct ConversationView: View {
         case .newDivider, .system: break
         case .pending(let p, _): k.forwarded = p.forwarded.map { forwardedLabel(d, $0) }
         case .message(let m, _):
-            let mine = m.authorId == d.me.id
+            k.ownAlias = store.isOwnAlias(m)
+            let mine = m.authorId == d.me.id || k.ownAlias
             k.quoted = m.replyTo.flatMap { s.byId[$0] }
             k.pinned = s.pins.contains(m.id)
             k.search = s.matchIds.contains(m.id) ? s.query : nil
@@ -1741,7 +1757,7 @@ struct ConversationView: View {
             if m.mergedKind == "side" { k.merged = L("side.fromSidechat") }
             else if let id = m.mergedFrom { k.merged = d.conversation(id: id).map { L("lin.resultOf", ["name": Naming.title(d, $0)]) } ?? L("lin.resultHidden") }
             if let f = m.forwarded {
-                k.forwarded = forwardedLabel(d, f, mine: mine, authorName: Naming.person(d, m.authorId)?.name)
+                k.forwarded = forwardedLabel(d, f, mine: mine, authorName: Naming.author(d, m))
                 if f.messageId != nil, let fromId = f.fromConversationId { k.origin = d.conversation(id: fromId) != nil }
             }
         }
@@ -1810,7 +1826,7 @@ struct ConversationView: View {
     @ViewBuilder
     private func bubbleRow(_ d: BootstrapDTO, _ c: ConversationDTO, _ b: BubbleItem, _ k: ChatRowKey) -> some View {
         let sent = b.message, p = b.pending
-        let mine = p != nil || sent?.authorId == d.me.id
+        let mine = p != nil || sent?.authorId == d.me.id || k.ownAlias
         let showAuthor = b.showAuthor
         let live = sent.map { $0.deletedAt == nil } ?? true
         let bubble: MessageBubble = {
@@ -1822,15 +1838,18 @@ struct ConversationView: View {
             return MessageBubble(
                 text: m.deletedAt != nil ? L("chat.deleted") : MessageCopy.body(m.visibleBody, attachments: m.attachments),
                 leading: mine || !ChatGrouping.showsAvatars(c.kind) ? .none
-                    : showAuthor ? .person(name: author?.name ?? "?", photo: author?.avatarUrl, id: m.authorId, agent: author?.kind == "agent") : .spacer,
-                authorColor: PersonColor.text(m.authorId),
+                    : !showAuthor ? .spacer
+                    : m.anon.map { .alias($0) } ?? .person(name: author?.name ?? "?", photo: author?.avatarUrl, id: m.authorId, agent: author?.kind == "agent"),
+                authorColor: m.authorInk,
                 time: L10n.clock(m.createdAt) + (m.editedAt != nil && m.deletedAt == nil ? " " + L("msg.edited") : ""),
                 mine: mine,
-                author: mine || !showAuthor ? nil : Naming.authorLine(d, m.authorId),
-                role: mine || !showAuthor ? nil : MemberTags.of(c, m.authorId),
-                authorId: mine ? nil : m.authorId,
+                // Lo mío en anónimo sí dice con qué nombre salió: es lo que ven los demás.
+                author: (mine && !k.ownAlias) || !showAuthor ? nil : Naming.authorLine(d, m),
+                role: (mine && !k.ownAlias) || !showAuthor ? nil : k.ownAlias ? "\(L("anon.you")) · \(L("am.tag"))" : m.anon != nil ? L("am.tag") : MemberTags.shown(d, c, author),
+                authorId: mine || m.isAnonymous ? nil : m.authorId,
+                companyId: mine || m.isAnonymous ? nil : d.organization(id: author?.orgId ?? "")?.id,
                 status: nil, italic: m.deletedAt != nil,
-                quote: m.replyTo == nil ? nil : (k.quoted.map { q in (Naming.person(d, q.authorId)?.name ?? "", q.deletedAt != nil ? L("chat.deleted") : excerpt(MailText.quoteText(kind: q.kind, body: q.body))) } ?? ("", L("reply.quoteMissing"))),
+                quote: m.replyTo == nil ? nil : (k.quoted.map { q in (Naming.author(d, q) ?? "", q.deletedAt != nil ? L("chat.deleted") : excerpt(MailText.quoteText(kind: q.kind, body: q.body))) } ?? ("", L("reply.quoteMissing"))),
                 onQuote: m.deletedAt != nil ? nil : m.replyTo.map { target in { openQuoted(target) } },
                 forwardedLabel: k.forwarded,
                 merged: k.merged,
@@ -2022,7 +2041,8 @@ struct ConversationView: View {
         if c.canPost {
             Button { startReply(m) } label: { Label(L("menu.reply"), systemImage: "arrowshape.turn.up.left") }
         }
-        if !mine && c.kind != .direct {
+        // Con un alias no hay a quién escribirle por aparte.
+        if !mine && c.kind != .direct && !m.isAnonymous {
             Button {
                 act { try await store.startPrivateReply(to: m) }
             } label: {
@@ -2090,7 +2110,7 @@ struct ConversationView: View {
         Menu {
             Button { sheet = .forward(m) } label: { Label(L("fwd.tiecoms"), systemImage: "bubble.left.and.bubble.right") }
             Divider()
-            let author = Naming.person(d, m.authorId)?.name ?? ""
+            let author = Naming.author(d, m) ?? ""
             let link = conversationLink(conversationId, seq: m.seq)
             let plain = "\(author): \(m.body)\n\n— \(Naming.title(d, c)) · chaggu\n\(link)"
             Button(L("fwd.whatsapp")) {
@@ -2106,12 +2126,15 @@ struct ConversationView: View {
                 if let u = URL(string: "mailto:?subject=\(subject)&body=\(plain.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")") { openURL(u) }
             }
         } label: { Label(L("menu.forward"), systemImage: "arrowshape.turn.up.right") }
-        if !mine {
+        if !mine && !store.isOwnAlias(m) {
             Divider()
             Button { sheet = .report(m) } label: { Label(L("safety.reportMessage"), systemImage: "flag") }
                 .accessibilityIdentifier("safety.reportMessage")
-            Button(role: .destructive) { blockUserId = m.authorId } label: { Label(L("safety.block"), systemImage: "person.slash") }
-                .accessibilityIdentifier("safety.block")
+            // La cuenta de los alias es una sola: bloquearla escondería lo de todos (el servidor tampoco lo acepta).
+            if !m.isAnonymous {
+                Button(role: .destructive) { blockUserId = m.authorId } label: { Label(L("safety.block"), systemImage: "person.slash") }
+                    .accessibilityIdentifier("safety.block")
+            }
         }
         if mine {
             Divider()
@@ -2154,7 +2177,7 @@ struct ConversationView: View {
                     .accessibilityIdentifier("composer.privateReplyBar")
             }
             if let r = replyTo {
-                ContextBar(icon: "arrowshape.turn.up.left", title: L("reply.to", ["name": Naming.person(d, r.authorId)?.name ?? ""]),
+                ContextBar(icon: "arrowshape.turn.up.left", title: L("reply.to", ["name": Naming.author(d, r) ?? ""]),
                            detail: excerpt(MailText.quoteText(kind: r.kind, body: r.body), 100), cancelLabel: L("reply.cancel")) { replyTo = nil }
                     .accessibilityIdentifier("composer.replyBar")
             }
@@ -2383,7 +2406,7 @@ struct ConversationView: View {
     private var ggSource: String { GgSource.conversation(conversationId) }
 
     private func ggQuote(_ d: BootstrapDTO, _ m: MessageDTO) -> GgQuote {
-        GgQuote(id: m.id, author: Naming.person(d, m.authorId)?.name ?? "", text: excerpt(m.body, 200))
+        GgQuote(id: m.id, author: Naming.author(d, m) ?? "", text: excerpt(m.body, 200))
     }
 
     private func toggleSelected(_ id: String) {
@@ -2416,7 +2439,7 @@ struct ConversationView: View {
     private func ggReplyTarget(_ d: BootstrapDTO) -> GgReplyState.Target? {
         let chosen = replyTo.flatMap { $0.authorId != d.me.id && !$0.isSystem ? $0 : nil }
         guard let m = chosen ?? store.conversations[conversationId]?.messages.last(where: { !$0.isSystem && $0.deletedAt == nil }), m.authorId != d.me.id else { return nil }
-        return GgReplyState.Target(id: m.id, author: Naming.person(d, m.authorId)?.name ?? "", text: L10n.messagePreview(m), chosen: chosen != nil)
+        return GgReplyState.Target(id: m.id, author: Naming.author(d, m) ?? "", text: L10n.messagePreview(m), chosen: chosen != nil)
     }
 
     private func openGgReply() {
@@ -2472,6 +2495,14 @@ struct ConversationView: View {
             draft = saved.text; draftMentions = saved.mentions; staged = saved.files; stagedGifs = saved.gifs
             if let v = saved.voice { pendingVoice = PendingVoiceSend(data: v.data, durationMs: v.durationMs, waveform: v.waveform, replyTo: v.replyTo, topicId: v.topicId, viewOnce: v.viewOnce, aiConsent: v.aiConsent) }
         }
+    }
+    /// «Me interesa» en lo que ofrece una empresa: el chat se abre con el texto escrito y sin enviarlo. Espera al borrador
+    /// guardado para no reemplazarlo: va después de lo que ya hubiera.
+    private func putPrefill() {
+        guard !embedded, draftFileURL != nil, editing == nil, let text = store.takePrefill(conversationId, after: draft) else { return }
+        draft = text
+        draftCursor = (text as NSString).length
+        composerFocused = true
     }
     private func saveComposerDraft(immediate: Bool = false) {
         guard !embedded, editing == nil, !commenting, let url = draftFileURL else { return }
@@ -2681,22 +2712,30 @@ struct EventCard: View {
     }
 }
 
+extension VerticalAlignment {
+    /// Donde empieza la burbuja, debajo del nombre: ahí se alinea la foto de quien escribe.
+    private enum BubbleTop: AlignmentID { static func defaultValue(in d: ViewDimensions) -> CGFloat { d[.top] } }
+    static let bubbleTop = VerticalAlignment(BubbleTop.self)
+}
+
 struct MessageBubble: View {
     /// Emojis solos (1 a 3): 40 pt que escalan con Dynamic Type y con el tamaño del texto de la app.
     @ScaledMetric(relativeTo: .body) private var jumboSize: CGFloat = 40
     enum Status { case sending, failed }
     /// Columna del avatar a la izquierda de las burbujas ajenas (grupos, chats grupales, laterales).
-    enum Leading { case none, spacer, person(name: String, photo: String?, id: String, agent: Bool) }
+    enum Leading { case none, spacer, person(name: String, photo: String?, id: String, agent: Bool), alias(AnonAliasDTO) }
     var text: String
     var leading: Leading = .none
     var authorColor: Color? = nil
     var time: String
     var mine: Bool
     var author: (name: String, org: String?)?
-    /// Su rol en el grupo (CH125): va junto al nombre, en vez de la empresa.
+    /// Lo que hace en el grupo (`MemberTags.shown`): va junto al nombre, después de su institución.
     var role: String? = nil
     /// Id del autor: tocar su nombre o su foto abre su ficha («Enviar mensaje»), como tocar una mención.
     var authorId: String? = nil
+    /// Su empresa: tocar su nombre abre el perfil de ella.
+    var companyId: String? = nil
     var status: Status?
     var italic: Bool
     var quote: (author: String, text: String)? = nil
@@ -2731,32 +2770,31 @@ struct MessageBubble: View {
 
     var body: some View {
         let _ = PerfCounters.bump("chat.bubble.body")
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .bubbleTop, spacing: 8) {
             if mine { Spacer(minLength: 48) }
             switch leading {
             case .none: EmptyView()
             case .spacer: Color.clear.frame(width: 28, height: 1)
             case .person(let name, let photo, let id, let agent):
                 Avatar(name: name, org: nil, isAgent: agent, size: 28, photo: photo, fill: PersonColor.fill(id))
-                    .padding(.top, author != nil ? 16 : 0)
+                    .alignmentGuide(.bubbleTop) { $0[.top] + (author != nil ? 3 : 0) }
                     .contentShape(Rectangle())
                     .onTapGesture { openPerson(id) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(name)
                     .accessibilityIdentifier("msg.authorPhoto.\(id)")
+            // Un alias no es una persona: su cara no abre ficha, directo ni llamada.
+            case .alias(let alias):
+                AliasFace(alias: alias, size: 28).alignmentGuide(.bubbleTop) { $0[.top] + (author != nil ? 3 : 0) }
             }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if let author {
-                    HStack(spacing: 4) {
-                        Text(author.name).font(.caption.weight(.semibold)).foregroundStyle(authorColor ?? Theme.textPrimary)
-                            .layoutPriority(1)
-                        if let role { RoleChip(text: role) } else if let org = author.org { Text("· \(org)").font(.caption).foregroundStyle(Theme.textSecondary) }
+                    AuthorHeader(name: author.name, org: author.org, role: role, color: authorColor ?? Theme.textPrimary, authorId: authorId, companyId: companyId) {
+                        if let companyId, let u = URL(string: "chaggu-company://\(companyId)") { openURL(u) } else if let authorId { openPerson(authorId) }
                     }
-                    .lineLimit(1)
                     .padding(.horizontal, 4)
                     .contentShape(Rectangle())
                     .onTapGesture { if let authorId { openPerson(authorId) } }
-                    .accessibilityIdentifier("msg.author.\(authorId ?? "")")
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if let forwardedLabel {
@@ -2844,6 +2882,7 @@ struct MessageBubble: View {
                     }
                 }
                 .anchorPreference(key: SideAnchorKey.self, value: .bounds) { sideAnchor ? ["anchor": $0] : [:] }
+                .alignmentGuide(.bubbleTop) { $0[.top] }
                 HStack(spacing: 4) {
                     if pinned { Image(systemName: "pin.fill").foregroundStyle(Theme.accentText) }
                     switch status {
@@ -2879,6 +2918,8 @@ struct MessageBubble: View {
 
     /// La ficha de la persona (la abre el chat que maneja `chaggu-mention://`, igual que al tocar una mención).
     private func openPerson(_ id: String) {
+        // Detrás de un alias no hay ficha que abrir. Un mensaje guardado por una versión anterior llega sin `anon`.
+        guard id != AnonAliasDTO.userId else { return }
         if let u = URL(string: "chaggu-mention://\(id)") { openURL(u) }
     }
 
@@ -2893,7 +2934,7 @@ struct MessageBubble: View {
 
     private var a11yLabel: String {
         var parts: [String] = []
-        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, role ?? author.org].compactMap { $0 }.joined(separator: ", ")) }
+        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, author.org, role].compactMap { $0 }.joined(separator: ", ")) }
         if let forwardedLabel { parts.append(forwardedLabel) }
         if let quote { parts.append(L("reply.to", ["name": quote.author]) + ": " + quote.text) }
         if let merged { parts.append(merged) }

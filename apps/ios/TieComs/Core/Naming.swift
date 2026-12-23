@@ -2,9 +2,11 @@ import Foundation
 
 /// Selectores sobre el snapshot (mismas reglas que apps/web/src/ui.tsx).
 enum Naming {
+    /// La empresa de alguien. Lo que está a nombre de una persona (`personId`) no lo es: donde se dice de qué empresa es cada
+    /// quien, ahí no sale nada. Quien necesite ese espacio propio usa `d.organization(id:)`.
     static func org(_ d: BootstrapDTO, _ id: String?) -> OrganizationDTO? {
         guard let id else { return nil }
-        return PerfCounters.measure("naming.org") { d.organization(id: id) }
+        return PerfCounters.measure("naming.org") { d.organization(id: id).flatMap { $0.personId == nil ? $0 : nil } }
     }
 
     static func person(_ d: BootstrapDTO, _ id: String?) -> PersonDTO? {
@@ -87,11 +89,13 @@ enum Naming {
     }
 
     struct OrgGroup: Identifiable {
-        /// id de la empresa, o "_guests" para terceros sin empresa.
+        /// id de la empresa, "_guests" para los terceros o "_alone" para quien está a su nombre.
         var id: String
         var org: OrganizationDTO?
         var isMine: Bool
         var people: [PersonDTO]
+        var name: String { org?.name ?? L(id == "_alone" ? "common.ownName" : "common.guests") }
+        fileprivate var last: Int { id == "_guests" ? 1 : id == "_alone" ? 2 : 0 }
     }
 
     /// Personas para un chat nuevo: solo humanas, sin mí ni `exclude`, filtradas por nombre, cargo, área o empresa,
@@ -106,18 +110,28 @@ enum Naming {
             .filter { p in q.isEmpty || [p.name, p.title, p.area, org(d, p.orgId)?.name].compactMap { $0 }.contains { fold($0).contains(q) } }
             .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
         var groups: [String: [PersonDTO]] = [:]
-        for p in people { groups[p.orgId.flatMap { org(d, $0) == nil ? nil : $0 } ?? "_guests", default: []].append(p) }
+        for p in people { groups[p.orgId.flatMap { org(d, $0) == nil ? nil : $0 } ?? (p.guest || p.id == d.me.id ? "_guests" : "_alone"), default: []].append(p) }
         let mine = d.me.primaryOrgId
         return groups.map { OrgGroup(id: $0.key, org: org(d, $0.key), isMine: $0.key == mine, people: $0.value) }
             .sorted { a, b in
                 if a.isMine != b.isMine { return a.isMine }
-                if (a.id == "_guests") != (b.id == "_guests") { return b.id == "_guests" }
+                if a.last != b.last { return a.last < b.last }
                 return (a.org?.name ?? "").localizedCaseInsensitiveCompare(b.org?.name ?? "") == .orderedAscending
             }
     }
 
-    static func authorLine(_ d: BootstrapDTO, _ authorId: String) -> (name: String, org: String?) {
-        guard let p = person(d, authorId) else { return (L("chat.formerParticipant"), nil) }
+    /// Quién firma un mensaje (authorOf de la web): su alias si lo escribió en anónimo o la persona; nil si ya no está.
+    static func author(_ d: BootstrapDTO, _ m: MessageDTO) -> String? { m.anon?.shown ?? person(d, m.authorId)?.name }
+
+    /// En corto: el primer nombre de una persona y el alias completo («Zorro azul» no es «Zorro»).
+    static func authorShort(_ d: BootstrapDTO, _ h: HumanPreview) -> String? {
+        h.anon?.shown ?? person(d, h.authorId)?.name.split(separator: " ").first.map(String.init)
+    }
+
+    /// Su nombre y, si es una persona, su empresa: lo que va encima de la burbuja.
+    static func authorLine(_ d: BootstrapDTO, _ m: MessageDTO) -> (name: String, org: String?) {
+        if let a = m.anon { return (a.shown, nil) }
+        guard let p = person(d, m.authorId) else { return (L("chat.formerParticipant"), nil) }
         return (p.name, org(d, p.orgId)?.name ?? (p.guest ? L("common.guest") : nil))
     }
 
@@ -199,7 +213,7 @@ extension Naming {
     static func counterpartOrg(_ d: BootstrapDTO, _ ws: WorkspaceDTO) -> OrganizationDTO? {
         let mine = Set(d.organizations.filter { $0.myRole != nil }.map(\.id))
         let other = ws.organizationIds.first { !mine.contains($0) }
-        return org(d, other ?? ws.owningOrgId)
+        return other.map { d.organization(id: $0) } ?? org(d, ws.owningOrgId)
     }
 
     /// Conversación lateral (consulta privada que cuelga de un mensaje).
@@ -221,9 +235,8 @@ extension Naming {
     /// Lo último que se dijo, con quién lo dijo («Tú: …», «Beto: …»); en un directo solo aclara lo mío.
     static func rowPreview(_ d: BootstrapDTO, _ c: ConversationDTO) -> String? {
         guard let text = L10n.listPreview(c) else { return nil }
-        guard let author = c.lastHumanPreview?.authorId else { return text }
-        let who = author == d.me.id ? L("common.youShort")
-            : c.kind == .direct ? nil : person(d, author)?.name.split(separator: " ").first.map(String.init)
+        guard let h = c.lastHumanPreview, h.authorId != nil else { return text }
+        let who = h.authorId == d.me.id ? L("common.youShort") : c.kind == .direct ? nil : authorShort(d, h)
         return who.map { "\($0): \(text)" } ?? text
     }
 
@@ -352,17 +365,8 @@ enum HomeFilter: String, CaseIterable, Identifiable {
         return d.conversations.filter { includes($0, tree: ix.pending($0)) }.count
     }
 
-    /// Chips de Grupos: chats y sidechats viven en la pestaña DMs.
-    static let groupCases: [HomeFilter] = [.all, .unread, .mentions, .issues]
-    /// Cuenta solo filas de grupo (conversaciones de un espacio): cuántos chats salen al tocar el filtro.
-    /// «No leídos» con la regla del árbol: un grupo leído con derivadas pendientes cuenta. «Menciones» lista cada
-    /// mención, así que cuenta veces que me mencionaron.
-    func groupCount(_ d: BootstrapDTO) -> Int {
-        let ix = ReadTree.Index(d)
-        let rows = d.conversations.filter { Naming.isGroupRow($0) && !$0.archived && !ix.isNested($0) }
-        if self == .mentions { return rows.reduce(0) { $0 + ix.pending($1).mentions } }
-        return rows.filter { includes($0, tree: ix.pending($0)) }.count
-    }
+    /// Los de Grupos: chats y sidechats viven en la pestaña DMs, y las tareas en la suya.
+    static let groupCases: [HomeFilter] = [.all, .unread, .mentions]
     static var savedGroups: HomeFilter { groupCases.contains(saved) ? saved : .all }
 
     private static let key = "tc.home.tab"
@@ -380,10 +384,11 @@ enum SelfSearch {
 
     static func fold(_ s: String) -> String { s.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil) }
 
+    private static func org(_ d: BootstrapDTO) -> String? { Naming.org(d, d.me.primaryOrgId)?.id }
     /// Yo como persona (por si el directorio no me trae).
     static func mePerson(_ d: BootstrapDTO) -> PersonDTO {
         if let p = d.person(id: d.me.id) { return p }
-        var p = PersonDTO(id: d.me.id, name: d.me.name, kind: "human", orgId: d.me.primaryOrgId, avatarUrl: d.me.avatarUrl)
+        var p = PersonDTO(id: d.me.id, name: d.me.name, kind: "human", orgId: org(d), avatarUrl: d.me.avatarUrl)
         p.title = d.me.title
         p.area = d.me.area
         return p

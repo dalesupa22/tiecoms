@@ -6,7 +6,8 @@ struct PushPayload: Equatable {
     /// reaction = reaccionaron a un mensaje mío: abre la conversación en `messageId`.
     /// issue = me asignaron una tarea (docs/TAREAS.md): abre el asunto; si `inChat` es false, sin abrir el chat.
     /// call = llamada entrante (docs/LLAMADAS.md › Push): Contestar entra con /calls/:id/join.
-    enum Kind: String { case message, reminder, event, side, mention, reaction, issue, call }
+    /// group_join = alguien pide entrar a un grupo de una comunidad que administro, o ya me aceptaron en el que pedí.
+    enum Kind: String { case message, reminder, event, side, mention, reaction, issue, call, groupJoin = "group_join" }
 
     var kind: Kind
     var conversationId: String
@@ -30,6 +31,8 @@ struct PushPayload: Equatable {
     var sideOfExcerpt: String?
     /// Solo en el aviso de 10 min antes (la convocatoria no lo trae).
     var minutes: Int?
+    /// Push de una comunidad (type 'group_join').
+    var communityId: String?
     /// Push de llamada (type 'call').
     var callId: String?
     var callKind: String?
@@ -40,6 +43,8 @@ struct PushPayload: Equatable {
     var category: String?
     var badge: Int?
 
+    /// La cuenta de los mensajes con alias (la misma de AnonAliasDTO.userId; la extensión de avisos no lleva ese archivo).
+    static let anonymousId = "0a9a9a9a-0000-4000-8000-0000000000a0"
     static let messageCategory = "TC_MESSAGE"
     static let reminderCategory = "TC_REMINDER"
     static let eventCategory = "TC_EVENT"
@@ -66,6 +71,7 @@ struct PushPayload: Equatable {
         reminderId = str("reminderId")
         eventId = str("eventId")
         issueId = str("issueId")
+        communityId = str("communityId")
         callId = str("callId")
         callKind = str("kind")
         if let b = userInfo["inChat"] as? Bool { inChat = b } else if let s = str("inChat") { inChat = !(s == "false" || s == "0") }
@@ -95,6 +101,8 @@ struct PushPayload: Equatable {
         case call(String)
         case issue(String, conversationId: String, inChat: Bool)
         case side(origin: String, side: String)
+        /// La comunidad, donde se responde a quien pide entrar.
+        case community(String)
         /// Mensaje, mención o reacción: el chat en el tema del mensaje y en el mensaje (1.7.5; antes solo la reacción).
         case message(conversationId: String, messageId: String, seq: Int?, topicId: String?)
         case conversation(String)
@@ -105,6 +113,8 @@ struct PushPayload: Equatable {
         case .call: if let callId { return .call(callId) }
         case .issue: if let issueId { return .issue(issueId, conversationId: conversationId, inChat: inChat) }
         case .side: if let o = sideOfConversationId { return .side(origin: o, side: conversationId) }
+        // Trae a quien pide entrar; el de que ya me aceptaron no, y abre el grupo.
+        case .groupJoin: if authorId != nil, let communityId { return .community(communityId) }
         case .message, .mention, .reaction:
             if let messageId { return .message(conversationId: conversationId, messageId: messageId, seq: messageSeq, topicId: topicId) }
         case .reminder, .event: break

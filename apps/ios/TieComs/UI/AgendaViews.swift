@@ -303,7 +303,8 @@ struct EventRow: View {
                 .lineLimit(typeSize.isAccessibilitySize ? 3 : 2)
             // «En curso» o «En 20 min»; si falta más, el día (salvo que la lista ya vaya por días).
             let left = moment == .live ? L("cal.now") : soon ? L10n.countdown(event) : nil
-            let rest = [showConv ? conv.flatMap { c in d.map { Naming.title($0, c) } } : nil, left == nil && showDay ? AgendaTime.day(event.start) : nil,
+            // El día va antes que el grupo: si no cabe todo, lo que se recorta es el nombre del grupo.
+            let rest = [left == nil && showDay ? AgendaTime.day(event.start) : nil, showConv ? conv.flatMap { c in d.map { Naming.title($0, c) } } : nil,
                         event.isCancelled ? L("cal.cancelled") : nil].compactMap { $0 }.joined(separator: " · ")
             (Text(left ?? "").foregroundStyle(Theme.accentText).fontWeight(.semibold) + Text(left != nil && !rest.isEmpty ? " · " : "") + Text(rest))
                 .font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(typeSize.isAccessibilitySize ? 2 : 1)

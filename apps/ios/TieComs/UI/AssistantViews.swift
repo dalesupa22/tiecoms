@@ -660,6 +660,8 @@ private struct ListeningWave: View {
 /// Chips en varias líneas.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Cada renglón, en el centro.
+    var centered = false
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, maxX: CGFloat = 0
@@ -674,13 +676,23 @@ struct FlowLayout: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        var line: [(LayoutSubview, CGSize)] = []
+        func put() {
+            var at = centered ? bounds.minX + max(0, bounds.width - (x - spacing - bounds.minX)) / 2 : bounds.minX
+            for (s, size) in line {
+                s.place(at: CGPoint(x: at, y: y), proposal: ProposedViewSize(size))
+                at += size.width + spacing
+            }
+            line = []
+        }
         for s in subviews {
             let size = s.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX && x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            if x > bounds.minX && x + size.width > bounds.maxX { put(); x = bounds.minX; y += row + spacing; row = 0 }
+            line.append((s, size))
             x += size.width + spacing
             row = max(row, size.height)
         }
+        put()
     }
 }
 

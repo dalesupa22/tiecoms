@@ -471,7 +471,7 @@ extension AppStore {
     func forward(_ source: MessageDTO, to target: String, comment: String?) {
         guard let d = data else { return }
         if let comment, !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { send(target, body: comment) }
-        let author = Naming.person(d, source.authorId)?.name
+        let author = Naming.author(d, source)
         // Con adjuntos, el servidor copia la referencia (forwardAttachmentIds).
         send(target, body: source.body, forwarded: ForwardedInfo(source: .tiecoms, author: author, sentAt: source.createdAt, fromConversationId: source.conversationId),
              forwardAttachments: source.attachments)
@@ -718,7 +718,7 @@ extension AppStore {
     /// El envío lleva `forwarded {source:'tiecoms', author, sentAt, fromConversationId, messageId}`.
     @discardableResult
     func startPrivateReply(to m: MessageDTO) async throws -> String {
-        guard let d = data, m.authorId != d.me.id else { throw ApiRequestError(status: 400, code: "bad_request", message: "") }
+        guard let d = data, m.authorId != d.me.id, !m.isAnonymous else { throw ApiRequestError(status: 400, code: "bad_request", message: "") }
         let r = try await createChat(userIds: [m.authorId], name: nil)
         privateReplies[r.id] = PrivateReplyDraft(conversationId: r.id, fromConversationId: m.conversationId, messageId: m.id,
                                                  author: Naming.person(d, m.authorId)?.name, sentAt: m.createdAt,

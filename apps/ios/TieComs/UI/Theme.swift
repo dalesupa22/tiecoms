@@ -32,26 +32,11 @@ enum Theme {
 }
 
 extension Theme {
-    /// Contraste WCAG de un color "#RRGGBB" con texto blanco.
-    static func contrastWithWhite(_ css: String) -> Double? {
-        let s = css.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
-        func lin(_ c: UInt32) -> Double { let x = Double(c) / 255; return x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
-        let l = 0.2126 * lin((v >> 16) & 0xFF) + 0.7152 * lin((v >> 8) & 0xFF) + 0.0722 * lin(v & 0xFF)
-        return 1.05 / (l + 0.05)
-    }
-
     /// Naranja sobrio de los badges (#B45309, AA con texto blanco en letra chica) y gris del silenciado; igual que la web.
     static let badgeFallback = Color(hex: 0xB45309)
     static let badgeMuted = Color(hex: 0x7A7368)
     /// Llamadas perdidas: pastilla e ícono de la pestaña Llamadas y la etiqueta «Perdida» (el mismo rojo de la web).
     static let missed = Color(hex: 0xD93025)
-
-    /// Badge de no leídos: el color de la empresa solo si cumple AA (4,5:1) con texto blanco; si no, el naranja sobrio.
-    static func badgeColor(_ css: String) -> Color? {
-        guard let r = contrastWithWhite(css), r >= 4.5 else { return nil }
-        return Color(css: css)
-    }
 }
 
 extension Color {
@@ -96,16 +81,39 @@ extension View {
     }
 }
 
-/// Marca de una empresa (iniciales sobre su color).
+/// El botón tranquilo junto al principal: del color de las filas y con un borde fino, así se ve igual sobre blanco que
+/// sobre el color de una empresa.
+struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 14).frame(minHeight: 42)
+            .background(Capsule().fill(Theme.row)).overlay(Capsule().strokeBorder(Theme.textSecondary.opacity(0.3)))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .padding(.vertical, 1).contentShape(Rectangle())
+    }
+}
+
+/// El logo de una empresa; si no subió uno (o mientras carga), sus iniciales sobre su color.
 struct OrgMark: View {
     var org: OrganizationDTO?
     var size: CGFloat = 26
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28)
         Text(org?.mark ?? "◦")
             .font(.system(size: size * 0.4, weight: .bold))
             .foregroundStyle(Color(css: org?.colorFg ?? "#5C554C"))
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.28).fill(Color(css: org?.colorBg ?? "#E0DACE")))
+            .background(shape.fill(Color(css: org?.colorBg ?? "#E0DACE")))
+            .overlay {
+                if let url = MediaURL.absolute(org?.logoUrl) {
+                    // Puede traer transparencia: sobre blanco se lee igual en claro y en oscuro, y el borde lo separa de una fila blanca.
+                    RemoteImage(url: url) {
+                        $0.resizable().scaledToFill().frame(width: size, height: size).background(Color.white).clipShape(shape)
+                            .overlay(shape.strokeBorder(Theme.textSecondary.opacity(0.25), lineWidth: 0.5))
+                    }
+                }
+            }
             .accessibilityHidden(true)
     }
 }

@@ -1,3 +1,4 @@
+import SwiftUI
 import XCTest
 @testable import TieComs
 
@@ -45,6 +46,64 @@ final class CH125Tests: XCTestCase {
         XCTAssertFalse(MemberTags.canEdit(g(old, "g"), userId: "me", me: "me"), "servidor anterior: no se ofrece")
         XCTAssertEqual(MemberTags.of(g(admin, "g"), "bob"), "Líder de obra")
         XCTAssertNil(MemberTags.of(g(old, "g"), "bob"))
+    }
+
+    /// Junto al nombre va su rol y, si no puso ninguno y hay gente de varias empresas, su cargo.
+    func testWhatGoesNextToTheNameInEachMessage() throws {
+        let d = try boot()
+        func shown(_ chat: String, _ who: String) -> String? { d.conversations.first { $0.id == chat }.flatMap { MemberTags.shown(d, $0, Naming.person(d, who)) } }
+        XCTAssertEqual(shown("g", "bob"), "Líder de obra", "manda el que escogió aquí, no su cargo")
+        XCTAssertEqual(shown("g", "cam"), "Contador", "sin rol: su cargo, también el de los míos (los de Beta no lo conocen)")
+        XCTAssertNil(shown("g", "eli"), "sin rol ni cargo no se inventa nada")
+        XCTAssertNil(shown("g", "bot")); XCTAssertNil(shown("d", "bob"), "en un directo sobra")
+        XCTAssertEqual(shown("h", "bob"), "Ingeniería")
+        XCTAssertNil(shown("h", "cam"), "ya no está en ese chat")
+        var ours = try XCTUnwrap(d.conversations.first); ours.memberIds = ["me", "zoe", "cam", "bot"]; ours.memberTags = ["zoe": "Compras"]
+        XCTAssertNil(MemberTags.shown(d, ours, Naming.person(d, "cam")), "entre colegas no: ya se conocen")
+        XCTAssertEqual(MemberTags.shown(d, ours, Naming.person(d, "zoe")), "Compras", "pero el que alguien escogió sí")
+    }
+
+    /// Lo que se lee en una vista ya montada (SwiftUI solo arma su árbol de accesibilidad si alguien lo va a leer).
+    @MainActor private func read(_ view: some View, width: CGFloat, type: DynamicTypeSize = .large) async throws -> [String] {
+        let lib = dlopen((ProcessInfo.processInfo.environment["IPHONE_SIMULATOR_ROOT"] ?? "") + "/usr/lib/libAccessibility.dylib", RTLD_NOW)
+        guard let get = dlsym(lib, "_AXSAutomationEnabled"), let set = dlsym(lib, "_AXSSetAutomationEnabled") else { throw XCTSkip("sin el lector de accesibilidad") }
+        let reading = unsafeBitCast(set, to: (@convention(c) (Int32) -> Void).self), before = unsafeBitCast(get, to: (@convention(c) () -> Int32).self)()
+        reading(1); defer { reading(before) }
+        let window = UIWindow(windowScene: try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first))
+        window.frame = CGRect(x: 0, y: 0, width: 420, height: 844)
+        window.rootViewController = UIHostingController(rootView: view.frame(width: width).dynamicTypeSize(type)); window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+        try await Task.sleep(nanoseconds: 250_000_000)
+        func all(_ o: NSObject, _ depth: Int = 0) -> [NSObject] {
+            guard depth < 24 else { return [] }
+            let n = o.accessibilityElementCount(), inner = (o.accessibilityElements as? [NSObject]) ?? (0..<(n == NSNotFound ? 0 : min(200, max(0, n)))).compactMap { o.accessibilityElement(at: $0) as? NSObject }
+            return [o] + (inner + ((o as? UIView)?.subviews ?? [])).flatMap { all($0, depth + 1) }
+        }
+        return all(window).compactMap { $0.accessibilityLabel }.filter { !$0.isEmpty }
+    }
+
+    /// Antes, el rol tapaba la institución. Ahora salen los dos, quepan o no en el mismo renglón y con cualquier letra.
+    @MainActor func testTheRoleNeverHidesTheInstitution() async throws {
+        let header = AuthorHeader(name: "James Orozco", org: "Universidad de los Andes", role: "Experto en firma digital", authorId: "james", companyId: "andes") {}
+        for (width, type) in [(420, .large), (330, .large), (250, .large), (150, .large), (330, .accessibility2)] as [(CGFloat, DynamicTypeSize)] {
+            let texts = try await read(header, width: width, type: type), all = texts.joined(separator: " | ")
+            XCTAssertTrue(texts.contains("James Orozco"), "\(width) \(type): \(all)")
+            XCTAssertTrue(texts.contains { $0.contains("Andes") }, "la institución, a \(width) \(type): \(all)")
+            XCTAssertTrue(texts.contains("Experto en firma digital"), "el rol, a \(width) \(type): \(all)")
+        }
+        // En un renglón si caben; si no, la institución y el rol bajan juntos; con la letra muy grande, cada uno al suyo.
+        func tall(_ width: CGFloat, _ role: String?, _ type: DynamicTypeSize = .large) -> CGFloat {
+            UIHostingController(rootView: AuthorHeader(name: "James Orozco", org: "Universidad de los Andes", role: role).dynamicTypeSize(type)).sizeThatFits(in: CGSize(width: width, height: 1000)).height
+        }
+        let one = tall(290, "TI"), two = tall(290, "Experto en firma digital")
+        XCTAssertLessThan(one, 22, "un renglón"); XCTAssertGreaterThan(two, one + 12, "dos"); XCTAssertLessThan(two, 44)
+        XCTAssertEqual(tall(290, String(repeating: "Rol largo ", count: 4)), two, accuracy: 1, "uno larguísimo se corta en el segundo")
+        XCTAssertEqual(tall(200, nil), one, accuracy: 4, "sin rol sigue en uno")
+        XCTAssertGreaterThan(tall(330, "Experto en firma digital", .accessibility2), tall(330, "TI", .accessibility2) + 12, "tres con la letra muy grande")
+        // Con VoiceOver, la burbuja entera también los dice.
+        let bubble = MessageBubble(text: "Fue por partes de 500.", time: "5:13", mine: false, author: ("James Orozco", "Universidad de los Andes"), role: "Experto en firma digital", status: nil, italic: false)
+        let said = try await read(bubble, width: 390)
+        XCTAssertTrue(said.contains { $0.hasPrefix("James Orozco, Universidad de los Andes, Experto en firma digital. Fue por partes") }, said.joined(separator: " | "))
     }
 
     func testRoleIdeasComeFromTheProfileFirst() throws {

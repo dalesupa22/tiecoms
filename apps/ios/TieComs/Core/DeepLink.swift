@@ -101,8 +101,14 @@ enum DeepLink: Equatable, Hashable {
             let text = ["title", "text", "url"].compactMap { k in items.first(where: { $0.name == k })?.value }.filter { !$0.isEmpty }.joined(separator: "\n")
             return .share(text: text.isEmpty ? nil : text)
         case "signup":
-            let org = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "org" })?.value
-            return .signup(orgToken: org?.isEmpty == false ? org : nil)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let org = items.first(where: { $0.name == "org" })?.value, !org.isEmpty { return .signup(orgToken: org) }
+            // «Crear cuenta» en la web de una invitación: `next` dice cuál, y sin ella el servidor no lo deja entrar.
+            if let next = items.first(where: { $0.name == "next" })?.value, next.hasPrefix("/invite/") {
+                let token = next.dropFirst("/invite/".count).prefix { !"/?#".contains($0) }
+                if !token.isEmpty, token.count <= 300 { return .invite(token.removingPercentEncoding ?? String(token)) }
+            }
+            return .signup(orgToken: nil)
         default: return nil
         }
     }

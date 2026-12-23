@@ -3,8 +3,8 @@ import XCTest
 
 private func dec<T: Decodable>(_ t: T.Type, _ s: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(s.utf8)) }
 
-/// 1.6.4 (SPEC-bandeja): orden único con fijados primero, vista Lista «Empresa · Grupo» con separadores
-/// Fijados · Sin leer · Recientes, y abrir un chat largo en el primer no leído.
+/// 1.6.4 (SPEC-bandeja): orden único con fijados primero, vista Recientes con separadores Fijados · Sin leer · Recientes,
+/// y abrir un chat largo en el primer no leído.
 final class BandejaTests: XCTestCase {
     private func conv(_ id: String, unread: Int = 0, mentions: Int = 0, muted: Bool = false, pinned: Bool = false, at: String) throws -> ConversationDTO {
         try dec(ConversationDTO.self, #"{"id":"\#(id)","kind":"group","unread":\#(unread),"unreadMentions":\#(mentions),"lastMessageAt":"\#(at)"\#(muted ? #","mutedUntil":"2099-01-01T00:00:00Z""# : "")\#(pinned ? #","pinnedAt":"2026-01-01T00:00:00Z""# : "")}"#)
@@ -55,26 +55,18 @@ final class BandejaTests: XCTestCase {
         """#)
     }
 
-    func testListIsFlatOrderedAndLabeledCompanyGroup() throws {
-        let list = Naming.groupsList(try boot())
+    func testListIsFlatOrderedAndSaysTheCompany() throws {
+        let list = Naming.groupRows(try boot())
         XCTAssertEqual(list.map(\.id), ["g2", "r1", "g1", "x1", "p1"], "sin hilos ni DMs; fijado, mención, no leído y luego actividad")
-        // 1.7.1: arriba solo el grupo (sin «Empresa · »); la empresa va aparte, debajo en gris.
+        // 1.7.1: arriba solo el grupo (sin «Empresa · »). CH125: la otra empresa va abajo; la mía se da por hecha.
         XCTAssertTrue(list.allSatisfy { $0.label == nil }, "sin nombres repetidos no hay etiqueta propia")
-        let companies = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.company ?? "") })
-        XCTAssertEqual(companies["g1"], "Xertify", "Tu organización → mi empresa")
-        XCTAssertEqual(companies["g2"], "", "si el nombre ya empieza por la empresa no se repite")
+        let companies = Dictionary(uniqueKeysWithValues: list.map { ($0.id, $0.who.others.map(\.name).joined(separator: " + ")) })
+        XCTAssertEqual(companies["g1"], "", "Tu organización: solo gente mía")
+        XCTAssertEqual(companies["g2"], "", "interno de mi empresa, igual")
         XCTAssertEqual(companies["r1"], "Ongoing", "Relaciones → la contraparte")
         XCTAssertEqual(companies["p1"], "Nestlé", "relación pendiente → counterpartName")
         XCTAssertEqual(companies["x1"], "Acme", "Invitado en → la anfitriona")
-        XCTAssertEqual(list.first { $0.id == "r1" }?.threadUnread, 5, "lo de sus hilos")
-        XCTAssertEqual(list.first { $0.id == "r1" }?.chat.count, 6, "una sola cifra: lo suyo y lo de sus hilos")
-    }
-
-    func testListLabelDoesNotRepeatCompany() {
-        XCTAssertEqual(Naming.listLabel(company: "Xertify", group: "xertify · Pagos"), "xertify · Pagos")
-        XCTAssertEqual(Naming.listLabel(company: "Nestlé", group: "Nestle compras"), "Nestle compras", "sin tildes ni mayúsculas")
-        XCTAssertEqual(Naming.listLabel(company: nil, group: "Pagos"), "Pagos")
-        XCTAssertEqual(Naming.listLabel(company: "Ongoing", group: "Pagos"), "Ongoing · Pagos")
+        XCTAssertEqual(list.first { $0.id == "r1" }?.chat.count, 6, "una sola cifra: lo suyo (1) y lo de sus hilos (5)")
     }
 
     func testCompanyBelowNameNotRepeatedAndOnlyWhereItApplies() throws {
@@ -84,15 +76,17 @@ final class BandejaTests: XCTestCase {
         XCTAssertEqual(Naming.companyBelow(company: "Ongoing", title: "Pagos"), "Ongoing")
         let d = try boot()
         let conv = { (id: String) in d.conversations.first { $0.id == id }! }
-        XCTAssertEqual(Naming.companyLine(d, conv("g1")), "Xertify")
-        XCTAssertEqual(Naming.companyLine(d, conv("r1")), "Ongoing")
-        XCTAssertEqual(Naming.companyLine(d, conv("d1")), "Ongoing", "directo 1:1 → la empresa de la otra persona")
-        XCTAssertEqual(Naming.title(d, conv("g1")), "Pagos", "el título no cambia: la búsqueda por empresa sigue en el árbol")
-        XCTAssertEqual(Naming.groupsList(d, query: "ongoing").map(\.id), ["r1"], "buscar por la empresa sigue encontrando el grupo")
+        let under = { (id: String) in Naming.headerPieces(d, conv(id)).map(\.text).joined() }
+        XCTAssertEqual(under("g1"), "Xertify")
+        XCTAssertEqual(under("r1"), "Ongoing")
+        XCTAssertEqual(under("d1"), "Ongoing", "directo 1:1 → la empresa de la otra persona (sin cargo, nada más)")
+        XCTAssertEqual(Companies.who(d, conv("d1")).others.map(\.name), ["Ongoing"])
+        XCTAssertEqual(Naming.title(d, conv("g1")), "Pagos", "el título no lleva la empresa")
+        XCTAssertEqual(Naming.groupRows(d, Naming.groupRows(d), matching: "ongoing").map(\.id), ["r1"], "buscar por la empresa sigue encontrando el grupo")
     }
 
     func testBucketsPinnedUnreadRecentAndEmptyOnesHidden() throws {
-        let list = Naming.groupsList(try boot())
+        let list = Naming.groupRows(try boot())
         let b = InboxBucket.split(list, conv: \.chat.sum)
         XCTAssertEqual(b.map(\.bucket), [.pinned, .unread, .recent])
         XCTAssertEqual(b.map { $0.items.map(\.id) }, [["g2"], ["r1", "g1"], ["x1", "p1"]])

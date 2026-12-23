@@ -83,7 +83,7 @@ final class Tanda166IntegrationTests: XCTestCase {
         let t = ReadTree.pending(d, gen)
         XCTAssertEqual(t.unread, 11, "5 (Diagnóstico) + 6 (Decisión) sin leer en derivadas nunca abiertas")
         XCTAssertEqual(t.mentions, 1, "la mención antigua de la decisión")
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 2, "General (por su árbol) y la Cohorte larga")
+        XCTAssertEqual(GroupNews(Naming.groupRows(d)).chats, 2, "General (por su árbol) y la Cohorte larga")
         XCTAssertTrue(t.canMarkRead)
 
         // Los ítems se toman con lo que el cliente conoce; Bruno escribe en la decisión antes de que se manden.

@@ -16,6 +16,8 @@ enum NewGroupPreset: Hashable {
     /// «Con otra empresa» con «Empresa nueva» ya elegida, desde mi empresa (nil = la principal).
     /// CH102: «Invitar empresa» de «Configura tu empresa».
     case newCompany(String?)
+    /// Lo mismo, con su nombre ya puesto: una empresa con la que solo coincido en grupos de varias.
+    case withCompany(String)
 }
 
 /// A quién invita la hoja «Invitar».
@@ -84,10 +86,12 @@ struct NewGroupSheet: View {
 
     private var myOrg: OrganizationDTO? {
         guard let d = store.data else { return nil }
-        return Naming.org(d, orgId ?? d.me.primaryOrgId) ?? Naming.myOrgsOrdered(d).first
+        return (orgId ?? d.me.primaryOrgId).flatMap { d.organization(id: $0) } ?? Naming.myOrgsOrdered(d).first
     }
+    /// Entré a mi nombre: no hay «mi empresa»; el grupo es mío e invito a quien quiera.
+    private var alone: Bool { myOrg?.personId != nil }
 
-    private func selectedRelation(_ d: BootstrapDTO) -> GroupsTree.CompanyNode? {
+    private func selectedRelation(_ d: BootstrapDTO) -> Relation? {
         Naming.relations(d).first { $0.id == relationKey }
     }
 
@@ -95,7 +99,7 @@ struct NewGroupSheet: View {
     private func targetWorkspace(_ d: BootstrapDTO) -> WorkspaceDTO? {
         if let fixedWs { return d.workspaces.first { $0.id == fixedWs } }
         guard forOther, relationKey != otherCompanyKey, let rel = selectedRelation(d) else { return nil }
-        return rel.workspaces.first { $0.ws.id == wsId }?.ws ?? rel.workspaces.first?.ws
+        return rel.workspaces.first { $0.id == wsId } ?? rel.workspaces.first
     }
 
     private func target(_ d: BootstrapDTO) -> GroupTarget? {
@@ -113,7 +117,7 @@ struct NewGroupSheet: View {
         if relationKey == otherCompanyKey { let n = newCompany.trimmingCharacters(in: .whitespaces); return n.isEmpty ? L("grp.otherCompany") : n }
         if let ws = targetWorkspace(d) {
             switch Naming.placement(d, ws) {
-            case .relation(let id): return Naming.org(d, id)?.name ?? L("grp.otherCompany")
+            case .relation(let id): return d.organization(id: id)?.name ?? L("grp.otherCompany")
             case .pending(let n): return n
             default: break
             }
@@ -151,6 +155,7 @@ struct NewGroupSheet: View {
         case .org(let id): forOther = false; orgId = id
         case .company(let key): forOther = true; if let key, rels.contains(where: { $0.id == key }) { relationKey = key }
         case .newCompany(let id): forOther = true; relationKey = otherCompanyKey; orgId = id
+        case .withCompany(let name): forOther = true; relationKey = otherCompanyKey; newCompany = name
         case .workspace(let id):
             fixedWs = id
             if let ws = d.workspaces.first(where: { $0.id == id }) {
@@ -158,7 +163,7 @@ struct NewGroupSheet: View {
                 switch p {
                 case .relation, .pending: forOther = true; relationKey = p.companyKey; wsId = id
                 case .mine(let o): forOther = false; orgId = o
-                case .guest: break
+                case .guest, .community: break
                 }
             }
         }
@@ -171,18 +176,20 @@ struct NewGroupSheet: View {
         let orgName = myOrg?.name ?? L("grp.myCompany")
         Section(L("grp.forWhom")) {
             if let fixedWs, let ws = d.workspaces.first(where: { $0.id == fixedWs }) {
-                Label(L("grp.inSpace", ["name": ws.isOrgHome ? orgName : ws.name]), systemImage: ws.isOrgHome ? "building.2" : "square.stack.3d.up")
+                let mine = ws.isOrgHome && alone
+                Label(mine ? L("groups.mine") : L("grp.inSpace", ["name": ws.isOrgHome ? orgName : ws.name]),
+                      systemImage: mine ? "person" : ws.isOrgHome ? "building.2" : "square.stack.3d.up")
                     .accessibilityIdentifier("grp.fixedSpace")
             } else {
                 Picker(L("grp.forWhom"), selection: $forOther) {
-                    Text(L("grp.onlyOrg", ["org": orgName])).tag(false)
+                    Text(alone ? L("groups.mine") : L("grp.onlyOrg", ["org": orgName])).tag(false)
                     Text(L("grp.withOther")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .onChange(of: forOther) { _, v in shareLink = v }
                 .accessibilityIdentifier("grp.forWhom")
-                Text(forOther ? L("grp.withOtherHint") : L("grp.onlyOrgHint", ["org": orgName])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                Text(forOther ? L("grp.withOtherHint") : alone ? L("groups.mineHint") : L("grp.onlyOrgHint", ["org": orgName])).font(.footnote).foregroundStyle(Theme.textSecondary)
             }
         }
         if forOther && fixedWs == nil {
@@ -201,8 +208,8 @@ struct NewGroupSheet: View {
                         .accessibilityIdentifier("grp.companyName")
                 }
                 if let rel = selectedRelation(d), rel.workspaces.count > 1 {
-                    Picker(L("grp.space"), selection: Binding(get: { wsId ?? rel.workspaces.first?.ws.id ?? "" }, set: { wsId = $0 })) {
-                        ForEach(rel.workspaces) { w in Text(w.ws.name).tag(w.ws.id) }
+                    Picker(L("grp.space"), selection: Binding(get: { wsId ?? rel.workspaces.first?.id ?? "" }, set: { wsId = $0 })) {
+                        ForEach(rel.workspaces) { w in Text(w.name).tag(w.id) }
                     }
                     .accessibilityIdentifier("grp.space")
                 }
@@ -218,7 +225,7 @@ struct NewGroupSheet: View {
             }
         }
         let people = candidates(d)
-        Section(targetWorkspace(d) != nil ? L("grp.peopleSpace") : L("grp.people", ["org": orgName])) {
+        if !alone || targetWorkspace(d) != nil || !people.isEmpty || !query.isEmpty { Section(targetWorkspace(d) != nil ? L("grp.peopleSpace") : L("grp.people", ["org": orgName])) {
             if people.count > 8 || !query.isEmpty {
                 TextField(L("chat.searchPeople"), text: $query).textInputAutocapitalization(.never)
             }
@@ -240,7 +247,7 @@ struct NewGroupSheet: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("grp.member.\(p.id)")
             }
-        }
+        } }
         let parsed = InviteEmails.parse(emails)
         Section {
             TextField(L("grp.emailsPh"), text: $emails, axis: .vertical)
@@ -643,6 +650,7 @@ struct InvitePreviewSummary: View {
 /// Pestaña DMs: directos y chats grupales, incluidos los sidechats (con su burbuja y «desde #origen»).
 struct DMsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     @State private var query = ""
     @State private var newChat = false
     @State private var issuesFor: String?
@@ -759,7 +767,8 @@ struct DMsView: View {
     private func dmRow(_ d: BootstrapDTO, _ chat: InboxChat) -> some View {
         let c = chat.conv
         return Button { store.openRow(chat) } label: {
-            HierarchyConvRow(d: d, chat: chat, company: Naming.companyLine(d, c)) { issuesFor = c.id }.contentShape(Rectangle())
+            HierarchyConvRow(d: d, chat: chat, names: RowNames(open: { companies?.open($0.id, from: c.id, store) }, chat: { store.openRow(chat) })) { issuesFor = c.id }
+                .contentShape(Rectangle())
         }
         .buttonStyle(RowPressStyle())
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
@@ -908,13 +917,12 @@ struct OversightReaderView: View {
         if m.isSystem {
             Text(L10n.systemText(m.body)).font(.caption).foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity)
         } else {
-            let p = Naming.person(d, m.authorId)
             HStack(alignment: .top, spacing: 10) {
-                Avatar(person: p, org: Naming.org(d, p?.orgId), size: 30)
+                AuthorFace(d: d, message: m, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(p?.name ?? L("common.participant")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        if let o = Naming.org(d, p?.orgId) { Text(o.name).font(.caption2).foregroundStyle(Theme.textSecondary) }
+                        Text(Naming.author(d, m) ?? L("common.participant")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        if let o = Naming.org(d, Naming.person(d, m.authorId)?.orgId) { Text(o.name).font(.caption2).foregroundStyle(Theme.textSecondary) }
                         Text(L10n.timeLabel(m.createdAt)).font(.caption2).foregroundStyle(Theme.textSecondary)
                     }
                     Text(m.deletedAt != nil ? L("chat.deleted") : m.body).font(.subheadline).foregroundStyle(m.deletedAt != nil ? Theme.textSecondary : Theme.textPrimary)

@@ -13,25 +13,34 @@ final class AppleSignInUITests: XCTestCase {
         let google = app.buttons["login.sso.google"]
         XCTAssertTrue(apple.waitForExistence(timeout: 15))
         XCTAssertTrue(google.exists)
-        XCTAssertFalse(apple.isEnabled)
-        XCTAssertFalse(google.isEnabled)
+        // Entrar no pide marcar nada: los botones sirven desde el principio.
+        XCTAssertTrue(apple.isEnabled)
+        XCTAssertTrue(google.isEnabled)
+        XCTAssertEqual(app.switches.count, 0)
         XCTAssertEqual(apple.frame.height, google.frame.height, accuracy: 1)
         XCTAssertEqual(apple.frame.width, google.frame.width, accuracy: 2)
         XCTAssertLessThan(apple.frame.minY, google.frame.minY)
-        app.switches["login.acceptTerms"].tap()
-        XCTAssertTrue(apple.isEnabled)
-        XCTAssertTrue(google.isEnabled)
         shot("apple-login")
         let create = app.buttons["login.createAccount"]
         if !create.isHittable { app.swipeUp() }
         create.tap()
         let signupApple = app.buttons["signup.sso.apple"]
         XCTAssertTrue(signupApple.waitForExistence(timeout: 8))
-        XCTAssertFalse(signupApple.isEnabled)
-        app.switches["signup.acceptTerms"].tap()
         XCTAssertTrue(signupApple.isEnabled)
+        XCTAssertEqual(app.switches.count, 0)
         XCTAssertEqual(signupApple.frame.height, app.buttons["signup.sso.google"].frame.height, accuracy: 1)
         shot("apple-signup")
+        // Crear la cuenta sí pide aceptar, una vez y al tocar el botón; cancelar deja todo como estaba.
+        let company = app.textFields["signup.company"]
+        company.tap()
+        company.typeText("Prueba SAS")
+        app.buttons["signup.sso.google"].tap()
+        let accept = app.buttons["signup.acceptContinue"]
+        XCTAssertTrue(accept.waitForExistence(timeout: 8))
+        shot("apple-signup-terms")
+        app.buttons["signup.acceptCancel"].tap()
+        XCTAssertTrue(accept.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.buttons["signup.sso.google"].isEnabled)
         app.terminate()
     }
 

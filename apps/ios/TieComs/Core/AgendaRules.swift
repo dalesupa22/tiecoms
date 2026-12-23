@@ -94,6 +94,36 @@ enum AgendaRules {
                 open.filter { $0.assignedIds.contains(other) }.sorted(by: byDue))
     }
 
+    // MARK: En común con una empresa
+
+    /// Su gente y los grupos que son de ella. En uno de varias empresas cuenta solo aquello donde está su gente.
+    struct Reach: Equatable { var people: Set<String> = []; var groups: Set<String> = [] }
+
+    /// Reuniones con una empresa: las de sus grupos y las que organiza o a las que va alguien de allá.
+    static func meetings<S: Sequence>(_ events: S, reach: Reach, now: Date = Date()) -> (next: [CalendarEventDTO], past: [CalendarEventDTO])
+    where S.Element == CalendarEventDTO {
+        let list = events.filter { e in
+            !e.isCancelled && (reach.groups.contains(e.conversationId) || reach.people.contains(e.organizerId)
+                || e.invitees.contains { $0.rsvp != .no && reach.people.contains($0.userId) })
+        }
+        return (list.filter { $0.end > now }.sorted(by: byStart), list.filter { $0.end <= now }.sorted { byStart($1, $0) })
+    }
+
+    /// Tareas abiertas con una empresa: lo que me toca, lo que le toca a su gente y lo demás. Una subtarea sale solo si la
+    /// principal no está.
+    static func tasks<S: Sequence>(_ issues: S, me: String, reach: Reach) -> (mine: [IssueDTO], theirs: [IssueDTO], rest: [IssueDTO]) where S.Element == IssueDTO {
+        let open = issues.filter { i in
+            guard !i.status.closed, let c = i.conversationId else { return false }
+            return reach.groups.contains(c) || (i.assignedIds + [i.createdBy, i.requestedBy].compactMap { $0 }).contains { reach.people.contains($0) }
+        }
+        let here = Set(open.map(\.id)), list = open.filter { i in !(i.parentIssueId.map(here.contains) ?? false) }.sorted(by: byDue)
+        var mine: [IssueDTO] = [], theirs: [IssueDTO] = [], rest: [IssueDTO] = []
+        for i in list {
+            if i.assignedIds.contains(me) { mine.append(i) } else if i.assignedIds.contains(where: reach.people.contains) { theirs.append(i) } else { rest.append(i) }
+        }
+        return (mine, theirs, rest)
+    }
+
     static func byDue(_ a: IssueDTO, _ b: IssueDTO) -> Bool {
         let x = a.dueDate ?? "9", y = b.dueDate ?? "9"
         return x != y ? x < y : a.updatedAt > b.updatedAt

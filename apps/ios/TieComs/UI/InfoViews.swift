@@ -21,11 +21,16 @@ private struct GlassTile: ViewModifier {
 }
 
 struct InfoAction: Identifiable {
+    /// Cuando hay varios lugares donde hacerlo, se escoge antes: «¿En cuál grupo?».
+    struct Option: Identifiable { var id: String; var label: String }
     var id: String
     var icon: String
     var label: String
     var primary = false
-    var run: () -> Void
+    var ask = ""
+    var options: [Option] = []
+    var pick: (String) -> Void = { _ in }
+    var run: () -> Void = {}
 }
 
 /// Lo que se puede hacer de un toque, en fila. Con letra muy grande, uno debajo del otro.
@@ -39,14 +44,21 @@ struct InfoActions: View {
         let tile = big ? AnyLayout(HStackLayout(spacing: 10)) : AnyLayout(VStackLayout(spacing: 4))
         row {
             ForEach(items) { a in
-                Button { Haptics.tap(); a.run() } label: {
-                    tile {
-                        Image(systemName: a.icon).font(.system(size: 18, weight: .semibold)).frame(height: 24).accessibilityHidden(true)
-                        Text(a.label).font(big ? .body : .caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                let face = tile {
+                    Image(systemName: a.icon).font(.system(size: 18, weight: .semibold)).frame(height: 24).accessibilityHidden(true)
+                    Text(a.label).font(big ? .body : .caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.7)
+                }
+                .padding(.horizontal, 4)
+                .frame(maxWidth: .infinity, minHeight: big ? 48 : 62)
+                .contentShape(Rectangle())
+                Group {
+                    if a.options.isEmpty {
+                        Button { Haptics.tap(); a.run() } label: { face }
+                    } else {
+                        Menu {
+                            Section(a.ask) { ForEach(a.options) { o in Button(o.label) { a.pick(o.id) }.accessibilityIdentifier("\(a.id).\(o.id)") } }
+                        } label: { face }
                     }
-                    .padding(.horizontal, 4)
-                    .frame(maxWidth: .infinity, minHeight: big ? 48 : 62)
-                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(a.primary ? Theme.onPrimary : Theme.accentText)
@@ -65,6 +77,88 @@ struct RoleChip: View {
             .foregroundStyle(Theme.textPrimary.opacity(0.78))
             .padding(.horizontal, 7).padding(.vertical, 2)
             .background(Capsule().fill(Theme.textPrimary.opacity(0.08)))
+    }
+}
+
+/// Quién escribe, de dónde es y qué hace en el grupo: su nombre, su institución y su rol, siempre los tres (CH125). Antes
+/// el rol tapaba la institución, que va en corto («U. de los Andes») como en las listas.
+struct AuthorHeader: View {
+    var name: String
+    var org: String?
+    var role: String?
+    var color: Color = Theme.textPrimary
+    var authorId: String?
+    var companyId: String?
+    /// Tocar la institución. nil: solo se lee.
+    var onOrg: (() -> Void)?
+
+    var body: some View {
+        AuthorFlow {
+            // El identificador va en el nombre: en todo el renglón taparía el de la institución.
+            Text(name).font(.caption.weight(.semibold)).foregroundStyle(color)
+                .accessibilityIdentifier("msg.author.\(authorId ?? "")")
+            if let org {
+                Text("·").font(.caption).foregroundStyle(Theme.textSecondary).accessibilityHidden(true).layoutValue(key: AuthorFlow.Dot.self, value: true)
+                Text(Companies.short(org)).font(.caption).foregroundStyle(Theme.textSecondary)
+                    .contentShape(Rectangle())
+                    .onTapGesture { onOrg?() }
+                    .allowsHitTesting(onOrg != nil)
+                    .accessibilityAddTraits(companyId != nil ? .isButton : [])
+                    .accessibilityHint(companyId != nil ? L("co.view", ["name": org]) : "")
+                    .accessibilityIdentifier("msg.company.\(companyId ?? "")")
+            }
+            if let role { RoleChip(text: role) }
+        }
+        .lineLimit(1)
+    }
+}
+
+/// Acomoda ese renglón midiendo cada parte una sola vez (son las filas del chat). Si no cabe todo, el nombre se queda arriba
+/// y lo demás baja junto; un rol muy largo se corta. Con la letra muy grande, cada parte a su renglón.
+struct AuthorFlow: Layout {
+    /// El punto entre el nombre y la institución: solo cuando van en el mismo renglón.
+    struct Dot: LayoutValueKey { static let defaultValue = false }
+    private static let gap: CGFloat = 4, line: CGFloat = 2
+
+    func makeCache(subviews: Subviews) -> [CGSize] { subviews.map { $0.sizeThatFits(.unspecified) } }
+
+    /// Qué parte va en cada renglón y con qué ancho.
+    private func rows(_ width: CGFloat, _ subviews: Subviews, _ ideal: [CGSize]) -> [[(part: Int, width: CGFloat)]] {
+        let all = Array(subviews.indices), whole = all.reduce(0) { $0 + ideal[$1].width } + Self.gap * CGFloat(max(0, all.count - 1))
+        if whole <= width { return [all.map { ($0, ideal[$0].width) }] }
+        let below = all.dropFirst().filter { !subviews[$0][Dot.self] }
+        guard let first = below.first, let last = below.last else { return [[(0, min(ideal[0].width, width))]] }
+        let top = [(0, min(ideal[0].width, width))]
+        guard first != last else {
+            // Sin las dos cosas no vale otro renglón: el nombre manda y lo demás se corta, como siempre.
+            let rest = max(0, width - ideal[0].width - Self.gap * CGFloat(all.count - 1) - all.dropFirst().dropLast().reduce(0) { $0 + ideal[$1].width })
+            return rest >= 40 ? [all.map { ($0, $0 == last ? min(ideal[$0].width, rest) : ideal[$0].width) }] : [top, [(first, min(ideal[first].width, width))]]
+        }
+        // Se corta solo si aun así se leen unas 25 letras (nueve veces su alto, con el tamaño que tenga); si no, a su renglón.
+        let room = width - ideal[first].width - Self.gap
+        return room >= min(ideal[last].width, ideal[last].height * 9) ? [top, [(first, ideal[first].width), (last, min(ideal[last].width, room))]]
+            : [top, [(first, min(ideal[first].width, width))], [(last, min(ideal[last].width, width))]]
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) -> CGSize {
+        let rows = rows(proposal.width ?? .infinity, subviews, cache)
+        return CGSize(width: rows.map { $0.reduce(0) { $0 + $1.width } + Self.gap * CGFloat($0.count - 1) }.max() ?? 0,
+                      height: rows.reduce(0) { $0 + ($1.map { cache[$0.part].height }.max() ?? 0) } + Self.line * CGFloat(rows.count - 1))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout [CGSize]) {
+        var y = bounds.minY, left = Set(subviews.indices)
+        for row in rows(bounds.width, subviews, cache) {
+            let tall = row.map { cache[$0.part].height }.max() ?? 0
+            var x = bounds.minX
+            for (part, width) in row {
+                subviews[part].place(at: CGPoint(x: x, y: y + tall / 2), anchor: .leading, proposal: ProposedViewSize(width: width, height: cache[part].height))
+                x += width + Self.gap; left.remove(part)
+            }
+            y += tall + Self.line
+        }
+        // El punto que sobra al bajar de renglón: SwiftUI pinta todo lo que recibe, así que va fuera de la pantalla.
+        for part in left { subviews[part].place(at: CGPoint(x: -10_000, y: bounds.minY), proposal: .zero) }
     }
 }
 
@@ -193,6 +287,42 @@ private struct InfoSheets: ViewModifier {
     }
 }
 
+// MARK: - Fichas encima de fichas
+
+private struct InfoCardsKey: EnvironmentKey { static let defaultValue: [String] = [] }
+extension EnvironmentValues {
+    /// Las fichas abiertas debajo de esta y ella misma, de abajo hacia arriba: «person:<id>», «company:<clave>».
+    var infoCards: [String] {
+        get { self[InfoCardsKey.self] }
+        set { self[InfoCardsKey.self] = newValue }
+    }
+}
+
+extension View {
+    /// La ficha de alguien o de una empresa, como hoja. Desde ella se llega a chats, tareas y otras pantallas: al ir a una se
+    /// cierra, con todo lo que tenga encima.
+    func infoCard(_ id: String) -> some View { modifier(InfoCard(id: id)) }
+}
+
+private struct InfoCard: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.infoCards) private var below
+    let id: String
+    private struct Place: Equatable { var tab: AppTab; var path: [Route]; var left: Int }
+    func body(content: Content) -> some View {
+        content
+            .environment(\.infoCards, below + [id])
+            // Solo la de abajo: al cerrarse se lleva las que tiene encima.
+            .onChange(of: Place(tab: store.tab, path: store.currentPath, left: store.cardsLeft)) { if below.isEmpty { dismiss() } }
+    }
+}
+
+extension [String] {
+    /// ¿La ficha de abajo es esa? De una persona a su empresa y de vuelta se regresa, en vez de apilar fichas repetidas.
+    func isBelow(_ card: String) -> Bool { count > 1 && self[count - 2] == card }
+}
+
 // MARK: - Foto del grupo
 
 /// La foto del grupo, grande y con su cámara: tocarla la pone o la cambia. Quien no puede cambiarla solo la ve.
@@ -239,7 +369,8 @@ struct GroupPhoto: View {
         }
     }
 
-    private var face: some View { ConvIcon(d: d, c: c, size: size) }
+    /// Sin insignia: esa esquina es de la cámara, y las empresas están escritas debajo.
+    private var face: some View { ConvIcon(d: d, c: c, size: size, badge: false) }
     private var camera: some View { CameraBadge() }
 }
 
@@ -297,7 +428,7 @@ private struct GroupInfoList: View {
                 VStack(spacing: 10) {
                     GroupPhoto(d: d, c: c)
                     title
-                    if !subtitle.isEmpty { Text(subtitle).font(.subheadline).foregroundStyle(Theme.textSecondary).multilineTextAlignment(.center) }
+                    with
                     InfoActions(items: actions).padding(.top, 6)
                 }
                 .frame(maxWidth: .infinity)
@@ -312,6 +443,9 @@ private struct GroupInfoList: View {
                     }
                     .buttonStyle(.plain).accessibilityIdentifier("details.myRole")
                 }
+            }
+            if c.anonAllowed {
+                Section { InfoRow(icon: "theatermasks", title: L("cm.canAnon"), value: L("cm.anonPhone"), chevron: false).accessibilityElement(children: .combine).accessibilityIdentifier("details.anon") }
             }
             InfoMembers(d: d, c: c, sheet: $sheet)
             if c.canPost {
@@ -336,7 +470,10 @@ private struct GroupInfoList: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(scope)
-                    if c.kind != .multi { Text(L("grp.adminsCanRead")).accessibilityIdentifier("details.oversightNote") }
+                    // La supervisión de las empresas no llega a las comunidades.
+                    if c.kind != .multi, d.workspaces.first(where: { $0.id == c.workspaceId })?.isCommunity != true {
+                        Text(L("grp.adminsCanRead")).accessibilityIdentifier("details.oversightNote")
+                    }
                 }
             }
         }
@@ -374,7 +511,20 @@ private struct GroupInfoList: View {
         } else { name }
     }
 
-    private var subtitle: String { Naming.subtitle(d, c) }
+    /// Con quién es: cada empresa abre su perfil, y la comunidad, su página.
+    @ViewBuilder private var with: some View {
+        let who = Companies.who(d, c), chat = c.kind.isChat || Naming.isSide(c)
+        let all = chat ? Naming.companies(d, c).map { Company($0) } : who.places.isEmpty ? [Naming.org(d, who.place)].compactMap { $0.map { Company($0) } } : who.places
+        if c.kind == .multi { Text(L("chat.groupChat")).font(.subheadline).foregroundStyle(Theme.textSecondary) }
+        if let mine = who.inside, !chat { Label(L("co.onlyMine", ["org": mine]), systemImage: "lock.fill").font(.subheadline).foregroundStyle(Theme.textSecondary) }
+        if !all.isEmpty {
+            FlowLayout(spacing: 6, centered: true) {
+                ForEach(all.prefix(6)) { co in CompanyChip(company: co).accessibilityIdentifier("details.company.\(co.id)") }
+                if all.count > 6 { Text(L("co.andMore", ["n": all.count - 6])).font(.caption).foregroundStyle(Theme.textSecondary).padding(.vertical, 6) }
+            }
+            .padding(.horizontal, 12)
+        }
+    }
 
     private var scope: String {
         switch c.kind {
@@ -418,6 +568,7 @@ private struct GroupInfoList: View {
 /// La gente del grupo por empresa; quien administra se reconoce, y a cada quien se le ve su rol. Tocar abre su ficha.
 private struct InfoMembers: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     let d: BootstrapDTO
     let c: ConversationDTO
     @Binding var sheet: InfoSheet?
@@ -450,14 +601,22 @@ private struct InfoMembers: View {
             }
             ForEach(cut) { g in
                 if groups.count > 1 {
-                    HStack(spacing: 6) {
-                        if let org = g.org { OrgMark(org: org, size: 18) }
-                        Text(g.org?.name ?? L("info.noCompany")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-                        Text("\(groups.first { $0.id == g.id }?.people.count ?? g.people.count)").font(.footnote).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                    // Su empresa, encima de su gente: tocarla abre su perfil.
+                    Button { if let org = g.org { companies?.open(org.id, store) } } label: {
+                        HStack(spacing: 6) {
+                            if let org = g.org { OrgMark(org: org, size: 18) }
+                            Text(g.org?.name ?? L("info.noCompany")).font(.footnote.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                            Text("\(groups.first { $0.id == g.id }?.people.count ?? g.people.count)").font(.footnote).monospacedDigit().foregroundStyle(Theme.textSecondary)
+                            Spacer(minLength: 0)
+                            if g.org != nil { Image(systemName: "chevron.right").font(.caption2.weight(.semibold)).foregroundStyle(Theme.textSecondary.opacity(0.6)).accessibilityHidden(true) }
+                        }
+                        .frame(minHeight: 28).contentShape(Rectangle())
                     }
+                    .buttonStyle(.plain).disabled(g.org == nil)
                     .padding(.top, 4)
                     .listRowSeparator(.hidden, edges: .bottom)
                     .accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+                    .accessibilityHint(g.org.map { Company($0).viewLabel } ?? "").accessibilityIdentifier("details.members.\(g.id)")
                 }
                 ForEach(g.people) { p in PersonRow(d: d, p: p, conv: c, showOrg: false, sheet: $sheet) }
             }
@@ -534,6 +693,7 @@ private struct AdminActionDialog: ViewModifier {
 /// Una persona del grupo: foto, nombre, «Admin» y su rol (o su cargo). Tocar abre la ficha; mantener pulsado, el menú.
 struct PersonRow: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     let d: BootstrapDTO
     let p: PersonDTO
     /// Grupo del que se muestran los participantes: rol, etiquetas «Admin»/«Bot» y menú de admin.
@@ -569,7 +729,8 @@ struct PersonRow: View {
                 if let role {
                     HStack(spacing: 5) {
                         Image(systemName: "tag.fill").font(.caption2).foregroundStyle(Theme.accentText).accessibilityHidden(true)
-                        Text(role).lineLimit(1)
+                        // Sin el título de su empresa encima, la fila también dice de dónde es.
+                        Text(showOrg ? [role, org?.name ?? (p.guest ? L("common.guest") : nil)].compactMap { $0 }.joined(separator: " · ") : role).lineLimit(1)
                     }
                     .font(.subheadline).foregroundStyle(Theme.textPrimary.opacity(0.8))
                     .accessibilityElement(children: .combine)
@@ -601,6 +762,7 @@ struct PersonRow: View {
         .accessibilityIdentifier("person.row.\(p.id)")
         .contextMenu {
             Button { sheet = .person(p.id, conv.id) } label: { Label(L("info.person"), systemImage: "person.crop.circle") }
+            if let org { Button { companies?.open(org.id, store) } label: { Label(Company(org).viewLabel, systemImage: "building.2") } }
             if canMessage {
                 Button { message() } label: { Label(L("people.sendMessage"), systemImage: "message") }
                 if conv.canPost, !Naming.isGuest(d, conv) {

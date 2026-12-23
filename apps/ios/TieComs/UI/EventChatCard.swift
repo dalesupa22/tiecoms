@@ -18,6 +18,17 @@ enum GroupColor {
     }
     static func bg(_ conversationId: String) -> Color { Color(hex: palette[index(conversationId)].bg) }
     static func fg(_ conversationId: String) -> Color { Color(hex: palette[index(conversationId)].fg) }
+
+    /// Los mismos diez tonos para el tema oscuro (`--gc-*` de la web).
+    static let dark: [(bg: UInt32, fg: UInt32)] = [
+        (0x1F2C42, 0x98AED1), (0x1D3125, 0x90B3A2), (0x312345, 0xB4A1D7), (0x193132, 0x8EB5B9), (0x432032, 0xCF9CBA),
+        (0x3F2B16, 0xC7A98A), (0x282840, 0xA5A8CF), (0x441F1E, 0xD19B9B), (0x313218, 0xB0B58D), (0x382E13, 0xBCAE85),
+    ]
+    /// La cara «#» de un grupo de mi gente: cambia con el tema.
+    static func tint(_ conversationId: String) -> (fill: Color, ink: Color) {
+        let i = index(conversationId)
+        return (Color(light: palette[i].bg, dark: dark[i].bg), Color(light: palette[i].fg, dark: dark[i].fg))
+    }
 }
 
 /// Reglas puras de la tarjeta del evento (sin red), compartidas con las pruebas.

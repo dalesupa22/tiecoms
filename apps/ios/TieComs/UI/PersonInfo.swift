@@ -29,6 +29,8 @@ struct PersonCardSheet: View {
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button(L("common.close")) { dismiss() }.accessibilityIdentifier("person.close") } }
         }
         .sheetToasts()
+        .companySheets()
+        .infoCard("person:" + personId)
         .accessibilityIdentifier("person.card")
     }
 }
@@ -67,8 +69,12 @@ struct PersonInfoList: View {
                 .listRowBackground(Color.clear)
             if let group { inGroup(group) }
             if !isMe && !isBot {
-                InfoCommonMeetings(d: d, p: p, onOpen: go) { withDirect { sheet = .newEvent($0) } }
-                InfoCommonTasks(d: d, p: p, firstName: firstName, onOpen: go) { giveTask() }
+                MeetingsTogether(id: "person", title: L("info.commonMeetings"), none: L("info.noCommonMeetings"), onOpen: go,
+                             pick: { AgendaRules.meetings($0, me: d.me.id, with: p.id) }) { withDirect { sheet = .newEvent($0) } }
+                TasksTogether(id: "person", title: L("info.commonTasks"), none: L("info.noCommonTasks"), onOpen: go, pick: { all in
+                    let t = AgendaRules.tasks(all, me: d.me.id, with: p.id)
+                    return [.init(label: L("info.yourTurn"), list: t.mine), .init(label: L("info.theirTurn", ["name": firstName]), list: t.theirs)]
+                }) { giveTask() }
             }
             commonGroups
             contact
@@ -131,19 +137,16 @@ struct PersonInfoList: View {
 
     /// Empresa (con su marca), «Invitado externo», «Bot» y «Admin del grupo».
     @ViewBuilder private func badges(org: OrganizationDTO?) -> some View {
-        let company = (p.company?.isEmpty == false ? p.company : nil) ?? org?.name
-        let isAdmin = group.map { GroupAdmins.isAdmin($0, p.id) } ?? false
-        if company != nil || p.guest || isBot || isAdmin {
+        // Lo que alguien escribió de sí mismo no es su empresa: se dice que lo dice.
+        let says = org == nil ? filled(p.company) : nil, company = filled(p.company) ?? org?.name
+        let isAdmin = group.map { GroupAdmins.isAdmin($0, p.id) } ?? false, alone = org == nil && p.kind == "human" && !isBot
+        if company != nil || p.guest || isBot || isAdmin || alone {
             HStack(spacing: 6) {
-                if let company {
-                    HStack(spacing: 5) {
-                        OrgMark(org: org, size: 18)
-                        Text(company).font(.caption.weight(.semibold)).lineLimit(1)
-                    }
-                    .padding(.leading, 3).padding(.trailing, 8).padding(.vertical, 3)
-                    .background(Capsule().fill(Theme.surface))
-                    .accessibilityElement(children: .combine)
-                    .accessibilityIdentifier("person.company")
+                if let org { CompanyChip(company: Company(org), label: company).accessibilityIdentifier("person.company") }
+                else if says != nil || alone {
+                    Text(says.map { L("person.saysFrom", ["company": $0]) } ?? L("common.noCompany")).font(.caption.weight(.semibold)).lineLimit(1)
+                        .padding(.horizontal, 8).padding(.vertical, 5).background(Capsule().fill(Theme.surface))
+                        .accessibilityIdentifier("person.company")
                 }
                 if p.guest { tag(L("person.guest")) }
                 if isBot { tag(L("chat.bot")) }
@@ -339,28 +342,33 @@ private struct TagLabel: LabelStyle {
 
 // MARK: - En común
 
-private struct InfoCommonMeetings: View {
+/// Reuniones con alguien o con una empresa: las que vienen y, si se piden, las que ya pasaron.
+struct MeetingsTogether: View {
     @Environment(AppStore.self) private var store
-    let d: BootstrapDTO
-    let p: PersonDTO
+    /// De quién es la ficha: «person» o «company».
+    let id: String
+    let title: String
+    let none: String
     var onOpen: (Route) -> Void
-    var onAdd: () -> Void
+    var pick: ([CalendarEventDTO]) -> (next: [CalendarEventDTO], past: [CalendarEventDTO])
+    var onAdd: (() -> Void)? = nil
     @State private var load = InfoLoad.wait
     @State private var past = false
     @State private var all = false
 
     var body: some View {
-        let m = AgendaRules.meetings(store.events.values, me: d.me.id, with: p.id)
+        let m = pick(Array(store.events.values))
         Section {
-            if m.next.isEmpty { InfoNothing(load: load, text: L("info.noCommonMeetings")) { Task { await fetch() } } }
+            if m.next.isEmpty { InfoNothing(load: load, text: none) { Task { await fetch() } } }
             ForEach(all ? m.next : Array(m.next.prefix(4))) { row($0) }
-            if !all && m.next.count > 4 { InfoMore(text: L("info.seeAllF", ["n": m.next.count]), id: "person.allMeetings") { withAnimation { all = true } } }
+            if !all && m.next.count > 4 { InfoMore(text: L("info.seeAllF", ["n": m.next.count]), id: "\(id).allMeetings") { withAnimation { all = true } } }
             if past { ForEach(m.past.prefix(6)) { row($0) } }
-            if !m.past.isEmpty { InfoMore(text: L(past ? "info.less" : "info.pastMeetings"), id: "person.pastMeetings") { withAnimation { past.toggle() } } }
+            if !m.past.isEmpty { InfoMore(text: L(past ? "info.less" : "info.pastMeetings"), id: "\(id).pastMeetings") { withAnimation { past.toggle() } } }
         } header: {
-            InfoHeader(title: L("info.commonMeetings"), count: m.next.count, addLabel: L("cal.newTitle"), addId: "person.newMeeting", onAdd: onAdd)
+            InfoHeader(title: title, count: m.next.count, addLabel: L("cal.newTitle"), addId: "\(id).newMeeting", onAdd: onAdd)
+                .accessibilityIdentifier("\(id).meetings")
         }
-        .task(id: p.id) { await fetch() }
+        .task { await fetch() }
     }
 
     private func row(_ e: CalendarEventDTO) -> some View {
@@ -375,27 +383,39 @@ private struct InfoCommonMeetings: View {
     }
 }
 
-private struct InfoCommonTasks: View {
+/// Tareas abiertas con alguien o con una empresa, separadas por a quién le toca.
+struct TasksTogether: View {
+    struct Part: Identifiable {
+        var label: String
+        var list: [IssueDTO]
+        /// Con una empresa son varias personas: se dice de quién es cada una.
+        var owner = false
+        var id: String { label }
+    }
     @Environment(AppStore.self) private var store
-    let d: BootstrapDTO
-    let p: PersonDTO
-    let firstName: String
+    let id: String
+    let title: String
+    let none: String
     var onOpen: (Route) -> Void
-    var onAdd: () -> Void
+    var pick: ([IssueDTO]) -> [Part]
+    var onAdd: (() -> Void)? = nil
     @State private var load = InfoLoad.wait
     @State private var all = false
 
     var body: some View {
-        let t = AgendaRules.tasks(store.issues.values, me: d.me.id, with: p.id)
+        let parts = pick(Array(store.issues.values)).filter { !$0.list.isEmpty }, n = parts.reduce(0) { $0 + $1.list.count }
         Section {
-            if t.mine.isEmpty && t.theirs.isEmpty { InfoNothing(load: load, text: L("info.noCommonTasks")) { Task { await fetch() } } }
-            if !t.mine.isEmpty { sub(L("info.yourTurn")); ForEach(all ? t.mine : Array(t.mine.prefix(4))) { row($0) } }
-            if !t.theirs.isEmpty { sub(L("info.theirTurn", ["name": firstName])); ForEach(all ? t.theirs : Array(t.theirs.prefix(4))) { row($0) } }
-            if !all && max(t.mine.count, t.theirs.count) > 4 { InfoMore(text: L("info.seeAllF", ["n": t.mine.count + t.theirs.count]), id: "person.allTasks") { withAnimation { all = true } } }
+            if parts.isEmpty { InfoNothing(load: load, text: none) { Task { await fetch() } } }
+            ForEach(parts) { p in
+                sub(p.label)
+                ForEach(all ? p.list : Array(p.list.prefix(4))) { row($0, p.owner) }
+            }
+            if !all && parts.contains(where: { $0.list.count > 4 }) { InfoMore(text: L("info.seeAllF", ["n": n]), id: "\(id).allTasks") { withAnimation { all = true } } }
         } header: {
-            InfoHeader(title: L("info.commonTasks"), count: t.mine.count + t.theirs.count, addLabel: L("info.giveTask"), addId: "person.newTask", onAdd: onAdd)
+            InfoHeader(title: title, count: n, addLabel: L("info.giveTask"), addId: "\(id).newTask", onAdd: onAdd)
+                .accessibilityIdentifier("\(id).tasks")
         }
-        .task(id: p.id) { await fetch() }
+        .task { await fetch() }
     }
 
     private func sub(_ text: String) -> some View {
@@ -404,7 +424,7 @@ private struct InfoCommonTasks: View {
             .listRowSeparator(.hidden, edges: .bottom).accessibilityAddTraits(.isHeader)
     }
 
-    private func row(_ i: IssueDTO) -> some View { IssueRow(issue: i, showOwner: false) { onOpen(.issue(i.id)) } }
+    private func row(_ i: IssueDTO, _ owner: Bool) -> some View { IssueRow(issue: i, showOwner: owner) { onOpen(.issue(i.id)) } }
 
     private func fetch() async {
         do { _ = try await store.loadIssues(open: true); load = .ok } catch { if !Task.isCancelled { load = .failed } }
@@ -498,14 +518,11 @@ struct RoleSheet: View {
         let said = store.conversations[conversationId]?.messages.last { $0.authorId == userId && $0.kind == "text" && $0.deletedAt == nil && $0.body.count > 3 }?.body
         return VStack(alignment: .leading, spacing: 8) {
             Text(L("mtag.preview")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-            HStack(alignment: .top, spacing: 8) {
-                Avatar(person: p, org: nil, size: 28).padding(.top, 16)
+            HStack(alignment: .bubbleTop, spacing: 8) {
+                Avatar(person: p, org: nil, size: 28).alignmentGuide(.bubbleTop) { $0[.top] + 3 }
                 VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
-                        Text(p.name).font(.caption.weight(.semibold)).foregroundStyle(PersonColor.text(p.id)).lineLimit(1).layoutPriority(1)
-                        if !role.isEmpty { RoleChip(text: role) }
-                    }
-                    .padding(.horizontal, 4)
+                    AuthorHeader(name: p.name, org: Naming.org(d, p.orgId)?.name ?? (p.guest ? L("common.guest") : nil), role: role.isEmpty ? nil : role, color: PersonColor.text(p.id))
+                        .padding(.horizontal, 4)
                     Group {
                         if let said { Text(excerpt(said, 90)).font(.body) } else {
                             VStack(alignment: .leading, spacing: 7) {
@@ -517,6 +534,7 @@ struct RoleSheet: View {
                     }
                     .padding(.horizontal, 13).padding(.vertical, 8)
                     .background(RoundedRectangle(cornerRadius: 18).fill(Theme.bubbleOther))
+                    .alignmentGuide(.bubbleTop) { $0[.top] }
                 }
                 Spacer(minLength: 24)
             }

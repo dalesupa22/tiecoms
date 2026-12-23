@@ -55,9 +55,11 @@ enum CompanySetups {
         var out: [CompanySetup] = []
         for w in d.workspaces where only == nil || w.id == only {
             // Solo relaciones (ni la casa de la empresa ni donde soy tercero) que abrió otra empresa.
-            guard !w.isOrgHome, w.myRole != "guest", !mine.contains(w.owningOrgId) else { continue }
+            guard !w.isOrgHome, !w.isCommunity, w.myRole != "guest", !mine.contains(w.owningOrgId) else { continue }
             guard let orgId = myOrgIn(d, w) else { continue }
             let org = d.organizations.first { $0.id == orgId }
+            // Entré a mi nombre: no hay empresa que configurar.
+            if org?.personId != nil { continue }
             let host = d.organizations.first { $0.id == w.owningOrgId }
             func orgOf(_ id: String?) -> String? {
                 guard let id else { return nil }

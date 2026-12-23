@@ -3,7 +3,7 @@ import XCTest
 
 private func dec<T: Decodable>(_ t: T.Type, _ s: String) throws -> T { try JSONDecoder().decode(T.self, from: Data(s.utf8)) }
 
-/// docs/GRUPOS.md: árbol de Grupos (Tu organización · Relaciones · Invitado en), DMs, códigos de invitación y API nueva.
+/// docs/GRUPOS.md: qué grupos van con cada empresa, DMs, códigos de invitación y API nueva.
 final class GroupsTests: XCTestCase {
     /// Xertify (mía, owner) y Labs (mía, member, sin espacios); Ongoing con dos espacios, Delta con uno,
     /// una relación pendiente con «Nestlé» y un espacio de Acme donde soy tercero.
@@ -44,21 +44,18 @@ final class GroupsTests: XCTestCase {
         """#)
     }
 
-    private func ids(_ n: [GroupsTree.ConvNode]) -> [String] { n.map(\.conv.id) }
+    private func home(_ d: BootstrapDTO) -> GroupsHome { GroupsHome.build(d, Naming.groupRows(d), people: GroupsHome.people(d)) }
 
-    func testSectionsInFixedOrder() throws {
-        let t = Naming.groupsTree(try boot())
-        // Una sección por cada empresa mía (la principal primero, aunque la otra no tenga grupos), Relaciones, Invitado en.
-        XCTAssertEqual(t.sections.map(\.id), ["mine:oA", "mine:oE", "relations", "guest"])
-        XCTAssertEqual(t.sections[0].org?.name, "Xertify")
-        XCTAssertTrue(t.sections[1].companies.isEmpty, "Labs sin espacios: sección vacía para su «+»")
-        XCTAssertTrue(t.hasGroups)
+    func testMyCompanyRelationsAndWhereIAmAGuest() throws {
+        let h = home(try boot())
+        XCTAssertEqual(h.own.map(\.id), ["oA"], "Labs, donde no tengo grupos, no gasta tarjeta")
+        // La que más grupos tiene primero; las que esperan salen aunque no tengan ninguno.
+        XCTAssertEqual(h.companies.map(\.id), ["oB", "oC", "oD", "pending:nestle", "pending:acme foods"])
+        XCTAssertEqual(h.cards().map(\.id), ["oA"] + h.companies.map(\.id))
     }
 
     func testOnlyGroupsNoSpacesUnderMyOrganization() throws {
-        let mine = Naming.groupsTree(try boot()).sections[0]
-        XCTAssertEqual(mine.companies.count, 1)
-        let g = mine.companies[0].groups
+        let g = home(try boot()).own[0].rows
         // Los grupos del espacio casa y de otros espacios de mi empresa, directo (no leídos primero, luego actividad).
         XCTAssertEqual(g.first?.id, "g1")
         XCTAssertEqual(Set(g.map(\.id)), ["g1", "g2", "gL", "homeGen", "legGen"])
@@ -68,41 +65,36 @@ final class GroupsTests: XCTestCase {
         XCTAssertNil(labels["g1"]!)
     }
 
-    func testRelationsFlatDuplicatesPendingAndEmptySpaces() throws {
-        let rel = Naming.groupsTree(try boot()).sections.first { $0.kind == .relations }!
-        let byId = Dictionary(uniqueKeysWithValues: rel.companies.map { ($0.id, $0) })
-        XCTAssertEqual(Set(byId.keys), ["oB", "oD", "pending:nestle", "pending:acme foods"])
-        // Ongoing: los grupos de sus dos espacios juntos; el espacio sin grupos no aparece.
-        let ongoing = byId["oB"]!
-        XCTAssertEqual(Set(ongoing.groups.map(\.id)), ["r1", "r2", "gen1", "gen2"])
-        XCTAssertFalse(ongoing.workspaces.contains { $0.id == "wEmpty" }, "un espacio sin grupos no aparece")
-        let labels = Dictionary(uniqueKeysWithValues: ongoing.groups.map { ($0.id, $0.label) })
+    func testRelationsFlatDuplicatesAndPending() throws {
+        let h = home(try boot()), ongoing = try XCTUnwrap(h.box("oB"))
+        // Ongoing: los grupos de sus dos espacios juntos.
+        XCTAssertEqual(Set(ongoing.rows.map(\.id)), ["r1", "r2", "gen1", "gen2"])
+        let labels = Dictionary(uniqueKeysWithValues: ongoing.rows.map { ($0.id, $0.label) })
         XCTAssertEqual(labels["gen1"]!, "Mentorías · General")
         XCTAssertEqual(labels["gen2"]!, "Soporte · General")
         XCTAssertNil(labels["r1"]!)
-        XCTAssertEqual(byId["oD"]!.groups.map(\.id), ["s1"])
+        XCTAssertEqual(h.box("oD")?.rows.map(\.id), ["s1"])
         // Relación pendiente: nombre escrito, marca y sin organización; sin grupos también aparece.
-        let p = byId["pending:nestle"]!
-        XCTAssertTrue(p.pending)
-        XCTAssertNil(p.org)
-        XCTAssertEqual(p.name, "Nestlé")
-        XCTAssertEqual(p.groups.map(\.id), ["p1"])
-        XCTAssertTrue(byId["pending:acme foods"]!.groups.isEmpty)
-        XCTAssertFalse(ongoing.pending)
+        let p = try XCTUnwrap(h.box("pending:nestle"))
+        XCTAssertEqual(p.company?.isPending, true)
+        XCTAssertNil(p.company?.org)
+        XCTAssertEqual(p.company?.name, "Nestlé")
+        XCTAssertEqual(p.rows.map(\.id), ["p1"])
+        XCTAssertEqual(h.box("pending:acme foods")?.count, 0)
+        XCTAssertEqual(ongoing.company?.isPending, false)
     }
 
-    func testGuestSectionUnderHostCompany() throws {
-        let g = Naming.groupsTree(try boot()).sections.first { $0.kind == .guest }!
-        XCTAssertEqual(g.companies.map(\.id), ["oC"])
-        XCTAssertEqual(g.companies[0].name, "Acme")
-        XCTAssertEqual(g.companies[0].groups.map(\.id), ["x1"])
+    func testGuestUnderHostCompany() throws {
+        let b = try XCTUnwrap(home(try boot()).box("oC"))
+        XCTAssertTrue(b.guest)
+        XCTAssertEqual(b.company?.name, "Acme")
+        XCTAssertEqual(b.rows.map(\.id), ["x1"])
         XCTAssertEqual(Naming.placement(try boot(), try boot().workspaces.first { $0.id == "wGuest" }!), .guest(orgId: "oC"))
     }
 
     func testSidechatsAndChatsGoToDMsNotGroups() throws {
         let d = try boot()
-        let t = Naming.groupsTree(d)
-        let all = Set(t.sections.flatMap { $0.allConvs.map(\.id) })
+        let all = Set(Naming.groupRows(d).map(\.id))
         XCTAssertFalse(all.contains("side1"), "los sidechats ya no cuelgan bajo los grupos")
         XCTAssertFalse(all.contains("d1"))
         XCTAssertFalse(all.contains("m1"))
@@ -119,32 +111,29 @@ final class GroupsTests: XCTestCase {
         XCTAssertEqual(Naming.sideRowTitle(d, d.conversations.first { $0.id == "m1" }!), "Café")
     }
 
-    func testThreadsNotListedAndUnreadChipOnParent() throws {
-        let t = Naming.groupsTree(try boot())
-        XCTAssertFalse(t.sections.flatMap { $0.allConvs.map(\.id) }.contains("der1"), "los hilos viven en la barra del chat")
-        let r1 = t.sections.first { $0.kind == .relations }!.companies.first { $0.id == "oB" }!.groups.first { $0.id == "r1" }!
-        XCTAssertEqual(r1.threadUnread, 2, "«💬 N» en la fila del grupo")
+    func testThreadsNotListedTheirNewsGoOnTheGroup() throws {
+        let rows = Naming.groupRows(try boot())
+        XCTAssertFalse(rows.contains { $0.id == "der1" }, "los hilos viven en la barra del chat")
+        let r1 = try XCTUnwrap(rows.first { $0.id == "r1" })
+        XCTAssertEqual(r1.tree.unread, 2, "lo nuevo de su hilo cuenta en la fila del grupo")
+        XCTAssertTrue(r1.isPending)
     }
 
-    func testFiltersAndSearchDropEmptySections() throws {
-        let d = try boot()
-        let unread = Naming.groupsTree(d, tab: .unread)
-        XCTAssertEqual(unread.sections.map(\.id), ["mine:oA", "relations"], "silenciada sin mención no cuenta; un grupo con hilos sin leer sí; sin secciones vacías")
-        XCTAssertEqual(unread.sections[1].companies.flatMap { $0.groups.map(\.id) }, ["r1"])
-        XCTAssertTrue(unread.pinned.isEmpty)
-        let q = Naming.groupsTree(d, query: "nestle")
-        XCTAssertEqual(q.sections.map(\.id), ["relations"], "busca también por el nombre de la empresa pendiente")
-        XCTAssertEqual(q.sections[0].companies.map(\.id), ["pending:nestle"])
-        XCTAssertEqual(Naming.groupsTree(d, query: "acme foods").sections.first?.companies.map(\.id), ["pending:acme foods"], "la pendiente sin grupos se encuentra por su nombre")
-        XCTAssertTrue(Naming.groupsTree(d, query: "zzz").isEmpty)
-        // 1.6.6: la cifra del chip usa la regla del árbol (r1 está leído pero su hilo no), igual que la lista de arriba.
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 2, "los chips de Grupos cuentan solo grupos, con sus hilos")
+    func testUnreadAndSearchKeepOnlyWhatMatches() throws {
+        let d = try boot(), rows = Naming.groupRows(d)
+        XCTAssertEqual(rows.filter(\.isPending).map(\.id), ["g1", "r1"], "silenciada sin mención no cuenta; un grupo con hilos sin leer sí")
+        XCTAssertEqual(home(d).cards(unreadOnly: true).map(\.id), ["oA", "oB"], "sin tarjetas vacías")
+        XCTAssertEqual(Naming.groupRows(d, rows, matching: "nestle").map(\.id), ["p1"], "busca también por el nombre de la empresa pendiente")
+        XCTAssertEqual(Set(Naming.groupRows(d, rows, matching: "ongoing").map(\.id)), ["r1", "r2", "gen1", "gen2"])
+        XCTAssertTrue(Naming.groupRows(d, rows, matching: "zzz").isEmpty)
+        // 1.6.6: la cifra del filtro usa la regla del árbol (r1 está leído pero su hilo no), igual que la lista de arriba.
+        XCTAssertEqual(GroupNews(rows).chats, 2, "los filtros de Grupos cuentan solo grupos, con sus hilos")
     }
 
     func testUnreadBadgesPerTab() throws {
         let d = try boot()
         let n = InboxCount.totals(d)
-        XCTAssertEqual(n.groups, HomeFilter.unread.groupCount(d), "el globo de Grupos dice lo mismo que su filtro «No leídos»")
+        XCTAssertEqual(n.groups, GroupNews(Naming.groupRows(d)).chats, "el globo de Grupos dice lo mismo que su filtro «No leídos»")
         XCTAssertEqual(n.groups, 2, "chats, no mensajes: g1 y r1 (por su hilo); la silenciada no cuenta")
         XCTAssertEqual(n.dms, Naming.dmChats(d).filter(\.tree.isUnread).count, "el globo de DMs dice cuántas filas hay por leer")
         XCTAssertEqual(n.dms, 2, "el directo y el sidechat")
@@ -164,7 +153,8 @@ final class GroupsTests: XCTestCase {
     func testPinnedOnlyGroups() throws {
         var d = try boot()
         for i in d.conversations.indices where ["g2", "d1"].contains(d.conversations[i].id) { d.conversations[i].pinnedAt = "2026-09-25T00:00:00Z" }
-        XCTAssertEqual(Naming.groupsTree(d).pinned.map(\.id), ["g2"], "los DMs fijados no van en Grupos")
+        let split = InboxBucket.split(Naming.groupRows(d), conv: \.chat.sum)
+        XCTAssertEqual(split.first { $0.bucket == .pinned }?.items.map(\.id), ["g2"], "los DMs fijados no van en Grupos")
     }
 
     // MARK: Decodificación tolerante

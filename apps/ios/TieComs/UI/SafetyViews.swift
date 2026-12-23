@@ -5,6 +5,8 @@ struct ReportContentSheet: View {
     @Environment(\.dismiss) private var dismiss
     let userId: String
     var messageId: String? = nil
+    /// Con qué alias firmó el mensaje (CH125), si fue en anónimo.
+    var alias: String? = nil
     @State private var reason = ""
     @State private var busy = false
     @State private var error: String?
@@ -16,8 +18,8 @@ struct ReportContentSheet: View {
             Form {
                 Section {
                     Text(L("safety.reportHint")).foregroundStyle(Theme.textSecondary)
-                    if let d = store.data, let person = Naming.person(d, userId) {
-                        LabeledContent(L("common.participant"), value: person.name)
+                    if let name = alias ?? store.data.flatMap({ Naming.person($0, userId)?.name }) {
+                        LabeledContent(L("common.participant"), value: name)
                     }
                 }
                 Section(L("safety.reason")) {
@@ -94,19 +96,47 @@ struct BlockedUsersView: View {
     }
 }
 
-/// Se usa en registro y en SSO: un proveedor también puede crear una cuenta nueva.
-struct LegalConsentView: View {
-    @Binding var accepted: Bool
-    var identifier: String
+/// «Al entrar aceptas los Términos y la Política de privacidad», con sus enlaces. No hay nada que marcar.
+struct LegalNote: View {
+    var key: String
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Toggle(L("safety.acceptTerms"), isOn: $accepted).accessibilityIdentifier(identifier)
-            HStack {
-                Link(L("safety.terms"), destination: URL(string: L10n.lang == "es" ? AppConfig.website + "/terminos/" : AppConfig.website + "/en/terms/")!)
-                Text("·")
-                Link(L("safety.privacy"), destination: URL(string: L10n.lang == "es" ? AppConfig.website + "/privacidad/" : AppConfig.website + "/en/privacy/")!)
-            }.font(.footnote)
-            Text(L("safety.rulesSummary")).font(.footnote).foregroundStyle(Theme.textSecondary)
+        let es = L10n.lang == "es"
+        let text = L(key, ["terms": "[\(L("safety.termsShort"))](\(AppConfig.website)\(es ? "/terminos/" : "/en/terms/"))",
+                           "privacy": "[\(L("safety.privacy"))](\(AppConfig.website)\(es ? "/privacidad/" : "/en/privacy/"))"])
+        Text((try? AttributedString(markdown: text)) ?? AttributedString(text)).accessibilityIdentifier(key)
+    }
+}
+
+/// Las normas, una sola vez y justo al crear la cuenta. Antes eran un interruptor arriba del formulario, también al
+/// entrar, que dejaba apagados los botones de Apple, Google y Microsoft (pedido del 22-dic-2026).
+struct LegalConsentSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    @State private var height: CGFloat = 340
+    var accept: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(L("safety.beforeTitle")).font(.title2.weight(.bold)).accessibilityAddTraits(.isHeader)
+            Text(L("safety.rulesSummary")).foregroundStyle(Theme.textSecondary)
+            LegalNote(key: "auth.legalSignup")
+            VStack(spacing: 4) {
+                Button(L("safety.acceptContinue")) { accept(); dismiss() }
+                    .buttonStyle(PrimaryButtonStyle())
+                    .accessibilityIdentifier("signup.acceptContinue")
+                Button(L("common.cancel")) { dismiss() }
+                    .fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 44)
+                    .accessibilityIdentifier("signup.acceptCancel")
+            }
+            .padding(.top, 4)
         }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, 24)
+        .padding(.top, 28)
+        .padding(.bottom, 8)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height = $0 }
+        .frame(maxHeight: .infinity, alignment: .top)
+        .background(Theme.background.ignoresSafeArea())
+        .presentationDetents([.height(height)])
+        .presentationDragIndicator(.visible)
     }
 }

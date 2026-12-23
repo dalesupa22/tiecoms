@@ -30,6 +30,17 @@ enum MemberTags {
         c?.memberTags?[userId].flatMap { $0.isEmpty ? nil : $0 }
     }
 
+    /// Lo que va junto al nombre en cada mensaje, además de la institución: el rol que escogió aquí. Si no ha puesto ninguno y
+    /// en el grupo hay gente de varias empresas, su cargo: ahí hace falta saber quién es quién sin abrir la ficha. Entre
+    /// colegas no, que ya se conocen (`tagsShown` de la web).
+    static func shown(_ d: BootstrapDTO, _ c: ConversationDTO, _ p: PersonDTO?) -> String? {
+        guard let p else { return nil }
+        if let own = of(c, p.id) { return own }
+        guard c.kind != .direct, !GroupAdmins.isBot(p), let job = clean(p.title), c.memberIds.contains(p.id) else { return nil }
+        let several = c.memberIds.contains { id in d.person(id: id).map { !GroupAdmins.isBot($0) && $0.orgId != p.orgId } ?? false }
+        return several ? job : nil
+    }
+
     /// El propio siempre; el de los demás, quien administra el grupo. En un directo no hay roles.
     static func canEdit(_ c: ConversationDTO?, userId: String, me: String) -> Bool {
         guard let c, c.kind != .direct, c.memberTags != nil, c.memberIds.contains(userId) else { return false }
@@ -63,7 +74,7 @@ enum GroupMembers {
     /// `query` busca en nombre, rol, cargo, área y empresa, sin tildes.
     static func sections(_ d: BootstrapDTO, _ c: ConversationDTO, query: String = "") -> [MemberGroup] {
         let words = fold(query).split(whereSeparator: \.isWhitespace).map(String.init)
-        let orgs = Dictionary(d.organizations.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let orgs = Dictionary(d.organizations.filter { $0.personId == nil }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var groups: [String: MemberGroup] = [:]
         for id in c.memberIds {
             guard let p = Naming.person(d, id) else { continue }

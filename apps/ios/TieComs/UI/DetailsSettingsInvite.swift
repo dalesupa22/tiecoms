@@ -134,7 +134,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(d.me.name).font(.headline)
                             if let email = d.me.email { Text(email).font(.subheadline).foregroundStyle(Theme.textSecondary) }
-                            let line = [me?.title ?? d.me.title, me?.area ?? d.me.area, org?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                            let line = [me?.title ?? d.me.title, me?.area ?? d.me.area, org?.name ?? L("common.myOwnName")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                             if !line.isEmpty { Text(line).font(.subheadline).foregroundStyle(Theme.textSecondary) }
                         }
                     }
@@ -148,7 +148,7 @@ struct SettingsView: View {
                     Button { joining = true } label: { Label(L("join.title"), systemImage: "ticket") }
                         .accessibilityIdentifier("you.joinCode")
                     // Supervisión: una por cada empresa donde soy owner/admin.
-                    ForEach(d.organizations.filter(\.canAdmin)) { org in
+                    ForEach(d.organizations.filter { $0.canAdmin && $0.personId == nil }) { org in
                         NavigationLink(value: Route.oversight(org.id)) { Label(L("ovs.title", ["org": org.name]), systemImage: "eye") }
                             .accessibilityIdentifier("you.oversight.\(org.id)")
                     }
@@ -283,6 +283,7 @@ struct InviteView: View {
                         Text(inv.workspaceName).font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                         Text(L("invite.by", ["name": inv.invitedByName, "org": inv.invitedByOrg.isEmpty ? "" : " · \(inv.invitedByOrg)", "role": L("role.\(inv.role)")]))
                             .foregroundStyle(Theme.textSecondary)
+                        OrgProofLine(proof: inv.proof)
                         if !inv.groupNames.isEmpty {
                             Label(inv.groupNames.joined(separator: ", "), systemImage: "number")
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
@@ -303,8 +304,11 @@ struct InviteView: View {
                             Text(L("invite.loginFirst")).font(.footnote).foregroundStyle(Theme.textSecondary)
                             Button(L("auth.createAccount")) { dismissForAuth(signup: true) }
                                 .buttonStyle(PrimaryButtonStyle())
+                                .accessibilityIdentifier("invite.signup")
                             Button(L("invite.have")) { dismissForAuth(signup: false) }
+                                .foregroundStyle(Theme.accentText)
                                 .frame(maxWidth: .infinity, minHeight: 44)
+                                .accessibilityIdentifier("invite.login")
                         }
                     }
                 }
@@ -330,9 +334,12 @@ struct InviteView: View {
 
     /// Sin sesión: se entra o se crea la cuenta y luego se vuelve a la invitación.
     private func dismissForAuth(signup: Bool) {
-        store.rememberAfterLogin(.invite(token))
+        // La de un equipo se usa al crear la cuenta: al entrar ya no queda nada que aceptar.
+        let team = signup && inv?.isTeam == true
+        store.rememberAfterLogin(team ? nil : .invite(token))
         store.inviteToken = nil
-        if signup { store.signupOrgToken = nil; store.showSignup = true } else { store.showSignup = false }
+        if signup { store.signupOrgToken = team ? token : nil }
+        store.showSignup = signup
     }
 }
 

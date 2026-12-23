@@ -1,6 +1,6 @@
 import XCTest
 
-/// Grupos (docs/GRUPOS.md) contra el API de PRUEBAS: 5 pestañas, árbol de Grupos, DMs, Nuevo grupo con
+/// Grupos (docs/GRUPOS.md) contra el API de PRUEBAS: las pestañas, Grupos por empresa, DMs, Nuevo grupo con
 /// pantalla de compartir, «Tú», unirme con código y supervisión.
 ///
 /// Fixture (JSON) por `TEST_RUNNER_TC_FIXTURE_GRUPOS`; con `TEST_RUNNER_TC_SHOTS=/dir` guarda capturas PNG.
@@ -71,18 +71,42 @@ final class GroupsUITests: XCTestCase {
         for label in ["Cancelar", "Cerrar", "Close", "Cancel"] where app.buttons[label].exists { app.buttons[label].firstMatch.tap(); return }
     }
 
-    /// Vista de Grupos: «Lista» o «Árbol» (1.7.7: un ícono junto a ≡ que alterna; su valor dice la vista actual).
-    private func setView(_ app: XCUIApplication, _ label: String) {
-        let toggle = app.buttons["grp.viewMode"]
-        XCTAssertTrue(toggle.waitForExistence(timeout: 5), "alternar Lista / Árbol")
-        if (toggle.value as? String) != label { toggle.tap() }
-        XCTAssertEqual(toggle.value as? String, label)
+    private enum View: String { case recent = "grp.view.list", byCompany = "grp.view.tree" }
+
+    /// Vista de Grupos: «Recientes» o «Por empresa», dos botones juntos con el elegido marcado.
+    private func setView(_ app: XCUIApplication, _ view: View) {
+        let button = app.buttons[view.rawValue]
+        XCTAssertTrue(button.waitForExistence(timeout: 5), "Recientes | Por empresa")
+        if !button.isSelected { button.tap() }
+        XCTAssertTrue(button.isSelected)
     }
 
-    /// Plegar/desplegar: botón de vista arriba a la izquierda (ya no hay «…»).
-    private func foldMenu(_ app: XCUIApplication) {
-        XCTAssertTrue(app.buttons["home.fold"].waitForExistence(timeout: 5))
-        app.buttons["home.fold"].tap()
+    /// La tarjeta de una empresa por su nombre (su id cambia con cada fixture).
+    private func card(_ app: XCUIApplication, _ name: String) -> XCUIElement {
+        app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'home.card.' AND label BEGINSWITH %@", name)).firstMatch
+    }
+
+    /// Baja hasta que la fila se pueda tocar. La barra de pestañas flota sobre la lista: lo que queda debajo se ve, pero no recibe el toque.
+    private func reveal(_ app: XCUIApplication, _ row: XCUIElement) {
+        let bar = app.tabBars.firstMatch
+        for _ in 0..<6 where !row.isHittable || (bar.exists && row.frame.maxY > bar.frame.minY) { app.swipeUp(velocity: .slow) }
+    }
+
+    /// Dentro de un chat no hay barra de pestañas: vuelve hasta que se vea.
+    private func leaveChat(_ app: XCUIApplication) {
+        for _ in 0..<4 where !(app.tabBars.firstMatch.exists && app.tabBars.firstMatch.isHittable) {
+            app.navigationBars.buttons.element(boundBy: 0).tap()
+            _ = app.tabBars.firstMatch.waitForExistence(timeout: 2)
+        }
+    }
+
+    /// Muestra u oculta las tareas de un grupo con su chip, si no están ya así.
+    private func tasks(_ app: XCUIApplication, _ id: String, open: Bool) {
+        let more = app.buttons["grp.moreIssues.\(id)"]
+        guard more.waitForExistence(timeout: 1) != open else { return }
+        reveal(app, issuesChip(app, id))
+        issuesChip(app, id).tap()
+        XCTAssertTrue(open ? more.waitForExistence(timeout: 3) : more.waitForNonExistence(timeout: 3), open ? "tareas a la vista" : "tareas ocultas")
     }
 
     private func login(_ f: Fixture, resetLanguage: Bool = true) -> XCUIApplication {
@@ -111,28 +135,32 @@ final class GroupsUITests: XCTestCase {
         XCTAssertFalse((f.apiUrl.contains("app.chaggu.com") || f.apiUrl.contains("app.tiecoms.com")), "no se prueba contra producción")
         let app = login(f)
 
-        // 1. Grupos: Tu organización · Relaciones · Invitado en, con los asuntos bajo cada grupo.
+        // 1. Grupos por empresa: la mía, cada empresa con la que hablo y la pendiente, con los asuntos bajo cada grupo.
         let pagos = app.buttons["conv.row.\(f.pagosId)"]
         let until = Date().addingTimeInterval(20)
         while Date() < until && !pagos.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
-        XCTAssertTrue(pagos.waitForExistence(timeout: 10), "grupo interno en Tu organización")
-        setView(app, "Árbol")
-        XCTAssertTrue(app.buttons["home.section.mine"].waitForExistence(timeout: 5))
+        XCTAssertTrue(pagos.waitForExistence(timeout: 10), "grupo de mi equipo")
+        setView(app, .byCompany)
+        let mine = app.buttons["home.card.\(f.orgA)"]
+        XCTAssertTrue(mine.waitForExistence(timeout: 5), "la tarjeta de mi empresa")
+        XCTAssertTrue(mine.label.contains("Tu empresa"), mine.label)
         // Los asuntos van plegados: el chip «◆ 4» en la fila los despliega (3 y «+1 asuntos»).
         XCTAssertTrue(app.buttons["grp.issuesToggle.\(f.pagosId)"].firstMatch.waitForExistence(timeout: 5), "chip de asuntos en la fila del grupo")
         if !app.buttons["grp.moreIssues.\(f.pagosId)"].exists { issuesChip(app, f.pagosId).tap() }
         XCTAssertTrue(app.buttons["grp.moreIssues.\(f.pagosId)"].waitForExistence(timeout: 3), "4 asuntos: se ven 3 y «+1 asuntos»")
         sleep(1)
         shot("01-grupos")
-        // Más abajo: Relaciones (con la pendiente) e Invitado en.
-        let pending = app.descendants(matching: .any)["home.pending"]
-        for _ in 0..<4 where !pending.exists { app.swipeUp() }
-        XCTAssertTrue(pending.exists, "relación pendiente con Nestlé")
-        XCTAssertTrue(app.buttons["home.section.relations"].exists)
-        for _ in 0..<2 where !app.buttons["home.section.guest"].exists { app.swipeUp() }
-        XCTAssertTrue(app.buttons["home.section.guest"].exists, "Invitado en")
+        // Más abajo, cada empresa: la de Bruno, la de Gloria (donde soy invitada) y Nestlé, que aún no entra.
+        for (name, tag) in [("Ongoing", nil), ("Acelera", "Invitado"), ("Nestlé", "Pendiente")] as [(String, String?)] {
+            let head = card(app, name)
+            for _ in 0..<8 where !head.exists { app.swipeUp(velocity: .slow) }
+            XCTAssertTrue(head.exists, "la tarjeta de \(name)")
+            if let tag { XCTAssertTrue(head.label.contains(tag), head.label) }
+            if name == "Nestlé" { XCTAssertTrue(app.buttons["home.pending"].exists, "«Invitar» en la relación pendiente") }
+            for _ in 0..<8 { app.swipeDown() }
+        }
         sleep(1)
         shot("01b-grupos-relaciones")
         app.swipeDown(); app.swipeDown(); app.swipeDown()
@@ -162,6 +190,7 @@ final class GroupsUITests: XCTestCase {
         shot("04-compartir")
         app.buttons["share.done"].tap()
         XCTAssertTrue(app.navigationBars.buttons.firstMatch.waitForExistence(timeout: 8))
+        leaveChat(app)
 
         // 5. Tú: perfil, unirme con código y supervisión.
         app.tabBars.buttons["Tú"].tap()
@@ -173,13 +202,16 @@ final class GroupsUITests: XCTestCase {
         app.buttons["you.joinCode"].tap()
         let code = app.textFields["join.code"]
         XCTAssertTrue(code.waitForExistence(timeout: 5))
-        code.tap(); code.typeText(f.joinCode.lowercased().replacingOccurrences(of: "-", with: ""))
+        // Letra por letra: el campo pasa a mayúsculas y pone el guion solo, y de corrido la prueba escribe más rápido que eso.
+        code.tap()
+        for ch in f.joinCode.lowercased() where ch != "-" { code.typeText(String(ch)) }
         XCTAssertTrue(app.descendants(matching: .any)["join.preview"].waitForExistence(timeout: 8), "vista previa con los grupos")
         shot("06-unirme-codigo")
         app.buttons["join.accept"].tap()
         XCTAssertTrue(app.descendants(matching: .any)["chat.header"].waitForExistence(timeout: 10), "abre el grupo de la invitación")
 
         // 7. Supervisión: el grupo de Carlos se abre en solo lectura.
+        leaveChat(app)
         app.tabBars.buttons["Tú"].tap()
         let ovs = app.buttons["you.oversight.\(f.orgA)"]
         XCTAssertTrue(ovs.waitForExistence(timeout: 5))
@@ -197,13 +229,14 @@ final class GroupsUITests: XCTestCase {
         sleep(1)
         shot("08-solo-lectura")
         // Deja la vista por defecto para las demás pruebas (el segundo toque vuelve a la raíz de Grupos).
+        leaveChat(app)
         app.tabBars.buttons["Grupos"].tap()
-        if !app.buttons["grp.viewMode"].waitForExistence(timeout: 2) { app.tabBars.buttons["Grupos"].tap() }
-        setView(app, "Lista")
+        if !app.buttons["grp.view.list"].waitForExistence(timeout: 2) { app.tabBars.buttons["Grupos"].tap() }
+        setView(app, .recent)
     }
 
-    /// 1.6.4: Lista (por defecto, «Empresa · Grupo», Fijados · Sin leer · Recientes) y Árbol; los asuntos van contraídos
-    /// y se abren como sub-filas compactas con el chip, sin entrar al chat.
+    /// «Recientes» (por defecto: Fijados · Sin leer · Recientes, y con quién es cada grupo) y «Por empresa»; los asuntos van
+    /// contraídos y se abren como sub-filas compactas con el chip, sin entrar al chat.
     func testListTreeAndCompactIssues() throws {
         let f = try fixture()
         XCTAssertFalse((f.apiUrl.contains("app.chaggu.com") || f.apiUrl.contains("app.tiecoms.com")), "no se prueba contra producción")
@@ -214,15 +247,15 @@ final class GroupsUITests: XCTestCase {
         while Date() < until && !pagos.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
-        setView(app, "Lista")
-        foldMenu(app)
-        app.buttons["home.fold.hideIssues"].tap()
-        // Lista: separadores, fijado arriba y «Empresa · Grupo».
+        setView(app, .recent)
+        tasks(app, f.pagosId, open: false)
+        // Recientes: separadores, fijado arriba y con quién es cada grupo (los de mi equipo no repiten mi empresa).
         XCTAssertTrue(app.descendants(matching: .any)["grp.bucket.pinned"].waitForExistence(timeout: 5), "separador Fijados")
         XCTAssertTrue(app.descendants(matching: .any)["grp.bucket.unread"].exists, "separador Sin leer")
         XCTAssertTrue(app.buttons["conv.row.\(pinnedId)"].exists)
-        XCTAssertFalse(app.buttons["home.section.mine"].exists, "sin cabeceras de sección en la Lista")
-        XCTAssertTrue(pagos.label.contains("Xertify QA") && pagos.label.contains("Pagos y facturación"), "«Empresa · Grupo»: \(pagos.label)")
+        XCTAssertFalse(app.buttons["home.card.\(f.orgA)"].exists, "sin tarjetas en Recientes")
+        XCTAssertTrue(pagos.label.hasPrefix("Pagos y facturación") && !pagos.label.contains("Xertify QA"), pagos.label)
+        XCTAssertTrue(app.buttons["conv.row.\(pinnedId)"].label.contains("Nestlé"), app.buttons["conv.row.\(pinnedId)"].label)
         XCTAssertLessThan(app.buttons["conv.row.\(pinnedId)"].frame.minY, pagos.frame.minY, "el fijado va arriba aunque no tenga no leídos")
         sleep(1)
         shot("01-grupos-lista")
@@ -240,9 +273,9 @@ final class GroupsUITests: XCTestCase {
         shot("03-asuntos-expandidos-lista")
         issuesChip(app, f.pagosId).tap()
         XCTAssertTrue(more.waitForNonExistence(timeout: 3), "el chip vuelve a contraer")
-        // Árbol: lo de siempre, con los fijados arriba dentro de cada sección.
-        setView(app, "Árbol")
-        XCTAssertTrue(app.buttons["home.section.mine"].waitForExistence(timeout: 5))
+        // Por empresa: los mismos grupos dentro de su tarjeta.
+        setView(app, .byCompany)
+        XCTAssertTrue(app.buttons["home.card.\(f.orgA)"].waitForExistence(timeout: 5))
         sleep(1)
         shot("02-grupos-arbol")
         shot("05-asuntos-contraidos-arbol")
@@ -255,8 +288,8 @@ final class GroupsUITests: XCTestCase {
         // Se recuerda la vista.
         app.terminate()
         let again = login(f)
-        XCTAssertTrue(again.buttons["home.section.mine"].waitForExistence(timeout: 20), "sigue en Árbol tras reabrir")
-        setView(again, "Lista")
+        XCTAssertTrue(again.buttons["home.card.\(f.orgA)"].waitForExistence(timeout: 20), "sigue «Por empresa» tras reabrir")
+        setView(again, .recent)
         // DMs: Fijados · Sin leer · Recientes.
         again.tabBars.buttons["DMs"].tap()
         XCTAssertTrue(again.descendants(matching: .any)["dm.bucket.unread"].waitForExistence(timeout: 8))
@@ -351,8 +384,8 @@ final class GroupsUITests: XCTestCase {
         XCTAssertNotNil(sent["message"] ?? sent["id"], "mensaje enviado: \(sent)")
     }
 
-    /// 1.6.1: los asuntos de cada grupo se pliegan con su chip (recordado al volver a abrir la app), se muestran o
-    /// contraen todos desde «…», y mantener presionado un asunto lo completa (sale al instante) o lo reabre en Asuntos.
+    /// 1.6.1: los asuntos de cada grupo se pliegan con su chip (recordado al volver a abrir la app), y mantener presionado
+    /// un asunto lo completa (sale al instante; «Deshacer» lo devuelve).
     func testIssuesFoldPersistAndQuickComplete() throws {
         let f = try fixture()
         XCTAssertFalse((f.apiUrl.contains("app.chaggu.com") || f.apiUrl.contains("app.tiecoms.com")), "no se prueba contra producción")
@@ -363,10 +396,9 @@ final class GroupsUITests: XCTestCase {
         dismissSystemPrompts(app)
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 10))
-        // Punto de partida: todo contraído desde el menú de la cabecera (mantener presionado).
-        foldMenu(app)
-        XCTAssertTrue(app.buttons["home.fold.hideIssues"].waitForExistence(timeout: 3))
-        app.buttons["home.fold.hideIssues"].tap()
+        // Punto de partida: contraído. Arriba a la izquierda no hay un menú de plegar, solo el ✓ de leer.
+        tasks(app, f.pagosId, open: false)
+        XCTAssertFalse(app.buttons["home.fold"].exists, "sin el menú ≡")
         let more = app.buttons["grp.moreIssues.\(f.pagosId)"]
         XCTAssertFalse(more.waitForExistence(timeout: 1), "contraídos: ni asuntos ni «+N»")
         sleep(1)
@@ -382,10 +414,7 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(app.buttons["grp.moreIssues.\(f.pagosId)"].waitForExistence(timeout: 20), "sigue desplegado tras reabrir la app")
         issuesChip(app, f.pagosId).tap()
         XCTAssertFalse(app.buttons["grp.moreIssues.\(f.pagosId)"].waitForExistence(timeout: 1))
-        // «Mostrar todos los asuntos».
-        foldMenu(app)
-        app.buttons["home.fold.showIssues"].tap()
-        XCTAssertTrue(app.buttons["grp.moreIssues.\(f.pagosId)"].waitForExistence(timeout: 3))
+        tasks(app, f.pagosId, open: true)
         // Mantener presionado el asunto vencido → Completar: sale al instante (quedan 3, sin «+N») y baja el chip.
         guard let overdue = f.overdueIssue else { throw XCTSkip("Fixture sin asunto vencido") }
         let line = app.buttons["grp.issue.\(overdue)"]
@@ -396,17 +425,9 @@ final class GroupsUITests: XCTestCase {
         app.buttons["issue.menu.complete"].tap()
         XCTAssertTrue(line.waitForNonExistence(timeout: 5), "el asunto completado sale de Grupos")
         XCTAssertFalse(app.buttons["grp.moreIssues.\(f.pagosId)"].exists, "3 activos: ya no hay «+N asuntos»")
-        // Deshacer desde Asuntos › Todos: Reabrir.
-        app.tabBars.buttons["Asuntos"].tap()
-        let seg = app.segmentedControls["issues.filter"]
-        XCTAssertTrue(seg.waitForExistence(timeout: 5))
-        seg.buttons.element(boundBy: 2).tap()
-        let row = app.descendants(matching: .any).matching(identifier: "issue.row.\(overdue)").firstMatch
-        XCTAssertTrue(row.waitForExistence(timeout: 8))
-        row.press(forDuration: 1.2)
-        XCTAssertTrue(app.buttons["issue.menu.reopen"].waitForExistence(timeout: 4))
-        app.buttons["issue.menu.reopen"].tap()
-        app.tabBars.buttons["Grupos"].tap()
+        // «Deshacer» la devuelve a su grupo.
+        XCTAssertTrue(app.buttons["toast.undo"].waitForExistence(timeout: 3))
+        app.buttons["toast.undo"].tap()
         // El aviso de sistema al cerrar/reabrir sube la actividad del grupo: puede quedar más abajo en la Lista.
         let back = app.buttons["grp.moreIssues.\(f.pagosId)"]
         _ = back.waitForExistence(timeout: 3)
@@ -414,13 +435,11 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(back.waitForExistence(timeout: 5), "reabierto: vuelve bajo el grupo")
         for _ in 0..<5 { app.swipeDown() }
         // Deja el estado por defecto para las demás pruebas.
-        foldMenu(app)
-        app.buttons["home.fold.hideIssues"].tap()
+        tasks(app, f.pagosId, open: false)
     }
 
-    /// 1.6.4 (20): asuntos como tareas. El círculo completa con «Deshacer» (Grupos, Asuntos y el chat), alta rápida con
-    /// Return, «Completados · N» plegable, Por grupo / Por responsable y el detalle con botones de un toque.
-    func testIssueTasksCheckQuickAddAndDetail() throws {
+    /// El círculo de una tarea la completa desde la tarjeta de su empresa, sin entrar; «Deshacer» la devuelve.
+    func testCompleteAnIssueFromItsCompanyCard() throws {
         let f = try fixture()
         XCTAssertFalse((f.apiUrl.contains("app.chaggu.com") || f.apiUrl.contains("app.tiecoms.com")), "no se prueba contra producción")
         guard let overdue = f.overdueIssue else { throw XCTSkip("Fixture sin asunto vencido") }
@@ -430,11 +449,9 @@ final class GroupsUITests: XCTestCase {
         while Date() < until && !toggle.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
-        setView(app, "Árbol")
+        setView(app, .byCompany)
 
-        // 1. Árbol de Grupos: el círculo reemplaza al ◆ y completa sin entrar; «Deshacer» lo devuelve.
-        foldMenu(app)
-        app.buttons["home.fold.showIssues"].tap()
+        tasks(app, f.pagosId, open: true)
         let line = app.buttons["grp.issue.\(overdue)"]
         _ = line.waitForExistence(timeout: 3)
         for _ in 0..<6 where !(line.exists && line.isHittable) { app.swipeUp() }
@@ -449,13 +466,24 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(line.waitForNonExistence(timeout: 5), "completado: sale de Grupos")
         let undo = app.buttons["toast.undo"]
         XCTAssertTrue(undo.waitForExistence(timeout: 3), "aviso con «Deshacer»")
-        XCTAssertTrue(app.staticTexts["Asunto completado"].exists)
+        XCTAssertTrue(app.staticTexts["Tarea completada"].exists)
         shot("02-grupos-completado-deshacer")
         undo.tap()
         XCTAssertTrue(line.waitForExistence(timeout: 5), "Deshacer lo devuelve")
-        foldMenu(app)
-        app.buttons["home.fold.hideIssues"].tap()
-        setView(app, "Lista")
+        tasks(app, f.pagosId, open: false)
+        setView(app, .recent)
+    }
+
+    /// 1.6.4 (20): asuntos como tareas. El círculo completa con «Deshacer» (Asuntos y el chat), alta rápida con Return,
+    /// «Completados · N» plegable, Por grupo / Por responsable y el detalle con botones de un toque.
+    func testIssueTasksCheckQuickAddAndDetail() throws {
+        let f = try fixture()
+        XCTAssertFalse((f.apiUrl.contains("app.chaggu.com") || f.apiUrl.contains("app.tiecoms.com")), "no se prueba contra producción")
+        guard let overdue = f.overdueIssue else { throw XCTSkip("Fixture sin asunto vencido") }
+        let app = login(f)
+        let until = Date().addingTimeInterval(20)
+        while Date() < until && !app.tabBars.firstMatch.exists { dismissSystemPrompts(app); usleep(300_000) }
+        dismissSystemPrompts(app)
 
         // 2. Pestaña Asuntos: Míos / Abiertos / Completados con contador, Por grupo / Por responsable.
         app.tabBars.buttons["Asuntos"].tap()
@@ -617,7 +645,7 @@ final class GroupsUITests: XCTestCase {
         }
         func groupsShot(_ name: String) {
             app.tabBars.buttons["Grupos"].tap()
-            if !app.buttons["grp.viewMode"].waitForExistence(timeout: 2) { app.tabBars.buttons["Grupos"].tap() }
+            if !app.buttons["grp.view.list"].waitForExistence(timeout: 2) { app.tabBars.buttons["Grupos"].tap() }
             for _ in 0..<3 { app.swipeDown() }
             sleep(1)
             shot(name)
@@ -884,10 +912,10 @@ final class GroupsUITests: XCTestCase {
         let until = Date().addingTimeInterval(20)
         while Date() < until && !row.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        reveal(app, row)
         row.tap()
         let anyChip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "react.chip.")).firstMatch
-        guard anyChip.waitForExistence(timeout: 8) else { throw XCTSkip("El fixture no trae reacciones (sembrarlas con react-probe)") }
+        guard anyChip.waitForExistence(timeout: 8) else { shot("18-sin-reacciones"); throw XCTSkip("El fixture no trae reacciones (sembrarlas con react-probe)") }
         sleep(1)
         shot("18-reacciones")
         // Barra rápida: mantener presionado un mensaje.
@@ -1012,7 +1040,7 @@ final class GroupsUITests: XCTestCase {
         let row = app.buttons["conv.row.\(general)"]
         let until = Date().addingTimeInterval(20)
         while Date() < until && !row.exists { dismissSystemPrompts(app); usleep(300_000) }
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        reveal(app, row)
         let header = app.descendants(matching: .any)["chat.header"]
         for _ in 0..<3 where !header.exists { sleep(1); dismissSystemPrompts(app); if row.isHittable { row.tap() }; _ = header.waitForExistence(timeout: 4) }
         // Los cinco casos son obligatorios: un fixture incompleto falla en vez de pasar sin probar nada.
@@ -1072,7 +1100,7 @@ final class GroupsUITests: XCTestCase {
         let until = Date().addingTimeInterval(20)
         while Date() < until && !row.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        reveal(app, row)
         row.tap()
         XCTAssertTrue(app.buttons["chat.bar.threads"].waitForExistence(timeout: 8), "barra de accesos")
         let chip = app.buttons["thread.chip.\(thread)"]
@@ -1116,7 +1144,7 @@ final class GroupsUITests: XCTestCase {
         let until = Date().addingTimeInterval(20)
         while Date() < until && !row.exists { dismissSystemPrompts(app); usleep(300_000) }
         dismissSystemPrompts(app)
-        for _ in 0..<4 where !row.isHittable { app.swipeUp() }
+        reveal(app, row)
         row.tap()
         let chip = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH %@", "side.chip.")).firstMatch
         XCTAssertTrue(chip.waitForExistence(timeout: 8))

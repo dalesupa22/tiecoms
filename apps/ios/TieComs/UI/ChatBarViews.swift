@@ -191,7 +191,7 @@ struct ThreadChip: View {
         let solved = c.returnedAt != nil
         let label = solved ? "✓ \(ChatThreads.title(d, c))" : n > 0 ? ChatThreads.repliesText(n) : ChatThreads.title(d, c)
         let last = c.lastHumanPreview
-        let who = last.map { $0.authorId == d.me.id ? L("common.youShort") : (Naming.person(d, $0.authorId)?.name.split(separator: " ").first.map(String.init) ?? "") }
+        let who = last.map { $0.authorId == d.me.id ? L("common.youShort") : (Naming.authorShort(d, $0) ?? "") }
         return HStack(spacing: 8) {
             ThreadCurve().stroke(Theme.textSecondary.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 12, height: 16)
                 .offset(y: -8).accessibilityHidden(true)

@@ -227,17 +227,14 @@ final class V4Tests: XCTestCase {
         let before = UserDefaults.standard.string(forKey: "tc.home.tab")
         HomeFilter.saved = .issues
         XCTAssertEqual(HomeFilter.saved, .issues, "se recuerda la pestaña")
+        XCTAssertEqual(HomeFilter.savedGroups, .all, "CH125: Grupos ya no filtra por tareas; a quien lo dejó así le abre todo")
         UserDefaults.standard.set(before, forKey: "tc.home.tab")
     }
 
-    func testUnreadBadgeContrast() throws {
-        XCTAssertEqual(try XCTUnwrap(Theme.contrastWithWhite("#ffffff")), 1, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(Theme.contrastWithWhite("#000000")), 21, accuracy: 0.01)
-        XCTAssertNotNil(Theme.badgeColor("#112233"), "azul oscuro: AA con blanco")
-        XCTAssertNil(Theme.badgeColor("#f5c518"), "amarillo: naranja sobrio")
-        XCTAssertNil(Theme.badgeColor("#aaaaaa"))
-        XCTAssertNil(Theme.badgeColor("rojo"), "color inválido: naranja sobrio")
-        XCTAssertNotNil(Theme.badgeColor("2F6FDB"))
+    func testUnreadBadgeContrast() {
+        XCTAssertEqual(Companies.contrast(0xFFFFFF, 0xFFFFFF), 1, accuracy: 0.01)
+        XCTAssertEqual(Companies.contrast(0x000000, 0xFFFFFF), 21, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(Companies.contrast(0xB45309, 0xFFFFFF), 4.5, "el naranja sobrio de los globos")
     }
 
     // MARK: Sesión

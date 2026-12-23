@@ -92,8 +92,8 @@ final class Tanda166UITests: XCTestCase {
         let row = app.buttons["conv.row.\(f.generalId)"]
         XCTAssertTrue(waitFor(row, 20, app), "fila de General")
         if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
-        let toggle = app.buttons["grp.viewMode"]
-        if toggle.exists && (toggle.value as? String) != "Lista" { toggle.tap() }
+        let recent = app.buttons["grp.view.list"]
+        if recent.exists && !recent.isSelected { recent.tap() }
         // General está leído, pero sus dos derivadas suman 11: la fila lo dice y muestra el hilo donde me mencionaron (CH125).
         XCTAssertTrue(row.label.contains("11 mensajes sin leer"), row.label)
         XCTAssertTrue(row.label.contains("En el hilo «Decisión · fecha de salida»"), row.label)

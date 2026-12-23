@@ -42,8 +42,9 @@ enum PersonColor {
 enum ChatGrouping {
     static let window: TimeInterval = 300
 
+    /// Todos los alias comparten cuenta: dos distintos seguidos no son la misma persona (sameAuthor de la web).
     static func startsRun(previous: MessageDTO?, current m: MessageDTO) -> Bool {
-        guard let p = previous, !p.isSystem, !m.isSystem, p.authorId == m.authorId, m.replyTo == nil, m.forwarded == nil else { return true }
+        guard let p = previous, !p.isSystem, !m.isSystem, p.authorId == m.authorId, p.anon?.key == m.anon?.key, m.replyTo == nil, m.forwarded == nil else { return true }
         guard let a = ISODate.parse(p.createdAt), let b = ISODate.parse(m.createdAt) else { return true }
         return b.timeIntervalSince(a) >= window
     }

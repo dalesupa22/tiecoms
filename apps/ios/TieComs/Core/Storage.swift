@@ -326,3 +326,23 @@ struct PendingMessage: Codable, Equatable, Identifiable, Sendable {
 
     var id: String { clientMessageId }
 }
+
+/// En qué orden salen los mensajes que esperan. La cola se mira en cada vuelta y no solo al empezar: lo que se escribe mientras sale otro también
+/// tiene que salir. Dentro de un chat nadie se adelanta: si el primero espera su reintento, los de ese chat lo esperan a él.
+enum SendQueue {
+    /// El que sigue a esta hora (milisegundos), o nil si ninguno está listo.
+    static func next(_ pending: [PendingMessage], now: Double) -> PendingMessage? {
+        var waiting: Set<String> = []
+        for p in pending where p.status != .failed && !waiting.contains(p.conversationId) {
+            if p.nextAttemptAt <= now { return p }
+            waiting.insert(p.conversationId)
+        }
+        return nil
+    }
+    /// A qué hora hay que volver a mirar: la del primer reintento que queda.
+    static func wake(_ pending: [PendingMessage]) -> Double? { pending.filter { $0.status != .failed }.map(\.nextAttemptAt).min() }
+    /// Los que esperaban su reintento salen ya: volvió la red, o se escribió otro mensaje en ese chat (y tienen que salir antes que él).
+    static func hurry(_ pending: [PendingMessage], in conversationId: String? = nil) -> [PendingMessage] {
+        pending.map { var p = $0; if p.status == .pending, conversationId == nil || p.conversationId == conversationId { p.nextAttemptAt = 0 }; return p }
+    }
+}

@@ -228,7 +228,7 @@ struct PeoplePicker: View {
             } header: {
                 HStack(spacing: 6) {
                     if let org = g.org { OrgMark(org: org, size: 18) }
-                    Text(g.org?.name ?? L("common.guests"))
+                    Text(g.name)
                     if g.isMine {
                         Text(L("chat.myTeam")).font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6).padding(.vertical, 1)
@@ -407,7 +407,7 @@ struct NewChatSheet: View {
                 } header: {
                     HStack(spacing: 6) {
                         if let org = g.org { OrgMark(org: org, size: 18) }
-                        Text(g.org?.name ?? L("common.guests"))
+                        Text(g.name)
                         if g.isMine {
                             Text(L("chat.myTeam")).font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6).padding(.vertical, 1)
@@ -610,7 +610,7 @@ struct ForwardSheet: View {
     var body: some View {
         NavigationStack {
             if let d = store.data {
-                let author = Naming.person(d, source.authorId)?.name
+                let author = Naming.author(d, source)
                 let q = query.trimmingCharacters(in: .whitespaces)
                 let list = d.conversations
                     .filter { $0.canPost && $0.id != source.conversationId && (q.isEmpty || Naming.title(d, $0).localizedCaseInsensitiveContains(q)) }

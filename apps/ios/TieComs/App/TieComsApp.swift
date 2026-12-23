@@ -62,6 +62,7 @@ struct TieComsApp: App {
             s?.callCenter.stopRinging(callId: callId, declined: true)
             Task { try? await s?.declineCallRequest(callId) }
         }
+        AppFeedback.shared.onOpenCommunity = { [weak s] id in s?.handle(.workspace(id)) }
         AppFeedback.shared.onOpenSide = { [weak s] origin, side in s?.openSide(origin: origin, side: side) }
         AppFeedback.shared.onOpenMessage = { [weak s] conv, mid, seq, topic in s?.openMessage(conv, messageId: mid, seq: seq, topicId: topic) }
         AppFeedback.shared.onOpenIssue = { [weak s] issue, conv, inChat in s?.openIssue(issue, conversationId: conv, inChat: inChat) }

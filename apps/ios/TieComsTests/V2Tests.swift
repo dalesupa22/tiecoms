@@ -248,8 +248,8 @@ final class KeyboardPolicyTests: XCTestCase {
 /// Contraste AA del acento mandarina en modo claro.
 final class AccentContrastTests: XCTestCase {
     func testPrimaryFillLightIsAAWithWhite() {
-        XCTAssertGreaterThanOrEqual(Theme.contrastWithWhite("#C73A1A") ?? 0, 4.5)
-        XCTAssertLessThan(Theme.contrastWithWhite("#FF5A36") ?? 9, 4.5, "la mandarina pura no sirve para texto blanco")
+        XCTAssertGreaterThanOrEqual(Companies.contrast(0xC73A1A, 0xFFFFFF), 4.5)
+        XCTAssertLessThan(Companies.contrast(0xFF5A36, 0xFFFFFF), 4.5, "la mandarina pura no sirve para texto blanco")
         let light = UIColor(Theme.primaryFill).resolvedColor(with: UITraitCollection(userInterfaceStyle: .light))
         let dark = UIColor(Theme.primaryFill).resolvedColor(with: UITraitCollection(userInterfaceStyle: .dark))
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

@@ -28,7 +28,7 @@ struct MentionPicker: View {
                                 Avatar(person: p, org: Naming.org(d, p.orgId), size: 30)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(p.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                                    let line = [Naming.roleLine(p), Naming.org(d, p.orgId)?.name ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    let line = [Naming.org(d, p.orgId)?.name ?? (p.guest ? L("common.guest") : ""), MemberTags.of(c, p.id) ?? Naming.roleLine(p)].filter { !$0.isEmpty }.joined(separator: " · ")
                                     if !line.isEmpty { Text(line).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                                 }
                                 Spacer()

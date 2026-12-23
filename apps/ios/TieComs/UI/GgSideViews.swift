@@ -718,7 +718,7 @@ struct GgChatSheets: ViewModifier {
                 }, onAsk: { text in
                     let d = store.data
                     gg.quotes = messages.filter { gg.selected.contains($0.id) }.map { m in
-                        GgQuote(id: m.id, author: d.flatMap { Naming.person($0, m.authorId)?.name } ?? "", text: excerpt(m.body, 200))
+                        GgQuote(id: m.id, author: d.flatMap { Naming.author($0, m) } ?? "", text: excerpt(m.body, 200))
                     }
                     gg.ask = text; gg.selecting = false; gg.selected = []
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { gg.open = true }

@@ -31,16 +31,17 @@ final class TreeReadTests: XCTestCase {
         XCTAssertEqual(t.mentions, 1)
         XCTAssertEqual(t.derivedCount, 2, "la derivada ya leída no cuenta")
         XCTAssertTrue(t.canMarkRead, "el menú ofrece «Marcar como leído», no «Marcar como no leído»")
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 1, "el filtro «No leídos» deja de decir 0")
-        XCTAssertEqual(HomeFilter.mentions.groupCount(d), 1, "la mención del árbol cuenta")
+        let news = GroupNews(Naming.groupRows(d))
+        XCTAssertEqual(news.chats, 1, "el filtro «No leídos» deja de decir 0")
+        XCTAssertEqual(news.mentions, 1, "la mención del árbol cuenta")
         XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 1), "globos: un grupo por leer (sus dos hilos son de él) y el sidechat")
-        let rows = Naming.groupsList(d, tab: .unread)
+        let rows = Naming.groupRows(d).filter(\.isPending)
         XCTAssertEqual(rows.map(\.id), ["gen"], "la sección y el filtro «No leídos» usan la misma regla")
         let row = try XCTUnwrap(rows.first?.chat)
         XCTAssertEqual(row.count, 11, "la fila lleva una sola cifra, con lo de sus hilos")
         XCTAssertEqual(row.level, .mention)
         XCTAssertEqual(row.lead.id, "dec", "la fila habla del hilo donde me mencionan, y al tocarla abre ahí")
-        XCTAssertEqual(InboxBucket.split(Naming.groupsList(d), conv: \.chat.sum).first { $0.bucket == .unread }?.items.map(\.id), ["gen"])
+        XCTAssertEqual(InboxBucket.split(Naming.groupRows(d), conv: \.chat.sum).first { $0.bucket == .unread }?.items.map(\.id), ["gen"])
     }
 
     func testReadTreeItemsUseKnownSeqAndSkipSidechatsAndReadOnes() throws {
@@ -76,8 +77,9 @@ final class TreeReadTests: XCTestCase {
         let t = ReadTree.pending(d, gen)
         XCTAssertEqual(t.pending, 1, "silenciado, pero con mención: cuenta")
         XCTAssertTrue(t.isUnread)
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 1)
-        XCTAssertEqual(HomeFilter.mentions.groupCount(d), 1, "una mención antigua en un hilo sigue visible desde fuera")
+        let news = GroupNews(Naming.groupRows(d))
+        XCTAssertEqual(news.chats, 1)
+        XCTAssertEqual(news.mentions, 1, "una mención antigua en un hilo sigue visible desde fuera")
     }
 
     func testMutedThreadWithoutMentionDoesNotCountButCanBeMarked() throws {
@@ -127,7 +129,7 @@ final class TreeReadTests: XCTestCase {
         {"id":"h","workspaceId":"w","kind":"group","name":"H","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":1,"lastReadSeq":1},
         {"id":"n","workspaceId":"w","kind":"group","name":"N","parentId":"h","deriveKind":"same","memberIds":["me"],"lastMessageSeq":4,"unread":4,"lastMessageAt":"2026-12-02T10:00:00Z"}
         """#)
-        let list = Naming.groupsList(d)
+        let list = Naming.groupRows(d)
         XCTAssertEqual(list.map(\.id), ["g"], "un hilo de un hilo tampoco tiene fila propia")
         XCTAssertEqual(list[0].chat.count, 4)
         XCTAssertEqual(list[0].chat.lead.id, "n")
@@ -142,7 +144,7 @@ final class TreeReadTests: XCTestCase {
         {"id":"g","workspaceId":"w","kind":"group","name":"G","memberIds":["me"],"lastMessageSeq":1,"lastReadSeq":1},
         {"id":"y","workspaceId":"w2","kind":"group","name":"Otro espacio","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":3,"unread":3}
         """#)
-        XCTAssertEqual(Set(Naming.groupsList(d).map(\.id)), ["x", "g", "y"], "nada sin leer queda escondido")
+        XCTAssertEqual(Set(Naming.groupRows(d).map(\.id)), ["x", "g", "y"], "nada sin leer queda escondido")
         XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 2, dms: 0))
     }
 
@@ -152,10 +154,10 @@ final class TreeReadTests: XCTestCase {
         {"id":"h","workspaceId":"w","kind":"group","name":"Hilo","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":3,"unread":3},
         {"id":"d","kind":"direct","archived":true,"memberIds":["me","b"],"lastMessageSeq":1,"unread":1}
         """#)
-        XCTAssertEqual(Naming.groupsList(d).map(\.id), ["h"], "el hilo de un grupo archivado se queda con fila propia")
+        XCTAssertEqual(Naming.groupRows(d).map(\.id), ["h"], "el hilo de un grupo archivado se queda con fila propia")
         XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 0))
         XCTAssertTrue(Naming.dmChats(d).isEmpty)
-        XCTAssertEqual(Naming.groupsList(d, query: "guardado").map(\.id), ["g"], "al buscar sí se encuentra")
+        XCTAssertEqual(Naming.groupRows(d, Naming.groupRows(d, archived: true), matching: "guardado").map(\.id), ["g"], "al buscar sí se encuentra")
     }
 
     func testMutedGroupWithLoudThreadStillCalls() throws {
@@ -164,11 +166,11 @@ final class TreeReadTests: XCTestCase {
         {"id":"h","workspaceId":"w","kind":"group","name":"H","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":2,"unread":2},
         {"id":"q","workspaceId":"w","kind":"group","name":"Q","mutedUntil":"2099-01-01T00:00:00Z","memberIds":["me"],"lastMessageSeq":5,"unread":5}
         """#)
-        let g = try XCTUnwrap(Naming.groupsList(d).first { $0.id == "g" }).chat
+        let g = try XCTUnwrap(Naming.groupRows(d).first { $0.id == "g" }).chat
         XCTAssertEqual(g.level, .unread, "un hilo que no está silenciado avisa aunque su grupo sí")
         XCTAssertEqual(g.count, 2, "solo lo que no está silenciado")
         XCTAssertEqual(g.lead.id, "h")
-        let q = try XCTUnwrap(Naming.groupsList(d).first { $0.id == "q" }).chat
+        let q = try XCTUnwrap(Naming.groupRows(d).first { $0.id == "q" }).chat
         XCTAssertEqual(q.level, .muted)
         XCTAssertEqual(q.count, 5, "en gris, para saber que hay algo")
         XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 0))

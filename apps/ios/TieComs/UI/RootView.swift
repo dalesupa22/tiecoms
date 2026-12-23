@@ -184,6 +184,8 @@ struct MainView: View {
         // Barra propia (con llamadas son 6 pestañas y el TabView del sistema pondría «Más» en iPhone): solo íconos, salvo «DMs».
         tabShell(d, tabs: AppTab.allCases.filter { $0 != .calls || d?.callsEnabled == true })
             .onAppear { Perf.mark("list.visible") }
+            // Cuánto dura cada toque: de eso depende que el nombre de una empresa abra su perfil o el chat (Core/NameTap.swift).
+            .background(TouchWatcher().accessibilityHidden(true))
         // Cada minuto: la ventana de «No molestar todas las noches» (lunita y avisos) entra y sale sola.
         .task {
             while !Task.isCancelled {
@@ -265,17 +267,17 @@ extension MainView {
         @Bindable var store = store
         switch t {
         case .home:
-            NavigationStack(path: $store.homePath) { HomeView().assistantListMargin().routes() }.issueSheets(host: "tab.home").appTextSize()
+            NavigationStack(path: $store.homePath) { HomeView().assistantListMargin().routes() }.issueSheets(host: "tab.home").companySheets().appTextSize()
         case .dms:
-            NavigationStack(path: $store.dmsPath) { DMsView().assistantListMargin().routes() }.issueSheets(host: "tab.dms").appTextSize()
+            NavigationStack(path: $store.dmsPath) { DMsView().assistantListMargin().routes() }.issueSheets(host: "tab.dms").companySheets().appTextSize()
         case .issues:
-            NavigationStack(path: $store.issuesPath) { IssuesScreen(hub: true).assistantListMargin().routes() }.issueSheets(host: "tab.issues").appTextSize()
+            NavigationStack(path: $store.issuesPath) { IssuesScreen(hub: true).assistantListMargin().routes() }.issueSheets(host: "tab.issues").companySheets().appTextSize()
         case .agenda:
-            NavigationStack(path: $store.agendaPath) { AgendaScreen().assistantListMargin().routes() }.issueSheets(host: "tab.agenda").appTextSize()
+            NavigationStack(path: $store.agendaPath) { AgendaScreen().assistantListMargin().routes() }.issueSheets(host: "tab.agenda").companySheets().appTextSize()
         case .calls:
-            NavigationStack(path: $store.callsPath) { CallsScreen().assistantListMargin().routes() }.issueSheets(host: "tab.calls").appTextSize()
+            NavigationStack(path: $store.callsPath) { CallsScreen().assistantListMargin().routes() }.issueSheets(host: "tab.calls").companySheets().appTextSize()
         case .settings:
-            NavigationStack(path: $store.settingsPath) { SettingsView().assistantListMargin().routes() }.issueSheets(host: "tab.settings").appTextSize()
+            NavigationStack(path: $store.settingsPath) { SettingsView().assistantListMargin().routes() }.issueSheets(host: "tab.settings").companySheets().appTextSize()
         }
     }
 
@@ -385,6 +387,7 @@ extension View {
             case .mail(let id, let mode): MailDetailView(emailId: id, mode: mode)
             case .mailBox(let cid): MailBoxScreen(conversationId: cid)
             case .waChat(let c): WaChatView(chat: c)
+            case .community(let id): CommunityView(communityId: id)
             }
         }
     }
@@ -409,7 +412,7 @@ struct ToastView: View {
                         store.toast = nil; store.toastUndo = nil
                         undo()
                     } label: {
-                        Text(L("issue.undo")).font(.subheadline.weight(.bold)).foregroundStyle(Theme.orangeLight)
+                        Text(store.toastAction ?? L("issue.undo")).font(.subheadline.weight(.bold)).foregroundStyle(Theme.orangeLight)
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)

@@ -57,7 +57,7 @@ final class V7GroupsReactionsTests: XCTestCase {
     // MARK: Asuntos plegables
 
     func testIssuesCollapsedByDefaultAndToggleKeys() throws {
-        var s: Set<String> = ["sec:relations"]
+        var s: Set<String> = ["org:oB"]
         XCTAssertFalse(HomeCollapse.issuesOpen(s, "g1"), "por defecto plegados")
         s.insert(HomeCollapse.issuesKey("g1"))
         XCTAssertTrue(HomeCollapse.issuesOpen(s, "g1"))
@@ -65,26 +65,17 @@ final class V7GroupsReactionsTests: XCTestCase {
         XCTAssertFalse(HomeCollapse.issuesOpen(s, "g2"))
     }
 
-    func testShowHideExpandAndCollapseAll() throws {
-        let tree = Naming.groupsTree(try boot())
-        let ids = HomeCollapse.groupIds(tree)
-        XCTAssertEqual(Set(ids), ["g1", "g2", "r1"])
-        var s: Set<String> = []
-        HomeCollapse.setIssues(&s, ids, open: true)
-        XCTAssertTrue(ids.allSatisfy { HomeCollapse.issuesOpen(s, $0) })
-        HomeCollapse.setIssues(&s, ids, open: false)
-        XCTAssertTrue(s.isEmpty)
-        // «Plegar todo»: empresas de Relaciones y asuntos.
-        HomeCollapse.setIssues(&s, ["g1"], open: true)
-        HomeCollapse.collapseAll(&s, tree)
-        XCTAssertFalse(HomeCollapse.issuesOpen(s, "g1"))
-        XCTAssertTrue(s.contains("org:oB"), "la empresa de la relación queda plegada: \(s)")
-        // «Expandir todo»: secciones, empresas y asuntos.
-        s.insert("sec:relations")
-        HomeCollapse.expandAll(&s, tree)
-        XCTAssertFalse(s.contains("org:oB"))
-        XCTAssertFalse(s.contains("sec:relations"))
-        XCTAssertTrue(ids.allSatisfy { HomeCollapse.issuesOpen(s, $0) })
+    func testExpandAndCollapseAllLeavesTheTasksAlone() throws {
+        let d = try boot(), rows = Naming.groupRows(d)
+        let cards = GroupsHome.build(d, rows, people: GroupsHome.people(d)).cards().map(\.id)
+        XCTAssertEqual(Set(rows.map(\.id)), ["g1", "g2", "r1"]); XCTAssertEqual(cards, ["oA", "oB"])
+        // «Plegar todo» y «Expandir todo» son de las tarjetas: las tareas quedan como estaban.
+        var s: Set<String> = [HomeCollapse.issuesKey("g1")]
+        HomeCollapse.fold(&s, cards)
+        XCTAssertTrue(HomeCollapse.issuesOpen(s, "g1"))
+        XCTAssertTrue(s.contains("org:oB"), "la tarjeta de la otra empresa queda plegada: \(s)")
+        HomeCollapse.unfold(&s)
+        XCTAssertEqual(s, ["iss:g1"])
     }
 
     func testCollapseStatePersistsPerDevice() throws {

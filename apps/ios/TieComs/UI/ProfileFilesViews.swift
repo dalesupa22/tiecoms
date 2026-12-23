@@ -97,7 +97,7 @@ struct EditProfileView: View {
                         TextField(L("profile.areaPh"), text: $area).accessibilityIdentifier("profile.area")
                     }
                 } footer: {
-                    Text([d.me.email, org?.name].compactMap { $0 }.joined(separator: " · "))
+                    Text([d.me.email, org?.name ?? L("common.myOwnName")].compactMap { $0 }.joined(separator: " · "))
                 }
                 Section { AvailabilityPicker() }
                 if let error { Section { Text(error).foregroundStyle(.red).font(.footnote) } }

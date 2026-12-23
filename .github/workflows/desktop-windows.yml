@@ -38,6 +38,8 @@ jobs:
           path: |
             apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*.exe
             apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/bundle/msi/*.msi
+            # El programa que va adentro del instalador: actualizar.mjs mira que traiga la llave antes de publicar.
+            apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/chaggu-desktop.exe
           if-no-files-found: error
       # Release público con los instaladores (el repo es público): www.chaggu.com/descargas/ los sirve desde el
       # servidor (docs/ESCRITORIO.md). Un release por versión de tauri.conf.json; volver a correrlo reemplaza los archivos.

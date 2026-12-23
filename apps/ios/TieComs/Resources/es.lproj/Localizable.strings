@@ -3219,3 +3219,11 @@
 "err.apple_invalid_credential" = "La autorización de Apple venció o no es válida. Vuelve a intentarlo.";
 "err.apple_email_unverified" = "Apple no confirmó el correo de esta cuenta. Verifícalo con Apple y vuelve a intentarlo.";
 "err.apple_unavailable" = "El inicio con Apple no está disponible en este momento. Inténtalo de nuevo más tarde.";
+"chat.newHere" = "Nuevos";
+"chat.unreadCount" = "{n} sin leer";
+"chat.unreadOne" = "1 sin leer";
+"chat.unreadPrev" = "Sin leer anterior";
+"chat.unreadNext" = "Siguiente sin leer";
+"chat.readAll" = "Leer todo";
+"chat.readAllHint" = "Marcar este chat como leído";
+"chat.unreadFirst" = "Este es el primer mensaje sin leer.";

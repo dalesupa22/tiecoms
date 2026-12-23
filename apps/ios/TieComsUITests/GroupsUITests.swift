@@ -320,6 +320,36 @@ final class GroupsUITests: XCTestCase {
         XCTAssertTrue(jump.waitForNonExistence(timeout: 3))
     }
 
+    /// CH130: con muchos sin leer, ↑ ↓ recorren uno por uno y «Leer todo» deja el chat al día.
+    func testUnreadBarStepsAndReadsAll() throws {
+        let f = try fixture()
+        XCTAssertTrue(f.apiUrl.contains("localhost"), "solo contra el API local")
+        guard let longId = f.longId else { throw XCTSkip("Fixture sin chat largo") }
+        let app = login(f)
+        let row = app.buttons["conv.row.\(longId)"]
+        let until = Date().addingTimeInterval(20)
+        while Date() < until && !row.exists { dismissSystemPrompts(app); usleep(300_000) }
+        dismissSystemPrompts(app)
+        if app.buttons["home.tab.all"].exists { app.buttons["home.tab.all"].tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 10))
+        row.tap()
+        let next = app.buttons["chat.unreadNext"], prev = app.buttons["chat.unreadPrev"], all = app.buttons["chat.readAll"]
+        XCTAssertTrue(next.waitForExistence(timeout: 10), "la barra sale al abrir")
+        func message(_ n: Int) -> XCUIElement { app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "Aviso \(n):")).firstMatch }
+        sleep(2); shot("ch130-01-abre")
+        next.tap(); sleep(2); shot("ch130-02-siguiente")
+        XCTAssertTrue(message(2).isHittable, "↓ lleva al segundo")
+        app.buttons["chat.jumpNew"].tap(); sleep(2); shot("ch130-03-mas-nuevo")
+        XCTAssertTrue(message(40).isHittable, "tocar el número lleva al más nuevo")
+        for _ in 0..<12 where message(30).exists == false || !message(30).isHittable { prev.tap(); sleep(1) }
+        shot("ch130-04-hacia-atras")
+        XCTAssertTrue(message(30).isHittable, "↑ recorre hacia atrás")
+        all.tap()
+        XCTAssertTrue(all.waitForNonExistence(timeout: 5), "sin pendientes no hay barra")
+        sleep(1); shot("ch130-05-leido")
+        XCTAssertTrue(message(40).exists, "queda al final")
+    }
+
     /// Publica un mensaje como otra persona del fixture (misma contraseña) directo contra el API de pruebas.
     private func postAs(_ f: Fixture, email: String, conversationId: String, body: String) throws {
         func call(_ path: String, token: String? = nil, json: [String: Any]) throws -> [String: Any] {

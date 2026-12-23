@@ -6878,5 +6878,37 @@
   "info.seeAllF": [
     "Ver las {n}",
     "See all {n}"
+  ],
+  "chat.newHere": [
+    "Nuevos",
+    "New"
+  ],
+  "chat.unreadCount": [
+    "{n} sin leer",
+    "{n} unread"
+  ],
+  "chat.unreadOne": [
+    "1 sin leer",
+    "1 unread"
+  ],
+  "chat.unreadPrev": [
+    "Sin leer anterior",
+    "Previous unread"
+  ],
+  "chat.unreadNext": [
+    "Siguiente sin leer",
+    "Next unread"
+  ],
+  "chat.readAll": [
+    "Leer todo",
+    "Read all"
+  ],
+  "chat.readAllHint": [
+    "Marcar este chat como leído",
+    "Mark this chat as read"
+  ],
+  "chat.unreadFirst": [
+    "Este es el primer mensaje sin leer.",
+    "This is the first unread message."
   ]
 }

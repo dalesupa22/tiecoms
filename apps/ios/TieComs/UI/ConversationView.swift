@@ -342,6 +342,8 @@ private final class ChatModel {
     var dividerAbove: Bool = false
     /// Lo que está a la vista ya se leyó: lo pendiente sigue hacia abajo y la píldora «↑ N nuevos» sobra.
     var pendingBelow: Bool = false
+    /// Último sin leer al que llevó una flecha; se olvida si la persona mueve la lista.
+    @ObservationIgnored var unreadStepSeq: Int? = nil
     /// Menciones a mí sin leer al abrir, por visitar con el botón «@».
     var mentionQueue: [String] = []
     var viewportHeight: CGFloat = 0
@@ -1110,7 +1112,7 @@ struct ConversationView: View {
                 await positionAtFirstUnread(proxy)
             }
             .defaultScrollAnchor(.bottom)
-            .modifier(ChatScrollPhase { track.scrolling = $0 })
+            .modifier(ChatScrollPhase { track.scrolling = $0; if $0 { m.unreadStepSeq = nil } })
             // Teléfono con el sidechat a medias: espacio abajo para que el ancla pueda subir sobre la hoja.
             .contentMargins(.bottom, sidePanel != nil && sizeClass == .compact ? 420 : 0, for: .scrollContent)
             // ?m=<seq>: cargar hacia atrás hasta el mensaje, centrarlo y resaltarlo.
@@ -1223,23 +1225,101 @@ struct ConversationView: View {
                             .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
                     }.accessibilityIdentifier("chat.retryRead")
                 } else if positioning { ProgressView().padding(10).background(Theme.surface) }
-                else if let n = store.meta(conversationId)?.unread, n > 0, dividerAbove || farFromBottom, !m.pendingBelow {
-                    Button { jumpToCurrentUnread(proxy) } label: {
-                        Text(activeTopic != nil ? L("chat.jumpNew") : L("chat.newAbove", ["n": n])).font(.footnote.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(Theme.accentText))
-                            .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
-                    }
-                    .buttonStyle(.plain).disabled(jumpingUnread)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .accessibilityLabel(L("chat.jumpNew"))
-                    .accessibilityIdentifier("chat.jumpNew")
+                else if let n = store.meta(conversationId)?.unread, n > 0,
+                        dividerId != nil || ((dividerAbove || farFromBottom) && !m.pendingBelow) {
+                    unreadBar(n, proxy)
+                        .padding(.top, 8).padding(.horizontal, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                 }
         }
         .animation(.easeInOut(duration: 0.2), value: farFromBottom)
         .animation(.easeInOut(duration: 0.2), value: dividerAbove)
         .animation(.easeInOut(duration: 0.2), value: m.pendingBelow)
+    }
+
+    /// ↑ · cuántos · ↓ · «Leer todo»: recorrer lo pendiente uno por uno o darlo por leído.
+    private func unreadBar(_ n: Int, _ proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 0) {
+            unreadBarButton("chevron.up", L("chat.unreadPrev"), "chat.unreadPrev") { stepUnread(proxy, forward: false) }
+            Button { stepUnread(proxy, forward: false, toNewest: true) } label: {
+                Text(activeTopic != nil ? L("chat.newHere") : (n == 1 ? L("chat.unreadOne") : L("chat.unreadCount", ["n": n])))
+                    .lineLimit(1).monospacedDigit().padding(.horizontal, 2).frame(height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.jumpNew")
+            unreadBarButton("chevron.down", L("chat.unreadNext"), "chat.unreadNext") { stepUnread(proxy, forward: true) }
+            Button { readEverything(proxy) } label: {
+                Text(L("chat.readAll")).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(Capsule().fill(.white.opacity(0.22)))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .accessibilityHint(L("chat.readAllHint"))
+            .accessibilityIdentifier("chat.readAll")
+        }
+        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+        .padding(3)
+        .background(Capsule().fill(Theme.accentText))
+        .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func unreadBarButton(_ icon: String, _ label: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.footnote.weight(.bold)).frame(width: 40, height: 36).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
+    }
+
+    private func stepUnread(_ proxy: ScrollViewProxy, forward: Bool, toNewest: Bool = false) {
+        guard let snap = unreadSnap, let messages = store.conversations[conversationId]?.messages else { return }
+        // Historial pendiente sin cargar (se entró por un enlace): primero se trae y se salta al primero.
+        if !toNewest, let first = messages.first, first.seq > snap.lastReadSeq + 1, store.conversations[conversationId]?.hasMore == true, dividerId == nil {
+            jumpToCurrentUnread(proxy); return
+        }
+        let filter = activeTopic?.id
+        // Solo lo que está en este filtro, igual que las filas pintadas.
+        let unread = messages.filter { msg in
+            msg.seq > snap.lastReadSeq && !msg.isSystem && msg.deletedAt == nil && msg.authorId != store.me?.id
+                && !store.blockedUserIds.contains(msg.authorId)
+                && (filter == nil || TaskCard.matches(msg, filter: filter, issues: store.issues))
+                && !TopicRules.hiddenInGeneral(msg, filter: filter, showAll: showAll, active: activeTopicIds, revealed: revealed)
+        }
+        let seqs = unread.map(\.seq)
+        let current = m.unreadStepSeq ?? messages.first { $0.id == dividerId }?.seq
+        guard !seqs.isEmpty else { store.show(activeTopic != nil || !showAll ? L("chat.unreadOtherView") : L("chat.unreadNone")); return }
+        // Tocar el número va al pendiente más nuevo; si ya estoy ahí, al anterior.
+        let newest = toNewest ? seqs.last : nil
+        let jumpNewest = newest.map { !($0 == current && track.visibleSeqs.contains($0)) } ?? false
+        guard let seq = jumpNewest ? newest : ChatNav.unreadStep(unread: seqs, current: current, visible: track.visibleSeqs, forward: forward),
+              let target = unread.first(where: { $0.seq == seq }) else {
+            if forward { jump(proxy, to: ChatNavIds.bottom, anchor: .bottom) } else { store.show(L("chat.unreadFirst")) }
+            return
+        }
+        // Se pasó al siguiente: el que se deja atrás cuenta como visto aunque su centro no haya cruzado la pantalla.
+        if forward, let current, seqs.contains(current), current < seq { track.seenSeqs.insert(current) }
+        m.unreadStepSeq = seq
+        jump(proxy, to: target.id, anchor: .top)
+        highlighted = target.id
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if highlighted == target.id { withAnimation { highlighted = nil } }
+        }
+        Haptics.tap()
+    }
+
+    /// Todo el chat queda leído sin recorrerlo; se puede deshacer.
+    private func readEverything(_ proxy: ScrollViewProxy) {
+        guard let c = store.meta(conversationId) else { return }
+        let from = c.lastReadSeq
+        store.markRead(conversationId, upTo: c.lastMessageSeq)
+        jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
+        bottomSeq = max(bottomSeq, c.lastMessageSeq)
+        store.show(L("toast.markedRead"), undo: {
+            Task { try? await store.markUnread(conversationId, seq: from + 1) }
+        })
+        Haptics.tap()
     }
 
     private func updatePendingBelow() {

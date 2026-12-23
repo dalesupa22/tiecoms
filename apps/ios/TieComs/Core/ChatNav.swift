@@ -40,6 +40,22 @@ enum ChatNav {
 
     enum PositionError: Error { case historyGap }
 
+    /// Flechas de «sin leer»: a cuál saltar. `current` es el último al que llevó una flecha; vale mientras la
+    /// lista siga ahí. Si la persona se movió, manda lo que está a la vista. Así cada toque mueve algo,
+    /// también con mensajes más altos que la pantalla (CH130).
+    static func unreadStep(unread: [Int], current: Int?, visible: Set<Int>, forward: Bool) -> Int? {
+        let top = visible.min()
+        let here = current.flatMap { c in top.map { visible.contains(c) || (c - 1...c + 3).contains($0) } ?? true ? c : nil }
+        if forward {
+            guard let ref = here ?? top else { return unread.first }
+            return unread.first { $0 > ref }
+        }
+        // Hacia atrás se sale de lo que está a la vista: al final del chat varios caben juntos y bajar uno no movía nada.
+        if let here, top.map({ here <= $0 }) ?? true { return unread.last { $0 < here } }
+        guard let top else { return unread.last }
+        return unread.last { $0 <= top }
+    }
+
     /// A numeric read cursor cannot skip an unseen row, even after jumping to a mention or the bottom.
     static func visibleReadCursor(_ messages: [MessageDTO], after cursor: Int, seen: Set<Int>, me: String, blocked: Set<String> = []) -> Int {
         // El historial está ordenado por seq. No recorrer miles de filas ya leídas en cada cambio de visibilidad.

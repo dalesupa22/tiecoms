@@ -699,7 +699,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     setTopicFilter(nextTopic.id || null);
     if (seq != null) setTimeout(() => document.getElementById(`msg-${id}-${seq}`)?.scrollIntoView({ block: 'center' }), 60);
   };
-  /** Barra de sin leer. ±1: uno por uno. 0 (tocar el número): al primero pendiente, o al siguiente si ya estás ahí. */
+  /** Barra de sin leer. ±1: uno por uno. 0 (tocar el número): al pendiente más nuevo; si ya estás ahí, al anterior. */
   const stepUnread = (dir: 1 | -1 | 0) => {
     const el = scroller.current;
     if (!el || !entry) return;
@@ -715,9 +715,11 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     const line = el.getBoundingClientRect().top + (parseFloat(getComputedStyle(el).scrollPaddingTop) || 0);
     let seq: number | null = null;
     if (dir === 0) {
-      const first = [...nodes].find(([n]) => n > readNow && !visibleRead.has(n));
-      if (first && Math.abs(first[1].getBoundingClientRect().top - line) > 40) seq = first[0];
-      else dir = 1;
+      const newest = [...nodes].filter(([n]) => n > readNow && !visibleRead.has(n)).at(-1);
+      const there = !newest || el.scrollHeight - el.scrollTop - el.clientHeight < 2 || Math.abs(newest[1].getBoundingClientRect().top - line) <= 40;
+      // Sin `scrollToBottom`: ese da por leído todo lo cargado, y lo de en medio todavía no se ha visto.
+      if (newest && !there) seq = newest[0];
+      else dir = -1;
     }
     if (seq == null && dir !== 0) seq = unreadStep([...nodes].map(([n, node]) => ({ seq: n, top: node.getBoundingClientRect().top })), line, dir);
     // Ya no se puede bajar más: lo que queda está a la vista.

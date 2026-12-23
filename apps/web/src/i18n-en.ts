@@ -690,7 +690,7 @@ export const en: Record<Key, string> = {
   'inbox.tab.all': 'All', 'inbox.tab.groups': 'Groups', 'inbox.tab.dms': 'DMs', 'inbox.tabs': 'Inbox', 'inbox.filters': 'Filters',
   'inbox.fUnread': 'Unread', 'inbox.fMentions': 'Mentions', 'inbox.nothing': 'Nothing here.', 'inbox.internal': 'Your company only',
   'chat.newMessages': '{n} new messages', 'chat.newHere': 'New', 'chat.newMessagesOne': '1 new message', 
-  'chat.unreadBar': 'Unread messages', 'chat.unreadCount': '{n} unread', 'chat.unreadOne': '1 unread', 'chat.unreadFirstHint': 'Go to the first unread', 'chat.unreadPrev': 'Previous unread', 'chat.unreadNext': 'Next unread', 'chat.readAll': 'Read all', 'chat.readAllHint': 'Mark this chat as read', 'chat.unreadFirst': 'This is the first unread message.', 'chat.unreadNoneHere': 'No unread messages in this filter. Choose All to see other topics.',
+  'chat.unreadBar': 'Unread messages', 'chat.unreadCount': '{n} unread', 'chat.unreadOne': '1 unread', 'chat.unreadFirstHint': 'Go to the newest unread', 'chat.unreadPrev': 'Previous unread', 'chat.unreadNext': 'Next unread', 'chat.readAll': 'Read all', 'chat.readAllHint': 'Mark this chat as read', 'chat.unreadFirst': 'This is the first unread message.', 'chat.unreadNoneHere': 'No unread messages in this filter. Choose All to see other topics.',
   'chat.jumpLatest': 'Jump to latest', 'chat.jumpMention': 'Jump to mention',
   // Invite from «Add to group» (docs/GRUPOS.md, 28-sep-2026)
   'add.search': 'Name or email', 'add.searchEmail': "Type the person's email", 'add.addN': 'Add ({n})',

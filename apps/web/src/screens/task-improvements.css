@@ -150,6 +150,7 @@
 .new-card .field .input { width:100%; min-width:0; max-width:100% }
 .new-card .chips .chip { max-width:100%; white-space:normal; overflow-wrap:anywhere; text-align:left }
 .new-card-row { display:grid; grid-template-columns:repeat(auto-fit, minmax(min(100%, 160px), 1fr)); gap:12px }
+.new-card-row > .field:first-child { grid-column:1 / -1 }
 .new-card > .row { flex-wrap:wrap }
 /* Comentarios de tickets: internos por defecto; «Enviar también al cliente» explícito (8-oct). */
 .to-client-toggle { display:inline-flex; align-items:center; gap:5px; font-size:12px; color:var(--muted); cursor:pointer; white-space:nowrap }

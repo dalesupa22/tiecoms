@@ -2894,6 +2894,7 @@ button.co-author:hover span { text-decoration: underline; }
 .att-file-type { color: var(--ink-2); background: var(--paper-3); border-radius: 4px; padding: 2px 5px; font-weight: 750; font-size: 10px; letter-spacing: .03em; }
 .att-file-type--word { color: #1451a2; background: #dbeaff; }
 .att-file-type--excel { color: #14683e; background: #d9f2e3; }
+.att-file-type--powerpoint { color: #9a3b12; background: #fbe5d9; }
 .att-file-type--pdf { color: #a8352f; background: #fae3e0; }
 .att-file-type--archive { color: #79541d; background: #f8eccf; }
 .file-badge { display: grid; place-items: center; width: 39px; height: 44px; position: relative; flex: none; color: #596b78; }
@@ -2903,15 +2904,20 @@ button.co-author:hover span { text-decoration: underline; }
 .file-badge--word > span { background: #245faf; }
 .file-badge--excel { color: #167044; }
 .file-badge--excel > span { background: #167044; }
+.file-badge--powerpoint { color: #c24e1c; }
+.file-badge--powerpoint > span { background: #c24e1c; }
 .file-badge--pdf { color: #bd4438; }
 .file-badge--pdf > span { background: #bd4438; font-size: 8px; padding-block: 5px; }
 .file-badge--archive { color: #ab792e; }
 .file-badge--archive > span { background: #97702d; font-size: 8px; padding-block: 5px; }
+.file-badge svg.file-badge-logo { position: absolute; width: 19px; height: 19px; left: 9px; top: 17px; }
+:root[data-theme="dark"] .file-badge:has(.file-badge-logo) > svg:first-child path:first-child { fill: #fff; opacity: 1; }
 .file-badge--code > span { font-family: ui-monospace, monospace; font-size: 11px; }
 .att-code-open { padding: 0; }
 .att-code-open .att-file { width: 100%; }
 :root[data-theme="dark"] .att-file-type--word { color: #b8d4ff; background: #19375c; }
 :root[data-theme="dark"] .att-file-type--excel { color: #a9ebc7; background: #194b32; }
+:root[data-theme="dark"] .att-file-type--powerpoint { color: #ffcfb5; background: #57301c; }
 :root[data-theme="dark"] .att-file-type--pdf { color: #ffc4bd; background: #592b29; }
 :root[data-theme="dark"] .att-file-type--archive { color: #f1d292; background: #514027; }
 

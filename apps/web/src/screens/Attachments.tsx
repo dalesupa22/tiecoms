@@ -13,6 +13,7 @@ import { formatBytes, formatDuration } from '../video.ts';
 import { ImageViewer } from './ImageViewer.tsx';
 import { setFileDrag } from '../file-links.ts';
 import { MAX_TEXT_BYTES, fileExt, isTextFile } from '../text-files.ts';
+import { fileLogo } from '../file-logos.ts';
 import { openCodeViewer } from '../code-viewer.tsx';
 import { isEditableDocument, openOfficeEditor, useOfficeEdit } from '../office-editor.tsx';
 import { InOverlayHost } from '../overlay-host.tsx';
@@ -88,12 +89,13 @@ export function fileSize(n: number) {
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
   return `${(n / 1024 / 1024).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
 }
-type FileKind = 'word' | 'excel' | 'pdf' | 'archive' | 'code' | 'file';
+type FileKind = 'word' | 'excel' | 'powerpoint' | 'pdf' | 'archive' | 'code' | 'file';
 function fileKind(a: { contentType: string; name: string }): FileKind {
   const ext = fileExt(a.name).toLowerCase();
   const mime = a.contentType.split(';')[0]?.trim().toLowerCase() ?? '';
   if (['doc', 'docx', 'docm', 'dot', 'dotx'].includes(ext) || mime === 'application/msword' || mime === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') return 'word';
   if (['xls', 'xlsx', 'xlsm', 'xlt', 'xltx'].includes(ext) || mime === 'application/vnd.ms-excel' || mime === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet') return 'excel';
+  if (['ppt', 'pptx', 'pptm', 'pps', 'ppsx'].includes(ext) || mime === 'application/vnd.ms-powerpoint' || mime === 'application/vnd.openxmlformats-officedocument.presentationml.presentation') return 'powerpoint';
   if (ext === 'pdf' || mime === 'application/pdf') return 'pdf';
   if (['zip', 'rar', '7z', 'gz', 'tar'].includes(ext) || ['application/zip', 'application/x-zip-compressed'].includes(mime)) return 'archive';
   if (isTextFile(a)) return 'code';
@@ -101,16 +103,18 @@ function fileKind(a: { contentType: string; name: string }): FileKind {
 }
 function FileBadge({ a }: { a: { name: string; contentType: string } }) {
   const kind = fileKind(a);
+  const logo = kind === 'code' || kind === 'file' ? fileLogo(a.name) : undefined;
   return <span className={`file-badge file-badge--${kind}`} aria-hidden="true">
     <svg viewBox="0 0 32 38" fill="none"><path d="M5 1.5h14l8 8V34a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 3 34V4a2.5 2.5 0 0 1 2-2.5Z" fill="currentColor" opacity=".16"/><path d="M19 2v8h8" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity=".55"/><path d="M5 1.5h14l8 8V34a2.5 2.5 0 0 1-2.5 2.5h-19A2.5 2.5 0 0 1 3 34V4a2.5 2.5 0 0 1 2-2.5Z" stroke="currentColor" strokeWidth="1.5" strokeLinejoin="round" opacity=".55"/></svg>
-    <span>{kind === 'word' ? 'W' : kind === 'excel' ? 'X' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? (['zip', 'rar', '7z', 'gz', 'tar'].includes(fileExt(a.name)) ? fileExt(a.name).toUpperCase() : 'ZIP') : kind === 'code' ? '‹/›' : '•'}</span>
+    {logo ? <svg className="file-badge-logo" viewBox="0 0 24 24">{logo.key === 'javascript' && <rect x=".7" y=".7" width="22.6" height="22.6" fill="#333330"/>}<path fill={logo.color} d={logo.path}/></svg>
+    : <span>{kind === 'word' ? 'W' : kind === 'excel' ? 'X' : kind === 'powerpoint' ? 'P' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? (['zip', 'rar', '7z', 'gz', 'tar'].includes(fileExt(a.name)) ? fileExt(a.name).toUpperCase() : 'ZIP') : kind === 'code' ? '‹/›' : '•'}</span>}
   </span>;
 }
 function fileLabel(a: { name: string; contentType: string }) {
   const ext = fileExt(a.name).toUpperCase();
   if (ext && ext.length <= 8) return ext;
   const kind = fileKind(a);
-  return kind === 'word' ? 'WORD' : kind === 'excel' ? 'EXCEL' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? 'ZIP' : '';
+  return kind === 'word' ? 'WORD' : kind === 'excel' ? 'EXCEL' : kind === 'powerpoint' ? 'POWERPOINT' : kind === 'pdf' ? 'PDF' : kind === 'archive' ? 'ZIP' : '';
 }
 
 export async function downloadAttachment(a: AttachmentDTO) {

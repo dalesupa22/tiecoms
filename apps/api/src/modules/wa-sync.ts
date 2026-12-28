@@ -1,5 +1,5 @@
 import { readAliasCandidates } from './wa-alias-recovery.ts';
-import {lockWaLease,waLeaseQuery} from './wa-lease.ts';
+import {waLeaseQuery} from './wa-lease.ts';
 import { applyWaLocks, reconcileWaLockAliases, requireWaVisible } from './wa-privacy.ts';
 /**
  * Guardado de lo que llega de WhatsApp (credenciales cifradas, contactos, chats,
@@ -165,9 +165,9 @@ export async function upsertContacts(s: Session, contacts: Partial<Contact>[]) {
 }
 
 /** Equivalencias LID ↔ número (@s.whatsapp.net) de una cuenta; con ellas se resuelven los nombres. */
-export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?: string | null }[], recoveryLockedOnly=false, recoveryExpiresAt?:string) {
+export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?: string | null }[]) {
   const guardPath=process.env.WA_ALIAS_RECOVERY_FILE, guardAccount=process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID;
-  if(!recoveryLockedOnly && (guardPath || guardAccount)) {
+  if(guardPath || guardAccount) {
     if(!guardPath || !guardAccount) return;
     try {
       // Guard also accepts an expired file, so expiration can never reopen
@@ -195,21 +195,7 @@ export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?
     const sql=`INSERT INTO wa_jid_alias (account_id, lid, pn) SELECT $1, l, p FROM unnest($2::text[], $3::text[]) AS t(l, p)
        ON CONFLICT (account_id, lid) DO UPDATE SET pn = EXCLUDED.pn WHERE wa_jid_alias.pn IS DISTINCT FROM EXCLUDED.pn RETURNING lid,pn`;
     const params=[s.id, part.map((r) => r[0]), part.map((r) => r[1])];
-    const result=recoveryLockedOnly ? await tx(async c=>{
-      if(!s.leaseOwner) throw new Error('recovery requires active lease');
-      await lockWaLease(c,s.id,s.leaseOwner);
-      const active=await c.query(`SELECT 1 FROM wa_accounts WHERE id=$1 AND user_id=$2 AND removed_at IS NULL
-        AND status='connected' AND privacy_hydrated_at IS NOT NULL AND $3::timestamptz > clock_timestamp()`,[s.id,s.userId,recoveryExpiresAt ?? null]);
-      if(!active.rowCount) throw new Error('recovery authorization expired');
-      // The lock held here is also acquired by the live bridge on every alias
-      // mutation. Revalidate immediately before inserting: never replace a
-      // current alias or admit a candidate that is no longer locked/unresolved.
-      const eligible=await c.query(`SELECT count(*)::int n FROM unnest($2::text[],$3::text[]) q(l,p)
-        WHERE EXISTS (SELECT 1 FROM wa_chats c WHERE c.account_id=$1 AND c.jid=q.l AND c.wa_locked IS TRUE)
-          AND NOT EXISTS (SELECT 1 FROM wa_jid_alias a WHERE a.account_id=$1 AND (a.lid=q.l OR a.pn=q.p))`,params);
-      if(eligible.rows[0].n!==part.length) throw new Error('recovery candidate changed');
-      return c.query(sql,params);
-    },1) : await waLeaseQuery(s.id,s.leaseOwner,sql,params);
+    const result=await waLeaseQuery(s.id,s.leaseOwner,sql,params);
     changed.push(...result.rows);
   }
   // Un chat 1:1 que llegó por LID antes de saber el número se une al chat del número (103_wa_lid_merge.sql).

@@ -1,4 +1,5 @@
-import { providerLidForPN, readAliasCandidates, retryLockedAliasRecovery, verifyLockedAliasCandidates } from './modules/wa-alias-recovery.ts';
+import { recoverExclusions } from './modules/wa-exclusions.ts';
+import { retryLockedAliasRecovery } from './modules/wa-alias-recovery.ts';
 import { deliverScheduledWaOutbox } from './modules/mcp-scheduled-wa-guard.ts';
 import { queueWaWebhooks } from './modules/mcp-wa.ts';
 import { startWaLeaseHeartbeat,waLeaseQuery } from './modules/wa-lease.ts';
@@ -20,7 +21,7 @@ import { downloadPendingWaMedia } from './modules/wa-media-bridge.ts';
  */
 import { hostname } from 'node:os';
 import pino from 'pino';
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser, makeCacheableSignalKeyStore, USyncQuery, USyncUser } from 'baileys';
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser, makeCacheableSignalKeyStore } from 'baileys';
 import { pool,tx } from './db.ts';
 import { startWatchdog } from './watchdog.ts';
 import {
@@ -112,21 +113,14 @@ async function recoverLockedAliasCandidates(s:Session) {
   const path=process.env.WA_ALIAS_RECOVERY_FILE;
   if(!path || process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID!==s.id || !s.sock || s.stopping) return;
   try {
-    const candidate=await readAliasCandidates(path);
-    if(candidate.accountId!==s.id || candidate.userId!==s.userId) return null;
     const sock=s.sock;
-    if(!sock.executeUSyncQuery) return null;
-    const rows=await waLeaseQuery(s.id,s.leaseOwner,`SELECT jid FROM wa_chats c WHERE c.account_id=$1 AND c.wa_locked IS TRUE
-      AND jid LIKE '%@lid' AND NOT EXISTS(SELECT 1 FROM wa_jid_alias a WHERE a.account_id=c.account_id AND (a.lid=c.jid OR a.pn=c.jid))`,[s.id]);
-    const result=await verifyLockedAliasCandidates({candidate,accountId:s.id,userId:s.userId,
-      unresolved:new Set(rows.rows.map((r:any)=>r.jid)),getLIDForPN:async(pn)=>{
-        // Direct provider query: unlike lidMapping.getLIDForPN, this bypasses local cache.
-        const query=new USyncQuery().withLIDProtocol().withContext('background').withUser(new USyncUser().withId(pn));
-        const response=await sock.executeUSyncQuery(query);
-        return providerLidForPN(pn,response?.list,(jid)=>jidNormalizedUser(jid));
-      },
-      normalize:(jid)=>jidNormalizedUser(jid),alive:()=>!s.stopping && s.sock===sock,timeoutMs:20000,
-      persist:(pairs)=>storeAliases(s,pairs,true,candidate.expiresAt)});
+    if(!sock.executeUSyncQuery || !s.leaseOwner) return null;
+    const result=await recoverExclusions({
+      path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock,
+      alive:()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock,
+    });
+    if(!result) return null;
+    if(result.confirmed) notifyOwner(s);
     console.log(JSON.stringify({event:'wa.alias_recovery',accountId:s.id,...result}));
     return result;
   } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:'wa.alias_recovery_failed',accountId:s.id})); return null; }
@@ -256,7 +250,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             await lockWork;
             privacyPhase='resolve_aliases';
             const pendingAliases=await resolveLockedAliases(s,sock);
-            const aliasRecovery=await recoverLockedAliasCandidates(s);
+            const aliasRecovery=!reconstruct && current() && hydration.complete() ? await recoverLockedAliasCandidates(s) : null;
             if(s.stopping || s.sock!==sock || !hydration.complete()) throw new Error('Estado de privacidad incompleto');
             privacyPhase='checkpoint';
             await hydration.commit();
@@ -279,7 +273,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             if(pendingAliases) recovery.aliasesPending();
             console.log(JSON.stringify({event:'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
-            if(aliasRecovery?.unavailable) void retryLockedAliasRecovery({attempts:3,
+            if(aliasRecovery?.unavailable && !aliasRecovery.mismatch) void retryLockedAliasRecovery({attempts:1,
               alive:()=>!s.stopping && s.sock===sock,
               wait:()=>new Promise(resolve=>setTimeout(resolve,15000)),
               run:async()=>await recoverLockedAliasCandidates(s) ?? null});

@@ -1,3 +1,4 @@
+import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 import { pool } from '../db.ts';
 import { conflict, forbidden } from '../errors.ts';
 
@@ -15,7 +16,7 @@ export async function assertScheduledWaSend(outboxId: string) {
     WHERE t.id=$1 AND u.id=$2 AND a.id=$3 AND c.jid=$4 AND o.status='sending' AND s.status='sending'
       AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now()) AND u.disabled_at IS NULL
       AND (t.scopes IS NULL OR 'whatsapp:send'=ANY(t.scopes)) AND a.removed_at IS NULL AND a.send_enabled AND a.status='connected'
-      AND wa_chat_visible(a.id,c.jid) AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'
+      AND wa_chat_visible(a.id,c.jid) AND ${mcpChatNotHidden} AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'
       AND (c.integrations_shared OR CASE WHEN t.wa_account_ids IS NULL THEN a.integrations_enabled ELSE a.id=ANY(t.wa_account_ids) END)`,
     [r.mcp_token_id, r.user_id, r.account_id, r.jid, outboxId]);
   if (!ok.rowCount) throw forbidden('La autorización de esta programación fue revocada o el destino ya no está disponible');

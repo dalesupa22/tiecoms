@@ -1,3 +1,4 @@
+import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 /** Durable, permission-bound one-shot schedules for MCP. All queue mutations are local DB transactions. */
 import { createHash, randomUUID } from 'node:crypto';
 import { conversationAccess } from '../access.ts';
@@ -30,7 +31,7 @@ async function nativeAccess(db: Db, ctx: McpCtx, conversationId: string, read = 
 
 async function whatsappAccess(db: Db, ctx: McpCtx, accountId: string | null, jid: string, lock = true, ready = true) {
   const r = (await db.query(`SELECT a.id, a.label FROM wa_accounts a JOIN wa_chats c ON c.account_id=a.id
-    WHERE a.id=$3 AND c.jid=$4 AND a.user_id=$1 AND a.removed_at IS NULL ${ready ? "AND a.send_enabled AND a.status='connected'" : ''} AND wa_chat_visible(a.id,c.jid)
+    WHERE a.id=$3 AND c.jid=$4 AND a.user_id=$1 AND a.removed_at IS NULL ${ready ? "AND a.send_enabled AND a.status='connected'" : ''} AND wa_chat_visible(a.id,c.jid) AND ${mcpChatNotHidden}
       AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'
       AND (c.integrations_shared OR CASE WHEN $2::uuid[] IS NULL THEN a.integrations_enabled ELSE a.id=ANY($2) END)
     ${lock ? 'FOR SHARE OF a,c' : ''}`, [ctx.userId, ctx.waAccountIds, accountId, jid])).rows[0];

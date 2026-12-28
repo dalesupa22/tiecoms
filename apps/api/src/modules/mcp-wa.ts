@@ -1,3 +1,4 @@
+import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 /**
  * WhatsApp por el conector MCP (docs/MCP.md, docs/PLAN-MCP-INTEGRACIONES-SEMILLERO.md).
  *
@@ -34,7 +35,7 @@ export async function allowedAccounts(ctx: McpCtx, db: Db = pool) {
 }
 
 /** Condición SQL de chat permitido para el token. $1 = userId, $2 = wa_account_ids. Alias c (chat) y a (cuenta). */
-const ALLOWED = `a.user_id = $1 AND a.removed_at IS NULL AND ${visibleWaChatSql()}
+const ALLOWED = `a.user_id = $1 AND a.removed_at IS NULL AND ${visibleWaChatSql()} AND ${mcpChatNotHidden}
   AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'
   AND (c.integrations_shared OR (CASE WHEN $2::uuid[] IS NULL THEN a.integrations_enabled ELSE a.id = ANY($2) END))`;
 
@@ -99,7 +100,7 @@ const decCursor = (raw: string) => {
 export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: boolean; since?: string; groups?: boolean; limit: number; cursor?: string; includePreview?: boolean }) {
   const cur = q.cursor ? decCursor(q.cursor) : null;
   const { rows } = await pool.query(
-    `WITH ${logicalChatsCte('AND NOT c.hidden')}
+    `WITH ${logicalChatsCte()}
       SELECT c.*, to_char(c.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM logical_chats c
       WHERE ($3::text IS NULL OR EXISTS (SELECT 1 FROM unnest(c.names) n WHERE n ILIKE '%' || $3 || '%') OR c.pn LIKE '%' || $3 || '%')
         AND (NOT $4 OR c.unread > 0) AND ($5::timestamptz IS NULL OR c.last_message_at >= $5) AND ($6::boolean IS NULL OR c.is_group = $6)
@@ -385,6 +386,12 @@ async function accountRow(userId: string, id: string, db: Db = pool) {
   return (await db.query('SELECT id, label, kind, status, send_enabled, integrations_enabled, phone, wa_account_visible(id) AS privacy_ready FROM wa_accounts WHERE id = $1 AND user_id = $2', [id, userId])).rows[0];
 }
 
+async function requireMcpDestination(db: Db, ctx: McpCtx, t: { accountId: string; jid: string }) {
+  const allowed = await db.query(`SELECT 1 FROM wa_chats c JOIN wa_accounts a ON c.account_id=a.id
+    WHERE a.id=$3 AND c.jid=$4 AND ${ALLOWED} FOR SHARE OF a,c`, [ctx.userId, ctx.waAccountIds, t.accountId, t.jid]);
+  if (!allowed.rowCount) throw notFound('Chat');
+}
+
 type DirectSend = WaDestination & { text: string; idempotencyKey?: string };
 type WaReceipt = {
   to: string; chat: string; account: string; outboxId: string;
@@ -417,9 +424,7 @@ async function queueDirect(ctx: McpCtx, a: DirectSend, fingerprint: Buffer): Pro
     }
     const t = await target(live, a, db, true);
     checkSendAccount(t.account);
-    const allowed = await db.query(`SELECT 1 FROM wa_chats c JOIN wa_accounts a ON c.account_id=a.id
-      WHERE a.id=$3 AND c.jid=$4 AND ${ALLOWED} FOR SHARE OF a,c`, [live.userId, live.waAccountIds, t.accountId, t.jid]);
-    if (!allowed.rowCount) throw notFound('Chat');
+    await requireMcpDestination(db, live, t);
     const outboxId = await enqueueWaText(db, live.userId, t.accountId, t.jid, a.text);
     const receipt: WaReceipt = { to: t.label, chat: chatRef(t.accountId, t.jid), account: t.account.label, outboxId, status: 'queued' };
     if (key) await db.query('UPDATE mcp_idempotency SET response=$3 WHERE token_id=$1 AND key=$2', [live.tokenId, key, JSON.stringify(receipt)]);
@@ -457,18 +462,20 @@ export async function send(ctx: McpCtx, a: DirectSend): Promise<WaReceipt> {
 // ---------- 12. Borradores ----------
 
 export async function createDraft(ctx: McpCtx, a: { chat?: string; phone?: string; account?: string; text: string; source?: string; externalRef?: string }) {
-  const t = await target(ctx, a);
-  const { rows } = await pool.query(
-    `INSERT INTO wa_drafts (user_id, token_id, account_id, jid, to_label, body, source, external_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at`,
-    [ctx.userId, ctx.tokenId, t.accountId, t.jid, t.label, a.text, a.source ?? ctx.clientName, a.externalRef ?? null],
-  );
-  await tx(async (c) => {
+  return tx(async (c) => {
+    const live = await currentMcpContext(c, ctx.userId, ctx.tokenId, 'whatsapp:draft');
+    const t = await target(live, a, c);
+    await requireMcpDestination(c, live, t);
+    const { rows } = await c.query(
+      `INSERT INTO wa_drafts (user_id, token_id, account_id, jid, to_label, body, source, external_ref) VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, created_at`,
+      [ctx.userId, ctx.tokenId, t.accountId, t.jid, t.label, a.text, a.source ?? ctx.clientName, a.externalRef ?? null],
+    );
     await enqueueOutbox(c, 'account.event', { userIds: [ctx.userId], event: { type: 'wa.drafts' } });
     // Un aviso agrupado por persona cada pocos minutos, no uno por borrador.
     await c.query("INSERT INTO jobs (kind, payload, dedupe_key, run_at) VALUES ('push.wa_drafts', $1, $2, now() + interval '20 seconds') ON CONFLICT (dedupe_key) DO NOTHING",
       [JSON.stringify({ userId: ctx.userId }), `wa-drafts:${ctx.userId}:${Math.floor(Date.now() / 300_000)}`]);
+    return { draft: rows[0].id, to: t.label, chat: chatRef(t.accountId, t.jid), status: 'pending', note: 'La persona lo verá en chaggu › WhatsApp › Por enviar y decidirá Enviar, Editar o Descartar.' };
   });
-  return { draft: rows[0].id, to: t.label, chat: chatRef(t.accountId, t.jid), status: 'pending', note: 'La persona lo verá en chaggu › WhatsApp › Por enviar y decidirá Enviar, Editar o Descartar.' };
 }
 
 export async function listDrafts(userId: string, opts: { tokenId?: string; status?: string } = {}) {
@@ -476,6 +483,9 @@ export async function listDrafts(userId: string, opts: { tokenId?: string; statu
     `SELECT d.*, a.label AS account_label, t.client_name, t.name AS token_name FROM wa_drafts d JOIN wa_accounts a ON a.id = d.account_id
        LEFT JOIN mcp_tokens t ON t.id = d.token_id
       WHERE d.user_id = $1 AND ($2::uuid IS NULL OR d.token_id = $2) AND ($3::text IS NULL OR d.status = $3)
+        AND ($2::uuid IS NULL OR EXISTS (SELECT 1 FROM wa_chats c WHERE c.account_id=d.account_id AND c.jid=d.jid
+          AND wa_chat_visible(c.account_id,c.jid) AND ${mcpChatNotHidden}
+          AND (c.integrations_shared OR CASE WHEN t.wa_account_ids IS NULL THEN a.integrations_enabled ELSE a.id=ANY(t.wa_account_ids) END)))
       ORDER BY d.created_at DESC LIMIT 200`,
     [userId, opts.tokenId ?? null, opts.status ?? null],
   );
@@ -505,6 +515,8 @@ export async function sendDraft(userId: string, id: string, body?: string) {
   const d = rows[0];
   if (!d) throw notFound('Borrador pendiente');
   try {
+    const visible = await pool.query(`SELECT 1 FROM wa_chats c WHERE c.account_id=$1 AND c.jid=$2 AND ${mcpChatNotHidden}`, [d.account_id, d.jid]);
+    if (!visible.rowCount) throw notFound('Chat');
     const r = await sendToChat(userId, d.account_id, d.jid, d.body);
     const status = r.status === 'failed' ? 'failed' : 'sent';
     await pool.query('UPDATE wa_drafts SET status = $2, error = $3, decided_at = now() WHERE id = $1', [id, status, r.error ?? null]);
@@ -561,6 +573,9 @@ export async function queueWaWebhooks(accountId: string, msgs: { chat: string; i
       const ref = chatRef(accountId, m.chat);
       const type = m.fromMe ? 'whatsapp.message.sent' : 'whatsapp.message.received';
       if (!h.chats.includes(ref) || !h.events.includes(type)) continue;
+      const visible = await pool.query(`SELECT 1 FROM wa_chats c WHERE c.account_id=$1 AND c.jid=$2
+        AND wa_chat_visible(c.account_id,c.jid) AND ${mcpChatNotHidden}`, [accountId, m.chat]);
+      if (!visible.rowCount) continue;
       await queueDelivery(h.id, type, { chat: ref, message: { id: m.id, at: m.sentAt.toISOString(), fromMe: m.fromMe, kind: m.kind, text: m.body, ...(m.fromMe ? {} : { sender: m.authorName ?? null }) } }, accountId, m.chat);
     }
   }

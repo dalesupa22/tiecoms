@@ -451,3 +451,56 @@ describe('envío directo de WhatsApp', () => {
     expect((await pool.query('SELECT id FROM wa_outbox WHERE user_id = $1 AND body = $2', [danny.id, `ambiguo ${run}`])).rowCount).toBe(0);
   });
 });
+
+describe('chats ocultos de WhatsApp en MCP', () => {
+  let t: string;
+  beforeAll(async () => {
+    t = await mkToken(danny, { name: 'Visibilidad', waAccountIds: [biz.id], scopes: ['whatsapp:read', 'whatsapp:send', 'whatsapp:draft'] });
+  });
+  const state = async () => (await pool.query(
+    `SELECT (SELECT count(*) FROM wa_outbox WHERE user_id = $1) AS sends,
+            (SELECT count(*) FROM wa_drafts WHERE user_id = $1) AS drafts,
+            (SELECT jsonb_agg(jsonb_build_array(jid,hidden) ORDER BY jid) FROM wa_chats WHERE account_id = $2) AS chats`,
+    [danny.id, biz.id])).rows[0];
+
+  async function expectHidden(phone: string, query: string, ...aliases: string[]) {
+    const before = await state();
+    const refs = [`${phone}@s.whatsapp.net`, ...aliases].map(jid => `${biz.id}|${jid}`);
+    const list = (await tool(t, 'list_whatsapp_chats')).structuredContent.chats;
+    expect(list).toContainEqual(expect.objectContaining({ chat: `${biz.id}|${GROUP}` }));
+    const denied = { isError: true, structuredContent: { error: { code: 'not_found' } } };
+    for (const chat of refs) {
+      expect(list).not.toContainEqual(expect.objectContaining({ chat }));
+      expect(await tool(t, 'read_whatsapp', { chat })).toMatchObject(denied);
+    }
+    expect((await tool(t, 'find_whatsapp_chat', { phone })).structuredContent.chats).toEqual([]);
+    expect((await tool(t, 'search_whatsapp', { query })).structuredContent.results).toEqual([]);
+    const target = { phone, account: biz.id };
+    expect(await tool(t, 'read_whatsapp', target)).toMatchObject(denied);
+    for (const name of ['create_whatsapp_draft', 'send_whatsapp']) {
+      expect(await tool(t, name, { ...target, text: `no entregar ${run}` })).toMatchObject(denied);
+    }
+    expect(await state()).toEqual(before);
+  }
+
+  it('ocultar un chat lo excluye de consultas, borradores y envíos aunque la cuenta esté compartida', async () => {
+    const hide = (hidden: boolean) => pool.query('UPDATE wa_chats SET hidden = $3 WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT, hidden]);
+    await hide(true);
+    try {
+      await expectHidden('573001110001', 'convenio secretaria');
+    } finally {
+      await hide(false);
+    }
+  });
+
+  it('un LID oculto excluye al contacto completo aunque el chat del número siga visible', async () => {
+    // El fixture ya conoce la equivalencia. Recreamos la fila LID que coexistiría antes de la fusión.
+    expect((await tool(t, 'read_whatsapp', { account: biz.id, phone: LID_PHONE })).structuredContent.messages).toHaveLength(1);
+    await pool.query('INSERT INTO wa_chats (account_id, jid, is_group, hidden) VALUES ($1, $2, false, true)', [biz.id, LID_CLIENT]);
+    try {
+      await expectHidden(LID_PHONE, 'me interesa', LID_CLIENT);
+    } finally {
+      await pool.query('DELETE FROM wa_chats WHERE account_id = $1 AND jid = $2', [biz.id, LID_CLIENT]);
+    }
+  });
+});

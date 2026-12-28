@@ -1,3 +1,4 @@
+import { providerLidForPN, readAliasCandidates, retryLockedAliasRecovery, verifyLockedAliasCandidates } from './modules/wa-alias-recovery.ts';
 import { deliverScheduledWaOutbox } from './modules/mcp-scheduled-wa-guard.ts';
 import { queueWaWebhooks } from './modules/mcp-wa.ts';
 import { startWaLeaseHeartbeat,waLeaseQuery } from './modules/wa-lease.ts';
@@ -19,7 +20,7 @@ import { downloadPendingWaMedia } from './modules/wa-media-bridge.ts';
  */
 import { hostname } from 'node:os';
 import pino from 'pino';
-import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser, makeCacheableSignalKeyStore } from 'baileys';
+import makeWASocket, { Browsers, DisconnectReason, fetchLatestWaWebVersion, jidNormalizedUser, makeCacheableSignalKeyStore, USyncQuery, USyncUser } from 'baileys';
 import { pool,tx } from './db.ts';
 import { startWatchdog } from './watchdog.ts';
 import {
@@ -103,6 +104,32 @@ async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>
   if(s.stopping || s.sock!==sock) return false;
   await storeAliases(s,pairs);
   return pairs.some(({lid,pn})=>!lid || !pn);
+}
+
+// Optional one-shot repair: historical candidate numbers are never trusted until
+// the live provider returns the exact LID. The file is private and time-limited.
+async function recoverLockedAliasCandidates(s:Session) {
+  const path=process.env.WA_ALIAS_RECOVERY_FILE;
+  if(!path || process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID!==s.id || !s.sock || s.stopping) return;
+  try {
+    const candidate=await readAliasCandidates(path);
+    if(candidate.accountId!==s.id || candidate.userId!==s.userId) return null;
+    const sock=s.sock;
+    if(!sock.executeUSyncQuery) return null;
+    const rows=await waLeaseQuery(s.id,s.leaseOwner,`SELECT jid FROM wa_chats c WHERE c.account_id=$1 AND c.wa_locked IS TRUE
+      AND jid LIKE '%@lid' AND NOT EXISTS(SELECT 1 FROM wa_jid_alias a WHERE a.account_id=c.account_id AND (a.lid=c.jid OR a.pn=c.jid))`,[s.id]);
+    const result=await verifyLockedAliasCandidates({candidate,accountId:s.id,userId:s.userId,
+      unresolved:new Set(rows.rows.map((r:any)=>r.jid)),getLIDForPN:async(pn)=>{
+        // Direct provider query: unlike lidMapping.getLIDForPN, this bypasses local cache.
+        const query=new USyncQuery().withLIDProtocol().withContext('background').withUser(new USyncUser().withId(pn));
+        const response=await sock.executeUSyncQuery(query);
+        return providerLidForPN(pn,response?.list,(jid)=>jidNormalizedUser(jid));
+      },
+      normalize:(jid)=>jidNormalizedUser(jid),alive:()=>!s.stopping && s.sock===sock,timeoutMs:20000,
+      persist:(pairs)=>storeAliases(s,pairs,true,candidate.expiresAt)});
+    console.log(JSON.stringify({event:'wa.alias_recovery',accountId:s.id,...result}));
+    return result;
+  } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:'wa.alias_recovery_failed',accountId:s.id})); return null; }
 }
 
 async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
@@ -229,6 +256,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             await lockWork;
             privacyPhase='resolve_aliases';
             const pendingAliases=await resolveLockedAliases(s,sock);
+            const aliasRecovery=await recoverLockedAliasCandidates(s);
             if(s.stopping || s.sock!==sock || !hydration.complete()) throw new Error('Estado de privacidad incompleto');
             privacyPhase='checkpoint';
             await hydration.commit();
@@ -251,6 +279,10 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             if(pendingAliases) recovery.aliasesPending();
             console.log(JSON.stringify({event:'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
+            if(aliasRecovery?.unavailable) void retryLockedAliasRecovery({attempts:3,
+              alive:()=>!s.stopping && s.sock===sock,
+              wait:()=>new Promise(resolve=>setTimeout(resolve,15000)),
+              run:async()=>await recoverLockedAliasCandidates(s) ?? null});
           } catch (error) {
             if(s.stopping || s.sock!==sock) return;
             console.error(JSON.stringify({event:'wa.privacy.pending',accountId:s.id,phase:privacyPhase,elapsedMs:Date.now()-privacyStarted,reconstruct,...privacyExceptionDetails(error),...hydration.diagnostics()}));

@@ -1,4 +1,5 @@
-import {waLeaseQuery} from './wa-lease.ts';
+import { readAliasCandidates } from './wa-alias-recovery.ts';
+import {lockWaLease,waLeaseQuery} from './wa-lease.ts';
 import { applyWaLocks, reconcileWaLockAliases, requireWaVisible } from './wa-privacy.ts';
 /**
  * Guardado de lo que llega de WhatsApp (credenciales cifradas, contactos, chats,
@@ -164,7 +165,23 @@ export async function upsertContacts(s: Session, contacts: Partial<Contact>[]) {
 }
 
 /** Equivalencias LID ↔ número (@s.whatsapp.net) de una cuenta; con ellas se resuelven los nombres. */
-export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?: string | null }[]) {
+export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?: string | null }[], recoveryLockedOnly=false, recoveryExpiresAt?:string) {
+  const guardPath=process.env.WA_ALIAS_RECOVERY_FILE, guardAccount=process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID;
+  if(!recoveryLockedOnly && (guardPath || guardAccount)) {
+    if(!guardPath || !guardAccount) return;
+    try {
+      // Guard also accepts an expired file, so expiration can never reopen
+      // the cache path for an unverified identifier. A missing or mismatched
+      // account anchor fails closed for all sessions until repaired.
+      const guard=await readAliasCandidates(guardPath,Date.now(),process.getuid?.(),true);
+      if(!guardAccount || guardAccount!==guard.accountId) return;
+      if(s.id===guardAccount) {
+        if(guard.userId!==s.userId) return;
+        const lids=new Set(guard.pairs.map(p=>p.lid)), pns=new Set(guard.pairs.map(p=>p.pn));
+        pairs=pairs.filter(p=>!lids.has(p.lid ? jidNormalizedUser(p.lid) : '') && !pns.has(p.pn ? jidNormalizedUser(p.pn) : ''));
+      }
+    } catch { return; } // Invalid guard cannot silently expose a locked chat.
+  }
   const seen = new Map<string, string>();
   for (const p of pairs) {
     if (!p.lid || !p.pn) continue;
@@ -175,11 +192,24 @@ export async function storeAliases(s: Session, pairs: { lid?: string | null; pn?
   const changed:{lid:string;pn:string}[]=[];
   for (let i = 0; i < rows.length; i += 500) {
     const part = rows.slice(i, i + 500);
-    const result=await waLeaseQuery(s.id,s.leaseOwner,
-      `INSERT INTO wa_jid_alias (account_id, lid, pn) SELECT $1, l, p FROM unnest($2::text[], $3::text[]) AS t(l, p)
-       ON CONFLICT (account_id, lid) DO UPDATE SET pn = EXCLUDED.pn WHERE wa_jid_alias.pn IS DISTINCT FROM EXCLUDED.pn RETURNING lid,pn`,
-      [s.id, part.map((r) => r[0]), part.map((r) => r[1])],
-    );
+    const sql=`INSERT INTO wa_jid_alias (account_id, lid, pn) SELECT $1, l, p FROM unnest($2::text[], $3::text[]) AS t(l, p)
+       ON CONFLICT (account_id, lid) DO UPDATE SET pn = EXCLUDED.pn WHERE wa_jid_alias.pn IS DISTINCT FROM EXCLUDED.pn RETURNING lid,pn`;
+    const params=[s.id, part.map((r) => r[0]), part.map((r) => r[1])];
+    const result=recoveryLockedOnly ? await tx(async c=>{
+      if(!s.leaseOwner) throw new Error('recovery requires active lease');
+      await lockWaLease(c,s.id,s.leaseOwner);
+      const active=await c.query(`SELECT 1 FROM wa_accounts WHERE id=$1 AND user_id=$2 AND removed_at IS NULL
+        AND status='connected' AND privacy_hydrated_at IS NOT NULL AND $3::timestamptz > clock_timestamp()`,[s.id,s.userId,recoveryExpiresAt ?? null]);
+      if(!active.rowCount) throw new Error('recovery authorization expired');
+      // The lock held here is also acquired by the live bridge on every alias
+      // mutation. Revalidate immediately before inserting: never replace a
+      // current alias or admit a candidate that is no longer locked/unresolved.
+      const eligible=await c.query(`SELECT count(*)::int n FROM unnest($2::text[],$3::text[]) q(l,p)
+        WHERE EXISTS (SELECT 1 FROM wa_chats c WHERE c.account_id=$1 AND c.jid=q.l AND c.wa_locked IS TRUE)
+          AND NOT EXISTS (SELECT 1 FROM wa_jid_alias a WHERE a.account_id=$1 AND (a.lid=q.l OR a.pn=q.p))`,params);
+      if(eligible.rows[0].n!==part.length) throw new Error('recovery candidate changed');
+      return c.query(sql,params);
+    },1) : await waLeaseQuery(s.id,s.leaseOwner,sql,params);
     changed.push(...result.rows);
   }
   // Un chat 1:1 que llegó por LID antes de saber el número se une al chat del número (103_wa_lid_merge.sql).

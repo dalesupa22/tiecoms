@@ -1,5 +1,6 @@
 import AVFoundation
 import Foundation
+import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
@@ -41,6 +42,151 @@ enum AttachmentRules {
         if contentType.contains("sheet") || contentType.contains("excel") || name.lowercased().hasSuffix(".csv") { return "tablecells" }
         if contentType.contains("zip") { return "doc.zipper" }
         return "doc"
+    }
+}
+
+/// Tipo de documento para la insignia del archivo (los mismos colores que la web y el escritorio).
+enum FileKind: String {
+    case word, excel, powerpoint, pdf, archive, file
+
+    static func ext(_ name: String) -> String { (name as NSString).pathExtension.lowercased() }
+
+    static func of(_ contentType: String, _ name: String) -> FileKind {
+        switch ext(name) {
+        case "doc", "docx", "docm", "dot", "dotx", "odt": return .word
+        case "xls", "xlsx", "xlsm", "xlt", "xltx", "ods", "csv": return .excel
+        case "ppt", "pptx", "pptm", "pps", "ppsx", "odp": return .powerpoint
+        case "pdf": return .pdf
+        case "zip", "rar", "7z", "gz", "tar": return .archive
+        default: break
+        }
+        let mime = contentType.split(separator: ";").first.map { $0.trimmingCharacters(in: .whitespaces).lowercased() } ?? ""
+        if mime == "application/pdf" { return .pdf }
+        if mime == "application/msword" || mime.contains("wordprocessingml") || mime.hasSuffix("opendocument.text") { return .word }
+        if mime == "application/vnd.ms-excel" || mime.contains("spreadsheet") || mime == "text/csv" { return .excel }
+        if mime == "application/vnd.ms-powerpoint" || mime.contains("presentation") { return .powerpoint }
+        if mime == "application/zip" || mime == "application/x-zip-compressed" { return .archive }
+        return .file
+    }
+
+    /// Texto de la placa: W, X y P para Office; en los demás, la extensión.
+    static func label(_ contentType: String, _ name: String) -> String {
+        let e = ext(name), kind = of(contentType, name)
+        if ["odt", "ods", "odp", "csv"].contains(e) { return e.uppercased() }
+        switch kind {
+        case .word: return "W"
+        case .excel: return "X"
+        case .powerpoint: return "P"
+        case .pdf: return "PDF"
+        case .archive: return ["zip", "rar", "7z", "gz", "tar"].contains(e) ? e.uppercased() : "ZIP"
+        case .file: return (1...4).contains(e.count) ? e.uppercased() : "•"
+        }
+    }
+
+    var color: Color {
+        switch self {
+        case .word: return Color(red: 0x24 / 255, green: 0x5F / 255, blue: 0xAF / 255)
+        case .excel: return Color(red: 0x16 / 255, green: 0x70 / 255, blue: 0x44 / 255)
+        case .powerpoint: return Color(red: 0xC2 / 255, green: 0x4E / 255, blue: 0x1C / 255)
+        case .pdf: return Color(red: 0xBD / 255, green: 0x44 / 255, blue: 0x38 / 255)
+        case .archive: return Color(red: 0x97 / 255, green: 0x70 / 255, blue: 0x2D / 255)
+        case .file: return Color(red: 0x61 / 255, green: 0x74 / 255, blue: 0x87 / 255)
+        }
+    }
+}
+
+/// Hoja con la esquina doblada y la placa del tipo. Fotos, videos y audios siguen con su símbolo.
+struct FileBadge: View {
+    let contentType: String
+    let name: String
+    var height: CGFloat = 40
+    /// Sobre un fondo de color (mis mensajes): hoja blanca para que el tipo se distinga.
+    var onColor = false
+    @Environment(\.colorScheme) private var scheme
+
+    static func isMedia(_ type: String) -> Bool { type.hasPrefix("image/") || type.hasPrefix("video/") || type.hasPrefix("audio/") }
+
+    var body: some View {
+        if Self.isMedia(contentType) {
+            Image(systemName: AttachmentRules.icon(contentType, name)).font(.system(size: height * 0.5))
+        } else {
+            let color = FileKind.of(contentType, name).color, label = FileKind.label(contentType, name)
+            let solid = onColor || scheme == .dark
+            let logo = FileKind.of(contentType, name) == .file ? FileLogos.of(name) : nil
+            let u = height / 38
+            ZStack(alignment: .topLeading) {
+                Sheet().fill(solid ? Color.white : color.opacity(0.16))
+                Sheet().stroke(color.opacity(0.55), style: StrokeStyle(lineWidth: 1.5 * u, lineJoin: .round))
+                Fold().stroke(color.opacity(0.55), style: StrokeStyle(lineWidth: 1.5 * u, lineJoin: .round))
+                if let logo {
+                    ZStack {
+                        // El de JavaScript es un cuadro amarillo con las letras caladas: van oscuras.
+                        if logo.key == "javascript" { Color(red: 0.2, green: 0.2, blue: 0.19).padding(0.5 * u) }
+                        LogoShape(path: logo.path).fill(Color(red: Double(logo.color >> 16 & 255) / 255, green: Double(logo.color >> 8 & 255) / 255, blue: Double(logo.color & 255) / 255))
+                    }
+                    .frame(width: 17 * u, height: 17 * u)
+                    .offset(x: 6.5 * u, y: 14.5 * u)
+                } else { Text(label)
+                    .font(.system(size: (label.count == 1 ? 13 : label.count < 4 ? 9.5 : 7.5) * u, weight: .heavy))
+                    .foregroundStyle(.white).lineLimit(1).fixedSize()
+                    .frame(width: 25 * u, height: 17 * u)
+                    .background(RoundedRectangle(cornerRadius: 4 * u).fill(color))
+                    .offset(y: 14 * u) }
+            }
+            .frame(width: 32 * u, height: height)
+            .accessibilityHidden(true)
+        }
+    }
+
+    /// Símbolo del lenguaje: solo M, L, C y Z absolutos, en 24 × 24 (FileLogos).
+    struct LogoShape: Shape {
+        let path: String
+        func path(in r: CGRect) -> Path {
+            var out = Path(), n: [CGFloat] = [], cmd: Character = " "
+            let k = r.width / 24
+            func flush() {
+                func p(_ i: Int) -> CGPoint { CGPoint(x: r.minX + n[i] * k, y: r.minY + n[i + 1] * k) }
+                switch cmd {
+                case "M" where n.count == 2: out.move(to: p(0))
+                case "L" where n.count == 2: out.addLine(to: p(0))
+                case "C" where n.count == 6: out.addCurve(to: p(4), control1: p(0), control2: p(2))
+                case "Z": out.closeSubpath()
+                default: break
+                }
+                n.removeAll(keepingCapacity: true)
+            }
+            var word = ""
+            func number() { if let v = Double(word) { n.append(CGFloat(v)) }; word = "" }
+            for c in path {
+                if c == " " { number() } else if c.isLetter { number(); flush(); cmd = c } else { word.append(c) }
+            }
+            number(); flush()
+            return out
+        }
+    }
+
+    /// Trazos del SVG de la web, en una caja de 32 × 38.
+    private struct Sheet: Shape {
+        func path(in r: CGRect) -> Path {
+            let u = r.height / 38
+            func p(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: r.minX + x * u, y: r.minY + y * u) }
+            var s = Path()
+            s.move(to: p(5.5, 1.5)); s.addLine(to: p(19, 1.5)); s.addLine(to: p(27, 9.5)); s.addLine(to: p(27, 34))
+            s.addQuadCurve(to: p(24.5, 36.5), control: p(27, 36.5)); s.addLine(to: p(5.5, 36.5))
+            s.addQuadCurve(to: p(3, 34), control: p(3, 36.5)); s.addLine(to: p(3, 4))
+            s.addQuadCurve(to: p(5.5, 1.5), control: p(3, 1.5)); s.closeSubpath()
+            return s
+        }
+    }
+    private struct Fold: Shape {
+        func path(in r: CGRect) -> Path {
+            let u = r.height / 38
+            var s = Path()
+            s.move(to: CGPoint(x: r.minX + 19 * u, y: r.minY + 2 * u))
+            s.addLine(to: CGPoint(x: r.minX + 19 * u, y: r.minY + 10 * u))
+            s.addLine(to: CGPoint(x: r.minX + 27 * u, y: r.minY + 10 * u))
+            return s
+        }
     }
 }
 

@@ -365,8 +365,7 @@ struct ShareExtensionView: View {
                 }
                 HStack(spacing: 12) {
                     if first.kind != .image {
-                        Image(systemName: first.kind == .video ? "film" : AttachmentRules.icon(first.contentType, first.name))
-                            .font(.system(size: 30)).foregroundStyle(accent)
+                        FileBadge(contentType: first.contentType, name: first.name, height: 42).foregroundStyle(accent)
                             .frame(width: 56, height: 56).background(RoundedRectangle(cornerRadius: 12).fill(orange.opacity(0.14)))
                     }
                     VStack(alignment: .leading, spacing: 3) {
@@ -490,7 +489,7 @@ struct ShareExtensionView: View {
         if let first = model.attachments.first {
             Group {
                 if first.kind == .image, let d = first.data, let img = UIImage(data: d) { Image(uiImage: img).resizable().scaledToFill() }
-                else { Image(systemName: AttachmentRules.icon(first.contentType, first.name)).foregroundStyle(accent) }
+                else { FileBadge(contentType: first.contentType, name: first.name, height: 24).foregroundStyle(accent) }
             }
             .frame(width: 30, height: 30).background(orange.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 7))
             .overlay(alignment: .topTrailing) {

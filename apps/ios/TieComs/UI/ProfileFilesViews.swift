@@ -369,7 +369,7 @@ struct DriveFolderView: View {
 
     @ViewBuilder private func fileRow(_ f: DriveFileDTO) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: DriveFormat.icon(f.contentType, f.name)).font(.title3).foregroundStyle(Theme.textSecondary).frame(width: 32)
+            FileBadge(contentType: f.contentType, name: f.name, height: 36).foregroundStyle(Theme.textSecondary).frame(width: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(f.name).foregroundStyle(Theme.textPrimary).lineLimit(2)
                 let who = store.data.flatMap { Naming.person($0, f.createdBy)?.name }

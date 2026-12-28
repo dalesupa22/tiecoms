@@ -257,7 +257,7 @@ struct NewIssueSheet: View {
             }
             Section(L("taskFiles.title")) {
                 ForEach(attachFrom) { a in
-                    Label(a.name, systemImage: AttachmentRules.icon(a.contentType, a.name)).lineLimit(1)
+                    Label { Text(a.name).lineLimit(1) } icon: { FileBadge(contentType: a.contentType, name: a.name, height: 28) }
                         .accessibilityIdentifier("issue.newFile.\(a.id)")
                 }
                 StagedAttachments(staged: $files, progress: [:])

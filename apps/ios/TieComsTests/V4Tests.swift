@@ -60,6 +60,21 @@ final class V4Tests: XCTestCase {
         XCTAssertEqual(AttachmentRules.mimeType(for: URL(fileURLWithPath: "/x/plan.pdf")), "application/pdf")
         XCTAssertEqual(AttachmentRules.icon("image/png", "a.png"), "photo")
         XCTAssertEqual(AttachmentRules.icon("application/octet-stream", "a.pdf"), "doc.richtext")
+        // Insignia por tipo: manda la extensión; si no hay, el tipo MIME.
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        for (type, name, kind, label) in [
+            ("application/octet-stream", "Contrato.DOCX", FileKind.word, "W"), (docx, "contrato", .word, "W"),
+            ("", "a.xlsx", .excel, "X"), ("text/csv", "a.csv", .excel, "CSV"), ("", "a.pptx", .powerpoint, "P"),
+            ("application/pdf", "sin nombre", .pdf, "PDF"), ("", "a.rar", .archive, "RAR"), ("text/plain", "a.txt", .file, "TXT"), ("", "x", .file, "•"),
+        ] {
+            XCTAssertEqual(FileKind.of(type, name), kind, name)
+            XCTAssertEqual(FileKind.label(type, name), label, name)
+        }
+        for (name, key) in ["app.PY": "python", "a.tsx": "react", "Dockerfile": "docker", "x.test.js": "javascript", "Main.java": "openjdk"] {
+            XCTAssertEqual(FileLogos.of(name)?.key, key, name)
+            XCTAssertFalse(FileBadge.LogoShape(path: FileLogos.of(name)!.path).path(in: CGRect(x: 0, y: 0, width: 24, height: 24)).isEmpty, name)
+        }
+        for name in ["a.txt", "a.docx", "python", "a."] { XCTAssertNil(FileLogos.of(name), name) }
         XCTAssertEqual(AttachmentRules.maxLargeBytes, 150 * 1024 * 1024)
         func file(_ bytes: Int) -> LocalAttachment {
             LocalAttachment(name: "big.bin", contentType: "application/octet-stream", data: Data(count: bytes))

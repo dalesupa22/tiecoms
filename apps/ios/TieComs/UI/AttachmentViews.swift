@@ -350,7 +350,7 @@ struct AttachmentsBlock: View {
             }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: AttachmentRules.icon(f.contentType, f.name)).font(.title3)
+                FileBadge(contentType: f.contentType, name: f.name, onColor: mine)
                     .foregroundStyle(mine ? Color.white : Theme.accentText)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(f.name).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -721,7 +721,7 @@ struct StagedAttachments: View {
                                     LocalAttachmentImage(file: a)
                                 } else {
                                     VStack(spacing: 4) {
-                                        Image(systemName: a.isVideo ? "film" : AttachmentRules.icon(a.contentType, a.name)).font(.title2)
+                                        FileBadge(contentType: a.contentType, name: a.name, height: 32)
                                         Text(a.name).font(.caption2).lineLimit(1)
                                         Text(AttachmentRules.sizeLabel(a.sizeBytes)).font(.caption2).foregroundStyle(Theme.textSecondary)
                                     }

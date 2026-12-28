@@ -532,11 +532,12 @@ const tools: Tool[] = [
   // ---------- WhatsApp: doble llave (números o chats compartidos con esta integración), ver mcp-wa.ts ----------
   {
     name: 'list_whatsapp_numbers', readOnly: true, scope: 'whatsapp:read',
-    description: 'Mis números de WhatsApp que esta integración puede usar, y si puede enviar por cada uno.',
+    description: 'Mis cuentas de WhatsApp compartidas. connected indica conexión, privacyReady indica privacidad sincronizada y canSend confirma que el token puede enviar desde esa cuenta.',
     schema: z.object({}),
     run: async (_u, _a, ctx) => {
       const acc = await mwa.allowedAccounts(ctx);
-      return { numbers: acc.map((x) => ({ account: x.id, label: x.label, kind: x.kind, connected: x.status === 'connected', canSend: x.send_enabled && x.status === 'connected' })),
+      return { numbers: acc.map((x) => ({ account: x.id, label: x.label, kind: x.kind, connected: x.status === 'connected',
+        privacyReady: x.privacy_ready, canSend: can(ctx, 'whatsapp:send') && x.send_enabled && x.status === 'connected' && x.privacy_ready })),
         ...(acc.length ? {} : { note: 'Ningún número está compartido con esta integración. La persona lo activa en chaggu › WhatsApp («Compartir con integraciones») o en Tú › Conector para IAs.' }) };
     },
   },
@@ -592,7 +593,7 @@ const tools: Tool[] = [
   },
   {
     name: 'send_whatsapp', scope: 'whatsapp:send',
-    description: 'Envía un WhatsApp desde mi número a un chat (chat) o a un número nuevo (phone, con indicativo). Usa idempotency_key para que un reintento no duplique. Antes muestra a la persona destinatario, número y texto exacto y espera su sí. Errores con código: not_connected, send_disabled, forbidden_scope, integrations_disabled, invalid_phone.',
+    description: 'Envía directamente por WhatsApp a chat o phone con indicativo, incluso si es nuevo. Elige account de origen. Muestra destinatario, número y texto exacto y espera el sí. Usa idempotency_key por mensaje. Solo sent confirma el envío. Para queued o privacy_syncing repite con los mismos argumentos y llave dentro de 24 h, sin abrir la interfaz ni crear borrador.',
     schema: z.object({
       chat: z.string().min(1).max(300).optional(), phone: z.string().min(6).max(30).optional(), account: z.string().max(100).optional().describe('Número a usar si tengo varios'),
       text: z.string().trim().min(1).max(4000), idempotency_key: z.string().min(8).max(120).optional(),
@@ -1042,7 +1043,7 @@ const INSTRUCTIONS = [
   'Nunca envíes nada (chaggu, WhatsApp, correo, comentario de ticket) sin mostrar antes destinatario, canal, número y texto exacto y recibir un sí explícito. Si son varios mensajes, muéstralos todos juntos y pide un solo sí, o usa create_whatsapp_draft para que la persona los apruebe en chaggu.',
   'En WhatsApp lee solo lo necesario para la tarea; no resumas ni repitas chats personales que no te pidieron.',
   'PROGRAMADOS: para «mañana a las 10 am» usa la fecha actual y la zona horaria IANA de la persona; whoami.server_time da el instante actual UTC, pero no indica su zona. No supongas la zona del servidor. Si faltan destinatario, texto o zona horaria, pide esos datos. Antes de schedule_message o schedule_whatsapp confirma canal, destinatario, cuenta/número emisor, texto y fecha/hora local exacta con su zona. send_at debe llevar offset o Z y timezone es obligatoria. Conserva el id del recibo para consultar con list_scheduled_messages/list_scheduled_whatsapp, editar con update_scheduled_message/update_scheduled_whatsapp o cancelar con cancel_scheduled_message/cancel_scheduled_whatsapp. Di «programado», nunca «enviado», mientras el estado no sea sent. Los permisos se revisan otra vez antes del envío; una revocación puede dejarlo fallido. Una solicitud de ejemplo sin destinatario o texto no autoriza crear un mensaje real.',
-  'Encargos personales (p. ej. «escríbele a 3 ferreterías y pídeles cotización»): consigue los números (de la persona, de find_whatsapp_chat o buscando en la web), propón un mensaje corto y cordial que diga quién escribe y qué necesita, muestra la lista de números con el texto, y tras el sí usa send_whatsapp con phone e idempotency_key. Después revisa las respuestas con read_whatsapp (since) y resúmelas.',
+  'Encargos personales (p. ej. «escríbele a 3 ferreterías y pídeles cotización»): consigue los números (de la persona, de find_whatsapp_chat o buscando en la web), propón un mensaje corto y cordial que diga quién escribe y qué necesita, muestra la lista de números con el texto, y tras el sí usa send_whatsapp directamente con account, phone e idempotency_key por mensaje. Si devuelve queued, consulta el recibo repitiendo la misma llamada dentro de 24 h. Si devuelve privacy_syncing, reintenta con los mismos datos cuando privacyReady sea true. Nunca cambies de cuenta ni crees borradores para reintentar. Después revisa las respuestas con read_whatsapp (since) y resúmelas.',
   'REGLA DE TICKETS: cuando termines de resolver o arreglar un ticket, caso, error o pedido de un cliente (aunque lo hayas resuelto en código, fuera de chaggu), pregúntale a la persona si quiere responderle al cliente desde aquí.',
   'Para eso usa find_client_channels (y get_task si hay ticket) y ofrécele los canales encontrados: WhatsApp, correo, chat de chaggu o comentario en el ticket. Propón un borrador breve y claro en el idioma del cliente, sin detalles internos ni secretos, y espera su confirmación antes de enviarlo.',
   'Después de responder, ofrece marcar el ticket como done con update_task.',

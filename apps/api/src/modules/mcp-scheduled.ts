@@ -5,7 +5,10 @@ import { enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { type McpCtx, target, chatRef, allowedAccounts } from './mcp-wa.ts';
 import { sendMessage } from './messages.ts';
+import { currentMcpContext as currentScheduleContext } from './mcp-authorization.ts';
 import { parseScheduleTime } from './mcp-schedule-time.ts';
+
+export { currentScheduleContext };
 
 export type ScheduleChannel = 'chaggu' | 'whatsapp';
 type When = { text: string; sendAt: string; timezone: string; idempotencyKey: string };
@@ -15,16 +18,6 @@ const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringi
 const iso = (d: any) => d ? new Date(d).toISOString() : null;
 const errorText = (e: any) => String(e?.message ?? 'No se pudo enviar').slice(0, 300);
 function textBody(body: string) { if (!body?.trim() || body.length > 8000) throw badRequest('text debe contener entre 1 y 8000 caracteres'); return body; }
-
-/** Never trust the authorization snapshot captured when the schedule was created. Share locks serialize revocation. */
-export async function currentScheduleContext(db: Db, userId: string, tokenId: string, requiredScope: string, lock = true): Promise<McpCtx> {
-  const r = (await db.query(`SELECT t.id, t.user_id, t.scopes, t.wa_account_ids, COALESCE(t.client_name,t.name) AS app
-    FROM mcp_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$1 AND t.user_id=$2
-      AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now()) AND u.disabled_at IS NULL
-      AND (t.scopes IS NULL OR $3=ANY(t.scopes)) ${lock ? 'FOR SHARE OF t,u' : ''}`, [tokenId, userId, requiredScope])).rows[0];
-  if (!r) throw forbidden('La autorización MCP venció, fue revocada o ya no permite esta operación');
-  return { userId: r.user_id, tokenId: r.id, scopes: r.scopes, waAccountIds: r.wa_account_ids, clientName: r.app };
-}
 
 async function nativeAccess(db: Db, ctx: McpCtx, conversationId: string, read = false) {
   // Lock membership rows as well as the conversation so access changes cannot race a native append.

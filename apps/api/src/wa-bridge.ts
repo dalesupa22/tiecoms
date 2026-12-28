@@ -3,6 +3,7 @@ import { queueWaWebhooks } from './modules/mcp-wa.ts';
 import { startWaLeaseHeartbeat,waLeaseQuery } from './modules/wa-lease.ts';
 import { applyWaLocks, requireWaVisible, finishWaPrivacy, shutdownWaPrivacy,quarantineWaSession } from './modules/wa-privacy.ts';
 import { privacyAppState, PRIVACY_COLLECTIONS } from './modules/wa-privacy-hydration.ts';
+import { createWaPrivacyRecovery } from './modules/wa-privacy-recovery.ts';
 import { privacyExceptionDetails,privacyWarningDetails } from './modules/wa-privacy-diagnostics.ts';
 import { downloadPendingWaMedia } from './modules/wa-media-bridge.ts';
 /**
@@ -87,21 +88,24 @@ async function resolveLids(s: Session) {
   if (rows.length) console.log(`[wa] ${s.id} LID resueltos ${found}/${rows.length}`);
 }
 
-async function resolveLockedAliases(s:Session) {
-  const repo=(s.sock as any)?.signalRepository?.lidMapping;
-  if(!repo) return;
+async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>) {
+  const repo=(sock as any).signalRepository?.lidMapping;
+  if(!repo || s.stopping || s.sock!==sock) return false;
   const rows=await pool.query(`SELECT jid FROM wa_chats c WHERE c.account_id=$1 AND c.wa_locked IS TRUE
     AND (jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net')
     AND NOT EXISTS(SELECT 1 FROM wa_jid_alias a WHERE a.account_id=c.account_id AND (a.lid=c.jid OR a.pn=c.jid))`,[s.id]);
   const pairs=[];
   for(const {jid} of rows.rows) {
+    if(s.stopping || s.sock!==sock) return false;
     if(jid.endsWith('@lid')) pairs.push({lid:jid,pn:await repo.getPNForLID(jid).catch(()=>null)});
     else pairs.push({pn:jid,lid:await repo.getLIDForPN(jid).catch(()=>null)});
   }
+  if(s.stopping || s.sock!==sock) return false;
   await storeAliases(s,pairs);
+  return pairs.some(({lid,pn})=>!lid || !pn);
 }
 
-async function connect(s: Session) {
+async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
   if(s.stopping || stop) return;
   const savedPrivacy=(await pool.query('SELECT privacy_hydrated_at FROM wa_accounts WHERE id=$1',[s.id])).rows[0];
   const reconstruct=!savedPrivacy?.privacy_hydrated_at;
@@ -113,6 +117,12 @@ async function connect(s: Session) {
   let lockRevision=0;
   const snapshotLocks=new Map<string,boolean>();
   let lockWork: Promise<void> = Promise.resolve();
+  // Before confirmation the account is already quarantined. A latched failure
+  // invalidates that attempt. Later failures must also close visibility immediately.
+  const invalidatePrivacy=()=>{
+    hydration.recordFailure();
+    if(privacyPhase==='confirm' || privacyPhase==='ready') return recovery.fail();
+  };
   // Baileys can swallow irrecoverable/missing-key sync failures and resolve void.
   // Observe before pino's level filtering; never treat that resolution alone as success.
   const watchLogger=(base:any):any=>new Proxy(base,{get(target,prop){
@@ -120,9 +130,8 @@ async function connect(s: Session) {
     const value=target[prop];
     if((prop==='warn'||prop==='error') && typeof value==='function') return (...args:any[])=>{
       if(args.some(v=>v && typeof v==='object' && PRIVACY_COLLECTIONS.includes(v.name)) || args.some(v=>typeof v==='string' && /(?:failed to sync|blocked on missing key|app.state.*(?:fail|error))/i.test(v))) {
-        hydration.recordFailure();
+        void invalidatePrivacy();
         console.error(JSON.stringify({event:'wa.privacy.warning',accountId:s.id,phase:privacyPhase,elapsedMs:Date.now()-privacyStarted,...privacyWarningDetails(args)}));
-        void quarantineSession(s).catch(()=>{});
       }
       return value.apply(target,args);
     };
@@ -153,6 +162,28 @@ async function connect(s: Session) {
     getMessage: async () => undefined,
   });
   s.sock = sock;
+  const current=()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock;
+  const recovery=attachRecovery({
+    current,
+    quarantine:()=>quarantineSession(s),
+    stillQuarantined:async()=>{
+      const result=await waLeaseQuery(s.id,BRIDGE_ID,
+        "SELECT privacy_synced_at IS NULL AS pending FROM wa_accounts WHERE id=$1 AND status='connected' AND removed_at IS NULL",[s.id]);
+      return result.rows[0]?.pending===true;
+    },
+    // Only connection.close opens a replacement, with the same credentials and a fresh hydration guard.
+    restart:()=>sock.end(new Error('Reintento de sincronización de privacidad')),
+    resolveAliases:async()=>{
+      let pending=false;
+      const work=lockWork.then(async()=>{
+        if(current() && hydration.complete()) pending=await resolveLockedAliases(s,sock);
+      });
+      lockWork=work.catch(()=>{}); // A lookup failure is handled by the retry controller.
+      await work;
+      return pending;
+    },
+    report:error=>console.error(JSON.stringify({event:'wa.privacy.recovery_failed',accountId:s.id,...privacyExceptionDetails(error)})),
+  });
   const cutoff = Date.now() - HISTORY_DAYS * 86400_000;
 
   sock.ev.on('creds.update', () => void auth.saveCreds().catch((e) => console.error('[wa] no pude guardar credenciales', e.message)));
@@ -197,7 +228,7 @@ async function connect(s: Session) {
             privacyPhase='persist_locks';
             await lockWork;
             privacyPhase='resolve_aliases';
-            await resolveLockedAliases(s);
+            const pendingAliases=await resolveLockedAliases(s,sock);
             if(s.stopping || s.sock!==sock || !hydration.complete()) throw new Error('Estado de privacidad incompleto');
             privacyPhase='checkpoint';
             await hydration.commit();
@@ -213,20 +244,27 @@ async function connect(s: Session) {
               } catch (error) { if(lockRevision===revision) throw error; }
             }
             if(!done) throw new Error('La privacidad sigue cambiando');
+            if(!current()) return;
+            if(!hydration.complete()) throw new Error('Estado de privacidad incompleto');
             privacyPhase='ready';
+            recovery.ready();
+            if(pendingAliases) recovery.aliasesPending();
             console.log(JSON.stringify({event:'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
           } catch (error) {
             if(s.stopping || s.sock!==sock) return;
             console.error(JSON.stringify({event:'wa.privacy.pending',accountId:s.id,phase:privacyPhase,elapsedMs:Date.now()-privacyStarted,reconstruct,...privacyExceptionDetails(error),...hydration.diagnostics()}));
-            await quarantineSession(s);
+            await recovery.fail();
           }
         })();
       }
       if (u.connection === 'close') {
         // Invalidate the hydration guard before yielding to the database.
+        const quarantine=recovery.close();
         s.sock = null;
         lockRevision++;
+        await quarantine;
+        if(s.stopping) return;
         await quarantineSession(s);
         if(s.stopping) return;
         const code = (u.lastDisconnect?.error as any)?.output?.statusCode as number | undefined;
@@ -246,7 +284,7 @@ async function connect(s: Session) {
           if (!s.registered && s.retries > 5) { await fail(s, new Error(`WhatsApp cerró la conexión antes de dar el código (${code ?? '?'})`)); return; }
           const wait = code === DisconnectReason.restartRequired ? 0 : Math.min(60_000, 1000 * 2 ** Math.min(s.retries, 6));
           if (code !== DisconnectReason.restartRequired) await setStatus(s.id, { status: 'reconnecting', last_error: `cierre ${code ?? '?'}` });
-          setTimeout(() => { if (!s.stopping && sessions.get(s.id) === s) void connect(s).catch((e) => fail(s, e)); }, wait);
+          setTimeout(() => { if (!s.stopping && sessions.get(s.id) === s) void connect(s,attachRecovery).catch((e) => fail(s, e)); }, wait);
         }
         notifyOwner(s);
       }
@@ -261,12 +299,14 @@ async function connect(s: Session) {
       if(s.stopping || s.sock!==sock) return;
       const gone=()=>s.stopping || s.sock!==sock;
       await retryTransientDb(()=>applyWaLocks(s.id,s.userId,[{jid:jidNormalizedUser(id)||id,locked}],false,BRIDGE_ID),{shouldStop:gone});
-      await retryTransientDb(()=>resolveLockedAliases(s),{shouldStop:gone});
+      const pending=await retryTransientDb(()=>resolveLockedAliases(s,sock),{shouldStop:gone});
+      if(pending && privacyPhase==='ready') recovery.aliasesPending();
+      if(gone()) return;
       notifyOwner(s);
     }).catch(async(error)=>{
-      hydration.recordFailure();
+      if(!current()) return;
+      await invalidatePrivacy();
       console.error(JSON.stringify({event:'wa.privacy.lock_failed',accountId:s.id,phase:privacyPhase,transientDb:isTransientDbError(error),...privacyExceptionDetails(error)}));
-      await quarantineSession(s).catch(()=>{});
     });
   });
   sock.ev.on('messaging-history.set', async ({ chats, contacts, messages, lidPnMappings, isLatest }) => {

@@ -10,7 +10,7 @@ import { config } from '../config.ts';
 import QRCode from 'qrcode';
 import type { WaAccountDTO, WaChatDTO, WaMessageDTO } from '@tiecoms/contracts';
 import { conversationAccess } from '../access.ts';
-import { enqueueOutbox, pool, tx } from '../db.ts';
+import { enqueueOutbox, pool, tx, type Db } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { suggestCategory, type WaCategory } from './wa-organize.ts';
 
@@ -342,17 +342,29 @@ export async function sendToChat(userId: string, accountId: string, jid: string,
   if (!a.send_enabled) throw forbidden('Esta cuenta está en solo lectura. Activa «Responder desde chaggu» en WhatsApp para poder escribir.');
   if (a.status !== 'connected') throw conflict('La cuenta de WhatsApp no está conectada ahora mismo');
   await ownChat(userId, accountId, jid);
-  const { rows } = await pool.query('INSERT INTO wa_outbox (account_id, user_id, jid, body) SELECT $1,$2,$3,$4 WHERE wa_chat_visible($1,$3) RETURNING id', [accountId, userId, jid, text]);
+  const id = await enqueueWaText(pool, userId, accountId, jid, text);
+  return waitForWaSend(id);
+}
+
+/** El MCP pasa su transacción para guardar la salida y su recibo en el mismo commit. */
+export async function enqueueWaText(db: Db, userId: string, accountId: string, jid: string, text: string) {
+  const { rows } = await db.query(`INSERT INTO wa_outbox (account_id,user_id,jid,body)
+    SELECT a.id,a.user_id,$3,$4 FROM wa_accounts a WHERE a.id=$1 AND a.user_id=$2 AND a.removed_at IS NULL
+      AND a.status='connected' AND a.send_enabled AND wa_chat_visible(a.id,$3) RETURNING id`, [accountId, userId, jid, text]);
   if (!rows[0]) throw notFound('Chat');
-  const id = rows[0].id as string;
-  await pool.query("SELECT pg_notify('tiecoms_wa', $1)", [accountId]);
-  for (let i = 0; i < 24; i++) {
-    await new Promise((r) => setTimeout(r, 500));
+  await db.query("SELECT pg_notify('tiecoms_wa', $1)", [accountId]);
+  return rows[0].id as string;
+}
+
+/** Una fila en 'sending' aún no confirma el envío. Nunca volver a encolarla por una espera larga. */
+export async function waitForWaSend(id: string, delays: readonly number[] = Array(24).fill(500)) {
+  for (const delay of delays) {
+    if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
     const s = (await pool.query('SELECT status, error, wa_message_id FROM wa_outbox WHERE id = $1', [id])).rows[0];
-    if (s?.status === 'sent') return { id, status: 'sent', ...(s.wa_message_id ? { messageId: s.wa_message_id } : {}) };
-    if (s?.status === 'failed') return { id, status: 'failed', error: s.error ?? 'No se pudo enviar' };
+    if (s?.status === 'sent') return { id, status: 'sent' as const, messageId: (s.wa_message_id ?? undefined) as string | undefined };
+    if (s?.status === 'failed') return { id, status: 'failed' as const, error: (s.error ?? 'No se pudo enviar') as string };
   }
-  return { id, status: 'queued' };
+  return { id, status: 'queued' as const };
 }
 
 /**

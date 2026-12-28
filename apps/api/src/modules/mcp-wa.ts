@@ -13,7 +13,8 @@ import { enqueueOutbox, pool, tx, type Db } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
 import { visibleWaChatSql } from './wa-privacy.ts';
 import { WA_KINDS, WA_WEBHOOK_EVENTS } from './mcp-consts.ts';
-import { phoneLabel, sendToChat, whoSql } from './whatsapp.ts';
+import { currentMcpContext } from './mcp-authorization.ts';
+import { enqueueWaText, phoneLabel, sendToChat, waitForWaSend, whoSql } from './whatsapp.ts';
 import { seal, sign, post, unseal, validateOutgoingUrl } from './integration-events.ts';
 
 export interface McpCtx { userId: string; tokenId: string; scopes: string[] | null; waAccountIds: string[] | null; clientName: string }
@@ -24,12 +25,12 @@ export const waError = (code: string, message: string, status = 400) => new ApiE
 /** Números que este token puede usar (ya filtrados por dueño y cuenta activa). */
 export async function allowedAccounts(ctx: McpCtx, db: Db = pool) {
   const { rows } = await db.query(
-    `SELECT a.id, a.label, a.kind, a.status, a.send_enabled, a.integrations_enabled, a.phone FROM wa_accounts a
+    `SELECT a.id, a.label, a.kind, a.status, a.send_enabled, a.integrations_enabled, a.phone, wa_account_visible(a.id) AS privacy_ready FROM wa_accounts a
       WHERE a.user_id = $1 AND a.removed_at IS NULL AND (CASE WHEN $2::uuid[] IS NULL THEN a.integrations_enabled ELSE a.id = ANY($2) END)
       ORDER BY a.created_at`,
     [ctx.userId, ctx.waAccountIds],
   );
-  return rows as { id: string; label: string; kind: string; status: string; send_enabled: boolean; integrations_enabled: boolean; phone: string | null }[];
+  return rows as { id: string; label: string; kind: string; status: string; send_enabled: boolean; integrations_enabled: boolean; phone: string | null; privacy_ready: boolean }[];
 }
 
 /** Condición SQL de chat permitido para el token. $1 = userId, $2 = wa_account_ids. Alias c (chat) y a (cuenta). */
@@ -122,7 +123,8 @@ export async function findChat(ctx: McpCtx, ref: string, db: Db = pool) {
   if (bar > 0) {
     // Una referencia vieja por LID sigue sirviendo después de unir el chat con el del número (103_wa_lid_merge.sql).
     const { rows } = await db.query(`WITH ${logicalChatsCte()},
-      wanted AS (SELECT $4::text AS jid UNION SELECT al.pn FROM wa_jid_alias al WHERE al.account_id::text = $3 AND al.lid = $4)
+      wanted AS (SELECT $4::text AS jid UNION SELECT al.pn FROM wa_jid_alias al WHERE al.account_id::text = $3 AND al.lid = $4
+        AND NOT EXISTS (SELECT 1 FROM wa_chats original WHERE original.account_id=al.account_id AND original.jid=al.lid))
       SELECT l.*, CASE WHEN EXISTS (SELECT 1 FROM allowed_chats WHERE account_id::text = $3 AND jid = $4) THEN $4::text ELSE l.jid END AS jid
         FROM logical_chats l WHERE l.account_id::text = $3 AND l.logical_jid IN
         (SELECT logical_jid FROM allowed_chats WHERE account_id::text = $3 AND jid IN (SELECT jid FROM wanted))
@@ -240,7 +242,9 @@ export async function readChat(ctx: McpCtx, ref: string, q: { limit: number; sin
 /** One authorized logical contact per account, even if WhatsApp uses several LIDs. */
 export async function findByPhone(ctx: McpCtx, raw: string, db: Db = pool) {
   const d = normPhone(raw), pn = `${d}@s.whatsapp.net`;
-  const { rows } = await db.query(`WITH ${logicalChatsCte()}
+  // Acota antes de agregar los mensajes y alias de todos los contactos de la cuenta.
+  const byPhone = `AND (c.jid=$3 OR EXISTS (SELECT 1 FROM wa_jid_alias j WHERE j.account_id=c.account_id AND j.lid=c.jid AND j.pn=$3))`;
+  const { rows } = await db.query(`WITH ${logicalChatsCte(byPhone)}
     SELECT c.*, (SELECT k.push_name FROM wa_contacts k WHERE k.account_id = c.account_id AND k.jid = $3) AS push_name
     FROM logical_chats c WHERE NOT c.is_group AND c.logical_jid = $3
     ORDER BY c.last_message_at DESC NULLS LAST, c.account_id`, [ctx.userId, ctx.waAccountIds, pn]);
@@ -307,17 +311,30 @@ export async function search(ctx: McpCtx, q: { query: string; since?: string; li
   };
 }
 
-/** Destino de un envío: chat permitido o número nuevo en una cuenta permitida (se crea el chat). */
-export async function target(ctx: McpCtx, a: { chat?: string; phone?: string; account?: string }, db: Db = pool) {
+function checkSendAccount(account: { id: string; label: string; send_enabled: boolean; status: string; privacy_ready: boolean }) {
+  if (!account.send_enabled) throw waError('send_disabled', `El número «${account.label}» está en solo lectura. Activa «Responder desde chaggu» en WhatsApp.`, 403);
+  if (account.status !== 'connected') throw waError('not_connected', `El número «${account.label}» no está conectado ahora mismo`, 409);
+  if (!account.privacy_ready) throw new ApiError(409, 'privacy_syncing', 'WhatsApp está sincronizando la privacidad de esta cuenta. No se encoló el mensaje. Reintenta con los mismos datos y la misma idempotency_key.', { accountId: account.id });
+}
+
+type WaDestination = { chat?: string; phone?: string; account?: string };
+export async function target(ctx: McpCtx, a: WaDestination, db: Db = pool, direct = false) {
   const accounts = await allowedAccounts(ctx, db);
-  if (a.chat) {
-    const c = await findChat(ctx, a.chat, db);
+  const usable = accounts.filter((x) => !a.account || x.id === a.account || x.label.toLowerCase() === a.account.toLowerCase());
+  if (direct && usable.length > 1 && (a.account || a.phone)) throw badRequest('Indica el identificador exacto de la cuenta de WhatsApp de origen');
+  const ref = a.chat;
+  if (ref) {
+    // Solo exponer el estado de una cuenta que ya es visible para este token.
+    const explicit = accounts.find(x => ref.startsWith(x.id + '|')) ?? (a.account && usable.length === 1 ? usable[0] : null);
+    if (direct && explicit) checkSendAccount(explicit);
+    const c = await findChat(ctx, ref, db);
     if (a.account && a.account !== c.account_id && a.account.toLowerCase() !== String(c.account_label).toLowerCase()) throw badRequest('account no corresponde al chat indicado');
     return { accountId: c.account_id as string, jid: c.jid as string, label: (c.name ?? phoneLabel(c.pn) ?? c.jid) as string, account: accounts.find((x) => x.id === c.account_id) ?? (await accountRow(ctx.userId, c.account_id, db)) };
   }
   if (!a.phone) throw badRequest('Indica chat o phone');
-  const found = await findByPhone(ctx, a.phone, db);
-  const usable = accounts.filter((x) => !a.account || x.id === a.account || x.label.toLowerCase() === a.account.toLowerCase());
+  const digits = normPhone(a.phone);
+  if (direct && usable.length === 1) checkSendAccount(usable[0]!);
+  const found = await findByPhone(ctx, digits, db);
   const matches = found.chats.filter((c) => usable.some((x) => c.chat.startsWith(`${x.id}|`)));
   if (matches.length > 1) throw badRequest('Ese teléfono aparece en varias cuentas; indica el account exacto');
   const existing = matches[0];
@@ -326,43 +343,83 @@ export async function target(ctx: McpCtx, a: { chat?: string; phone?: string; ac
   const sendable = usable.filter((x) => x.send_enabled && x.status === 'connected');
   const acc = a.account || usable.length === 1 ? usable[0]! : sendable.length === 1 ? sendable[0]! : null;
   if (!acc) throw badRequest(`Tienes varios números; indica account: ${usable.map((x) => x.label).join(', ')}`);
-  const jid = `${normPhone(a.phone)}@s.whatsapp.net`;
+  const jid = `${digits}@s.whatsapp.net`;
   // Chat nuevo, sin nombre: el puente lo completa cuando WhatsApp responda. No pisa uno existente.
   await db.query(`INSERT INTO wa_chats (account_id, jid, is_group, category) VALUES ($1, $2, false, 'clientes') ON CONFLICT (account_id, jid) DO NOTHING`, [acc.id, jid]);
-  return { accountId: acc.id, jid, label: `+${normPhone(a.phone)}`, account: acc };
+  return { accountId: acc.id, jid, label: `+${digits}`, account: acc };
 }
 
 async function accountRow(userId: string, id: string, db: Db = pool) {
-  return (await db.query('SELECT id, label, kind, status, send_enabled, integrations_enabled, phone FROM wa_accounts WHERE id = $1 AND user_id = $2', [id, userId])).rows[0];
+  return (await db.query('SELECT id, label, kind, status, send_enabled, integrations_enabled, phone, wa_account_visible(id) AS privacy_ready FROM wa_accounts WHERE id = $1 AND user_id = $2', [id, userId])).rows[0];
 }
 
-/** 13. Enviar con llave de idempotencia (24 h por token), a un chat o a un número nuevo, con errores con código. */
-export async function send(ctx: McpCtx, a: { chat?: string; phone?: string; account?: string; text: string; idempotencyKey?: string }) {
+type DirectSend = WaDestination & { text: string; idempotencyKey?: string };
+type WaReceipt = {
+  to: string; chat: string; account: string; outboxId: string;
+  status: 'queued' | 'sent' | 'failed'; messageId?: string; error?: string; duplicate?: boolean;
+};
+
+/** La reserva de la llave, el posible chat nuevo y la salida se confirman juntos.
+ * Mantener el formato anterior de llave y huella permite reintentar tras una actualización. */
+async function queueDirect(ctx: McpCtx, a: DirectSend, fingerprint: Buffer): Promise<WaReceipt> {
+  return tx(async db => {
+    const live = await currentMcpContext(db, ctx.userId, ctx.tokenId, 'whatsapp:send');
+    const key = a.idempotencyKey;
+    if (key) {
+      await db.query("DELETE FROM mcp_idempotency WHERE token_id=$1 AND key=$2 AND created_at < now() - interval '24 hours'", [ctx.tokenId, key]);
+      const inserted = await db.query('INSERT INTO mcp_idempotency (token_id,key,request) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING key', [ctx.tokenId, key, fingerprint]);
+      if (!inserted.rowCount) {
+        const prev = (await db.query('SELECT request,response FROM mcp_idempotency WHERE token_id=$1 AND key=$2', [ctx.tokenId, key])).rows[0];
+        if (prev && !fingerprint.equals(prev.request)) throw waError('idempotency_mismatch', 'Esa idempotency_key ya se usó con otro destino o texto', 409);
+        if (!prev?.response) throw waError('in_progress', 'Ese envío ya está en curso. Reintenta con la misma idempotency_key.', 409);
+        const receipt: WaReceipt = prev.response;
+        // Una llave repetida solo consulta el recibo. Nunca vuelve a crear el chat.
+        try {
+          await findChat(live, receipt.chat, db);
+        } catch (err) {
+          if (!(err instanceof ApiError) || err.code !== 'not_found') throw err;
+          throw waError('receipt_unavailable', 'Ya se registró este envío. El recibo no está disponible. No reenvíes el mensaje.', 409);
+        }
+        return { ...receipt, duplicate: true };
+      }
+    }
+    const t = await target(live, a, db, true);
+    checkSendAccount(t.account);
+    const allowed = await db.query(`SELECT 1 FROM wa_chats c JOIN wa_accounts a ON c.account_id=a.id
+      WHERE a.id=$3 AND c.jid=$4 AND ${ALLOWED} FOR SHARE OF a,c`, [live.userId, live.waAccountIds, t.accountId, t.jid]);
+    if (!allowed.rowCount) throw notFound('Chat');
+    const outboxId = await enqueueWaText(db, live.userId, t.accountId, t.jid, a.text);
+    const receipt: WaReceipt = { to: t.label, chat: chatRef(t.accountId, t.jid), account: t.account.label, outboxId, status: 'queued' };
+    if (key) await db.query('UPDATE mcp_idempotency SET response=$3 WHERE token_id=$1 AND key=$2', [live.tokenId, key, JSON.stringify(receipt)]);
+    return receipt;
+  });
+}
+
+export async function send(ctx: McpCtx, a: DirectSend): Promise<WaReceipt> {
+  if (!!a.chat === !!a.phone) throw badRequest('Indica exactamente uno de chat o phone');
   const fingerprint = createHash('sha256').update(JSON.stringify([a.chat ?? null, a.phone ?? null, a.account ?? null, a.text])).digest();
-  if (a.idempotencyKey) {
-    await pool.query("DELETE FROM mcp_idempotency WHERE created_at < now() - interval '24 hours'");
-    const ins = await pool.query('INSERT INTO mcp_idempotency (token_id, key, request) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING RETURNING key', [ctx.tokenId, a.idempotencyKey, fingerprint]);
-    if (!ins.rowCount) {
-      const prev = (await pool.query('SELECT request, response FROM mcp_idempotency WHERE token_id = $1 AND key = $2', [ctx.tokenId, a.idempotencyKey])).rows[0];
-      if (prev && !Buffer.from(prev.request).equals(fingerprint)) throw waError('idempotency_mismatch', 'Esa idempotency_key ya se usó con otro destino o texto', 409);
-      if (prev?.response) return { ...prev.response, duplicate: true };
-      throw waError('in_progress', 'Ese envío ya está en curso con la misma idempotency_key; consulta de nuevo en unos segundos', 409);
+  // Esperas fuera de la transacción. Solo se reintenta antes de encolar y ante sincronización de la cuenta.
+  const delays = [300, 700, 1500, 2000];
+  let receipt: WaReceipt;
+  let attemptArgs = a;
+  for (let attempt = 0; ; attempt++) {
+    try {
+      receipt = await queueDirect(ctx, attemptArgs, fingerprint);
+      break;
+    } catch (err) {
+      if (!(err instanceof ApiError) || err.code !== 'privacy_syncing' || attempt >= delays.length) throw err;
+      // Una edición de permisos o de etiquetas no puede cambiar la cuenta durante la espera.
+      const account = (err.details as { accountId?: string } | undefined)?.accountId;
+      if (!account) throw err;
+      attemptArgs = { ...a, account };
+      await new Promise(resolve => setTimeout(resolve, delays[attempt]));
     }
   }
-  try {
-    const t = await target(ctx, a);
-    if (!t.account?.send_enabled) throw waError('send_disabled', `El número «${t.account?.label}» está en solo lectura. Activa «Responder desde chaggu» en WhatsApp.`, 403);
-    if (t.account.status !== 'connected') throw waError('not_connected', `El número «${t.account.label}» no está conectado ahora mismo`, 409);
-    const r = await sendToChat(ctx.userId, t.accountId, t.jid, a.text);
-    // outboxId siempre (sirve si queda 'queued'); messageId = id de WhatsApp (el de read_whatsapp) cuando ya salió.
-    const out = { to: t.label, chat: chatRef(t.accountId, t.jid), account: t.account.label, status: r.status, outboxId: r.id, ...(r.messageId ? { messageId: r.messageId } : {}), ...(r.error ? { error: r.error } : {}) };
-    if (a.idempotencyKey) await pool.query('UPDATE mcp_idempotency SET response = $3 WHERE token_id = $1 AND key = $2', [ctx.tokenId, a.idempotencyKey, JSON.stringify(out)]);
-    return out;
-  } catch (e) {
-    // Si falló antes de encolar, la llave queda libre para reintentar.
-    if (a.idempotencyKey) await pool.query('DELETE FROM mcp_idempotency WHERE token_id = $1 AND key = $2 AND response IS NULL', [ctx.tokenId, a.idempotencyKey]);
-    throw e;
-  }
+  if (receipt.status !== 'queued') return receipt;
+  // El puente ya puede enviar. Ante un fallo de la consulta conservamos el recibo confirmado.
+  const result = await waitForWaSend(receipt.outboxId, receipt.duplicate ? [0] : [100, 200, 400, 800]).catch(() => null);
+  if (!result || result.status === 'queued') return receipt;
+  return { ...receipt, status: result.status, ...(result.messageId ? { messageId: result.messageId } : {}), ...(result.error ? { error: result.error } : {}) };
 }
 
 // ---------- 12. Borradores ----------

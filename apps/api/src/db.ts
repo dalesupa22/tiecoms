@@ -12,7 +12,9 @@ const queryTimeout = Number(process.env.DB_QUERY_TIMEOUT_MS ?? 15_000);
 const connection = {
   connectionString: config.databaseUrl,
   ssl: pgSsl(),
-  connectionTimeoutMillis: 5_000,
+  // Abrir una conexión con TLS cuesta varias idas y vueltas: el 28-dic-2026 el router del servidor tardaba ~1 s
+  // en cada una y con 5 s de tope la API respondía 500.
+  connectionTimeoutMillis: 20_000,
   application_name: `tiecoms-${config.instanceId}`,
   keepAlive: true,
   keepAliveInitialDelayMillis: 10_000,
@@ -21,7 +23,7 @@ const connection = {
 export const pool = new pg.Pool({
   ...connection,
   max: config.dbPoolMax,
-  idleTimeoutMillis: 30_000,
+  idleTimeoutMillis: 600_000, // conservarlas abiertas evita volver a pagar esa apertura
   statement_timeout: 10_000,
   ...(queryTimeout > 0 ? { query_timeout: queryTimeout } : {}),
 });

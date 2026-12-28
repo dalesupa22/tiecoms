@@ -1,0 +1,10 @@
+<resources>
+    <string name="contact_whatsapp">Abrir WhatsApp</string>
+    <string name="contact_sms">Escribir un SMS</string>
+    <string name="contact_compose">Redactar correo</string>
+    <string name="contact_save">Agregar a contactos</string>
+    <string name="contact_copy_number">Copiar número</string>
+    <string name="contact_copy_email">Copiar correo</string>
+    <string name="contact_copied">Copiado al portapapeles</string>
+    <string name="contact_unavailable">No se pudo abrir una aplicación compatible. Toca de nuevo para copiar el dato.</string>
+</resources>

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- photos/: fotos de la cámara antes de recortarlas o adjuntarlas. att/: adjuntos descargados para «Abrir con…». -->
+<paths>
+    <cache-path name="photos" path="photos/" />
+    <cache-path name="att" path="att/" />
+    <!-- Only exported originals prepared by an explicit copy action. -->
+    <cache-path name="clipboard" path="clipboard/" />
+</paths>

@@ -1,0 +1,10 @@
+<resources>
+    <string name="contact_whatsapp">Open WhatsApp</string>
+    <string name="contact_sms">Write a text message</string>
+    <string name="contact_compose">Write an email</string>
+    <string name="contact_save">Add to contacts</string>
+    <string name="contact_copy_number">Copy number</string>
+    <string name="contact_copy_email">Copy email address</string>
+    <string name="contact_copied">Copied to clipboard</string>
+    <string name="contact_unavailable">No compatible app could open this action. Tap again to copy the contact details.</string>
+</resources>

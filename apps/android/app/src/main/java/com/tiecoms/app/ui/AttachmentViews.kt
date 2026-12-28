@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
@@ -202,7 +201,7 @@ private fun FileChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, on
     Surface(color = fg.copy(alpha = 0.10f), shape = RoundedCornerShape(12.dp),
         modifier = Modifier.widthIn(max = 280.dp).clip(RoundedCornerShape(12.dp)).combinedClickable(onClick = onClick, onLongClick = onLongPress).testTag("attFile-${a.id}")) {
         Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp).heightIn(min = 36.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Outlined.Description, null, tint = fg)
+            FileBadge(a.contentType, a.name, on = fg)
             Spacer(Modifier.width(8.dp))
             Column(Modifier.weight(1f, fill = false)) {
                 Text(a.name, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)

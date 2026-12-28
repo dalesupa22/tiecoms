@@ -201,5 +201,15 @@ class V3DecodingTest {
         assertEquals("25 MB", Media.sizeText(25L * 1024 * 1024))
         assertEquals("📕", Media.fileIcon("application/pdf", "x")); assertEquals("🖼", Media.fileIcon("image/png", "x"))
         assertEquals("📊", Media.fileIcon("application/octet-stream", "Plan.XLSX")); assertEquals("📎", Media.fileIcon("", "x.bin"))
+        // Insignia por tipo: manda la extensión; si no hay, el tipo MIME.
+        val docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        listOf(listOf("application/octet-stream", "Contrato.DOCX", "WORD", "W"), listOf(docx, "contrato", "WORD", "W"), listOf("", "a.xlsx", "EXCEL", "X"),
+            listOf("text/csv", "a.csv", "EXCEL", "CSV"), listOf("", "a.pptx", "POWERPOINT", "P"), listOf("application/pdf", "sin nombre", "PDF", "PDF"),
+            listOf("", "a.rar", "ARCHIVE", "RAR"), listOf("text/plain", "a.txt", "FILE", "TXT"), listOf("", "x", "FILE", "•")).forEach { (type, name, kind, label) ->
+            assertEquals(name, kind, Media.fileKind(type, name).name); assertEquals(name, label, Media.fileLabel(type, name))
+        }
+        mapOf("app.PY" to "python", "a.tsx" to "react", "Dockerfile" to "docker", "x.test.js" to "javascript", "Main.java" to "openjdk")
+            .forEach { (name, key) -> assertEquals(name, key, FileLogos.of(name)?.key) }
+        listOf("a.txt", "a.docx", "python", "a.").forEach { assertEquals(it, null, FileLogos.of(it)) }
     }
 }

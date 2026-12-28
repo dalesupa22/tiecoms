@@ -85,6 +85,45 @@ object Media {
         else -> "${Math.round(n / 1024.0 / 1024.0)} MB"
     }
 
+    /** Tipo de documento para la insignia del archivo (los mismos colores que la web y el escritorio). */
+    enum class FileKind(val argb: Long) { WORD(0xFF245FAF), EXCEL(0xFF167044), POWERPOINT(0xFFC24E1C), PDF(0xFFBD4438), ARCHIVE(0xFF97702D), FILE(0xFF617487) }
+
+    private val archives = setOf("zip", "rar", "7z", "gz", "tar")
+    private fun ext(name: String) = name.substringAfterLast('.', "").lowercase()
+
+    fun fileKind(type: String, name: String): FileKind {
+        when (ext(name)) {
+            "doc", "docx", "docm", "dot", "dotx", "odt" -> return FileKind.WORD
+            "xls", "xlsx", "xlsm", "xlt", "xltx", "ods", "csv" -> return FileKind.EXCEL
+            "ppt", "pptx", "pptm", "pps", "ppsx", "odp" -> return FileKind.POWERPOINT
+            "pdf" -> return FileKind.PDF
+            in archives -> return FileKind.ARCHIVE
+        }
+        val mime = type.substringBefore(';').trim().lowercase()
+        return when {
+            mime == "application/pdf" -> FileKind.PDF
+            mime == "application/msword" || "wordprocessingml" in mime || mime.endsWith("opendocument.text") -> FileKind.WORD
+            mime == "application/vnd.ms-excel" || "spreadsheet" in mime || mime == "text/csv" -> FileKind.EXCEL
+            mime == "application/vnd.ms-powerpoint" || "presentation" in mime -> FileKind.POWERPOINT
+            mime == "application/zip" || mime == "application/x-zip-compressed" -> FileKind.ARCHIVE
+            else -> FileKind.FILE
+        }
+    }
+
+    /** Texto de la placa: W, X y P para Office; en los demás, la extensión. */
+    fun fileLabel(type: String, name: String): String {
+        val e = ext(name)
+        if (e in setOf("odt", "ods", "odp", "csv")) return e.uppercase()
+        return when (fileKind(type, name)) {
+            FileKind.WORD -> "W"
+            FileKind.EXCEL -> "X"
+            FileKind.POWERPOINT -> "P"
+            FileKind.PDF -> "PDF"
+            FileKind.ARCHIVE -> if (e in archives) e.uppercase() else "ZIP"
+            FileKind.FILE -> if (e.length in 1..4) e.uppercase() else "•"
+        }
+    }
+
     /** Ícono por tipo de archivo (fileIcon de la web). */
     fun fileIcon(type: String, name: String): String {
         val n = name.lowercase()

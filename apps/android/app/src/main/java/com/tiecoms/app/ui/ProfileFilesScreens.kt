@@ -324,7 +324,8 @@ private fun FolderRow(f: DriveFolderDTO, t: DriveTreeDTO, onClick: () -> Unit) {
 private fun FileRow(f: DriveFileDTO, data: com.tiecoms.app.core.BootstrapDTO, onOpen: () -> Unit) {
     val who = f.createdBy?.let { Names.person(data, it)?.name }
     Row(Modifier.fillMaxWidth().clickable(onClick = onOpen).heightIn(min = 60.dp).padding(horizontal = 16.dp, vertical = 8.dp).testTag("file-${f.id}"), verticalAlignment = Alignment.CenterVertically) {
-        Text(Media.fileIcon(f.contentType, f.name), style = MaterialTheme.typography.titleLarge)
+        if (Regex("^(image|video|audio)/").containsMatchIn(f.contentType)) Text(Media.fileIcon(f.contentType, f.name), style = MaterialTheme.typography.titleLarge)
+        else FileBadge(f.contentType, f.name, height = 36.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(f.name, style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)

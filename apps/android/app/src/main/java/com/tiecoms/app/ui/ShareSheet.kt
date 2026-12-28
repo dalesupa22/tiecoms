@@ -35,7 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.PlayCircle
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
@@ -357,7 +356,7 @@ private fun ShareBigPreview(p: Attachments.Plan) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             if (files.size == 1 && first.kind == Attachments.Kind.FILE) {
                 Box(Modifier.size(56.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceContainerHigh), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Outlined.Description, null, Modifier.size(28.dp))
+                    FileBadge(first.contentType, first.name, height = 42.dp)
                 }
                 Spacer(Modifier.width(12.dp))
             }
@@ -466,9 +465,9 @@ internal fun SharedThumb(f: Attachments.Shared, modifier: Modifier = Modifier.si
         val i = img
         if (i != null) Image(i, f.name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
         if (f.kind == Attachments.Kind.VIDEO) Icon(Icons.Outlined.PlayCircle, null, tint = androidx.compose.ui.graphics.Color.White, modifier = Modifier.size(32.dp))
-        if (f.kind == Attachments.Kind.FILE && compact) Icon(Icons.Outlined.Description, null)
+        if (f.kind == Attachments.Kind.FILE && compact) FileBadge(f.contentType, f.name, height = 26.dp)
         else if (f.kind == Attachments.Kind.FILE) Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(6.dp)) {
-            Icon(Icons.Outlined.Description, null)
+            FileBadge(f.contentType, f.name, height = 32.dp)
             Text(f.name, maxLines = 2, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelSmall)
             Text(Attachments.size(f.sizeBytes), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }

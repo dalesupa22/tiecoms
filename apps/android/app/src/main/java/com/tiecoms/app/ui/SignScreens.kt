@@ -1104,7 +1104,7 @@ fun PdfChip(a: AttachmentDTO, fg: Color, onLongPress: (() -> Unit)?, onOpen: (Bo
         Row(verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f, fill = false).combinedClickable(onClick = { onOpen(false) }, onLongClick = onLongPress)
                 .padding(start = 10.dp, top = 8.dp, bottom = 8.dp, end = 6.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("📄", fontSize = 20.sp)
+                FileBadge(a.contentType, a.name, on = fg)
                 Spacer(Modifier.width(8.dp))
                 Column {
                     Text(a.name, color = fg, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)

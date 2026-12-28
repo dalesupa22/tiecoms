@@ -97,6 +97,23 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
     expect((await db.pool.query('SELECT 1 FROM wa_jid_alias WHERE account_id=$1',[accountId])).rowCount).toBe(0);
     await writeFile(path,JSON.stringify(fixture()));
   });
+  it('requires a fresh distinct grant and allows only one contacts attempt even after an incomplete response',async()=>{
+    const query=vi.fn(async()=>({tag:'iq',attrs:{type:'error'}}));
+    const sock={executeUSyncQuery:reply,query,authState:{keys:{get:async()=>({})}}};
+    const contacts=sock as unknown as NonNullable<Parameters<typeof recover>[0]['contacts']>;
+    const attempt=()=>recover({accountId,userId,path,owner,sock,contacts,alive:()=>true});
+    reply.mockClear();
+    await expect(attempt()).rejects.toThrow();
+    await writeFile(path+'.contacts',JSON.stringify(fixture()),{mode:0o600});
+    await expect(attempt()).rejects.toThrow();
+    await writeFile(path,JSON.stringify({...fixture(),expiresAt:new Date(0).toISOString()}));
+    expect(await attempt()).toEqual({verified:false,checked:2,confirmed:0,unavailable:2,mismatch:0});
+    expect(await attempt()).toBeNull();
+    expect(query).toHaveBeenCalledOnce();
+    expect(reply).not.toHaveBeenCalled();
+    expect((await db.pool.query('SELECT 1 FROM wa_jid_alias WHERE account_id=$1',[accountId])).rowCount).toBe(0);
+    await writeFile(path,JSON.stringify(fixture()));
+  });
   it('excludes both variants without merging messages, keeps a normal chat visible and does not repeat lookups',async()=>{
     reply.mockClear();
     expect((await db.pool.query('SELECT wa_account_visible($1) AS ok',[accountId])).rows[0].ok).toBe(false);

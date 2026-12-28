@@ -109,21 +109,21 @@ async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>
 
 // Optional one-shot repair: historical candidate numbers are never trusted until
 // the live provider returns the exact LID. The file is private and time-limited.
-async function recoverLockedAliasCandidates(s:Session) {
+async function recoverLockedAliasCandidates(s:Session,contactsOnly=false) {
   const path=process.env.WA_ALIAS_RECOVERY_FILE;
   if(!path || process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID!==s.id || !s.sock || s.stopping) return;
   try {
     const sock=s.sock;
     if(!sock.executeUSyncQuery || !s.leaseOwner) return null;
     const result=await recoverExclusions({
-      path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock,
+      path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock, contacts:contactsOnly?sock:undefined,
       alive:()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock,
     });
     if(!result) return null;
     if(result.confirmed) notifyOwner(s);
-    console.log(JSON.stringify({event:'wa.alias_recovery',accountId:s.id,...result}));
+    console.log(JSON.stringify({event:contactsOnly?'wa.alias_contacts':'wa.alias_recovery',accountId:s.id,...result}));
     return result;
-  } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:'wa.alias_recovery_failed',accountId:s.id})); return null; }
+  } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:contactsOnly?'wa.alias_contacts_failed':'wa.alias_recovery_failed',accountId:s.id})); return null; }
 }
 
 async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
@@ -273,6 +273,13 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             if(pendingAliases) recovery.aliasesPending();
             console.log(JSON.stringify({event:'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
+            // One brief post-start opportunity for the operator's distinct grant. No retries.
+            if(!reconstruct && process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID===s.id && process.env.WA_ALIAS_RECOVERY_FILE) {
+              setTimeout(()=>{
+                if(current() && hydration.complete() && privacyPhase==='ready')
+                  void recoverLockedAliasCandidates(s,true);
+              },30_000).unref();
+            }
             if(aliasRecovery?.unavailable && !aliasRecovery.mismatch) void retryLockedAliasRecovery({attempts:1,
               alive:()=>!s.stopping && s.sock===sock,
               wait:()=>new Promise(resolve=>setTimeout(resolve,15000)),

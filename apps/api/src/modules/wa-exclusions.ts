@@ -1,22 +1,44 @@
+import { contactSnapshotProof } from './wa-contact-snapshot.ts';
+import { lstat } from 'node:fs/promises';
 import { tx } from '../db.ts';
 import { readAliasCandidates, verifyLockedAliasCandidates, type Pair } from './wa-alias-recovery.ts';
 import { verifyProviderPair, type ProofIssue } from './wa-contact-proof.ts';
 import { lockWaLease } from './wa-lease.ts';
+
+const boot=Date.now()-1000*process.uptime();
+const claimed=new Set<string>();
+
+// An optional second, independent file is issued after this process starts.
+// It never renews the direct provider lookup. A restart invalidates the receipt.
+async function readContactGrant(path:string) {
+  const marker=path+'.contacts';
+  const file=await lstat(marker);
+  if(!file.isFile() || file.mtimeMs<=boot || file.mtimeMs>Date.now()+500)
+    throw new Error('inactive contact grant');
+  const base=await readAliasCandidates(path,Date.now(),process.getuid?.(),true);
+  const once=await readAliasCandidates(marker);
+  if(Date.parse(base.expiresAt)>=Date.now() || base.accountId!==once.accountId || base.userId!==once.userId ||
+    !once.pairs.every(p=>base.pairs.some(q=>p.lid===q.lid && p.pn===q.pn)))
+      throw new Error('invalid contact scope');
+  return once;
+}
 
 // Independently fence the lookup and the commit. A transaction never waits for WhatsApp.
 // The input file restricts scope, it does not prove any identity.
 export async function recoverExclusions(input:{
   path:string; accountId:string; userId:string; owner:string;
   sock:Parameters<typeof verifyProviderPair>[0]; alive:()=>boolean;
+  contacts?:Parameters<typeof contactSnapshotProof>[0];
 }) {
   const {path,accountId,userId,owner,sock,alive}=input;
   if(!owner || !alive()) return null;
-  const candidate=await readAliasCandidates(path);
+  const read=()=>input.contacts ? readContactGrant(path) : readAliasCandidates(path);
+  const candidate=await read();
   if(candidate.accountId!==accountId || candidate.userId!==userId) return null;
   const active=()=>alive() && Date.parse(candidate.expiresAt)>Date.now();
   const checkScope=async()=>{
     if(!active()) throw new Error('inactive recovery');
-    const latest=await readAliasCandidates(path);
+    const latest=await read();
     if(latest.accountId!==accountId || latest.userId!==userId ||
        latest.expiresAt!==candidate.expiresAt || latest.pairs.length!==candidate.pairs.length ||
        !latest.pairs.every(({lid,pn})=>candidate.pairs.some(q=>q.lid===lid && q.pn===pn)))
@@ -59,6 +81,20 @@ export async function recoverExclusions(input:{
   }
   const unresolved=await eligible(candidate.pairs);
   if(!unresolved.size || !active()) return null;
+  if(input.contacts) {
+    const pairs=candidate.pairs.filter(p=>unresolved.has(p.lid));
+    if(pairs.length!==2 || !Object.is(input.contacts,input.sock)) return null;
+    await checkScope();
+    if(!active() || claimed.has(accountId)) return null;
+    claimed.add(accountId);
+    const state=await contactSnapshotProof(input.contacts,pairs,active);
+    const mismatch=pairs.filter(p=>state?.get(p.lid)==='mismatch').length;
+    const proven=pairs.filter(p=>state?.get(p.lid)==='confirmed');
+    const complete=proven.length===pairs.length && active();
+    if(complete) await eligible(proven,true);
+    return {verified:state!==null,checked:pairs.length,confirmed:complete ? pairs.length : 0,
+      unavailable:pairs.length-proven.length-mismatch,mismatch};
+  }
   const issues:Partial<Record<ProofIssue,number>>={};
   const result=await verifyLockedAliasCandidates({
     candidate,accountId,userId,unresolved,alive:active,

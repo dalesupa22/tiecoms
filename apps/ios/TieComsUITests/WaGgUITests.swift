@@ -60,21 +60,21 @@ final class WaGgUITests: XCTestCase {
         let f = try fixture()
         let app = login(f)
 
-        // 1. Grupos: cabecera compacta (Lista/Árbol junto a ≡, una fila de chips con el logo de WhatsApp) y la fila
-        //    de WhatsApp mezclada con su contador verde.
+        // 1. Grupos: «Recientes | Por empresa», los accesos con el logo de WhatsApp y la fila de WhatsApp mezclada con su
+        //    contador verde.
         let waRow = app.buttons["wa.row.\(f.waGroupKey)"]
         XCTAssertTrue(waRow.waitForExistence(timeout: 25), "fila de WhatsApp en Grupos")
-        XCTAssertTrue(app.buttons["grp.viewMode"].exists, "Lista/Árbol como ícono")
-        XCTAssertFalse(app.segmentedControls["grp.viewMode"].exists, "sin el segmentado")
+        XCTAssertTrue(app.buttons["grp.view.list"].isSelected, "empieza en Recientes")
         XCTAssertTrue(app.buttons["access.whatsapp"].waitForExistence(timeout: 10), "acceso con logo de WhatsApp")
         sleep(1)
         shot("01-grupos-lista")
 
-        app.buttons["grp.viewMode"].tap()
-        XCTAssertEqual(app.buttons["grp.viewMode"].value as? String, "Árbol")
+        app.buttons["grp.view.tree"].tap()
+        XCTAssertTrue(app.buttons["grp.view.tree"].isSelected, "Por empresa")
+        XCTAssertTrue(app.descendants(matching: .any)["grp.section.whatsapp"].waitForExistence(timeout: 5), "WhatsApp en su propia tarjeta")
         sleep(1)
         shot("02-grupos-arbol")
-        app.buttons["grp.viewMode"].tap()
+        app.buttons["grp.view.list"].tap()
 
         // 2. Deslizar a la derecha: Fijar.
         waRow.swipeRight()

@@ -5,7 +5,7 @@ import SwiftUI
 /// preferencias, asuntos, agenda, recordatorios, bifurcaciones, dominios,
 /// WhatsApp y eliminación de la cuenta.
 extension AppStore {
-    private func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s }
+    func enc(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed.subtracting(CharacterSet(charactersIn: "/"))) ?? s }
 
     // MARK: Seguridad
 
@@ -82,29 +82,51 @@ extension AppStore {
     struct LastRead: Decodable {
         var lastReadSeq: Int?
         var readRevision: Int?
-        init(from d: Decoder) throws { let c = try container(d); lastReadSeq = c.intOpt("lastReadSeq"); readRevision = c.intOpt("readRevision") }
+        var unreadMentions: Int?
+        init(from d: Decoder) throws {
+            let c = try container(d)
+            lastReadSeq = c.intOpt("lastReadSeq")
+            readRevision = c.intOpt("readRevision")
+            unreadMentions = c.intOpt("unreadMentions")
+        }
     }
 
     func readRevision(_ id: String) -> Int { max(readRevisions[id] ?? -1, meta(id)?.readRevision ?? -1) }
 
     /// HTTP and socket share the same monotonic revision gate. Legacy ACKs cannot undo a newer revision.
-    @discardableResult func applyConfirmedRead(_ id: String, seq: Int, revision: Int?, legacyRevision: Int, allowLegacyLower: Bool = false) -> Bool {
+    @discardableResult func applyConfirmedRead(_ id: String, seq: Int, revision: Int?, legacyRevision: Int,
+                                               allowLegacyLower: Bool = false, unreadMentions: Int? = nil) -> Bool {
         guard let current = meta(id) else { return false }
         if let revision {
-            guard revision >= readRevision(id) else { return false }
+            let previous = readRevision(id)
+            guard revision > previous || (revision == previous && seq >= current.lastReadSeq) else { return false }
             readRevisions[id] = revision
-            patchMeta(id) {
-                $0.readRevision = revision; $0.lastReadSeq = seq
-                $0.unread = max(0, $0.lastMessageSeq - max(seq, $0.historyFromSeq))
-                if seq >= $0.lastMessageSeq { $0.unreadMentions = 0 }
-            }
         } else {
             guard readRevision(id) == legacyRevision else { scheduleBootstrap(); return false }
-            if allowLegacyLower {
-                patchMeta(id) { $0.lastReadSeq = seq; $0.unread = max(0, $0.lastMessageSeq - max(seq, $0.historyFromSeq)) }
-            } else {
-                guard seq >= current.lastReadSeq else { return false }
-                patchMeta(id) { ReadTree.applyRead(&$0, seq: seq) }
+            guard allowLegacyLower || seq >= current.lastReadSeq else { return false }
+        }
+        if seq < current.lastReadSeq { cancelPendingRead(id) }
+        let unread = max(0, current.lastMessageSeq - max(seq, current.historyFromSeq))
+        var mentions = current.unreadMentions
+        if unread == 0 { mentions = 0 }
+        else if let unreadMentions {
+            // Una respuesta tardía no debe ocultar menciones nuevas que ya llegaron por el socket.
+            let meId = me?.id ?? ""
+            let pending = conversations[id]?.messages.reversed().prefix(while: { $0.seq > seq }).reduce(0) {
+                $0 + ($1.deletedAt == nil && MentionText.mentionsMe($1.mentions, me: meId, authorId: $1.authorId) ? 1 : 0)
+            } ?? 0
+            mentions = min(unread, max(pending, unreadMentions))
+        } else if seq > current.lastReadSeq && mentions > 0 {
+            let meId = me?.id ?? ""
+            for m in conversations[id]?.messages ?? [] where m.seq > current.lastReadSeq && m.seq <= seq && m.deletedAt == nil {
+                if MentionText.mentionsMe(m.mentions, me: meId, authorId: m.authorId) { mentions = max(0, mentions - 1) }
+            }
+        }
+        let nextRevision = revision ?? current.readRevision
+        if nextRevision != current.readRevision || current.lastReadSeq != seq || current.unread != unread || current.unreadMentions != mentions {
+            patchMeta(id) {
+                $0.readRevision = nextRevision; $0.lastReadSeq = seq
+                $0.unread = unread; $0.unreadMentions = mentions
             }
         }
         return true
@@ -124,7 +146,8 @@ extension AppStore {
         let stamp = sessionStamp, priorRevision = readRevision(conversationId)
         let r: LastRead = try await api.request("/conversations/\(conversationId)/read", method: "POST", json: ["seq": c.lastMessageSeq])
         try requireSession(stamp)
-        applyConfirmedRead(conversationId, seq: r.lastReadSeq ?? c.lastMessageSeq, revision: r.readRevision, legacyRevision: priorRevision)
+        applyConfirmedRead(conversationId, seq: r.lastReadSeq ?? c.lastMessageSeq, revision: r.readRevision,
+                           legacyRevision: priorRevision, unreadMentions: r.unreadMentions)
     }
 
     // MARK: Preferencias
@@ -242,6 +265,7 @@ extension AppStore {
     @discardableResult
     func createIssue(conversationId: String, title: String, ownerId: String?, dueDate: String?, originMessageId: String?, topicId: String? = nil, assigneeIds: [String]? = nil) async throws -> IssueDTO {
         let stamp = sessionStamp
+        try await requireName([conversationId])
         var body: [String: Any] = ["title": title, "ownerId": ownerId ?? NSNull(), "dueDate": dueDate ?? NSNull(), "originMessageId": originMessageId ?? NSNull()]
         if let assigneeIds { body["assigneeIds"] = Array(Set(assigneeIds)).sorted() }
         // Con una banderita elegida la tarea nace en ese tema; desde un mensaje con tema, el servidor lo hereda.
@@ -367,6 +391,7 @@ extension AppStore {
     @discardableResult
     func createEvent(conversationId: String, _ input: [String: Any]) async throws -> CalendarEventDTO {
         let stamp = sessionStamp
+        try await requireName([conversationId])
         let e: CalendarEventDTO = try await api.request("/conversations/\(conversationId)/events", method: "POST", json: input)
         try requireSession(stamp)
         events[e.id] = e
@@ -448,7 +473,7 @@ extension AppStore {
     func forward(_ source: MessageDTO, to target: String, comment: String?) {
         guard let d = data else { return }
         if let comment, !comment.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { send(target, body: comment) }
-        let author = Naming.person(d, source.authorId)?.name
+        let author = Naming.author(d, source)
         // Con adjuntos, el servidor copia la referencia (forwardAttachmentIds).
         send(target, body: source.body, forwarded: ForwardedInfo(source: .tiecoms, author: author, sentAt: source.createdAt, fromConversationId: source.conversationId),
              forwardAttachments: source.attachments)
@@ -490,6 +515,12 @@ extension AppStore {
         }
         let r = try await createChat(userIds: [personId], name: nil)
         navigate(to: .conversation(r.id))
+    }
+
+    /// Id del directo con una persona, sin abrirlo: el que ya existe o uno nuevo (agendar o asignarle algo desde su ficha).
+    func directId(with personId: String) async throws -> String {
+        if let d = data, let c = QuickSearch.direct(d, with: personId) { return c.id }
+        return try await createChat(userIds: [personId], name: nil).id
     }
 
     /// POST /me/notes → { id }: crea o recupera el directo conmigo mismo («Tú»).
@@ -588,6 +619,16 @@ extension AppStore {
     func replyFromNotification(_ conversationId: String, text: String) async {
         if status != .ready { await start() }
         guard status == .ready else { return }
+        // Desde el aviso no hay cómo preguntar: donde se puede escribir en anónimo no sale, queda como borrador y se dice.
+        // Un chat que la lista guardada todavía no conoce se pide antes de decidir.
+        if meta(conversationId) == nil || meta(conversationId)?.anonAllowed != true { try? await loadBootstrap() }
+        if meta(conversationId) == nil || needsNameConsent(conversationId) {
+            keepAsDraft(conversationId, text: text)
+            let chat = data.flatMap { d in meta(conversationId).map { Naming.notificationTitle(d, $0) } } ?? "chaggu"
+            feedback?.notifyIncoming(conversationId: conversationId, title: L("anon.phoneNotSent"), author: chat, body: L("anon.phoneReplyKept"))
+            show(L("anon.phoneReplyKept"))
+            return
+        }
         let body: [String: Any] = ["clientMessageId": UUID().uuidString.lowercased(), "body": String(text.prefix(8000))]
         if let r: SendResult = try? await api.request("/conversations/\(conversationId)/messages", method: "POST", json: body) {
             upsertLocal(r.message)
@@ -617,6 +658,9 @@ extension AppStore {
 
     /// Carga hacia atrás hasta tener el mensaje con ese seq (ensureMessage de la web). Devuelve su id.
     func ensureMessage(_ conversationId: String, seq: Int) async -> String? {
+        // Ya en memoria (CH035): se salta de una vez. `openConversation` con el chat cargado hace un viaje de red
+        // (catchUp) y cada salto —incluido cada ↑↓ de la búsqueda— lo pagaba antes de moverse.
+        if let c = conversations[conversationId], c.loaded, let m = c.messages.first(where: { $0.seq == seq }) { return m.id }
         try? await openConversation(conversationId)
         for _ in 0..<40 {
             guard let c = conversations[conversationId], c.loaded else { return nil }
@@ -629,6 +673,7 @@ extension AppStore {
 
     /// Carga hacia atrás (hasta 10 páginas) hasta tener el mensaje con ese id. Devuelve su seq.
     func ensureMessage(_ conversationId: String, id: String) async -> Int? {
+        if let c = conversations[conversationId], c.loaded, let m = c.messages.first(where: { $0.id == id }) { return m.seq }
         try? await openConversation(conversationId)
         for _ in 0..<10 {
             guard let c = conversations[conversationId], c.loaded else { return nil }
@@ -645,13 +690,13 @@ extension AppStore {
         guard jumpToMessage[conversationId] == messageId else { return }
         let seq = await ensureMessage(conversationId, id: messageId)
         guard !Task.isCancelled, jumpToMessage[conversationId] == messageId else { return }
-        if let seq { jumpTo[conversationId] = seq }
+        if let seq { jumpTo[conversationId] = .init(seq: seq) }
         jumpToMessage[conversationId] = nil
     }
 
     /// Laterales visibles para mí que cuelgan de un mensaje.
     func sides(of messageId: String) -> [ConversationDTO] {
-        (data?.conversations ?? []).filter { Naming.isSide($0) && $0.parentMessageId == messageId }
+        (data?.conversations(parentMessageId: messageId) ?? []).filter { Naming.isSide($0) }
             .sorted { ($0.lastMessageAt ?? "") > ($1.lastMessageAt ?? "") }
     }
 
@@ -685,7 +730,7 @@ extension AppStore {
     /// El envío lleva `forwarded {source:'tiecoms', author, sentAt, fromConversationId, messageId}`.
     @discardableResult
     func startPrivateReply(to m: MessageDTO) async throws -> String {
-        guard let d = data, m.authorId != d.me.id else { throw ApiRequestError(status: 400, code: "bad_request", message: "") }
+        guard let d = data, m.authorId != d.me.id, !m.isAnonymous else { throw ApiRequestError(status: 400, code: "bad_request", message: "") }
         let r = try await createChat(userIds: [m.authorId], name: nil)
         privateReplies[r.id] = PrivateReplyDraft(conversationId: r.id, fromConversationId: m.conversationId, messageId: m.id,
                                                  author: Naming.person(d, m.authorId)?.name, sentAt: m.createdAt,
@@ -697,6 +742,7 @@ extension AppStore {
 
     /// Envía el texto como respuesta en privado (y limpia la cita).
     func sendPrivateReply(_ draft: PrivateReplyDraft, body: String) {
+        if needsNameConsent(draft.conversationId) { return withName(draft.conversationId) { [weak self] in self?.sendPrivateReply(draft, body: body) } }
         send(draft.conversationId, body: body, forwarded: ForwardedInfo(source: .tiecoms, author: draft.author, sentAt: draft.sentAt,
                                                                         fromConversationId: draft.fromConversationId, messageId: draft.messageId))
         privateReplies[draft.conversationId] = nil

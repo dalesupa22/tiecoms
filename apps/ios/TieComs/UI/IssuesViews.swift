@@ -1248,7 +1248,7 @@ struct IssueDetailView: View {
             if i.originMessageId != nil {
                 if let conv, let seq = i.originMessageSeq, seq > conv.historyFromSeq {
                     Button {
-                        store.jumpTo[conv.id] = seq
+                        store.jumpTo[conv.id] = .init(seq: seq)
                         store.push(.conversation(conv.id))
                     } label: {
                         Label(L("issue.origin"), systemImage: "arrow.up.forward").font(.subheadline.weight(.semibold)).frame(minHeight: 44)

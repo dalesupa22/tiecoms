@@ -48,6 +48,8 @@ enum Route: Hashable {
     case mailBox(conversationId: String?)
     /// Un chat de WhatsApp: sus mensajes con el compositor; los ajustes van en ⋯.
     case waChat(WaChatDTO)
+    /// Una comunidad: sus grupos y quién pide entrar.
+    case community(String)
 }
 
 /// Barra inferior (docs/GRUPOS.md): Grupos (`home`) · DMs · Asuntos · Calendario · Llamadas (solo con `features.calls`) · Tú (`settings`).
@@ -73,7 +75,41 @@ final class AppStore {
     /// CH034: este arranque pintó la lista desde la copia local (el splash no tiene nada que esperar).
     private(set) var paintedFromCache = false
     private(set) var connection: Connection = .offline
-    private(set) var data: BootstrapDTO?
+    private(set) var data: BootstrapDTO? { didSet { dataChanged() } }
+    /// Lo que del snapshot casi nunca cambia, en propiedades aparte (CH035). `data` cambia con cada mensaje de cualquier
+    /// chat; quien solo necesita saber quién soy (`me`) o qué funciones hay prendidas quedaba suscrito a todo eso y se
+    /// volvía a evaluar con cada mensaje. Estas solo cambian —y solo avisan— cuando su contenido cambia.
+    private(set) var meSlice: UserDTO?
+    private(set) var featuresSlice: FeaturesDTO?
+    private func dataChanged() {
+        if data?.me != meSlice { meSlice = data?.me }
+        if data?.features != featuresSlice { featuresSlice = data?.features }
+        scheduleListData()
+    }
+    /// Copia de `data` para las listas que NO se están viendo (CH035): una pestaña oculta o la lista que queda debajo de
+    /// un chat. `data` cambia con cada mensaje de cualquier chat y cada cambio volvía a evaluar esas listas enteras
+    /// (árbol de grupos, orden, bandeja) sin que nadie las viera. Esta copia se pone al día como mucho cada
+    /// `listDataInterval`; la lista que sí se ve lee `data` en vivo (`data(visible:)`).
+    private(set) var listData: BootstrapDTO?
+    @ObservationIgnored private var listDataTask: Task<Void, Never>?
+    static let listDataInterval: UInt64 = 1_500_000_000
+    private func scheduleListData() {
+        // Primer snapshot, cierre de sesión o cambio de cuenta: al momento (nada de la sesión anterior queda a la vista).
+        if data == nil || listData == nil || listData?.me.id != data?.me.id {
+            listDataTask?.cancel(); listDataTask = nil
+            listData = data
+            return
+        }
+        guard listDataTask == nil else { return }
+        listDataTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: AppStore.listDataInterval)
+            guard let self, !Task.isCancelled else { return }
+            self.listDataTask = nil
+            self.listData = self.data
+        }
+    }
+    /// El snapshot para una lista raíz: en vivo si está a la vista; si no, la copia agrupada.
+    func data(visible: Bool) -> BootstrapDTO? { visible ? data : listData }
     private(set) var conversations: [String: ConversationState] = [:]
     private(set) var pending: [PendingMessage] = []
     private(set) var typing: [String: [TypingEntry]] = [:]
@@ -87,6 +123,24 @@ final class AppStore {
     /// Últimos comentarios de cada tarjeta de tarea del chat (y con cuántos comentarios se pidieron). Vive en el store:
     /// la LazyVStack recrea la tarjeta al volver a verla y, con @State, su alto cambiaba y la lista no dejaba de reubicarse.
     var taskCardComments: [String: TaskCardComments] = [:]
+    /// Comentarios de tarjetas que llegan casi a la vez (al abrir un chat con varias tareas): se aplican juntos, en un
+    /// solo cambio (CH035). Antes cada respuesta cambiaba el alto de su tarjeta por separado y la lista se reubicaba N veces.
+    @ObservationIgnored private var taskCardBuffer: [String: TaskCardComments] = [:]
+    @ObservationIgnored private var taskCardFlush: Task<Void, Never>?
+    func putTaskCardComments(_ issueId: String, _ value: TaskCardComments) {
+        taskCardBuffer[issueId] = value
+        guard taskCardFlush == nil else { return }
+        let stamp = sessionStamp
+        taskCardFlush = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            guard let self else { return }
+            let batch = self.taskCardBuffer
+            self.taskCardBuffer = [:]; self.taskCardFlush = nil
+            guard stamp == self.sessionStamp else { return }
+            let next = self.taskCardComments.merging(batch) { _, new in new }
+            if next != self.taskCardComments { self.taskCardComments = next }
+        }
+    }
     var reminders: [ReminderDTO] = []
     var events: [String: CalendarEventDTO] = [:]
     /// Mis mensajes programados pendientes, enviándose o fallidos (docs/PROGRAMADOS.md), por hora de salida.
@@ -98,8 +152,6 @@ final class AppStore {
     /// 1.7.15: «Crear tarea» y «Firmar» desde la extensión Compartir (los presenta la raíz).
     var shareTask: ShareTaskRequest?
     var shareSign: AttachmentDTO?
-    /// Push de tarea tocado antes de tener sesión.
-    var pendingIssue: PendingIssue?
     /// «＋ Tarea derivada» / «💬 Hablar aparte» desde el menú de un asunto.
     var issueSheet: IssueSheet?
     var issueSheetHost: String?
@@ -108,14 +160,36 @@ final class AppStore {
     /// Sube cuando WhatsApp trae novedades: la pantalla vuelve a pedir la lista.
     var waRevision = 0
     /// Chats de WhatsApp en la bandeja (bootstrap.waInbox + evento wa.inbox), mezclados en Grupos o DMs.
-    var waInbox: [WaChatDTO] = []
+    var waInbox: [WaChatDTO] = [] { didSet { scheduleBadge() } }
     var waPrivacy = WaPrivacy()
     /// «💼 Solo trabajo» de la pantalla WhatsApp (también filtra sus filas en Grupos/DMs). Se recuerda en el dispositivo.
-    var waWorkOnly = WaWorkOnly.load() { didSet { if waWorkOnly != oldValue { WaWorkOnly.save(waWorkOnly) } } }
+    var waWorkOnly = WaWorkOnly.load() { didSet { if waWorkOnly != oldValue { WaWorkOnly.save(waWorkOnly); scheduleBadge() } } }
     /// gg dentro del chat (contrato 1-oct-2026, parte B): historial por fuente, pendientes y si el API lo tiene.
     let ggSide = GgSideCenter()
     /// Accesos con logo de Grupos/DMs: WhatsApp y correo conectados y sus no leídos (caché de 60 s).
     let channels = ChannelAccess()
+    /// Qué tarjetas de Grupos están plegadas y qué grupos muestran sus tareas.
+    let groupFolds = GroupFolds()
+    /// Páginas de comunidades ya abiertas, por id (docs/GRUPOS.md › Comunidades).
+    var communities: [String: CommunityDTO] = [:]
+    /// Lo que cada empresa cuenta de sí misma (Core/CompanyProfile.swift). Sin él, su perfil sale con lo que ya se sabe.
+    var orgProfiles: [String: OrgProfileDTO] = [:]
+    /// Las empresas de cada comunidad que se ha mirado (Core/Showcase.swift).
+    var directories: [String: [CommunityCompanyDTO]] = [:]
+    /// Mensajes que esperan en la caja de un chat, por id: se dejan escritos y los envía la persona.
+    var prefills: [String: String] = [:]
+    /// Por chat, las claves de los alias que son míos: solo en memoria, para reconocer lo que escribí en anónimo.
+    var anonMine: [String: Set<String>] = [:]
+    /// Chats donde ya confirmé que escribo con mi nombre (CompanyProfile.swift). Se olvida al salir del chat o de la app.
+    @ObservationIgnored var namedOK: Set<String> = []
+    /// Alias por los que ya se preguntó si son míos.
+    @ObservationIgnored var checkedAliases: Set<String> = []
+    @ObservationIgnored var nameAsks: [NameAsk] = []
+    @ObservationIgnored var namePrompt: (String, String, @escaping (Bool) -> Void) -> Void = { NameAlert.ask($0, $1, $2) }
+    @ObservationIgnored var nameAlertShowing: () -> Bool = { NameAlert.showing }
+    /// Sube cuando cambia a qué tengo acceso: el perfil de empresa abierto se vuelve a pedir.
+    var scopeRevision = 0
+    @ObservationIgnored var communityTasks: [String: Task<Void, Never>] = [:]
     /// Sube cuando cambia algún árbol de archivos visible (drive.updated).
     var driveRevision = 0
     /// Cambió una conexión de reuniones (Meet/Teams/Zoom): el diálogo y Ajustes vuelven a pedir el estado.
@@ -134,9 +208,19 @@ final class AppStore {
     var toast: String?
     /// «Deshacer» del aviso actual (completar o descartar un asunto); se borra al cambiar el aviso.
     var toastUndo: (() -> Void)?
+    /// Lo que dice ese botón cuando no deshace («Abrir»); nil = «Deshacer».
+    var toastAction: String?
+    /// Alto de la barra de abajo del chat abierto (texto, borrador de gg, solo lectura): el aviso sale encima, no sobre lo
+    /// que se está escribiendo (CH125).
+    struct ChatBar { var id: String; var height: CGFloat }
+    var chatBar: ChatBar?
     /// Hojas abiertas que muestran su propio aviso (el de la pestaña queda tapado).
-    /// Salto pendiente a un mensaje (?m=<seq>) por conversación.
-    var jumpTo: [String: Int] = [:]
+    /// Un enlace lleva al tema, aunque el chat ya estuviese abierto en «Todo».
+    struct MessageJump: Equatable {
+        let seq: Int
+        var fromLink = false
+    }
+    var jumpTo: [String: MessageJump] = [:]
     /// Sidechat a desplegar al abrir una conversación de origen (push TC_SIDE).
     var sideToOpen: [String: String] = [:]
     /// Salto pendiente a un mensaje por id (push de reacción: no trae el seq).
@@ -154,9 +238,9 @@ final class AppStore {
     var myOpenIssues: Int { guard let me = me?.id else { return 0 }; return issues.values.filter { $0.assignedIds.contains(me) && !$0.status.closed }.count }
     /// Sube con cada aviso: el mismo texto dos veces seguidas vuelve a contar su tiempo.
     var toastSeq = 0
-    func show(_ message: String) { toastUndo = nil; toast = message; toastSeq += 1 }
-    /// Aviso con «Deshacer» (dura un poco más).
-    func show(_ message: String, undo: @escaping () -> Void) { toastUndo = undo; toast = message; toastSeq += 1 }
+    func show(_ message: String) { toastUndo = nil; toastAction = nil; toast = message; toastSeq += 1 }
+    /// Aviso con «Deshacer» (dura un poco más), o con otro botón: «Abrir».
+    func show(_ message: String, action: String? = nil, undo: @escaping () -> Void) { toastUndo = undo; toastAction = action; toast = message; toastSeq += 1 }
     var homePath: [Route] = []
     var dmsPath: [Route] = []
     var issuesPath: [Route] = []
@@ -164,27 +248,43 @@ final class AppStore {
     var settingsPath: [Route] = []
     var callsPath: [Route] = []
     var workspaceFilter: String?
+    /// «Buscar» desde la ficha de un chat: al volver, ese chat abre su búsqueda.
+    var searchInChat: String?
     /// Pila de la pestaña visible.
     var currentPath: [Route] {
-        switch tab {
-        case .home: return homePath
-        case .dms: return dmsPath
-        case .issues: return issuesPath
-        case .agenda: return agendaPath
-        case .calls: return callsPath
-        case .settings: return settingsPath
+        get {
+            switch tab {
+            case .home: return homePath
+            case .dms: return dmsPath
+            case .issues: return issuesPath
+            case .agenda: return agendaPath
+            case .calls: return callsPath
+            case .settings: return settingsPath
+            }
+        }
+        set {
+            switch tab {
+            case .home: homePath = newValue
+            case .dms: dmsPath = newValue
+            case .issues: issuesPath = newValue
+            case .agenda: agendaPath = newValue
+            case .calls: callsPath = newValue
+            case .settings: settingsPath = newValue
+            }
         }
     }
     /// Abre una pantalla en la pila de la pestaña visible.
-    func push(_ r: Route) {
-        switch tab {
-        case .home: homePath.append(r)
-        case .dms: dmsPath.append(r)
-        case .issues: issuesPath.append(r)
-        case .agenda: agendaPath.append(r)
-        case .calls: callsPath.append(r)
-        case .settings: settingsPath.append(r)
-        }
+    func push(_ r: Route) { currentPath.append(r) }
+
+    /// Cada vez que se va a un chat o a una comunidad desde una ficha: ella se cierra también si ese chat ya estaba debajo y
+    /// la pila no cambió (UI/InfoViews.swift, `infoCard`).
+    private(set) var cardsLeft = 0
+    /// Va a un chat. Si ya está en la pila, vuelve a él en vez de abrirlo dos veces.
+    func openChat(_ id: String) { goBack(to: .conversation(id)) }
+    func openCommunity(_ id: String) { goBack(to: .community(id)) }
+    private func goBack(to r: Route) {
+        cardsLeft += 1
+        if let i = currentPath.lastIndex(of: r) { currentPath.removeLast(currentPath.count - 1 - i) } else { push(r) }
     }
     /// Volver a tocar la pestaña visible: vuelve a su raíz.
     func popToRoot(_ t: AppTab) {
@@ -204,6 +304,8 @@ final class AppStore {
     var guestLinkToken: String?
     /// Registro con invitación de empresa (?org=token).
     var signupOrgToken: String?
+    /// Quién puede abrir una cuenta en este servidor. `nil`: aún no se sabe, o es un servidor anterior.
+    private(set) var signupOptions: SignupOptionsDTO?
     var showSignup = false
     /// Conversación que está en pantalla (la fija la vista).
     var openConversationId: String? {
@@ -248,6 +350,7 @@ final class AppStore {
         readRevisions = [:]
         VoicePlayer.shared.resetScope()
         AttachmentCache.shared.purgeWhatsApp { _ in true }
+        DecodedImageCache.shared.removeAllObjects()
         sessionGeneration = UUID()
         feedback?.cancelPendingMessages()
         api.invalidateRequests()
@@ -293,6 +396,7 @@ final class AppStore {
     let callCenter = CallCenter()
     /// «Contestar» desde el push con la app cerrada: se entra al tener sesión.
     @ObservationIgnored var pendingCallJoin: String?
+    @ObservationIgnored var pendingRecentsCall: CallKitRecents.Request?
     @ObservationIgnored var snapshotTask: Task<Void, Never>?
     @ObservationIgnored var lastBootstrapAt = Date.distantPast
 
@@ -364,6 +468,21 @@ final class AppStore {
         // Contesté desde el aviso (acción «Contestar» del push): en Recientes es entrante.
         Task { do { try await center.join(callId, camera: false, incoming: true) } catch { show(L10n.errorText(error)) } }
     }
+    /// CH038: tocar una llamada de chaggu en «Recientes» de Teléfono vuelve a llamar a ese chat (ya o al terminar de abrir).
+    func callFromRecents(_ request: CallKitRecents.Request) {
+        guard status == .ready, let d = data else { pendingRecentsCall = request; return }
+        pendingRecentsCall = nil
+        let chats = d.conversations.map { (id: $0.id, title: Naming.title(d, $0)) }
+        guard let id = CallKitRecents.resolve(request.handle, remembered: CallKitRecents.load(), chats: chats) else {
+            alert = AppAlert(title: L("call.recents.notFound", ["name": request.handle]), message: nil)
+            return
+        }
+        // Al colgar se queda en el chat.
+        navigate(to: .conversation(id))
+        guard d.callsEnabled else { return }
+        let center = callCenter
+        Task { do { try await center.start(id, kind: request.video ? "video" : "audio") } catch { show(L10n.errorText(error)) } }
+    }
     var meetingAttempts: [String: MeetingAttempt] = [:]
     @ObservationIgnored var meetingAuthorization: MeetingAuthorization?
     @ObservationIgnored var mailAuthorization: MailAuthorization?
@@ -375,14 +494,20 @@ final class AppStore {
     let api: APIClient
     @ObservationIgnored let socket: SocketIOClient
     @ObservationIgnored private let outbox: OutboxStore
-    @ObservationIgnored private weak var feedback: FeedbackSink?
+    @ObservationIgnored weak var feedback: FeedbackSink?
     @ObservationIgnored private var pendingLink: DeepLink?
+    /// La invitación que se acepta sola al entrar: la de quien está creando su cuenta desde ella.
+    @ObservationIgnored var joinOnEntry: String?
     @ObservationIgnored private var flushTask: Task<Void, Never>?
     @ObservationIgnored private var flushing = false
     @ObservationIgnored private var bootstrapTask: Task<Void, Never>?
     @ObservationIgnored private var resyncTask: Task<Void, Never>?
     @ObservationIgnored private var resyncStartedAt = Date.distantPast
     @ObservationIgnored private var resyncAgain = false
+    /// Vuelta corta al frente con el socket vivo: la próxima vuelta de resync no pide `/bootstrap` (ResyncRule).
+    @ObservationIgnored private var lightResync = false
+    @ObservationIgnored private var resyncRunningLight = false
+    @ObservationIgnored private var backgroundedAt: Date?
     @ObservationIgnored private var bootstrapRefreshing = false
     @ObservationIgnored private var bootstrapNeedsRefresh = false
     @ObservationIgnored private var bootstrapSignals: Set<String> = []
@@ -450,7 +575,9 @@ final class AppStore {
             switch operation {
             case .register(let token):
                 try await api.requestData("/push/token", method: "PUT",
-                                          json: ["provider": "apns", "token": token, "environment": PushEnvironment.current, "lang": L10n.lang])
+                                          json: ["provider": "apns", "token": token, "environment": PushEnvironment.current, "lang": L10n.lang,
+                                                 // CH125: el número del ícono son chats por leer, como en la app. Sin esto el servidor manda mensajes.
+                                                 "badge": "chats"])
             case .unregister:
                 try await api.requestData("/push/token", method: "DELETE")
             }
@@ -486,13 +613,14 @@ final class AppStore {
         }
     }
 
-    var me: UserDTO? { data?.me }
+    var me: UserDTO? { meSlice }
 
     // MARK: - Sesión
 
     /// Arranque: intenta reanudar la sesión guardada en el Keychain.
     func start() async {
         startedOnce = true
+        AppStore.clearPapers()
         status = .loading
         guard api.hasStoredSession else { appleIdentitySecrets.set(nil); status = .anonymous; return }
         await verifyAppleCredential()
@@ -538,22 +666,23 @@ final class AppStore {
     func login(email: String, password: String) async throws {
         invalidateSessionWork()
         let stamp = sessionStamp
-        _ = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
+        let r = try await api.login(email: email.trimmingCharacters(in: .whitespacesAndNewlines), password: password)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     func signup(name: String, email: String, password: String, orgName: String?, orgInviteToken: String?, title: String?) async throws {
         invalidateSessionWork()
         let stamp = sessionStamp
         var input: [String: Any] = ["name": name, "email": email.trimmingCharacters(in: .whitespacesAndNewlines), "password": password]
+        if let from = arrival(orgInviteToken) { input["next"] = from }
         if let orgInviteToken { input["orgInviteToken"] = orgInviteToken } else if let orgName { input["orgName"] = orgName }
         if let title, !title.isEmpty { input["title"] = title }
-        _ = try await api.signup(input)
+        let r = try await api.signup(input)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     /// SSO con Google/Microsoft: PKCE S256 + ASWebAuthenticationSession + canje del código.
@@ -562,7 +691,7 @@ final class AppStore {
         let authenticator = authenticator ?? SSOAuthenticator()
         let pkce = PKCE.generate()
         let url = SSOAuthenticator.startURL(base: api.baseURL, provider: provider, deviceId: Prefs.deviceId, pkce: pkce,
-                                            orgInviteToken: orgInviteToken, orgName: orgName)
+                                            orgInviteToken: orgInviteToken, orgName: orgName, next: arrival(orgInviteToken))
         let code: String
         do { code = try await authenticator.authenticate(url: url) } catch SSOError.cancelled { return }
         try await completeSSO(code: code, verifier: pkce.verifier)
@@ -571,10 +700,10 @@ final class AppStore {
     func completeSSO(code: String, verifier: String) async throws {
         invalidateSessionWork()
         let stamp = sessionStamp
-        _ = try await api.ssoExchange(code: code, verifier: verifier)
+        let r = try await api.ssoExchange(code: code, verifier: verifier)
         try requireSession(stamp)
         appleIdentitySecrets.set(nil)
-        try await afterLogin()
+        try await afterLogin(next: r.next)
     }
 
     /// Login and authenticated linking use distinct, server-bound challenges. Email never links accounts here.
@@ -588,7 +717,7 @@ final class AppStore {
         let stamp = sessionStamp
         let proof = try AppleProof.generate()
         do {
-            let challenge = try await api.appleChallenge(proof: proof, linking: linking, orgInviteToken: orgInviteToken, orgName: orgName)
+            let challenge = try await api.appleChallenge(proof: proof, linking: linking, orgInviteToken: orgInviteToken, orgName: orgName, next: linking ? nil : arrival(orgInviteToken))
             try requireSession(stamp)
             let authorization = try await (authorizer ?? AppleNativeAuthorizer()).authorize(challenge: challenge)
             try requireSession(stamp)
@@ -606,7 +735,7 @@ final class AppStore {
             try requireSession(loginStamp)
             do { try AppleSessionIdentity(userID: result.user.id, appleUserID: authorization.userID).save(to: appleIdentitySecrets) }
             catch { await logout(); throw error }
-            try await afterLogin()
+            try await afterLogin(next: result.next)
             return true
         } catch {
             if AppleSignInError.isCancellation(error) { return false }
@@ -643,12 +772,12 @@ final class AppStore {
         } catch { /* Network/unavailable is not proof of revocation. */ }
     }
 
-    private func afterLogin() async throws {
+    private func afterLogin(next: String? = nil) async throws {
         let generation = sessionGeneration
         try await loadBootstrap()
         guard generation == sessionGeneration else { throw CancellationError() }
         guard let me = data?.me.id else { return }
-        pending = outbox.load(userId: me).map { var p = $0; if p.status == .sending { p.status = .pending }; return p }
+        pending = SendQueue.hurry(outbox.load(userId: me).map { var p = $0; if p.status == .sending { p.status = .pending }; return p })
         status = .ready
         pushSigningOut = false
         pushTokenSync.startSession()
@@ -658,8 +787,16 @@ final class AppStore {
         socket.connect()
         startPathMonitor()
         scheduleFlush(0)
+        // El servidor ya lo metió al grupo al confirmar la cuenta: se abre ese grupo y no la invitación, que quedó usada.
+        if let group = AppStore.groupAfterSignup(next) {
+            switch pendingLink {
+            case nil, .invite?: pendingLink = .conversation(group); joinOnEntry = nil
+            default: break
+            }
+        }
         consumePendingLink()
         if let callId = pendingCallJoin { answerCallFromPush(callId) }
+        if let r = pendingRecentsCall { callFromRecents(r) }
         #if DEBUG
         // Solo pruebas/diagnóstico: abrir una conversación al entrar (-TCOpenConversation <id>).
         if let id = AppConfig.launchValue("TCOpenConversation") { navigate(to: .conversation(id)) }
@@ -716,12 +853,17 @@ final class AppStore {
         Donations.deleteAll()
         // El historial de gg vive solo en el dispositivo y se borra al cerrar sesión.
         AssistantHistory.clearAll()
+        // Los papeles de empresas no se quedan en el teléfono al entregar la sesión.
+        AppStore.clearPapers()
+        dropNameAsks()
+        checkedAliases = []
         socket.disconnect()
         pathMonitor?.cancel(); pathMonitor = nil
         api.clearCredentials()
         status = .anonymous
         connection = .offline
         data = nil
+        scheduleBadge()
         conversations = [:]
         pending = []
         typing = [:]
@@ -732,6 +874,8 @@ final class AppStore {
         homePath = []; dmsPath = []; issuesPath = []; agendaPath = []; settingsPath = []; callsPath = []
         callCenter.reset(); liveCalls = [:]; callsChecked = []; missedCalls = 0
         waInbox = []; waPrivacy = WaPrivacy(); ggSide.reset(); channels.reset()
+        communities = [:]; communityTasks.values.forEach { $0.cancel() }; communityTasks = [:]
+        orgProfiles = [:]; anonMine = [:]; directories = [:]; prefills = [:]
         tab = .home
         workspaceFilter = nil
         openConversationId = nil
@@ -755,7 +899,9 @@ final class AppStore {
         // A bootstrap begun before a newer read/unread event must not lower its revision.
         for index in d.conversations.indices {
             let id = d.conversations[index].id
-            if let current = meta(id), readRevision(id) > (d.conversations[index].readRevision ?? -1) {
+            let incoming = d.conversations[index].readRevision ?? -1
+            let known = readRevision(id)
+            if let current = meta(id), known > incoming || (known == incoming && current.lastReadSeq > d.conversations[index].lastReadSeq) {
                 d.conversations[index].lastReadSeq = current.lastReadSeq
                 d.conversations[index].readRevision = current.readRevision
                 d.conversations[index].unread = max(0, d.conversations[index].lastMessageSeq - max(current.lastReadSeq, d.conversations[index].historyFromSeq))
@@ -765,15 +911,34 @@ final class AppStore {
         if privacyRevision == waPrivacy.revision { waPrivacy.accept(d.waInbox ?? []) }
         else { d.waInbox = waInbox } // Never restore a response started before an invalidation.
         d.waInbox = d.waInbox?.filter { waPrivacy.allows($0.inboxKey) }
-        data = d
+        let had = Set(data?.conversations.map(\.id) ?? [])
+        // Solo si cambió (CH035): reasignar un snapshot idéntico repintaba todas las pantallas en cada vuelta al frente.
+        if data.map({ !$0.sameContent(as: d) }) ?? true { data = d }
         VoicePlayer.shared.setScope(server: api.baseURL.absoluteString, account: d.me.id)
         restoreMeetingAttempts()
         loadLocalDnd()
         // Conversaciones que ya no están en mi alcance se purgan de la caché local.
         let allowed = Set(d.conversations.map(\.id))
         conversations = conversations.filter { allowed.contains($0.key) }
+        // Lo que era de un chat del que ya no soy parte se borra de memoria y de las pilas.
+        let lost = had.subtracting(allowed)
+        if had != allowed && !had.isEmpty { scopeRevision += 1 }
+        let goneIssues = Set(issues.values.filter { $0.conversationId.map(lost.contains) ?? false }.map(\.id))
+        let goneEvents = Set(events.values.filter { lost.contains($0.conversationId) }.map(\.id))
+        if !lost.isEmpty {
+            for id in goneIssues { issues[id] = nil; taskCardComments[id] = nil }
+            for id in goneEvents { events[id] = nil }
+            for id in lost { pins[id] = nil; topics[id] = nil; anonMine[id] = nil; namedOK.remove(id) }
+        }
         func keep(_ p: [Route]) -> [Route] {
-            p.filter { if case .conversation(let id) = $0 { return allowed.contains(id) }; if case .details(let id) = $0 { return allowed.contains(id) }; return true }
+            p.filter { route in
+                switch route {
+                case .conversation(let id), .details(let id): return allowed.contains(id)
+                case .issue(let id): return !goneIssues.contains(id)
+                case .event(let id): return !goneEvents.contains(id)
+                default: return true
+                }
+            }
         }
         if keep(homePath) != homePath { homePath = keep(homePath) }
         if keep(dmsPath) != dmsPath { dmsPath = keep(dmsPath) }
@@ -841,6 +1006,9 @@ final class AppStore {
         switch name {
         case "ready":
             connection = .online
+            // Reconexión: pudo perderse algo. Si la vuelta en curso es la ligera (sin bootstrap), se repite completa.
+            lightResync = false
+            if resyncRunningLight { resyncAgain = true }
             Task { await resync() }
         case "conv.event":
             if let e = JSONBridge.decode(ConversationEvent.self, from: payload) { onConversationEvent(e, live: true) }
@@ -883,12 +1051,16 @@ final class AppStore {
     private func resyncOnce() async {
         guard status == .ready else { return }
         let stamp = sessionStamp
+        let light = lightResync
+        lightResync = false
+        resyncRunningLight = light
+        defer { resyncRunningLight = false }
         do {
             try requireSession(stamp)
             invalidateKnownWaPrivacy()
             _ = try? await waAccounts()
             try requireSession(stamp)
-            if !waPrivacy.knownAccounts.isEmpty || Date().timeIntervalSince(lastBootstrapAt) > 3 { try await loadBootstrap() }
+            if !waPrivacy.knownAccounts.isEmpty || (!light && Date().timeIntervalSince(lastBootstrapAt) > 3) { try await loadBootstrap() }
             try requireSession(stamp)
             Task { await loadOpenIssues() }
             Task { await loadScheduled() }
@@ -904,18 +1076,24 @@ final class AppStore {
             }
         } catch {}
         guard stamp == sessionStamp, !Task.isCancelled else { return }
+        pending = SendQueue.hurry(pending)
         scheduleFlush(0)
     }
 
     private func onAccountEvent(_ e: AccountEvent) {
         switch e {
         case .scopeChanged:
+            scopeRevision += 1
             scheduleBootstrap()
             // Grupos nuevos o invitaciones aceptadas: sus asuntos abiertos van bajo cada grupo.
             Task { await loadOpenIssues() }
-        case .readUpdated(let id, let seq, let revision):
+        case .readUpdated(let id, let seq, let revision, let unreadMentions):
             if revision == nil, readRevision(id) >= 0 { scheduleBootstrap(); return }
-            _ = applyConfirmedRead(id, seq: seq, revision: revision, legacyRevision: readRevision(id))
+            if applyConfirmedRead(id, seq: seq, revision: revision, legacyRevision: readRevision(id), unreadMentions: unreadMentions),
+               seq >= (meta(id)?.lastMessageSeq ?? Int.max) {
+                readFailures.remove(id)
+                AppFeedback.shared.clearNotifications(conversationId: id)
+            }
         case .reminderDue(let r):
             reminders = (reminders.filter { $0.id != r.id } + [r]).sorted { $0.remindAt < $1.remindAt }
             remindersDue += 1
@@ -934,6 +1112,7 @@ final class AppStore {
                                       subtitle: conv.flatMap { $0.kind == .direct ? nil : Naming.notificationTitle(d, $0) },
                                       body: e.start.formatted(date: .omitted, time: .shortened))
         case .prefsUpdated: scheduleBootstrap()
+        case .communityUpdated(let id): communityChanged(id)
         case .whatsappUpdated:
             waRevision += 1
             Task { [weak self] in guard let self else { return }; _ = try? await self.waAccounts(); self.scheduleBootstrap() }
@@ -1092,14 +1271,18 @@ final class AppStore {
     }
 
     /// Sonido sólo para el mensaje concreto aplicado; avisos locales se consumen en willPresent.
-    private func announce(_ msg: MessageDTO) {
+    func announce(_ msg: MessageDTO) {
+        if let alias = msg.anon {
+            if isOwnAlias(msg) { namedOK.remove(msg.conversationId); return }
+            if meta(msg.conversationId)?.anonAllowed == true, checkedAliases.insert(alias.key).inserted { Task { await announceAlias(msg) }; return }
+        }
         guard let d = data, let c = meta(msg.conversationId), !announced.contains(msg.id) else { return }
         let outcome = NotifyRule.incoming(.init(
-            mine: msg.authorId == d.me.id, system: msg.isSystem, blocked: blockedUserIds.contains(msg.authorId),
+            mine: isMine(msg), system: msg.isSystem, blocked: blockedUserIds.contains(msg.authorId),
             openAndActive: messageIsVisible(msg.id, in: msg.conversationId),
             muted: c.isMuted, mutedForever: MentionText.mutedForever(c),
             mentionsMe: MentionText.mentionsMe(msg.mentions, me: d.me.id, authorId: msg.authorId), dnd: foregroundSilenced))
-        let author = Naming.person(d, msg.authorId)?.name ?? L("common.participant")
+        let author = msg.anon?.signature ?? Naming.author(d, msg) ?? L("common.participant")
         // Sonido del chat (docs/SONIDOS.md): el suyo, el predeterminado o ninguno; la mención, una quinta más aguda.
         let sound = soundFor(c)
         switch outcome {
@@ -1169,7 +1352,7 @@ final class AppStore {
         guard let c = meta(m.conversationId), m.seq > c.lastMessageSeq else { return false }
         // Se lee antes: dentro del closure `data` está en acceso exclusivo y leer `me` aborta.
         let myId = me?.id
-        let mine = m.authorId == myId
+        let mine = isMine(m)
         patchMeta(c.id) {
             $0.lastMessageSeq = m.seq
             $0.lastMessageAt = m.createdAt
@@ -1191,8 +1374,8 @@ final class AppStore {
         switch e {
         case .messageCreated(_, _, let m), .messageUpdated(_, _, let m):
             local.messages = AppStore.upsert(local.messages, m)
-        case .membersChanged(let id, _, let ids, let admins):
-            patchMeta(id) { $0.memberIds = ids; if let admins { $0.adminIds = admins } }
+        case .membersChanged(let id, _, let ids, let admins, let tags):
+            patchMeta(id) { $0.memberIds = ids; if let admins { $0.adminIds = admins }; if let tags { $0.memberTags = tags } }
             scheduleBootstrap()
         case .issueUpdated, .pinsChanged, .topicsChanged, .calendarUpdated, .callUpdated, .mailUpdated:
             break // sus efectos van en sideEffects (también sin mensajes cargados)
@@ -1239,27 +1422,28 @@ final class AppStore {
 
     // MARK: - Conversaciones
 
-    func meta(_ id: String) -> ConversationDTO? { data?.conversations.first { $0.id == id } }
+    func meta(_ id: String) -> ConversationDTO? { data?.conversation(id: id) }
 
     func patchMeta(_ id: String, _ f: (inout ConversationDTO) -> Void) {
-        guard let i = data?.conversations.firstIndex(where: { $0.id == id }) else { return }
+        guard let i = data?.conversationIndex(id: id) else { return }
         // Copia, cambio y escritura: el closure puede leer el store (`me`, `data`) sin abrir un acceso exclusivo a `data`
         // (leerlo dentro de `f(&data!…)` aborta por exclusividad de Swift).
         var c = data!.conversations[i]
         f(&c)
-        guard let j = data?.conversations.firstIndex(where: { $0.id == id }) else { return }
+        guard let j = data?.conversationIndex(id: id) else { return }
         data!.conversations[j] = c
         scheduleBadge()
     }
 
-    /// Badge del ícono = no leídos de las conversaciones NO silenciadas (igual que el servidor).
-    var badgeCount: Int { Naming.unreadCount(data?.conversations ?? []) }
+    /// Número del ícono: chats por leer (InboxCount), el mismo de la barra y del que manda el servidor en los avisos.
+    var badgeCount: Int { data.map { InboxCount.totals($0, wa: waInbox, workOnly: waWorkOnly).all } ?? 0 }
 
     func scheduleBadge() {
-        badgeTask?.cancel()
+        guard badgeTask == nil else { return }
         badgeTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 300_000_000)
-            guard let self, !Task.isCancelled else { return }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+            guard let self else { return }
+            self.badgeTask = nil
             try? await UNUserNotificationCenter.current().setBadgeCount(self.status == .ready ? self.badgeCount : 0)
         }
     }
@@ -1440,44 +1624,47 @@ final class AppStore {
         readTasks[id]?.cancel(); readTasks[id] = nil; readTargets[id] = nil
     }
 
-    /// Debounce candidates without moving the local cursor until the server confirms this exact sequence.
+    /// Agrupa filas sin reiniciar el reloj al desplazarse. Hay a lo sumo una petición por chat en curso
+    /// y una secuencia pendiente. El globo cambia solo tras la confirmación HTTP o del socket.
     func markRead(_ id: String, upTo: Int? = nil) {
         guard let c = meta(id) else { return }
         let target = min(upTo ?? c.lastMessageSeq, c.lastMessageSeq)
         guard target > max(c.lastReadSeq, readTargets[id] ?? 0) else { return }
-        let stamp = sessionStamp
         readTargets[id] = target
-        readTasks[id]?.cancel()
+        guard readTasks[id] == nil else { return }
+        let stamp = sessionStamp
         readTasks[id] = Task { @MainActor [weak self] in
             guard let self else { return }
             defer {
-                if stamp == self.sessionStamp, self.readTargets[id] == target { self.readTargets[id] = nil; self.readTasks[id] = nil }
+                if stamp == self.sessionStamp, !Task.isCancelled { self.readTargets[id] = nil; self.readTasks[id] = nil }
             }
-            do {
-                try await Task.sleep(nanoseconds: 400_000_000)
-                try self.requireSession(stamp)
-                let priorRevision = self.readRevision(id)
-                let result: LastRead = try await self.api.request("/conversations/\(id)/read", method: "POST", json: ["seq": target])
-                try self.requireSession(stamp)
-                let confirmed = result.lastReadSeq ?? target
-                let previous = self.meta(id)?.lastReadSeq ?? confirmed
-                guard self.applyConfirmedRead(id, seq: confirmed, revision: result.readRevision, legacyRevision: priorRevision) else { return }
-                let newlySeenMentions = (self.conversations[id]?.messages ?? []).filter {
-                    $0.seq > previous && $0.seq <= confirmed && $0.deletedAt == nil && MentionText.mentionsMe($0.mentions, me: stamp.userId ?? "", authorId: $0.authorId)
-                }.count
-                self.patchMeta(id) {
-                    if confirmed < $0.lastMessageSeq { $0.unreadMentions = max(0, $0.unreadMentions - newlySeenMentions) }
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 180_000_000)
+                guard !Task.isCancelled, stamp == self.sessionStamp, let target = self.readTargets[id],
+                      let conversation = self.meta(id), target > conversation.lastReadSeq else { return }
+                do {
+                    let priorRevision = self.readRevision(id)
+                    let result: LastRead = try await self.api.request("/conversations/\(id)/read", method: "POST", json: ["seq": target])
+                    try self.requireSession(stamp)
+                    let confirmed = result.lastReadSeq ?? target
+                    if self.applyConfirmedRead(id, seq: confirmed, revision: result.readRevision,
+                                               legacyRevision: priorRevision, unreadMentions: result.unreadMentions) {
+                        self.readFailures.remove(id)
+                        if confirmed >= (self.meta(id)?.lastMessageSeq ?? Int.max) { AppFeedback.shared.clearNotifications(conversationId: id) }
+                    }
+                } catch {
+                    guard !Task.isCancelled, stamp == self.sessionStamp else { return }
+                    if target > (self.meta(id)?.lastReadSeq ?? Int.max) { self.readFailures.insert(id) }
                 }
-                self.readFailures.remove(id)
-                if confirmed >= (self.meta(id)?.lastMessageSeq ?? Int.max) { AppFeedback.shared.clearNotifications(conversationId: id) }
-            } catch {
-                if stamp == self.sessionStamp, !Task.isCancelled { self.readFailures.insert(id) }
+                guard (self.readTargets[id] ?? 0) > target else { return }
             }
         }
     }
 
     /// Aviso de "escribiendo", como máximo cada 2 s.
     func userIsTyping(_ id: String) {
+        // Donde se puede escribir en anónimo no se avisa ni se muestra: «escribiendo…» diría quién es.
+        guard meta(id)?.anonAllowed != true else { return }
         let now = Date()
         if let last = lastTypingSent[id], now.timeIntervalSince(last) < 2 { return }
         lastTypingSent[id] = now
@@ -1485,9 +1672,9 @@ final class AppStore {
     }
 
     func typingNames(_ id: String) -> [String] {
-        guard let d = data else { return [] }
+        guard let d = data, let writing = typing[id], d.conversation(id: id)?.anonAllowed != true else { return [] }
         let now = Date()
-        return (typing[id] ?? []).filter { $0.until > now }.compactMap { Naming.person(d, $0.userId)?.name }
+        return writing.filter { $0.until > now }.compactMap { Naming.person(d, $0.userId)?.name }
     }
 
     // MARK: - Envío con cola persistente
@@ -1501,6 +1688,14 @@ final class AppStore {
         let (text, mentionsTrimmed) = MentionText.trimmed(body, mentions: mentions)
         // Con adjuntos el texto puede ir vacío.
         guard !text.isEmpty || !attachments.isEmpty || !forwardAttachments.isEmpty else { return nil }
+        // Nada sale con mi nombre sin preguntar donde se puede escribir en anónimo: aquí pasa todo lo que se envía.
+        if needsNameConsent(conversationId) {
+            withName(conversationId) { [weak self] in
+                _ = self?.send(conversationId, body: body, replyTo: replyTo, forwarded: forwarded, attachments: attachments, forwardAttachments: forwardAttachments,
+                               mentions: mentions, topicId: topicId, viewOnce: viewOnce, clientMessageId: clientMessageId)
+            }
+            return nil
+        }
         let p = PendingMessage(clientMessageId: clientMessageId, conversationId: conversationId, body: text, replyTo: replyTo,
                                forwarded: forwarded, attachmentIds: attachments.isEmpty ? nil : attachments.map(\.id),
                                forwardAttachmentIds: forwardAttachments.isEmpty ? nil : forwardAttachments.map(\.id),
@@ -1508,13 +1703,17 @@ final class AppStore {
                                mentions: mentionsTrimmed.isEmpty ? nil : MentionText.valid(mentionsTrimmed, in: text),
                                topicId: topicId, viewOnce: viewOnce ? true : nil, createdAt: ISODate.string(), attempts: 0, status: .pending, error: nil, nextAttemptAt: 0)
         Donations.donate(self, conversationId: conversationId)
+        SentRows.note(clientMessageId)
         // Primero se guarda localmente: si la app se cierra, el mensaje sigue en la cola.
-        savePending(pending + [p])
+        savePending(SendQueue.hurry(pending, in: conversationId) + [p])
         scheduleFlush(0)
         return p
     }
 
     func retry(_ clientMessageId: String) {
+        if let p = pending.first(where: { $0.clientMessageId == clientMessageId }), needsNameConsent(p.conversationId) {
+            return withName(p.conversationId) { [weak self] in self?.retry(clientMessageId) }
+        }
         savePending(pending.map { var p = $0; if p.clientMessageId == clientMessageId { p.status = .pending; p.nextAttemptAt = 0; p.error = nil }; return p })
         scheduleFlush(0)
     }
@@ -1547,13 +1746,16 @@ final class AppStore {
         guard !flushing, status == .ready else { return }
         flushing = true
         defer { flushing = false }
+        // Primero en disco y después a la red: lo guardado se escribe fuera del hilo principal (CH035) y aquí se espera.
+        await outbox.drained()
+        let owner = me?.id
+        var offlineUntil: Double?
         // En orden: dentro de una conversación, los mensajes salen uno tras otro.
-        for p in pending {
-            guard p.status != .failed, p.nextAttemptAt <= Date().timeIntervalSince1970 * 1000 else { continue }
-            guard pending.contains(where: { $0.clientMessageId == p.clientMessageId }) else { continue }
+        while offlineUntil == nil, status == .ready, me?.id == owner, let p = SendQueue.next(pending, now: Date().timeIntervalSince1970 * 1000) {
             updatePending(p.clientMessageId) { $0.status = .sending }
             do {
                 let message = try await deliver(p)
+                guard me?.id == owner else { return }
                 feedback?.playSend()
                 if var local = conversations[p.conversationId], local.loaded {
                     local.messages = AppStore.upsert(local.messages, message)
@@ -1562,19 +1764,24 @@ final class AppStore {
                 bumpMeta(message)
                 savePending(pending.filter { $0.clientMessageId != p.clientMessageId })
             } catch {
+                guard me?.id == owner else { return }
                 let e = error as? ApiRequestError
                 let permanent = e?.permanent ?? false
                 let attempts = p.attempts + 1
                 let backoff = min(30_000, 500 * pow(2, Double(attempts))) * (0.5 + Double.random(in: 0..<1))
+                let again = Date().timeIntervalSince1970 * 1000 + backoff
                 updatePending(p.clientMessageId) {
                     $0.attempts = attempts
                     if permanent { $0.status = .failed; $0.error = e.map(L10n.errorText) }
-                    else { $0.status = .pending; $0.nextAttemptAt = Date().timeIntervalSince1970 * 1000 + backoff }
+                    else { $0.status = .pending; $0.nextAttemptAt = again }
                 }
-                if !permanent { savePending(pending); scheduleFlush(backoff / 1000); return }
+                // Sin red no vale la pena probar los demás; si el servidor falla con uno solo, los otros chats siguen.
+                if !permanent, e?.isNetwork ?? true { offlineUntil = again }
             }
         }
+        guard status == .ready, me?.id == owner else { return }
         savePending(pending)
+        if let at = offlineUntil ?? SendQueue.wake(pending) { scheduleFlush(max(0, at / 1000 - Date().timeIntervalSince1970)) }
     }
 
     private func updatePending(_ id: String, _ f: (inout PendingMessage) -> Void) {
@@ -1674,8 +1881,25 @@ final class AppStore {
             return
         }
         guard !SSOCallback.isReserved(url), let link = DeepLink.parse(url) else { return }
-        if case .conversation(let id) = link, let seq = DeepLink.messageSeq(url) { jumpTo[id] = seq }
         handle(link)
+    }
+
+    /// Mantiene la pila y el panel de origen cuando el enlace apunta al chat que se está leyendo.
+    func openChatLink(_ url: URL, in conversationId: String) -> Bool {
+        guard let link = DeepLink.fromChat(url) else { return false }
+        if case .conversation(let id, let seq) = link, id == conversationId, meta(id) != nil {
+            linkAwaitingRefresh = nil
+            if let seq { queueMessageJump(id, seq: seq, fromLink: true) }
+        } else {
+            handle(link)
+        }
+        return true
+    }
+
+    private func queueMessageJump(_ id: String, seq: Int, topicId: String? = nil, fromLink: Bool = false) {
+        jumpTopic[id] = topicId
+        jumpToMessage[id] = nil
+        jumpTo[id] = MessageJump(seq: seq, fromLink: fromLink)
     }
 
     func handle(_ link: DeepLink) {
@@ -1684,7 +1908,11 @@ final class AppStore {
             // La vista previa es pública: se muestra aunque no haya sesión.
             inviteToken = token
         case .signup(let org):
-            if status == .ready { return }
+            // Con sesión (abierta o por abrir) es una invitación más, como en la web.
+            if status == .ready || (status != .anonymous && api.hasStoredSession) {
+                if let org { inviteToken = org }
+                return
+            }
             signupOrgToken = org
             showSignup = true
         case .share(let text):
@@ -1711,11 +1939,10 @@ final class AppStore {
     /// Push (mensaje, mención, reacción) o aviso in-app: abre la conversación y salta al mensaje, filtrada en su tema (1.7.5).
     /// Con `seq` se salta directo; si no, se resuelve el seq por id al abrir. `topicId` (si el push lo trae) es la pista del tema.
     func openMessage(_ conversationId: String, messageId: String, seq: Int? = nil, topicId: String? = nil) {
-        if let topicId { jumpTopic[conversationId] = topicId } else { jumpTopic[conversationId] = nil }
         if let seq {
-            jumpToMessage[conversationId] = nil
-            jumpTo[conversationId] = seq
+            queueMessageJump(conversationId, seq: seq, topicId: topicId)
         } else {
+            jumpTopic[conversationId] = topicId
             jumpToMessage[conversationId] = messageId
         }
         handle(.conversation(conversationId))
@@ -1723,49 +1950,104 @@ final class AppStore {
 
     /// Push «te asignó una tarea»: abre el asunto; con `inChat`, encima de su chat; si no, solo el asunto (no leo el chat).
     func openIssue(_ issueId: String, conversationId: String, inChat: Bool) {
-        guard status == .ready, let d = data else { pendingIssue = PendingIssue(id: issueId, conversationId: conversationId, inChat: inChat); return }
-        if inChat, let c = d.conversations.first(where: { $0.id == conversationId }) {
-            if c.kind.isChat { tab = .dms; dmsPath = [.conversation(c.id), .issue(issueId)] } else { tab = .home; homePath = [.conversation(c.id), .issue(issueId)] }
-        } else {
-            tab = .issues
-            issuesPath = [.issue(issueId)]
-        }
-        Task { _ = try? await issueDetail(issueId) }
+        handle(.issue(issueId, conversationId: inChat ? conversationId : nil))
     }
-
-    struct PendingIssue: Equatable { var id: String; var conversationId: String; var inChat: Bool }
 
     /// Si no hay sesión se guarda y se abre al entrar.
-    func rememberAfterLogin(_ link: DeepLink) { pendingLink = link }
+    func rememberAfterLogin(_ link: DeepLink?) { pendingLink = link }
 
-    private func consumePendingLink() {
-        if let i = pendingIssue { pendingIssue = nil; openIssue(i.id, conversationId: i.conversationId, inChat: i.inChat) }
-        guard let l = pendingLink else { return }
-        pendingLink = nil
-        navigate(to: l)
+    /// Lo pide la pantalla de entrar, una sola vez: crear la cuenta ya lo encuentra listo.
+    func loadSignupOptions() async {
+        guard signupOptions == nil else { return }
+        if let o: SignupOptionsDTO = try? await api.publicRequest(AuthRoutes.signupOptions) { signupOptions = o }
     }
 
-    func navigate(to link: DeepLink) {
+    /// La invitación con la que llegó quien todavía no ha entrado.
+    var waitingInvite: String? { if case .invite(let token) = pendingLink { token } else { nil } }
+
+    /// De qué enlace viene quien crea su cuenta. El servidor lo necesita: con el enlace de un grupo entra también quien usa un
+    /// correo personal, y sin él lo rechaza.
+    private func arrival(_ orgToken: String?) -> String? {
+        func path(_ s: String) -> String { s.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) ?? s }
+        return orgToken.map { "/signup?org=" + path($0) } ?? waitingInvite.map { "/invite/" + path($0) }
+    }
+
+    nonisolated static func groupAfterSignup(_ next: String?) -> String? {
+        guard let next, next.hasPrefix("/c/") else { return nil }
+        let id = next.dropFirst(3).prefix { !"/?#".contains($0) }
+        return !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" } ? String(id) : nil
+    }
+
+    private func consumePendingLink() {
+        let joins = joinOnEntry
+        joinOnEntry = nil
+        guard let l = pendingLink else { return }
+        pendingLink = nil
+        guard case .invite(let token) = l, token == joins else { navigate(to: l); return }
+        // Crear la cuenta desde una invitación es aceptarla. Si algo falla, su pantalla dice qué pasó.
+        let stamp = sessionStamp
+        Task {
+            do { try await acceptInvitation(token) } catch { if stamp == sessionStamp { inviteToken = token } }
+        }
+    }
+
+    /// Enlace que espera una vuelta de `/bootstrap` antes de abrirse (ver `navigate(to:refreshed:)`). Otro enlace lo reemplaza.
+    @ObservationIgnored private var linkAwaitingRefresh: DeepLink?
+
+    /// CH109: la lista local puede ir atrasada (pintada desde la caché, o de vuelta del segundo plano sin el aviso
+    /// `scope.changed`): un chat o hilo recién creado aún no está. Antes de decir «no tienes acceso» se pide la lista
+    /// al servidor una vez; solo si sigue sin estar, sale el aviso.
+    func navigate(to link: DeepLink, refreshed: Bool = false) {
         guard status == .ready, let d = data else { pendingLink = link; return }
+        linkAwaitingRefresh = nil
+        func refreshThenRetry() -> Bool {
+            guard !refreshed else { return false }
+            linkAwaitingRefresh = link
+            let stamp = sessionStamp
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                try? await self.loadBootstrap()
+                guard stamp == self.sessionStamp, self.linkAwaitingRefresh == link else { return }
+                self.navigate(to: link, refreshed: true)
+            }
+            return true
+        }
         switch link {
-        case .conversation(let id):
+        case .conversation(let id, let seq):
             guard let c = d.conversations.first(where: { $0.id == id }) else {
+                if refreshThenRetry() { return }
                 alert = AppAlert(title: L("link.noAccess"), message: nil)
                 return
             }
+            // El destino viaja con el enlace durante el login y el refresco, hasta confirmar el acceso.
+            if let seq { queueMessageJump(id, seq: seq, fromLink: true) }
+            cardsLeft += 1
             // Directos, chats y sidechats viven en DMs; los grupos, en Grupos.
             if c.kind.isChat { tab = .dms; dmsPath = [.conversation(id)] } else { tab = .home; homePath = [.conversation(id)] }
         case .workspace(let id):
             guard d.workspaces.contains(where: { $0.id == id }) else {
+                if refreshThenRetry() { return }
                 alert = AppAlert(title: L("link.noAccessSpace"), message: nil)
                 return
             }
             tab = .home
-            homePath = []
-            workspaceFilter = id
+            // Una comunidad tiene su propia pantalla; un espacio, sus grupos en la lista.
+            let community = d.workspaces.contains { $0.id == id && $0.isCommunity }
+            homePath = community ? [.community(id)] : []
+            workspaceFilter = community ? nil : id
         case .invite(let t): inviteToken = t
         case .signup: break
         case .issues: tab = .issues; issuesPath = []
+        case .issue(let issueId, let conversationId):
+            // Como en el aviso de tarea, un enlace al asunto no concede acceso al chat.
+            if let conversationId, let c = d.conversations.first(where: { $0.id == conversationId }) {
+                if c.kind.isChat { tab = .dms; dmsPath = [.conversation(c.id), .issue(issueId)] }
+                else { tab = .home; homePath = [.conversation(c.id), .issue(issueId)] }
+            } else {
+                tab = .issues
+                issuesPath = [.issue(issueId)]
+            }
+            Task { _ = try? await issueDetail(issueId) }
         case .agenda: tab = .agenda; agendaPath = []
         case .trazo: tab = .home; homePath = [.trazo]
         case .whatsapp: tab = .settings; settingsPath = [.whatsapp]
@@ -1791,13 +2073,20 @@ final class AppStore {
             if status == .unreachable { Task { await start() } }
             return
         }
+        // APNs puede haber cambiado el globo mientras la app estaba en segundo plano. Al volver
+        // rápidamente, el socket sigue conectado y la resincronización no siempre pide el bootstrap.
+        scheduleBadge()
+        // Antes de `reconnectNow`: interesa si el socket seguía conectado al volver.
+        let away = backgroundedAt.map { Date().timeIntervalSince($0) } ?? 0
+        backgroundedAt = nil
+        lightResync = ResyncRule.skipBootstrap(away: away, socketConnected: socket.state == .connected, waAccounts: false)
         socket.reconnectNow()
         resumePendingShareHandoff()
         Task { await retryPushRegistration() }
         Task { await resync() }
     }
 
-    func enteredBackground() { appActive = false; invalidateKnownWaPrivacy(); saveSnapshotNow() }
+    func enteredBackground() { namedOK = []; appActive = false; backgroundedAt = Date(); invalidateKnownWaPrivacy(); saveSnapshotNow() }
 
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }

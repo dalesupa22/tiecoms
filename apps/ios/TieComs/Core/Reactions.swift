@@ -115,7 +115,7 @@ enum Reactions {
 
     /// 👀 y ✅ con acción para la gente de mi empresa (activas por defecto).
     static func actionsEnabled(_ d: BootstrapDTO) -> Bool {
-        Naming.org(d, d.me.primaryOrgId)?.reactionActions ?? true
+        d.me.primaryOrgId.flatMap { d.organization(id: $0) }?.reactionActions ?? true
     }
 }
 

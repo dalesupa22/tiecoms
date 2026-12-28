@@ -747,6 +747,7 @@ struct MailDetailView: View {
             if let c = try? await store.mailComments(emailId) { comments = c }
             else if comments == nil { comments = store.mails[emailId]?.lastComments ?? [] }
         }
+        .officeEditorHost()
         .quickLookPreview($fileURL)
         .sheet(item: Binding(get: { shareURL.map { IdentifiedURL(url: $0) } }, set: { shareURL = $0?.url })) { u in ActivityView(items: [u.url]) }
     }

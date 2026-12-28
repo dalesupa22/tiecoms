@@ -188,7 +188,7 @@ final class V8VoiceNotificationTests: XCTestCase {
     private func boot() throws -> BootstrapDTO {
         try dec(BootstrapDTO.self, #"""
         {"contract":"2026-09-26","serverTime":"","me":{"id":"me","name":"Ana","kind":"human","primaryOrgId":"oA"},
-         "organizations":[{"id":"oA","name":"Xertify","myRole":"owner"},{"id":"oB","name":"Ongoing"},{"id":"oC","name":"Acelera"}],
+         "organizations":[{"id":"oA","name":"Xertify","myRole":"owner"},{"id":"oB","name":"Ongoing"},{"id":"oC","name":"Universidad de los Andes"},{"id":"oD","name":"Kiggu S.A.S."}],
          "workspaces":[
            {"id":"wHome","name":"Xertify","owningOrgId":"oA","organizationIds":["oA"],"memberIds":["me"],"myRole":"member","isOrgHome":true,"createdAt":""},
            {"id":"wRel","name":"Mentorías","owningOrgId":"oA","organizationIds":["oA","oB"],"memberIds":["me"],"myRole":"member","createdAt":""},
@@ -200,8 +200,10 @@ final class V8VoiceNotificationTests: XCTestCase {
            {"id":"g3","workspaceId":"wPend","kind":"group","name":"Pagos","memberIds":["me"]},
            {"id":"g4","workspaceId":"wGuest","kind":"group","name":"Cohorte","memberIds":["me"]},
            {"id":"d1","kind":"direct","memberIds":["me","bob"]},
-           {"id":"m1","kind":"multi","name":"Café","memberIds":["me","bob","col"]}],
-         "people":[{"id":"me","name":"Ana","kind":"human","orgId":"oA"},{"id":"bob","name":"Bob","kind":"human","orgId":"oB"},{"id":"col","name":"Col","kind":"human","orgId":"oA"}]}
+           {"id":"m1","kind":"multi","name":"Café","memberIds":["me","bob","col"]},
+           {"id":"g5","workspaceId":"wRel","kind":"group","name":"Comité","memberIds":["me","bob","eva"]},
+           {"id":"g6","workspaceId":"wRel","kind":"group","name":"Mesa","memberIds":["me","bob","eva","leo"]}],
+         "people":[{"id":"me","name":"Ana","kind":"human","orgId":"oA"},{"id":"bob","name":"Bob","kind":"human","orgId":"oB"},{"id":"col","name":"Col","kind":"human","orgId":"oA"},{"id":"eva","name":"Eva","kind":"human","orgId":"oC"},{"id":"leo","name":"Leo","kind":"human","orgId":"oD"}]}
         """#)
     }
 
@@ -211,7 +213,9 @@ final class V8VoiceNotificationTests: XCTestCase {
         XCTAssertEqual(t("g1"), "Xertify - General", "espacio de mi empresa")
         XCTAssertEqual(t("g2"), "Ongoing - General", "relación: la otra empresa")
         XCTAssertEqual(t("g3"), "Nestlé - Pagos", "relación pendiente: counterpartName")
-        XCTAssertEqual(t("g4"), "Acelera - Cohorte", "tercero: la anfitriona, aunque haya otra empresa")
+        XCTAssertEqual(t("g4"), "Universidad de los Andes - Cohorte", "tercero: la anfitriona, aunque haya otra empresa")
+        XCTAssertEqual(t("g5"), "Ongoing + Los Andes - Comité", "de tres empresas: las otras dos, la de la relación primero")
+        XCTAssertEqual(t("g6"), "Ongoing + 2 - Mesa", "de cuatro: la primera y cuántas faltan")
         XCTAssertEqual(t("d1"), Naming.title(d, d.conversations.first { $0.id == "d1" }!), "directo: sin empresa")
         XCTAssertEqual(t("m1"), "Café", "chat grupal: sin empresa")
     }

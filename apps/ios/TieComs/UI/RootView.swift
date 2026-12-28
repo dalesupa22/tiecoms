@@ -6,6 +6,16 @@ struct RootView: View {
     /// Splash solo en arranque en frío (este estado vive mientras viva el proceso).
     @State private var showSplash = !AppConfig.launchFlag("TCNoSplash")
     @State private var splashSeconds: Double?
+    /// CH102 Comunicados (docs/COMUNICADOS.md): después del splash, lo que mande el panel (escena o html).
+    @State private var announcement: ShownAnnouncement?
+    @State private var announcementAsked = false
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    enum ShownAnnouncement: Equatable {
+        case christmas(ChristmasParams)
+        case html(URL)
+    }
 
     var body: some View {
         @Bindable var store = store
@@ -25,9 +35,22 @@ struct RootView: View {
                 LaunchSplashView(ready: store.status != .loading, short: store.launchedByLink, cached: store.paintedFromCache) { seconds in
                     splashSeconds = seconds
                     withAnimation(.easeOut(duration: 0.2)) { showSplash = false }
+                    maybeShowAnnouncement()
                 }
                 .transition(.opacity)
                 .zIndex(1)
+            }
+            switch announcement {
+            case .christmas(let params):
+                ChristmasIntroView(params: params) { announcement = nil }
+                    .environment(\.locale, L10n.locale)
+                    .zIndex(1.2)
+            case .html(let url):
+                AnnouncementWebView(url: url) { announcement = nil }
+                    .environment(\.locale, L10n.locale)
+                    .zIndex(1.2)
+            case nil:
+                EmptyView()
             }
             // /llamada/<token>: encima de todo (con o sin sesión, también en el arranque en frío). Es una capa y no una
             // hoja: así no choca con otra pantalla presentada (la llamada en curso se minimiza al abrir el enlace).
@@ -40,6 +63,38 @@ struct RootView: View {
             if case .blocked(let info) = update {
                 UpdateBlockedView(info: info) { updates.openUpdate() }.zIndex(2)
             }
+        }
+        .onAppear { if !showSplash { maybeShowAnnouncement() } }
+    }
+
+    /// Al abrir (una vez por proceso): pide los comunicados vigentes y muestra el primero que toque.
+    /// `-TCAnnouncement <id>` fuerza ese (vista previa del panel); `-TCXmas YES`, la escena navideña de siempre sin
+    /// servidor. Las pruebas (unitarias o sin splash) y `-TCNoXmas YES` nunca ven nada.
+    private func maybeShowAnnouncement() {
+        guard !announcementAsked else { return }
+        announcementAsked = true
+        if AppConfig.launchFlag("TCXmas") { announcement = .christmas(.defaults); return }
+        let forced = AppConfig.launchValue("TCAnnouncement").flatMap { $0.isEmpty ? nil : $0 }
+        if forced == nil {
+            guard !AppConfig.isRunningUnitTests, !AppConfig.launchFlag("TCNoSplash"), !AppConfig.launchFlag("TCNoXmas") else { return }
+        }
+        let baseURL = store.api.baseURL
+        let signedIn = store.status == .ready
+        let dark = colorScheme == .dark, still = reduceMotion
+        Task {
+            let list = await AnnouncementsLoader.load(baseURL: baseURL, signedIn: signedIn)
+            let now = Date()
+            guard let a = AnnouncementPicker.pick(list, now: now, defaults: .standard, forcedId: forced) else { return }
+            let shown: ShownAnnouncement
+            if a.kind == .html, let frame = a.frameUrl,
+               let url = AnnouncementWebView.frameURL(baseURL: baseURL, frameUrl: frame, lang: L10n.lang, dark: dark, reducedMotion: still) {
+                shown = .html(url)
+            } else if let p = a.christmas {
+                shown = .christmas(p)
+            } else { return }
+            // Se marca como visto al empezar a mostrarlo (la vista previa forzada no cuenta).
+            if forced == nil { AnnouncementPicker.markSeen(a, now: now, defaults: .standard) }
+            announcement = shown
         }
     }
 
@@ -117,13 +172,20 @@ struct MainView: View {
     /// Pestañas ya abiertas en la barra propia (se crean al visitarlas y conservan su pila).
     @State private var visited: Set<AppTab> = []
     @State private var keyboardVisible = false
+    /// Chats por leer, memorizados por sus entradas.
+    struct TotalsKey: Equatable { var d: BootstrapDTO; var wa: [WaChatDTO]; var workOnly: Bool }
+    @State private var totals = Memo<TotalsKey, InboxCount>()
 
     var body: some View {
         @Bindable var store = store
-        let d = store.data
+        // Con una pantalla empujada (un chat) la barra no se ve: la raíz sigue la copia agrupada del store y no se
+        // vuelve a evaluar —con los contadores de las pestañas— por cada mensaje (CH035).
+        let d = store.data(visible: store.currentPath.isEmpty)
         // Barra propia (con llamadas son 6 pestañas y el TabView del sistema pondría «Más» en iPhone): solo íconos, salvo «DMs».
         tabShell(d, tabs: AppTab.allCases.filter { $0 != .calls || d?.callsEnabled == true })
             .onAppear { Perf.mark("list.visible") }
+            // Cuánto dura cada toque: de eso depende que el nombre de una empresa abra su perfil o el chat (Core/NameTap.swift).
+            .background(TouchWatcher().accessibilityHidden(true))
         // Cada minuto: la ventana de «No molestar todas las noches» (lunita y avisos) entra y sale sola.
         .task {
             while !Task.isCancelled {
@@ -138,8 +200,8 @@ struct MainView: View {
             if let hit = RemoteImageCache.shared.object(forKey: url as NSURL) { myPhoto = hit; return }
             guard let (data, resp) = try? await RemoteImageCache.session.data(from: url),
                   (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-                  let img = UIImage(data: data) else { return }
-            RemoteImageCache.shared.setObject(img, forKey: url as NSURL)
+                  let img = await RemoteImageCache.decode(data) else { return }
+            RemoteImageCache.store(img, for: url)
             myPhoto = img
         }
         .overlay(alignment: .bottomTrailing) {
@@ -147,7 +209,7 @@ struct MainView: View {
             if let me = d?.me.id, assistantBubbleVisible {
                 AssistantBubble(model: assistant)
                     .padding(.trailing, 14).padding(.bottom, Self.bubbleBottom)
-                    .onAppear { assistant.bind(me); assistant.apiRef = store.api }
+                    .onAppear { assistant.bind(me); assistant.apiRef = store.api; assistant.confirmName = { [weak store] in try await store?.requireName(target: $0) } }
                     .onChange(of: me) { _, id in assistant.bind(id) }
             }
         }
@@ -170,6 +232,7 @@ struct MainView: View {
         .onChange(of: store.ggSide.openGeneral) { _, _ in
             if let me = d?.me.id { assistant.bind(me) }
             assistant.apiRef = store.api
+            assistant.confirmName = { [weak store] in try await store?.requireName(target: $0) }
             assistant.present(listen: false)
         }
         .overlay(alignment: .bottom) { ToastView() }
@@ -205,30 +268,36 @@ extension MainView {
         @Bindable var store = store
         switch t {
         case .home:
-            NavigationStack(path: $store.homePath) { HomeView().assistantListMargin().routes() }.issueSheets(host: "tab.home").appTextSize()
+            NavigationStack(path: $store.homePath) { HomeView().assistantListMargin().routes() }.issueSheets(host: "tab.home").companySheets().appTextSize()
         case .dms:
-            NavigationStack(path: $store.dmsPath) { DMsView().assistantListMargin().routes() }.issueSheets(host: "tab.dms").appTextSize()
+            NavigationStack(path: $store.dmsPath) { DMsView().assistantListMargin().routes() }.issueSheets(host: "tab.dms").companySheets().appTextSize()
         case .issues:
-            NavigationStack(path: $store.issuesPath) { IssuesScreen(hub: true).assistantListMargin().routes() }.issueSheets(host: "tab.issues").appTextSize()
+            NavigationStack(path: $store.issuesPath) { IssuesScreen(hub: true).assistantListMargin().routes() }.issueSheets(host: "tab.issues").companySheets().appTextSize()
         case .agenda:
-            NavigationStack(path: $store.agendaPath) { AgendaScreen().assistantListMargin().routes() }.issueSheets(host: "tab.agenda").appTextSize()
+            NavigationStack(path: $store.agendaPath) { AgendaScreen().assistantListMargin().routes() }.issueSheets(host: "tab.agenda").companySheets().appTextSize()
         case .calls:
-            NavigationStack(path: $store.callsPath) { CallsScreen().assistantListMargin().routes() }.issueSheets(host: "tab.calls").appTextSize()
+            NavigationStack(path: $store.callsPath) { CallsScreen().assistantListMargin().routes() }.issueSheets(host: "tab.calls").companySheets().appTextSize()
         case .settings:
-            NavigationStack(path: $store.settingsPath) { SettingsView().assistantListMargin().routes() }.issueSheets(host: "tab.settings").appTextSize()
+            NavigationStack(path: $store.settingsPath) { SettingsView().assistantListMargin().routes() }.issueSheets(host: "tab.settings").companySheets().appTextSize()
         }
     }
 
     fileprivate func youIcon(_ d: BootstrapDTO?) -> UIImage {
-        TabAvatar.image(name: d?.me.name ?? "", photo: myPhoto,
-                        fill: UIColor(d.map { PersonColor.fill($0.me.id) } ?? Theme.bubbleMine),
-                        selected: false, moon: store.dndActive || store.sleepActive)
+        TabAvatar.memoized(name: d?.me.name ?? "", photo: myPhoto,
+                           fill: UIColor(d.map { PersonColor.fill($0.me.id) } ?? Theme.bubbleMine), fillId: d?.me.id ?? "",
+                           selected: false, moon: store.dndActive || store.sleepActive)
+    }
+
+    /// Chats por leer de Grupos y DMs. Se arma una sola vez por cambio, no una por pestaña.
+    private func inboxTotals(_ d: BootstrapDTO?) -> InboxCount {
+        guard let d else { return InboxCount() }
+        return totals(.init(d: d, wa: store.waInbox, workOnly: store.waWorkOnly)) { InboxCount.totals(d, wa: store.waInbox, workOnly: store.waWorkOnly) }
     }
 
     fileprivate func badge(_ t: AppTab, _ d: BootstrapDTO?) -> Int {
         switch t {
-        case .home: return d.map(Naming.groupsUnread) ?? 0
-        case .dms: return d.map(Naming.dmsUnread) ?? 0
+        case .home: return inboxTotals(d).groups
+        case .dms: return inboxTotals(d).dms
         case .issues: return store.myOpenIssues
         case .calls: return store.missedCalls
         default: return 0
@@ -251,6 +320,9 @@ extension MainView {
         // Como hidesBottomBarWhenPushed (y .shell.in-conv de la web): dentro de un chat, un detalle o cualquier pantalla
         // empujada no hay barra, así nunca tapa el compositor. Tampoco con el teclado.
         .safeAreaInset(edge: .bottom, spacing: 0) {
+          // La animación es solo de la barra (CH035). Antes cubría también todas las pilas de navegación: al empujar o
+          // volver, el cambio de área segura se animaba cuadro a cuadro sobre el chat y las listas en plena transición.
+          ZStack {
             if TabBarRule.visible(path: store.currentPath, keyboard: keyboardVisible) {
                 AppTabBar(items: tabs.map { t in
                     AppTabBar.Item(tab: t, label: TabInfo.title(t), symbol: TabInfo.symbol(t), badge: badge(t, d), identifier: "tab.\(TabInfo.id(t))",
@@ -267,8 +339,9 @@ extension MainView {
                         .allowsHitTesting(false)
                 }
             }
+          }
+          .animation(.easeOut(duration: 0.2), value: TabBarRule.visible(path: store.currentPath, keyboard: keyboardVisible))
         }
-        .animation(.easeOut(duration: 0.2), value: TabBarRule.visible(path: store.currentPath, keyboard: keyboardVisible))
         .onChange(of: store.tab, initial: true) { _, t in visited.insert(t) }
         .onChange(of: d?.callsEnabled) { _, on in if on != true, store.tab == .calls { store.tab = .home } }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
@@ -284,7 +357,7 @@ extension MainView {
     }
 
     fileprivate var myPhotoURL: URL? {
-        guard let d = store.data else { return nil }
+        guard let d = store.data(visible: store.currentPath.isEmpty) else { return nil }
         return MediaURL.absolute(Naming.person(d, d.me.id)?.avatarUrl ?? d.me.avatarUrl)
     }
 }
@@ -315,6 +388,7 @@ extension View {
             case .mail(let id, let mode): MailDetailView(emailId: id, mode: mode)
             case .mailBox(let cid): MailBoxScreen(conversationId: cid)
             case .waChat(let c): WaChatView(chat: c)
+            case .community(let id): CommunityView(communityId: id)
             }
         }
     }
@@ -339,7 +413,7 @@ struct ToastView: View {
                         store.toast = nil; store.toastUndo = nil
                         undo()
                     } label: {
-                        Text(L("issue.undo")).font(.subheadline.weight(.bold)).foregroundStyle(Theme.orangeLight)
+                        Text(store.toastAction ?? L("issue.undo")).font(.subheadline.weight(.bold)).foregroundStyle(Theme.orangeLight)
                             .frame(minHeight: 44).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
@@ -347,8 +421,8 @@ struct ToastView: View {
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, undo == nil ? 10 : 2)
-            .background(Capsule().fill(Theme.ink.opacity(0.92)))
-            .padding(.bottom, inSheet ? 16 : 64)
+            .background(Capsule().fill(Theme.ink.opacity(0.94)).overlay(Capsule().strokeBorder(.white.opacity(0.16))).shadow(color: .black.opacity(0.25), radius: 12, y: 4))
+            .padding(.bottom, inSheet ? 16 : max(64, (store.chatBar?.height ?? 0) + 12))
             .padding(.horizontal, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
             .accessibilityElement(children: .contain)
@@ -460,7 +534,8 @@ struct AppTabBar: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(it.label)
-                .accessibilityValue(it.badge > 0 ? L(it.missed ? "calls.missedN" : "a11y.unread", ["n": it.badge]) : "")
+                .accessibilityValue(it.badge == 0 ? "" : it.missed ? L("calls.missedN", ["n": it.badge])
+                    : it.tab == .home || it.tab == .dms ? InboxCount.spoken(it.badge) : L("a11y.unread", ["n": it.badge]))
                 .accessibilityAddTraits(on ? [.isSelected] : [])
                 .accessibilityIdentifier(it.identifier)
             }

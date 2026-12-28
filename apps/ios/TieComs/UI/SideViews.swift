@@ -283,12 +283,11 @@ struct SideAnchorBubble: View {
     let d: BootstrapDTO
     let message: MessageDTO
     var body: some View {
-        let author = Naming.person(d, message.authorId)
         let mine = message.authorId == d.me.id
         HStack(alignment: .top, spacing: 8) {
-            Avatar(person: author, org: Naming.org(d, author?.orgId), size: 30)
+            AuthorFace(d: d, message: message, size: 30)
             VStack(alignment: .leading, spacing: 3) {
-                Text(author?.name ?? "").font(.caption.weight(.semibold)).foregroundStyle(PersonColor.text(message.authorId))
+                Text(Naming.author(d, message) ?? "").font(.caption.weight(.semibold)).foregroundStyle(message.authorInk)
                 Text(message.body.isEmpty ? L10n.messagePreview(message) : message.body)
                     .font(.body).lineLimit(5)
                     .foregroundStyle(mine ? .white : Theme.textPrimary)
@@ -332,6 +331,8 @@ struct SidePanel: View {
             anchorCard
             ConversationView(conversationId: sideId, embedded: true)
         }
+        // El panel va encima del chat: los perfiles que se abran desde él los presenta él mismo.
+        .companySheets()
         .background(Theme.background)
         .sheet(isPresented: $returning) { ReturnResultSheet(conversationId: sideId) }
         .sheet(isPresented: $adding) { AddMembersSheet(conversationId: sideId) }
@@ -455,12 +456,13 @@ struct SidePanel: View {
             let text = orig.map { $0.body.isEmpty ? L10n.messagePreview($0) : $0.body } ?? (started?["excerpt"] as? String) ?? ""
             let authorId = orig?.authorId ?? (started?["authorId"] as? String)
             let author = authorId.flatMap { Naming.person(d, $0) }
-            let authorName = author?.name ?? (started?["authorName"] as? String) ?? ""
+            let authorName = orig.flatMap { Naming.author(d, $0) } ?? author?.name ?? (started?["authorName"] as? String) ?? ""
             HStack(alignment: .top, spacing: 10) {
-                RoundedRectangle(cornerRadius: 2).fill(authorId.map { PersonColor.text($0) } ?? Theme.orange).frame(width: 3)
+                RoundedRectangle(cornerRadius: 2).fill(orig?.authorInk ?? authorId.map { PersonColor.text($0) } ?? Theme.orange).frame(width: 3)
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        if let author { Avatar(person: author, org: Naming.org(d, author.orgId), size: 20) }
+                        if let orig { AuthorFace(d: d, message: orig, size: 20) }
+                        else if let author { Avatar(person: author, org: Naming.org(d, author.orgId), size: 20) }
                         Text(authorName).font(.caption.weight(.semibold))
                         if let orig { Text(L10n.clock(orig.createdAt)).font(.caption2).foregroundStyle(Theme.textSecondary) }
                         Spacer()

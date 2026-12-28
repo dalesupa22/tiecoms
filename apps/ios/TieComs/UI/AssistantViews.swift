@@ -99,6 +99,7 @@ final class AssistantModel {
 
     func run(_ a: AssistantActionDTO, api: APIClient, editedText: String? = nil) async {
         guard let token = a.token else { return }
+        if a.kind == .sendMessage { do { try await confirmName(a.target) } catch { patch(a.id) { $0.error = L10n.errorText(error) }; return } }
         patch(a.id) { $0.status = .done; $0.error = nil; if let editedText { $0.text = editedText } }
         do {
             let out = try await api.assistantRun(token: token, text: editedText)
@@ -184,6 +185,8 @@ final class AssistantModel {
 
     /// El API de la sesión (lo fija la vista al montarse).
     @ObservationIgnored var apiRef: APIClient?
+    /// Antes de que gg mande algo a mi nombre a un chat donde se escribe en anónimo (AppStore.requireName).
+    @ObservationIgnored var confirmName: (String) async throws -> Void = { _ in }
 }
 
 // MARK: - Burbuja
@@ -286,7 +289,7 @@ struct AssistantPanel: View {
                 .accessibilityIdentifier("assistant.panel")
             }
         }
-        .onAppear { model.apiRef = store.api }
+        .onAppear { model.apiRef = store.api; model.confirmName = { [weak store] in try await store?.requireName(target: $0) } }
         .onDisappear { model.listener.cancel() }
         .alert(L("ai.consentTitle"), isPresented: $model.showConsentPrompt) {
             Button(L("common.cancel"), role: .cancel) { model.cancelConsent() }
@@ -660,6 +663,8 @@ private struct ListeningWave: View {
 /// Chips en varias líneas.
 struct FlowLayout: Layout {
     var spacing: CGFloat = 8
+    /// Cada renglón, en el centro.
+    var centered = false
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         var x: CGFloat = 0, y: CGFloat = 0, row: CGFloat = 0, maxX: CGFloat = 0
@@ -674,13 +679,23 @@ struct FlowLayout: Layout {
     }
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
         var x = bounds.minX, y = bounds.minY, row: CGFloat = 0
+        var line: [(LayoutSubview, CGSize)] = []
+        func put() {
+            var at = centered ? bounds.minX + max(0, bounds.width - (x - spacing - bounds.minX)) / 2 : bounds.minX
+            for (s, size) in line {
+                s.place(at: CGPoint(x: at, y: y), proposal: ProposedViewSize(size))
+                at += size.width + spacing
+            }
+            line = []
+        }
         for s in subviews {
             let size = s.sizeThatFits(ProposedViewSize(width: bounds.width, height: nil))
-            if x > bounds.minX && x + size.width > bounds.maxX { x = bounds.minX; y += row + spacing; row = 0 }
-            s.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            if x > bounds.minX && x + size.width > bounds.maxX { put(); x = bounds.minX; y += row + spacing; row = 0 }
+            line.append((s, size))
             x += size.width + spacing
             row = max(row, size.height)
         }
+        put()
     }
 }
 

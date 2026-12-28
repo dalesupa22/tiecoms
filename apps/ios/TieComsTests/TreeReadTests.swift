@@ -31,13 +31,17 @@ final class TreeReadTests: XCTestCase {
         XCTAssertEqual(t.mentions, 1)
         XCTAssertEqual(t.derivedCount, 2, "la derivada ya leída no cuenta")
         XCTAssertTrue(t.canMarkRead, "el menú ofrece «Marcar como leído», no «Marcar como no leído»")
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 1, "el filtro «No leídos» deja de decir 0")
-        XCTAssertEqual(HomeFilter.mentions.groupCount(d), 1, "la mención del árbol cuenta")
-        XCTAssertEqual(Naming.groupsUnread(d), 11, "globo de Grupos: el mismo número que la fila")
-        let rows = Naming.groupsList(d, tab: .unread)
+        let news = GroupNews(Naming.groupRows(d))
+        XCTAssertEqual(news.chats, 1, "el filtro «No leídos» deja de decir 0")
+        XCTAssertEqual(news.mentions, 1, "la mención del árbol cuenta")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 1), "globos: un grupo por leer (sus dos hilos son de él) y el sidechat")
+        let rows = Naming.groupRows(d).filter(\.isPending)
         XCTAssertEqual(rows.map(\.id), ["gen"], "la sección y el filtro «No leídos» usan la misma regla")
-        XCTAssertEqual(rows.first?.threadUnread, 11, "chip «⑂ 11»")
-        XCTAssertEqual(InboxBucket.split(Naming.groupsList(d), conv: \.conv, extraUnread: { $0.tree.derivedUnread }).first { $0.bucket == .unread }?.items.map(\.id), ["gen"])
+        let row = try XCTUnwrap(rows.first?.chat)
+        XCTAssertEqual(row.count, 11, "la fila lleva una sola cifra, con lo de sus hilos")
+        XCTAssertEqual(row.level, .mention)
+        XCTAssertEqual(row.lead.id, "dec", "la fila habla del hilo donde me mencionan, y al tocarla abre ahí")
+        XCTAssertEqual(InboxBucket.split(Naming.groupRows(d), conv: \.chat.sum).first { $0.bucket == .unread }?.items.map(\.id), ["gen"])
     }
 
     func testReadTreeItemsUseKnownSeqAndSkipSidechatsAndReadOnes() throws {
@@ -73,8 +77,9 @@ final class TreeReadTests: XCTestCase {
         let t = ReadTree.pending(d, gen)
         XCTAssertEqual(t.pending, 1, "silenciado, pero con mención: cuenta")
         XCTAssertTrue(t.isUnread)
-        XCTAssertEqual(HomeFilter.unread.groupCount(d), 1)
-        XCTAssertEqual(HomeFilter.mentions.groupCount(d), 1, "una mención antigua en un hilo sigue visible desde fuera")
+        let news = GroupNews(Naming.groupRows(d))
+        XCTAssertEqual(news.chats, 1)
+        XCTAssertEqual(news.mentions, 1, "una mención antigua en un hilo sigue visible desde fuera")
     }
 
     func testMutedThreadWithoutMentionDoesNotCountButCanBeMarked() throws {
@@ -86,7 +91,7 @@ final class TreeReadTests: XCTestCase {
         let gen = try XCTUnwrap(d.conversations.first { $0.id == "gen" })
         let t = ReadTree.pending(d, gen)
         XCTAssertEqual(t.pending, 0, "silenciadas sin mención: no suman en la bandeja ni en el globo")
-        XCTAssertEqual(Naming.groupsUnread(d), 0)
+        XCTAssertEqual(InboxCount.totals(d).groups, 0)
         XCTAssertTrue(t.canMarkRead, "pero se pueden marcar como leídas")
     }
 
@@ -104,7 +109,82 @@ final class TreeReadTests: XCTestCase {
                           {"id":"th","kind":"multi","parentId":"dm","deriveKind":"same","memberIds":["me","b"],"lastMessageSeq":3,"unread":3},
                           {"id":"sd","kind":"multi","parentId":"dm","deriveKind":"side","memberIds":["me","b"],"lastMessageSeq":2,"unread":2}]}
         """#)
-        XCTAssertEqual(Naming.chatThreadUnread(d)["dm"], 3, "el hilo cuenta en la fila del directo; el sidechat tiene su propia fila")
+        let rows = Naming.dmChats(d)
+        XCTAssertEqual(Set(rows.map(\.id)), ["dm", "sd"])
+        let dm = try XCTUnwrap(rows.first { $0.id == "dm" })
+        XCTAssertEqual(dm.count, 3, "el hilo cuenta en la fila del directo; el sidechat tiene su propia fila")
+        XCTAssertEqual(dm.lead.id, "th")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 0, dms: 2))
+    }
+
+    // MARK: CH125 · chats por leer, la misma regla de la web (inbox.ts) y del servidor (badges)
+
+    private func inbox(_ convs: String) throws -> BootstrapDTO {
+        try dec(BootstrapDTO.self, #"{"me":{"id":"me","name":"A","kind":"human"},"organizations":[],"people":[],"workspaces":[{"id":"w","name":"W","owningOrgId":"o"},{"id":"w2","name":"W2","owningOrgId":"o"}],"conversations":[\#(convs)]}"#)
+    }
+
+    func testThreadsAtAnyDepthCountOnTheirGroup() throws {
+        let d = try inbox(#"""
+        {"id":"g","workspaceId":"w","kind":"group","name":"G","memberIds":["me"],"lastMessageSeq":1,"lastReadSeq":1,"lastMessageAt":"2026-12-01T10:00:00Z"},
+        {"id":"h","workspaceId":"w","kind":"group","name":"H","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":1,"lastReadSeq":1},
+        {"id":"n","workspaceId":"w","kind":"group","name":"N","parentId":"h","deriveKind":"same","memberIds":["me"],"lastMessageSeq":4,"unread":4,"lastMessageAt":"2026-12-02T10:00:00Z"}
+        """#)
+        let list = Naming.groupRows(d)
+        XCTAssertEqual(list.map(\.id), ["g"], "un hilo de un hilo tampoco tiene fila propia")
+        XCTAssertEqual(list[0].chat.count, 4)
+        XCTAssertEqual(list[0].chat.lead.id, "n")
+        XCTAssertEqual(list[0].chat.sum.lastMessageAt, "2026-12-02T10:00:00Z", "se ordena por lo nuevo, no por el último mensaje del grupo")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 0))
+        XCTAssertEqual(ReadTree.items(d, d.conversations[0]).map(\.conversationId), ["g", "n"], "marcar como leído llega hasta el hilo del hilo")
+    }
+
+    func testThreadWithoutVisibleParentHasItsOwnRow() throws {
+        let d = try inbox(#"""
+        {"id":"x","workspaceId":"w","kind":"group","name":"Suelto","parentId":"no-lo-veo","deriveKind":"same","memberIds":["me"],"lastMessageSeq":2,"unread":2},
+        {"id":"g","workspaceId":"w","kind":"group","name":"G","memberIds":["me"],"lastMessageSeq":1,"lastReadSeq":1},
+        {"id":"y","workspaceId":"w2","kind":"group","name":"Otro espacio","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":3,"unread":3}
+        """#)
+        XCTAssertEqual(Set(Naming.groupRows(d).map(\.id)), ["x", "g", "y"], "nada sin leer queda escondido")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 2, dms: 0))
+    }
+
+    func testArchivedNeitherShowsNorCountsButIsFound() throws {
+        let d = try inbox(#"""
+        {"id":"g","workspaceId":"w","kind":"group","name":"Guardado","archived":true,"memberIds":["me"],"lastMessageSeq":2,"unread":2},
+        {"id":"h","workspaceId":"w","kind":"group","name":"Hilo","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":3,"unread":3},
+        {"id":"d","kind":"direct","archived":true,"memberIds":["me","b"],"lastMessageSeq":1,"unread":1}
+        """#)
+        XCTAssertEqual(Naming.groupRows(d).map(\.id), ["h"], "el hilo de un grupo archivado se queda con fila propia")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 0))
+        XCTAssertTrue(Naming.dmChats(d).isEmpty)
+        XCTAssertEqual(Naming.groupRows(d, Naming.groupRows(d, archived: true), matching: "guardado").map(\.id), ["g"], "al buscar sí se encuentra")
+    }
+
+    func testMutedGroupWithLoudThreadStillCalls() throws {
+        let d = try inbox(#"""
+        {"id":"g","workspaceId":"w","kind":"group","name":"G","mutedUntil":"2099-01-01T00:00:00Z","memberIds":["me"],"lastMessageSeq":9,"unread":9},
+        {"id":"h","workspaceId":"w","kind":"group","name":"H","parentId":"g","deriveKind":"same","memberIds":["me"],"lastMessageSeq":2,"unread":2},
+        {"id":"q","workspaceId":"w","kind":"group","name":"Q","mutedUntil":"2099-01-01T00:00:00Z","memberIds":["me"],"lastMessageSeq":5,"unread":5}
+        """#)
+        let g = try XCTUnwrap(Naming.groupRows(d).first { $0.id == "g" }).chat
+        XCTAssertEqual(g.level, .unread, "un hilo que no está silenciado avisa aunque su grupo sí")
+        XCTAssertEqual(g.count, 2, "solo lo que no está silenciado")
+        XCTAssertEqual(g.lead.id, "h")
+        let q = try XCTUnwrap(Naming.groupRows(d).first { $0.id == "q" }).chat
+        XCTAssertEqual(q.level, .muted)
+        XCTAssertEqual(q.count, 5, "en gris, para saber que hay algo")
+        XCTAssertEqual(InboxCount.totals(d), InboxCount(groups: 1, dms: 0))
+    }
+
+    func testWhatsAppRowsCountLikeTheirList() throws {
+        let d = try inbox(#"{"id":"d","kind":"direct","memberIds":["me","b"],"lastMessageSeq":7,"unread":7}"#)
+        func wa(_ jid: String, _ place: String?, _ unread: Int, hidden: Bool = false, category: String = "cliente") throws -> WaChatDTO {
+            try dec(WaChatDTO.self, #"{"accountId":"a","jid":"\#(jid)","name":"\#(jid)","unread":\#(unread),"hidden":\#(hidden),"category":"\#(category)"\#(place.map { #","inboxPlace":"\#($0)""# } ?? "")}"#)
+        }
+        let all = [try wa("1", "dms", 3), try wa("2", "groups", 1), try wa("3", "dms", 0), try wa("4", nil, 8), try wa("5", "dms", 2, hidden: true)]
+        let n = InboxCount.totals(d, wa: all)
+        XCTAssertEqual(n, InboxCount(groups: 1, dms: 2), "solo los que están en la lista, visibles y con algo por leer")
+        XCTAssertEqual(n.all, 3, "el número del ícono es la suma de los dos globos")
     }
 
     // MARK: Cursor de lectura: solo lo visto
@@ -363,5 +443,111 @@ extension TreeReadTests {
         XCTAssertEqual(store.meta("gen")?.lastReadSeq, 71)
         XCTAssertEqual(store.meta("gen")?.readRevision, 12)
         XCTAssertEqual(store.meta("gen")?.unread, 0)
+    }
+}
+
+extension TreeReadTests {
+    func testScrollingCoalescesNextRowsWithoutCancellingTheFirstRead() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        d.conversations[0].readRevision = 1
+        store.seedForTesting(d)
+        let started = expectation(description: "primer envío")
+        var held: ControlledURLProtocol?
+        var sent: [Int] = []
+        ControlledURLProtocol.handler = { request in Task { @MainActor in
+            let seq = request.json["seq"] as? Int ?? -1
+            sent.append(seq)
+            if sent.count == 1 { held = request; started.fulfill() }
+            else { request.respond(#"{"lastReadSeq":\#(seq),"readRevision":3,"unreadMentions":0}"#) }
+        } }
+        defer { ControlledURLProtocol.handler = nil }
+        store.markRead("gen", upTo: 3)
+        store.markRead("gen", upTo: 6)
+        await fulfillment(of: [started], timeout: 2)
+        for seq in 7...20 { store.markRead("gen", upTo: seq) }
+        XCTAssertEqual(store.meta("gen")?.unread, 40, "falta la confirmación")
+        held?.respond(#"{"lastReadSeq":6,"readRevision":2,"unreadMentions":1}"#)
+        await store.waitForReadForTesting("gen")
+        XCTAssertEqual(sent, [6, 20])
+        XCTAssertEqual(store.meta("gen")?.unread, 20)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 0)
+    }
+
+    func testContinuousScrollingCommitsBeforeScrollStops() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        store.seedForTesting(d)
+        ControlledURLProtocol.handler = { $0.respond("{}") }
+        defer { ControlledURLProtocol.handler = nil }
+        for seq in 1...10 {
+            store.markRead("gen", upTo: seq)
+            try await Task.sleep(nanoseconds: 70_000_000)
+        }
+        XCTAssertGreaterThan(store.meta("gen")?.lastReadSeq ?? 0, 0)
+        await store.waitForReadForTesting("gen")
+        XCTAssertEqual(store.meta("gen")?.unread, 30)
+    }
+
+    func testOtherDeviceReadUpdatesMentionsAndRejectsStaleOrDuplicateCursor() throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 0
+        d.conversations[0].unread = 40
+        d.conversations[0].unreadMentions = 3
+        d.conversations[0].readRevision = 1
+        store.seedForTesting(d)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":25,"readRevision":2,"unreadMentions":1}"#)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":15,"readRevision":2,"unreadMentions":2}"#)
+        XCTAssertEqual(store.meta("gen")?.unread, 15)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
+        store.socketEventForTesting("account.event", #"{"type":"read.updated","conversationId":"gen","seq":15,"readRevision":3}"#)
+        XCTAssertEqual(store.meta("gen")?.unread, 25, "marcar como no leído exige una revisión posterior")
+    }
+
+    func testVisibleCursorSkipsBlockedRowsButNotMissingOrUnseenMessages() throws {
+        let messages = try [
+            #"{"id":"m1","seq":1,"authorId":"blocked","kind":"text"}"#,
+            #"{"id":"m2","seq":2,"authorId":"bo","kind":"text"}"#,
+            #"{"id":"m3","seq":3,"authorId":"bo","kind":"text"}"#,
+            #"{"id":"m5","seq":5,"authorId":"bo","kind":"text"}"#
+        ].map { try dec(MessageDTO.self, $0) }
+        XCTAssertEqual(ChatNav.visibleReadCursor(messages, after: 0, seen: [2, 5], me: "me", blocked: ["blocked"]), 2)
+        XCTAssertEqual(ChatNav.visibleReadCursor(messages, after: 1, seen: [2, 3, 5], me: "me"), 3)
+    }
+
+    func testBootstrapCannotLowerCursorAtTheSameRevision() async throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var snapshot = try boot()
+        snapshot.conversations[0].readRevision = 5
+        store.seedForTesting(snapshot)
+        snapshot.conversations[0].lastReadSeq = 10
+        snapshot.conversations[0].unread = 30
+        let stale = String(decoding: try JSONEncoder().encode(snapshot), as: UTF8.self)
+        ControlledURLProtocol.handler = { request in
+            request.respond(request.request.url?.path.hasSuffix("/bootstrap") == true ? stale : #"{"userIds":[]}"#)
+        }
+        defer { ControlledURLProtocol.handler = nil }
+        try await store.loadBootstrap()
+        XCTAssertEqual(store.meta("gen")?.lastReadSeq, 40)
+        XCTAssertEqual(store.meta("gen")?.unread, 0)
+    }
+
+    func testLateReadDoesNotClearAnIncomingMention() throws {
+        let store = try ControlledURLProtocol.store(user: "me")
+        var d = try boot()
+        d.conversations[0].lastReadSeq = 35
+        d.conversations[0].unread = 5
+        d.conversations[0].unreadMentions = 2
+        let messages = try (36...40).map { try message("gen", $0, mention: $0 == 37 || $0 == 40) }
+        store.seedForTesting(d, conversations: ["gen": ConversationState(messages: messages, loaded: true)])
+        XCTAssertTrue(store.applyConfirmedRead("gen", seq: 39, revision: 2, legacyRevision: -1, unreadMentions: 0))
+        XCTAssertEqual(store.meta("gen")?.unread, 1)
+        XCTAssertEqual(store.meta("gen")?.unreadMentions, 1)
     }
 }

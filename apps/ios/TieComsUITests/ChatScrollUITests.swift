@@ -13,6 +13,8 @@ final class ChatScrollUITests: XCTestCase {
         var a: Person
         var multiId: String
         var longMessageId: String
+        /// Otra persona del chat, con la misma clave: escribe lo no leído (`testOpensAtFirstUnreadWithDraft`).
+        var b: Person?
     }
     override func setUp() { continueAfterFailure = false }
     private var env: [String: String] { ProcessInfo.processInfo.environment }
@@ -214,5 +216,90 @@ final class ChatScrollUITests: XCTestCase {
         expectation(for: gone, evaluatedWith: staged)
         waitForExpectations(timeout: 20)
         shot("171-09-enviada")
+    }
+
+    /// CH125: al volver de la ficha del grupo el chat sigue donde estaba (se iba al primer mensaje) y abre con lo último a la
+    /// vista aunque la última tarjeta termine de cargar después. Sirve cualquier chat largo que acabe en una tarjeta.
+    func testBackFromInfoKeepsPlace() throws { try backFromInfo(lazy: false) }
+    func testBackFromInfoKeepsPlaceInLazyStack() throws { try backFromInfo(lazy: true) }
+
+    private func backFromInfo(lazy: Bool) throws {
+        let (app, _) = try openChat(lazy: lazy)
+        let tag = (lazy ? "lazy-" : "") + "125-"
+        sleep(3)
+        let field = app.textViews["composer.field"]
+        shot(tag + "01-abierto")
+        XCTAssertFalse(app.buttons["chat.jumpLatest"].exists, "abre al final")
+        if let last = rows(app).last { XCTAssertLessThanOrEqual(last.frame.maxY, field.frame.minY + 6, "lo último se ve completo: \(last.identifier)") }
+        for start in ["abierto", "final", "medio"] {
+            if start == "final" { let j = app.buttons["chat.jumpLatest"]; if j.exists { j.tap() }; sleep(1) }
+            if start == "medio" { drag(app, from: 0.35, to: 0.75); drag(app, from: 0.35, to: 0.75); usleep(500_000) }
+            guard let before = place(app) else { return XCTFail("nada a la vista (\(start))") }
+            app.descendants(matching: .any)["chat.header"].firstMatch.tap()
+            XCTAssertTrue(app.buttons["info.search"].waitForExistence(timeout: 6), "ficha del grupo"); usleep(500_000)
+            back(app)
+            XCTAssertTrue(field.waitForExistence(timeout: 5)); usleep(1_300_000)
+            let el = app.descendants(matching: .any)[before.id].firstMatch
+            shot(tag + "02-" + start)
+            XCTAssertTrue(el.exists, "\(start): la fila que se veía sigue en pantalla")
+            if el.exists { XCTAssertEqual(el.frame.minY, before.y, accuracy: 24, "\(start): el chat no se movió") }
+        }
+    }
+
+    /// CH125: con un borrador de varias líneas y no leídos, el chat abre en «N mensajes nuevos» (se quedaba a la mitad, con la
+    /// rueda puesta y sin marcarse leído) y nada tapa esa línea.
+    func testOpensAtFirstUnreadWithDraft() throws {
+        let (app, f) = try openChat()
+        guard let b = f.b else { throw XCTSkip("El fixture no trae `b`") }
+        let field = app.textViews["composer.field"]
+        field.tap(); field.typeText("Estaba escribiendo\nesto\ncuando salí")
+        back(app)
+        let row = app.buttons["conv.row.\(f.multiId)"].firstMatch
+        if !row.waitForExistence(timeout: 5) { app.buttons["tab.home"].firstMatch.tap() }
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "la fila del chat")
+        let token = post(f, "/auth/login", nil, ["email": b.email, "password": f.password, "device": ["deviceId": UUID().uuidString, "name": "UI", "platform": "agent"]])["accessToken"] as? String ?? ""
+        for i in 1...24 { post(f, "/conversations/\(f.multiId)/messages", token, ["clientMessageId": UUID().uuidString, "body": "Nuevo \(i)"]) }
+        let unread = NSPredicate(format: "label CONTAINS '24 mensajes sin leer'")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: unread, object: row)], timeout: 10), .completed, "la fila cuenta los 24")
+        row.tap()
+        let line = app.descendants(matching: .any)["chat.newDivider"].firstMatch
+        XCTAssertTrue(line.waitForExistence(timeout: 8)); sleep(2)
+        shot("125-03-no-leidos")
+        XCTAssertTrue(line.isHittable, "abre en la línea de nuevos")
+        XCTAssertLessThan(line.frame.minY, app.windows.firstMatch.frame.height * 0.45, "y queda arriba, no al final")
+        XCTAssertFalse(app.buttons["chat.jumpNew"].exists, "lo pendiente está abajo: sin píldora hacia arriba")
+        app.buttons["chat.jumpLatest"].tap(); sleep(1)
+        XCTAssertTrue(app.buttons["chat.jumpNew"].waitForExistence(timeout: 3), "desde el final, lo saltado quedó arriba")
+        shot("125-04-al-final")
+        field.tap(); field.press(forDuration: 0.1); field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 40))
+    }
+
+    @discardableResult
+    private func post(_ f: Fixture, _ path: String, _ token: String?, _ body: [String: Any]) -> [String: Any] {
+        var req = URLRequest(url: URL(string: "\(f.apiUrl)/api/v1\(path)")!)
+        req.httpMethod = "POST"; req.httpBody = try? JSONSerialization.data(withJSONObject: body)
+        req.setValue("application/json", forHTTPHeaderField: "content-type")
+        if let token { req.setValue("Bearer \(token)", forHTTPHeaderField: "authorization") }
+        let done = DispatchSemaphore(value: 0)
+        var out: [String: Any] = [:]
+        URLSession.shared.dataTask(with: req) { data, _, _ in
+            out = (data.flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }) ?? [:]
+            done.signal()
+        }.resume()
+        done.wait()
+        return out
+    }
+
+    private func back(_ app: XCUIApplication) { app.navigationBars.buttons.element(boundBy: 0).tap() }
+
+    private func rows(_ app: XCUIApplication) -> [XCUIElement] {
+        app.descendants(matching: .any).matching(NSPredicate(format: "identifier BEGINSWITH 'msg.' AND NOT identifier BEGINSWITH 'msg.readMore'")).allElementsBoundByIndex
+    }
+
+    /// Una fila del centro de la pantalla y su altura.
+    private func place(_ app: XCUIApplication) -> (id: String, y: CGFloat)? {
+        let h = app.windows.firstMatch.frame.height
+        for e in rows(app) where e.identifier != "msg.system" { let f = e.frame; if f.minY > h * 0.25 && f.minY < h * 0.82 && f.height > 0 { return (e.identifier, f.minY) } }
+        return nil
     }
 }

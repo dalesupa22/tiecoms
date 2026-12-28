@@ -64,7 +64,7 @@ enum SSOError: Error, Equatable {
 final class SSOAuthenticator: NSObject, ASWebAuthenticationPresentationContextProviding {
     private var session: ASWebAuthenticationSession?
 
-    static func startURL(base: URL, provider: SSOProvider, deviceId: String, pkce: PKCE, orgInviteToken: String? = nil, orgName: String? = nil) -> URL {
+    static func startURL(base: URL, provider: SSOProvider, deviceId: String, pkce: PKCE, orgInviteToken: String? = nil, orgName: String? = nil, next: String? = nil) -> URL {
         var c = URLComponents(url: base, resolvingAgainstBaseURL: false)!
         let prefix = c.path.hasSuffix("/") ? String(c.path.dropLast()) : c.path
         c.path = prefix + AuthRoutes.ssoStart(provider)
@@ -79,6 +79,8 @@ final class SSOAuthenticator: NSObject, ASWebAuthenticationPresentationContextPr
         // Registro con SSO: unirse a una empresa por invitación o crear una nueva con este nombre.
         if let orgInviteToken { c.queryItems?.append(URLQueryItem(name: "org", value: orgInviteToken)) }
         else if let orgName, !orgName.isEmpty { c.queryItems?.append(URLQueryItem(name: "org_name", value: orgName)) }
+        // De qué enlace viene: el de un grupo es su invitación.
+        if let next { c.queryItems?.append(URLQueryItem(name: "next", value: next)) }
         return c.url!
     }
 

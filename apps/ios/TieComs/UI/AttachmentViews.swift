@@ -5,6 +5,7 @@ import QuickLook
 import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
+import WebKit
 
 /// Descarga autenticada (Bearer) con caché en memoria y en disco (Caches/TieComsAttachments).
 @MainActor
@@ -46,16 +47,19 @@ final class AttachmentCache {
         }
         if let d = memory.object(forKey: k as NSString) { return d as Data }
         let file = dir.appendingPathComponent(k)
-        if let d = try? Data(contentsOf: file) { memory.setObject(d as NSData, forKey: k as NSString, cost: d.count); return d }
+        // Disco fuera del hilo principal (CH035): leer y escribir aquí frenaba el scroll con fotos.
+        if let d = await Self.read(file) { memory.setObject(d as NSData, forKey: k as NSString, cost: d.count); return d }
         if let t = inflight[k], Date().timeIntervalSince(t.started) < max(Self.staleAfter, timeout) { return try await Self.withTimeout(timeout) { try await t.task.value } }
         let t = Task { try await api.download(path) }
         inflight[k] = (t, Date())
         defer { if inflight[k]?.task == t { inflight[k] = nil } }
         let d = try await Self.withTimeout(timeout) { try await t.value }
         if d.count <= 8 * 1024 * 1024 { memory.setObject(d as NSData, forKey: k as NSString, cost: d.count) }
-        try? d.write(to: file, options: .atomic)
+        await Self.write(d, to: file)
         return d
     }
+    nonisolated private static func read(_ file: URL) async -> Data? { try? Data(contentsOf: file) }
+    nonisolated private static func write(_ d: Data, to file: URL) async { try? d.write(to: file, options: .atomic) }
 
     /// Olvida lo guardado de una ruta (p. ej. datos que no se pudieron leer como imagen) para volver a bajarla.
     func forget(_ path: String, api: APIClient) {
@@ -81,10 +85,11 @@ final class AttachmentCache {
     func fileURL(_ att: AttachmentDTO, api: APIClient) async throws -> URL {
         let source = WaPrivacy.requestSource(att.url)
         let token = try source.map { try api.waPrivacyCheck?($0) ?? 0 }
-        let folder = dir.appendingPathComponent(att.id, isDirectory: true)
+        // La copia con nombre también queda ligada al servidor, la cuenta y la ruta del adjunto.
+        let folder = dir.appendingPathComponent("files-" + key(att.url, api: api), isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let safe = att.name.replacingOccurrences(of: "/", with: "-")
-        let url = folder.appendingPathComponent(safe.isEmpty ? "archivo" : safe)
+        let url = folder.appendingPathComponent(["", ".", ".."].contains(safe) ? "archivo" : safe)
         // Ya bajado: se abre sin volver a cargarlo entero en memoria.
         if source == nil, FileManager.default.fileExists(atPath: url.path) { return url }
         // 2 min + 1 min por cada 10 MB (cubre redes de ~1,5 Mbps).
@@ -94,6 +99,26 @@ final class AttachmentCache {
         if source != nil || !FileManager.default.fileExists(atPath: url.path) { try d.write(to: url, options: .atomic) }
         if let source { waFiles[source, default: []].insert(url) }
         return url
+    }
+}
+
+/// Fotos de adjuntos ya decodificadas, en memoria y con tope (CH035). No entra lo de WhatsApp con privacidad (se
+/// revalida en cada vista, como en `AttachmentCache.data`) ni los GIF (se animan aparte). «Una sola vista» no pasa por
+/// `AttachmentImage`. Se vacía al cerrar sesión junto con lo demás del usuario.
+enum DecodedImageCache {
+    static let shared: NSCache<NSString, UIImage> = {
+        let c = NSCache<NSString, UIImage>(); c.totalCostLimit = 48 * 1024 * 1024; c.countLimit = 120; return c
+    }()
+    static func key(_ att: AttachmentDTO, thumb: Bool) -> NSString? {
+        guard !att.isGif, WaPrivacy.requestSource(att.url) == nil, att.thumbUrl.map({ WaPrivacy.requestSource($0) == nil }) ?? true else { return nil }
+        return "\(att.id)#\(thumb && att.thumbUrl != nil ? "t" : "o")" as NSString
+    }
+    static func cost(_ img: UIImage) -> Int { Int(img.size.width * img.scale * img.size.height * img.scale) * 4 }
+    /// Una foto enorme (original a pantalla completa) no desaloja a todas las miniaturas: no se guarda.
+    static let maxCost = 12 * 1024 * 1024
+    static func store(_ img: UIImage, _ key: NSString) {
+        let c = cost(img)
+        if c <= maxCost { shared.setObject(img, forKey: key, cost: c) }
     }
 }
 
@@ -135,6 +160,11 @@ struct AttachmentImage: View {
 
     /// Miniatura y, si falla, el original; cada una con un reintento. Datos que no son imagen se olvidan del caché.
     private func load() async {
+        // Ya decodificada (CH035): al reaparecer en el scroll no se vuelve a leer ni a decodificar, ni sale la ruedita.
+        if let key = DecodedImageCache.key(att, thumb: useThumb), let hit = DecodedImageCache.shared.object(forKey: key) {
+            image = hit; animation = nil; failed = false
+            return
+        }
         image = nil; animation = nil; failed = false
         var paths: [String] = []
         if useThumb && !att.isGif, let t = att.thumbUrl { paths.append(t) }
@@ -149,6 +179,7 @@ struct AttachmentImage: View {
                     let decoded = att.isGif ? await Task.detached { GifAnimation.decode(d) }.value : nil
                     guard !Task.isCancelled else { return }
                     image = decoded?.frames.first ?? img; animation = decoded
+                    if decoded == nil, let key = DecodedImageCache.key(att, thumb: useThumb) { DecodedImageCache.store(img, key) }
                     return
                 }
                 AttachmentCache.shared.forget(path, api: store.api)
@@ -174,6 +205,8 @@ struct AttachmentsBlock: View {
     /// El archivo abierto en Quick Look (para su barra de acciones).
     @State private var previewAtt: AttachmentDTO?
     @Environment(\.askGgAboutMessage) private var askGgAboutMessage
+    /// Abre «Editar» (Word, Excel, PowerPoint); solo lo pone el chat.
+    @Environment(\.officeEditor) private var officeEditor
     /// Tareas: el visor solo comparte (sin gg ni tarea nueva).
     var shareOnly = false
 
@@ -192,7 +225,9 @@ struct AttachmentsBlock: View {
             if !media.isEmpty { grid(media) }
             ForEach(attachments.filter { $0.provenance != nil }) { a in if let p = a.provenance { ProvenanceCredits(provenance: p, mine: mine) } }
             ForEach(files) { f in
-                if f.isPdf { pdfChip(f) } else { fileChip(f) }
+                if f.isPdf { pdfChip(f) }
+                else if let officeEditor, !shareOnly, messageId != nil, conversationId != nil, OfficeRules.editable(f) { officeChip(f, officeEditor) }
+                else { fileChip(f) }
             }
         }
         .sheet(item: $textFile) { UTF8FileSheet(attachment: $0) }
@@ -284,6 +319,26 @@ struct AttachmentsBlock: View {
         }
     }
 
+    /// Word, Excel y PowerPoint: tocarlo abre Quick Look; «Editar» abre el editor (si el servidor lo ofrece).
+    private func officeChip(_ f: AttachmentDTO, _ editor: OfficeEditorPresenter) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            fileChip(f)
+            if OfficeStatus.shared.enabled(store.sessionStamp) {
+                Button { editor.item = .init(att: f) } label: {
+                    Text("✏️ " + L("att.editBtn")).font(.footnote.weight(.semibold))
+                        .padding(.horizontal, 14).frame(minHeight: 34)
+                        .background(Capsule().fill(mine ? Color.white.opacity(0.22) : Theme.surface))
+                        .foregroundStyle(mine ? Color.white : Theme.accentText)
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("att.edit.\(f.id)")
+            }
+        }
+        .task(id: store.sessionStamp) { await OfficeStatus.shared.load(store) }
+    }
+
     private func fileChip(_ f: AttachmentDTO, open: (() -> Void)? = nil) -> some View {
         Button {
             if let open { open(); return }
@@ -295,7 +350,7 @@ struct AttachmentsBlock: View {
             }
         } label: {
             HStack(spacing: 10) {
-                Image(systemName: AttachmentRules.icon(f.contentType, f.name)).font(.title3)
+                FileBadge(contentType: f.contentType, name: f.name, onColor: mine)
                     .foregroundStyle(mine ? Color.white : Theme.accentText)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(f.name).font(.subheadline.weight(.semibold)).lineLimit(1)
@@ -552,7 +607,7 @@ struct AttachButton: View {
                                     Button { chooseAction { formatting.apply(item.command) } } label: {
                                         Label(L(item.label), systemImage: item.symbol)
                                     }
-                                    .disabled(!formatting.available.contains(item.command))
+                                    .disabled(!formatting.canApply(item.command))
                                     .accessibilityIdentifier("composer.format." + item.command)
                                 }
                             } label: { tileLabel(L("composer.format"), "textformat", Theme.ink) }
@@ -666,7 +721,7 @@ struct StagedAttachments: View {
                                     LocalAttachmentImage(file: a)
                                 } else {
                                     VStack(spacing: 4) {
-                                        Image(systemName: a.isVideo ? "film" : AttachmentRules.icon(a.contentType, a.name)).font(.title2)
+                                        FileBadge(contentType: a.contentType, name: a.name, height: 32)
                                         Text(a.name).font(.caption2).lineLimit(1)
                                         Text(AttachmentRules.sizeLabel(a.sizeBytes)).font(.caption2).foregroundStyle(Theme.textSecondary)
                                     }
@@ -695,6 +750,213 @@ struct StagedAttachments: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
             }
+        }
+    }
+}
+
+// MARK: - Editar Word, Excel y PowerPoint (docs/EDITAR-OFFICE.md)
+
+enum OfficeRules {
+    static let extensions: Set<String> = ["doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp"]
+
+    static func editable(_ a: AttachmentDTO) -> Bool {
+        !a.isVoice && a.url == "/api/v1/attachments/\(a.id)" && a.sizeBytes <= AttachmentRules.maxBytes
+            && extensions.contains((a.name as NSString).pathExtension.lowercased())
+    }
+}
+
+/// GET /office/status, una vez por sesión iniciada. Un servidor anterior responde 404: no se ofrece editar.
+@MainActor @Observable
+final class OfficeStatus {
+    static let shared = OfficeStatus()
+    private var known: (stamp: AppStore.SessionStamp, edit: Bool)?
+    @ObservationIgnored private var loading: AppStore.SessionStamp?
+
+    func enabled(_ stamp: AppStore.SessionStamp) -> Bool { known?.stamp == stamp && known?.edit == true }
+
+    func load(_ store: AppStore) async {
+        let stamp = store.sessionStamp
+        guard known?.stamp != stamp, loading != stamp else { return }
+        loading = stamp
+        defer { if loading == stamp { loading = nil } }
+        struct Status: Decodable { let edit: Bool }
+        // En una tarea aparte: la fila puede salir de pantalla antes de que responda.
+        let api = store.api
+        let result = await Task { () -> Bool? in
+            do { let s: Status = try await api.request("/office/status"); return s.edit }
+            catch let e as ApiRequestError where e.status == 404 { return false }
+            catch { return nil }
+        }.value
+        // Un fallo pasajero no se guarda: se vuelve a preguntar la próxima vez.
+        if let result, stamp == store.sessionStamp { known = (stamp, result) }
+    }
+}
+
+/// Qué documento se está editando. Vive en la pantalla del chat (no en la fila): los mensajes nuevos no cierran el editor.
+@MainActor @Observable
+final class OfficeEditorPresenter {
+    struct Item: Identifiable { let att: AttachmentDTO; var id: String { att.id } }
+    var item: Item?
+}
+
+private struct OfficeEditorKey: EnvironmentKey { static let defaultValue: OfficeEditorPresenter? = nil }
+extension EnvironmentValues {
+    var officeEditor: OfficeEditorPresenter? {
+        get { self[OfficeEditorKey.self] }
+        set { self[OfficeEditorKey.self] = newValue }
+    }
+}
+
+private struct OfficeEditorHost: ViewModifier {
+    @Environment(AppStore.self) private var store
+    @State private var presenter = OfficeEditorPresenter()
+
+    func body(content: Content) -> some View {
+        @Bindable var presenter = presenter
+        content
+            .environment(\.officeEditor, presenter)
+            .fullScreenCover(item: $presenter.item) { OfficeEditorScreen(att: $0.att) }
+            .onChange(of: store.status) { _, status in if status != .ready { presenter.item = nil } }
+    }
+}
+
+extension View {
+    func officeEditorHost() -> some View { modifier(OfficeEditorHost()) }
+}
+
+/// Pide la sesión de edición y muestra la página del editor, que trae su propia barra (cerrar, enviar al chat).
+/// El «Cerrar» nativo solo está mientras carga o si no se pudo abrir.
+struct OfficeEditorScreen: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let att: AttachmentDTO
+    @State private var url: URL?
+    @State private var loaded = false
+    @State private var failure: String?
+
+    var body: some View {
+        ZStack {
+            Theme.background.ignoresSafeArea()
+            if let url, failure == nil {
+                // Solo se ignora el área segura del equipo (la página la respeta sola); el teclado sí la encoge.
+                OfficeWebView(url: url, onLoad: { loaded = true }, onFail: { failure = $0 }, onClose: { dismiss() })
+                    .ignoresSafeArea(.container)
+            }
+            if let failure {
+                ContentUnavailableView {
+                    Label(L("att.editFailed"), systemImage: "exclamationmark.triangle")
+                } description: { Text(failure) }
+            } else if !loaded {
+                ProgressView()
+            }
+        }
+        .overlay(alignment: .topLeading) {
+            if !loaded || failure != nil {
+                Button(L("common.close")) { dismiss() }.padding()
+                    .accessibilityIdentifier("office.close")
+            }
+        }
+        .task { await open() }
+    }
+
+    private func open() async {
+        guard url == nil else { return }
+        struct Session: Decodable { let path: String }
+        let stamp = store.sessionStamp
+        do {
+            let s: Session = try await store.api.request("/attachments/\(att.id)/office-session", method: "POST", json: ["lang": L10n.lang])
+            guard stamp == store.sessionStamp else { return }
+            let origin = store.api.baseURL.absoluteString.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            guard s.path.hasPrefix("/api/"), let u = URL(string: origin + s.path) else { failure = L("common.error"); return }
+            url = u
+        } catch { if !Task.isCancelled { failure = L10n.errorText(error) } }
+    }
+}
+
+private struct OfficeWebView: UIViewRepresentable {
+    let url: URL
+    let onLoad: () -> Void
+    let onFail: (String) -> Void
+    let onClose: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        // Persistente: el aviso de bienvenida del editor, una vez cerrado, no vuelve.
+        config.websiteDataStore = .default()
+        config.allowsInlineMediaPlayback = true
+        let web = WKWebView(frame: .zero, configuration: config)
+        web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
+        web.isOpaque = false
+        web.backgroundColor = .clear
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.accessibilityIdentifier = "office.web"
+        web.load(URLRequest(url: url))
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {}
+
+    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
+        web.stopLoading()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        let parent: OfficeWebView
+        init(_ parent: OfficeWebView) { self.parent = parent }
+
+        private func sameOrigin(_ u: URL) -> Bool {
+            u.scheme?.lowercased() == parent.url.scheme?.lowercased() && u.host?.lowercased() == parent.url.host?.lowercased() && u.port == parent.url.port
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction, decisionHandler: @escaping @MainActor (WKNavigationActionPolicy) -> Void) {
+            guard let u = action.request.url else { return decisionHandler(.cancel) }
+            if u.scheme?.lowercased() == "chagguoffice" {
+                decisionHandler(.cancel)
+                if u.host == "close" { parent.onClose() }
+                return
+            }
+            // Ventanas nuevas: no. El marco del editor (otro origen, recibe un POST): sí. La página principal no sale del API.
+            guard let frame = action.targetFrame else { return decisionHandler(.cancel) }
+            decisionHandler(!frame.isMainFrame || sameOrigin(u) ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse, decisionHandler: @escaping @MainActor (WKNavigationResponsePolicy) -> Void) {
+            if response.isForMainFrame, let status = (response.response as? HTTPURLResponse)?.statusCode, status >= 400 {
+                decisionHandler(.cancel)
+                parent.onFail(HTTPURLResponse.localizedString(forStatusCode: status))
+                return
+            }
+            decisionHandler(.allow)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { parent.onLoad() }
+        func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
+        func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { parent.onFail(L("common.error")) }
+
+        private func fail(_ error: Error) {
+            let e = error as NSError
+            // Las navegaciones que cancelamos nosotros no son un fallo.
+            if (e.domain == NSURLErrorDomain && e.code == NSURLErrorCancelled) || (e.domain == "WebKitErrorDomain" && e.code == 102) { return }
+            parent.onFail(e.localizedDescription)
+        }
+
+        /// confirm() de la página: «hay cambios sin guardar».
+        func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo,
+                     completionHandler: @escaping @MainActor (Bool) -> Void) {
+            var top = webView.window?.rootViewController
+            while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+            guard let top else { return completionHandler(false) }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: L("common.cancel"), style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: L("common.ok"), style: .default) { _ in completionHandler(true) })
+            top.present(alert, animated: true)
         }
     }
 }

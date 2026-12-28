@@ -6,8 +6,8 @@ import SwiftUI
 // MARK: - Enlaces en el texto
 
 enum Linkify {
-    /// Igual que URL_SPLIT de la web: http(s) hasta un espacio o comillas.
-    private static let pattern = try! NSRegularExpression(pattern: #"\bhttps?://[^\s<>"'`]+"#, options: [.caseInsensitive])
+    /// Además de http(s), reconoce enlaces antiguos copiados por Chaggu de escritorio.
+    private static let pattern = try! NSRegularExpression(pattern: #"\b(?:https?://|tauri://localhost/)[^\s<>"'`]+"#, options: [.caseInsensitive])
     /// La puntuación final no es parte del enlace.
     private static let trailing = CharacterSet(charactersIn: ".,;:!?¿¡)]}»”’")
 
@@ -19,9 +19,24 @@ enum Linkify {
             while r.upperBound > r.lowerBound, let last = text[r].unicodeScalars.last, trailing.contains(last) {
                 r = r.lowerBound..<text.index(before: r.upperBound)
             }
-            guard r.upperBound > r.lowerBound, let u = URL(string: String(text[r])) else { return nil }
+            guard r.upperBound > r.lowerBound, let u = URL(string: String(text[r])).flatMap(DeepLink.repairDesktopLink) else { return nil }
             return (r, u)
         }
+    }
+
+    /// El texto de una URL (incluidos sus parámetros) nunca produce un contacto separado.
+    static func messageLinks(in text: String, mentions: [Mention] = []) -> [(range: Range<String.Index>, url: URL)] {
+        let literals = MessageFormat.literalRanges(text)
+        let urls = links(in: text).filter { r, _ in
+            !literals.contains { NSIntersectionRange($0, NSRange(r, in: text)).length > 0 }
+        }
+        var blocked = literals + urls.map { NSRange($0.range, in: text) }
+        if !mentions.isEmpty {
+            blocked += MentionText.valid(mentions, in: text).map { NSRange(location: $0.start, length: $0.length) }
+        }
+        let contacts = MessageContact.matches(in: text, excluding: blocked)
+        guard !contacts.isEmpty else { return urls }
+        return (urls + contacts.map { (range: $0.0, url: $0.1.primary) }).sorted { $0.range.lowerBound < $1.range.lowerBound }
     }
 
     private final class Box: NSObject { let v: AttributedString; init(_ v: AttributedString) { self.v = v } }
@@ -39,12 +54,70 @@ enum Linkify {
     /// Texto con enlaces tocables (abren el navegador del sistema) y subrayados.
     static func attributed(_ text: String) -> AttributedString {
         var out = AttributedString(text)
-        for (r, u) in links(in: text) {
+        for (r, u) in messageLinks(in: text) {
             guard let lo = AttributedString.Index(r.lowerBound, within: out), let hi = AttributedString.Index(r.upperBound, within: out) else { continue }
             out[lo..<hi].link = u
             out[lo..<hi].underlineStyle = .single
         }
         return out
+    }
+}
+
+/// Acciones explícitas. No se llama, envía ni exporta nada al mostrar el mensaje.
+struct MessageContactSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    let contact: MessageContact
+    @State private var unavailable = false
+
+    private var isPhone: Bool {
+        if case .phone = contact { return true }
+        return false
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { launch(contact.primary) } label: {
+                        Label(L(isPhone ? "contact.call" : "contact.compose"), systemImage: isPhone ? "phone" : "envelope")
+                    }
+                    if let url = contact.whatsApp {
+                        Button { launch(url) } label: { Label(L("wa.openInWa"), systemImage: "message.fill") }
+                    }
+                    if let url = contact.sms {
+                        Button { launch(url) } label: { Label(L("contact.sms"), systemImage: "message") }
+                    }
+                    Button {
+                        MessageCopy.write(contact.value, store: store)
+                        dismiss()
+                    } label: {
+                        Label(L(isPhone ? "contact.copyNumber" : "contact.copyEmail"), systemImage: "doc.on.doc")
+                    }
+                    ShareLink(item: contact, preview: SharePreview(contact.value)) {
+                        Label(L("contact.vcard"), systemImage: "person.crop.rectangle")
+                    }
+                } header: {
+                    Text(verbatim: contact.value)
+                        .font(.headline).textCase(nil).foregroundStyle(Theme.textPrimary)
+                        .textSelection(.enabled)
+                }
+            }
+            .navigationTitle(L(isPhone ? "person.phone" : "contact.email"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button(L("common.close")) { dismiss() } }
+            }
+            .alert(L("contact.unavailable"), isPresented: $unavailable) {}
+        }
+        .presentationDetents([.height(isPhone ? 410 : 330), .large])
+        .presentationDragIndicator(.visible)
+    }
+
+    private func launch(_ url: URL) {
+        UIApplication.shared.open(url) { ok in
+            if ok { dismiss() } else { unavailable = true }
+        }
     }
 }
 
@@ -155,7 +228,7 @@ struct PeoplePicker: View {
             } header: {
                 HStack(spacing: 6) {
                     if let org = g.org { OrgMark(org: org, size: 18) }
-                    Text(g.org?.name ?? L("common.guests"))
+                    Text(g.name)
                     if g.isMine {
                         Text(L("chat.myTeam")).font(.caption2.weight(.semibold))
                             .padding(.horizontal, 6).padding(.vertical, 1)
@@ -334,7 +407,7 @@ struct NewChatSheet: View {
                 } header: {
                     HStack(spacing: 6) {
                         if let org = g.org { OrgMark(org: org, size: 18) }
-                        Text(g.org?.name ?? L("common.guests"))
+                        Text(g.name)
                         if g.isMine {
                             Text(L("chat.myTeam")).font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6).padding(.vertical, 1)
@@ -537,7 +610,7 @@ struct ForwardSheet: View {
     var body: some View {
         NavigationStack {
             if let d = store.data {
-                let author = Naming.person(d, source.authorId)?.name
+                let author = Naming.author(d, source)
                 let q = query.trimmingCharacters(in: .whitespaces)
                 let list = d.conversations
                     .filter { $0.canPost && $0.id != source.conversationId && (q.isEmpty || Naming.title(d, $0).localizedCaseInsensitiveContains(q)) }

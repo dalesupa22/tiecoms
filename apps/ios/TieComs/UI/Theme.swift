@@ -32,26 +32,11 @@ enum Theme {
 }
 
 extension Theme {
-    /// Contraste WCAG de un color "#RRGGBB" con texto blanco.
-    static func contrastWithWhite(_ css: String) -> Double? {
-        let s = css.trimmingCharacters(in: CharacterSet(charactersIn: "# "))
-        guard s.count == 6, let v = UInt32(s, radix: 16) else { return nil }
-        func lin(_ c: UInt32) -> Double { let x = Double(c) / 255; return x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4) }
-        let l = 0.2126 * lin((v >> 16) & 0xFF) + 0.7152 * lin((v >> 8) & 0xFF) + 0.0722 * lin(v & 0xFF)
-        return 1.05 / (l + 0.05)
-    }
-
     /// Naranja sobrio de los badges (#B45309, AA con texto blanco en letra chica) y gris del silenciado; igual que la web.
     static let badgeFallback = Color(hex: 0xB45309)
     static let badgeMuted = Color(hex: 0x7A7368)
     /// Llamadas perdidas: pastilla e ícono de la pestaña Llamadas y la etiqueta «Perdida» (el mismo rojo de la web).
     static let missed = Color(hex: 0xD93025)
-
-    /// Badge de no leídos: el color de la empresa solo si cumple AA (4,5:1) con texto blanco; si no, el naranja sobrio.
-    static func badgeColor(_ css: String) -> Color? {
-        guard let r = contrastWithWhite(css), r >= 4.5 else { return nil }
-        return Color(css: css)
-    }
 }
 
 extension Color {
@@ -96,16 +81,39 @@ extension View {
     }
 }
 
-/// Marca de una empresa (iniciales sobre su color).
+/// El botón tranquilo junto al principal: del color de las filas y con un borde fino, así se ve igual sobre blanco que
+/// sobre el color de una empresa.
+struct QuietButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .foregroundStyle(Theme.textPrimary)
+            .padding(.horizontal, 14).frame(minHeight: 42)
+            .background(Capsule().fill(Theme.row)).overlay(Capsule().strokeBorder(Theme.textSecondary.opacity(0.3)))
+            .opacity(configuration.isPressed ? 0.6 : 1)
+            .padding(.vertical, 1).contentShape(Rectangle())
+    }
+}
+
+/// El logo de una empresa; si no subió uno (o mientras carga), sus iniciales sobre su color.
 struct OrgMark: View {
     var org: OrganizationDTO?
     var size: CGFloat = 26
     var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.28)
         Text(org?.mark ?? "◦")
             .font(.system(size: size * 0.4, weight: .bold))
             .foregroundStyle(Color(css: org?.colorFg ?? "#5C554C"))
             .frame(width: size, height: size)
-            .background(RoundedRectangle(cornerRadius: size * 0.28).fill(Color(css: org?.colorBg ?? "#E0DACE")))
+            .background(shape.fill(Color(css: org?.colorBg ?? "#E0DACE")))
+            .overlay {
+                if let url = MediaURL.absolute(org?.logoUrl) {
+                    // Puede traer transparencia: sobre blanco se lee igual en claro y en oscuro, y el borde lo separa de una fila blanca.
+                    RemoteImage(url: url) {
+                        $0.resizable().scaledToFill().frame(width: size, height: size).background(Color.white).clipShape(shape)
+                            .overlay(shape.strokeBorder(Theme.textSecondary.opacity(0.25), lineWidth: 0.5))
+                    }
+                }
+            }
             .accessibilityHidden(true)
     }
 }
@@ -245,6 +253,14 @@ struct RemoteImage<Content: View>: View {
     @ViewBuilder var content: (Image) -> Content
     @State private var image: UIImage?
 
+    /// Lo que ya está en caché se pinta en el primer cuadro (CH035): antes cada fila que reaparecía en el scroll pasaba
+    /// un cuadro vacía mientras arrancaba la tarea.
+    init(url: URL, @ViewBuilder content: @escaping (Image) -> Content) {
+        self.url = url
+        self.content = content
+        _image = State(initialValue: RemoteImageCache.shared.object(forKey: url as NSURL))
+    }
+
     var body: some View {
         Group {
             if let image { content(Image(uiImage: image)) } else { Color.clear }
@@ -259,8 +275,9 @@ struct RemoteImage<Content: View>: View {
                 req.setValue("image/*", forHTTPHeaderField: "accept")
                 if let (data, resp) = try? await RemoteImageCache.session.data(for: req),
                    (resp as? HTTPURLResponse).map({ (200..<300).contains($0.statusCode) }) ?? false,
-                   let img = UIImage(data: data) {
-                    RemoteImageCache.shared.setObject(img, forKey: url as NSURL)
+                   let img = await RemoteImageCache.decode(data) {
+                    guard !Task.isCancelled else { return }
+                    RemoteImageCache.store(img, for: url)
                     image = img
                     return
                 }
@@ -271,7 +288,28 @@ struct RemoteImage<Content: View>: View {
 }
 
 enum RemoteImageCache {
-    static let shared: NSCache<NSURL, UIImage> = { let c = NSCache<NSURL, UIImage>(); c.countLimit = 300; return c }()
+    static let shared: NSCache<NSURL, UIImage> = {
+        let c = NSCache<NSURL, UIImage>(); c.countLimit = 300; c.totalCostLimit = 48 * 1024 * 1024; return c
+    }()
+    /// Lado mayor, en píxeles, de lo que se guarda: avatares y vistas previas de enlaces nunca se muestran más grandes.
+    static let maxPixels: CGFloat = 1024
+    /// Decodifica fuera del hilo principal y deja la imagen lista para pintar, reducida si viene enorme (CH035: se
+    /// decodificaba en main al dibujar, en pleno scroll).
+    nonisolated static func decode(_ data: Data) async -> UIImage? {
+        guard let img = UIImage(data: data) else { return nil }
+        let w = img.size.width * img.scale, h = img.size.height * img.scale
+        if max(w, h) > maxPixels, w > 0, h > 0 {
+            let k = maxPixels / max(w, h)
+            // `preparingThumbnail` mide en puntos de la pantalla principal; con escala 1 el tamaño pedido son píxeles.
+            let format = UIGraphicsImageRendererFormat(); format.scale = 1
+            let size = CGSize(width: (w * k).rounded(), height: (h * k).rounded())
+            return UIGraphicsImageRenderer(size: size, format: format).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+        }
+        return img.preparingForDisplay() ?? img
+    }
+    static func store(_ img: UIImage, for url: URL) {
+        shared.setObject(img, forKey: url as NSURL, cost: Int(img.size.width * img.scale * img.size.height * img.scale) * 4)
+    }
     static let session: URLSession = {
         let cfg = URLSessionConfiguration.default
         cfg.urlCache = URLCache(memoryCapacity: 8 << 20, diskCapacity: 80 << 20)

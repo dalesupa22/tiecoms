@@ -297,6 +297,8 @@ extension AppStore {
         if let tone { body["tone"] = tone }
         if !quotes.isEmpty { body["quotedMessageIds"] = quotes.map(\.id) }
         let r: R = try await ggGuard { try await api.request("/gg/side/reply-for-me", method: "POST", json: ggBody(body)) }
+        // Sin borradores no hay respuesta: se dice y se puede reintentar, en vez de dejar un hueco vacío.
+        guard !r.drafts.isEmpty else { throw ApiRequestError(status: 502, code: "assistant_failed", message: L("err.assistant_failed")) }
         if record { appendGg(source, GgSideMessageDTO(role: "gg", body: "", extra: GgSideExtra(drafts: r.drafts))) }
         return r.drafts
     }

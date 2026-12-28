@@ -9,8 +9,9 @@ enum ChatThreads {
 
     /// Los que cuelgan de la conversación (o de un mensaje): abiertos primero y luego por actividad.
     static func of(_ d: BootstrapDTO, _ conversationId: String, messageId: String? = nil) -> [ConversationDTO] {
-        d.conversations.filter { $0.parentId == conversationId && (messageId == nil || $0.parentMessageId == messageId) }
-            .sorted { a, b in
+        // Por índice (CH035): se llama por cada burbuja; antes filtraba todas las conversaciones cada vez.
+        let hits = messageId.map { d.conversations(parentMessageId: $0).filter { $0.parentId == conversationId } } ?? d.conversations(parentId: conversationId)
+        return hits.sorted { a, b in
                 if (a.returnedAt != nil) != (b.returnedAt != nil) { return a.returnedAt == nil }
                 return (a.lastMessageAt ?? "") > (b.lastMessageAt ?? "")
             }
@@ -190,7 +191,7 @@ struct ThreadChip: View {
         let solved = c.returnedAt != nil
         let label = solved ? "✓ \(ChatThreads.title(d, c))" : n > 0 ? ChatThreads.repliesText(n) : ChatThreads.title(d, c)
         let last = c.lastHumanPreview
-        let who = last.map { $0.authorId == d.me.id ? L("common.youShort") : (Naming.person(d, $0.authorId)?.name.split(separator: " ").first.map(String.init) ?? "") }
+        let who = last.map { $0.authorId == d.me.id ? L("common.youShort") : (Naming.authorShort(d, $0) ?? "") }
         return HStack(spacing: 8) {
             ThreadCurve().stroke(Theme.textSecondary.opacity(0.4), style: StrokeStyle(lineWidth: 1.5, lineCap: .round)).frame(width: 12, height: 16)
                 .offset(y: -8).accessibilityHidden(true)

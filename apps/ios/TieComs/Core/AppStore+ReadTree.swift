@@ -15,7 +15,7 @@ extension AppStore {
                 for message in after {
                     guard message.seq == cursor + 1 else { throw ChatNav.PositionError.historyGap }
                     cursor = message.seq
-                    if !message.isSystem && message.deletedAt == nil && message.authorId != me?.id && !blockedUserIds.contains(message.authorId) && (eligible?(message) ?? true) { return message }
+                    if !message.isSystem && message.deletedAt == nil && !isMine(message) && !blockedUserIds.contains(message.authorId) && (eligible?(message) ?? true) { return message }
                 }
                 if cursor >= (meta(id)?.lastMessageSeq ?? Int.max) { return nil }
                 throw ChatNav.PositionError.historyGap
@@ -38,6 +38,13 @@ extension AppStore {
             let r: ReadTreeResult = try await api.request("/conversations/\(rootId)/read-tree", method: "POST", json: ["items": items.map(\.json)])
             try requireSession(stamp)
             for m in r.marked { applyConfirmed(m.conversationId, m.lastReadSeq, m.readRevision) }
+            // read-tree solo acepta el chat y lo que cuelga directo de él: un hilo de un hilo se marca aparte.
+            let direct = Set(d.conversations.filter { $0.parentId == rootId }.map(\.id))
+            for it in items where it.conversationId != rootId && !direct.contains(it.conversationId) {
+                let ack: LastRead = try await api.request("/conversations/\(it.conversationId)/read", method: "POST", json: ["seq": it.seq])
+                try requireSession(stamp)
+                applyConfirmed(it.conversationId, ack.lastReadSeq ?? it.seq, ack.readRevision)
+            }
         } catch let e as ApiRequestError where e.status == 404 && !items.isEmpty {
             try requireSession(stamp)
             // An older server confirms each row separately. A failed row and all remaining rows stay unread.

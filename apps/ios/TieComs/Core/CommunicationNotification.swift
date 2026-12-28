@@ -7,8 +7,10 @@ import UserNotifications
 enum CommunicationNotification {
     static func intent(payload p: PushPayload, authorId: String, image: INImage?) -> INSendMessageIntent {
         let senderName = p.authorName ?? (p.isGroup ? (p.subtitle ?? "") : p.title)
-        let sender = INPerson(personHandle: INPersonHandle(value: authorId, type: .unknown), nameComponents: nil,
-                              displayName: senderName, image: image, contactIdentifier: nil, customIdentifier: authorId)
+        // Los alias comparten cuenta: con su nombre en el identificador, el sistema no los toma por una sola persona.
+        let id = authorId == PushPayload.anonymousId ? "\(authorId)|\(senderName)" : authorId
+        let sender = INPerson(personHandle: INPersonHandle(value: id, type: .unknown), nameComponents: nil,
+                              displayName: senderName, image: image, contactIdentifier: nil, customIdentifier: id)
         let me = INPerson(personHandle: INPersonHandle(value: "me", type: .unknown), nameComponents: nil, displayName: nil,
                           image: nil, contactIdentifier: nil, customIdentifier: nil, isMe: true)
         return INSendMessageIntent(recipients: p.isGroup ? [me, sender] : [me], outgoingMessageType: .outgoingMessageText,

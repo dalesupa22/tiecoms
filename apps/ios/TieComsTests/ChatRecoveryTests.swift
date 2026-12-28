@@ -317,3 +317,136 @@ final class ChatRecoveryTests: XCTestCase {
     }
 
 }
+
+// MARK: - La cola de envíos (CH125)
+
+/// Un servidor de mentira para enviar: anota qué llegó y en qué orden, y puede demorarse, fallar o no tener red.
+final class SendURLProtocol: URLProtocol {
+    nonisolated(unsafe) private static var _arrived: [String] = []
+    /// Qué contesta, en orden (0 = sin red). Cuando se acaba, 200.
+    nonisolated(unsafe) private static var _answers: [Int] = []
+    nonisolated(unsafe) private static var _hold = false
+    nonisolated(unsafe) private static var held: [SendURLProtocol] = []
+    private static let lock = NSLock()
+    private var body: [String: Any] = [:]
+    private var status = 200
+
+    static var arrived: [String] { lock.withLock { _arrived } }
+    static func reset(answers: [Int] = [], hold: Bool = false) { lock.withLock { _arrived = []; _answers = answers; _hold = hold; held = [] } }
+    static func release() { let all = lock.withLock { () -> [SendURLProtocol] in let h = held; held = []; _hold = false; return h }; all.forEach { $0.answer() } }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        guard request.httpMethod == "POST", request.url?.path.hasSuffix("/messages") == true else { status = 404; answer(); return }
+        var data = request.httpBody ?? Data()
+        if let stream = request.httpBodyStream {
+            stream.open(); defer { stream.close() }
+            var buffer = [UInt8](repeating: 0, count: 4096)
+            while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 { data.append(contentsOf: buffer[0..<n]) }
+        }
+        body = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        let wait = Self.lock.withLock { () -> Bool in
+            Self._arrived.append(body["body"] as? String ?? "?")
+            status = Self._answers.isEmpty ? 200 : Self._answers.removeFirst()
+            if Self._hold { Self.held.append(self) }
+            return Self._hold
+        }
+        if !wait { answer() }
+    }
+    private func answer() {
+        guard status != 0 else { client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet)); return }
+        let id = body["clientMessageId"] as? String ?? "?", chat = request.url?.path.split(separator: "/").dropLast().last.map(String.init) ?? "dm"
+        let message: [String: Any] = ["id": "m-\(id)", "conversationId": chat, "seq": Self.arrived.count, "authorId": "me", "kind": "text", "body": body["body"] ?? "",
+                                      "clientMessageId": id, "createdAt": "2026-12-23T15:00:00.000Z"]
+        let json: [String: Any] = status == 200 ? ["message": message, "duplicate": false, "droppedMentions": []] : ["error": ["code": "x", "message": "no"]]
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["content-type": "application/json"])!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: (try? JSONSerialization.data(withJSONObject: json)) ?? Data())
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
+@MainActor
+final class SendQueueTests: XCTestCase {
+    private func people(_ me: String) throws -> BootstrapDTO {
+        try JSONDecoder().decode(BootstrapDTO.self, from: jsonData(
+            #"{"me":{"id":"\#(me)","name":"Danny","kind":"human"},"organizations":[],"workspaces":[],"people":[],"conversations":[{"id":"dm","kind":"direct","memberIds":["\#(me)","ali"],"canPost":true},{"id":"otro","kind":"direct","memberIds":["\#(me)","bea"],"canPost":true}]}"#))
+    }
+    private func makeStore() throws -> AppStore {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.protocolClasses = [SendURLProtocol.self]
+        let s = AppStore(baseURL: URL(string: "https://synthetic.invalid")!, secrets: MemorySecretStore(), outbox: OutboxStore(directory: tempDir()),
+                         feedback: nil, session: URLSession(configuration: cfg))
+        s.seedForTesting(try people("me"))
+        return s
+    }
+    private func item(_ id: String, _ chat: String, _ status: PendingMessage.Status = .pending, at: Double = 0) -> PendingMessage {
+        PendingMessage(clientMessageId: id, conversationId: chat, body: id, createdAt: "", attempts: 0, status: status, error: nil, nextAttemptAt: at)
+    }
+
+    func testNobodyJumpsTheQueueInsideAChat() {
+        let list = [item("a", "dm", at: 500), item("b", "dm"), item("c", "otro"), item("d", "otro")]
+        XCTAssertEqual(SendQueue.next(list, now: 100)?.id, "c", "«b» espera a «a»; el otro chat sigue")
+        XCTAssertEqual(SendQueue.next(list, now: 500)?.id, "a")
+        XCTAssertNil(SendQueue.next([item("a", "dm", at: 500), item("b", "dm")], now: 100))
+        XCTAssertEqual(SendQueue.next([item("a", "dm", .failed), item("b", "dm")], now: 100)?.id, "b", "uno rechazado no frena a los demás")
+        XCTAssertEqual(SendQueue.wake([item("a", "dm", .failed), item("b", "dm", at: 900), item("c", "otro", at: 700)]), 700)
+        XCTAssertNil(SendQueue.wake([item("a", "dm", .failed)]))
+        XCTAssertEqual(SendQueue.hurry([item("a", "dm", at: 9), item("b", "otro", at: 9), item("c", "dm", .failed, at: 9)], in: "dm").map(\.nextAttemptAt), [0, 9, 9])
+    }
+
+    /// Dos mensajes seguidos con la red lenta: el segundo se quedaba en «Enviando…» hasta que se escribía un tercero.
+    func testWhatIsWrittenWhileAnotherGoesOutAlsoGoesOut() async throws {
+        let store = try makeStore()
+        SendURLProtocol.reset(hold: true)
+        store.send("dm", body: "ya voy para allá")
+        try await waitUntil(3, "el primero en camino") { SendURLProtocol.arrived.count == 1 }
+        store.send("dm", body: "llevo las llaves"); store.send("otro", body: "hola")
+        try await Task.sleep(nanoseconds: 60_000_000)
+        SendURLProtocol.release()
+        try await waitUntil(3, "que salgan los tres") { store.pending.isEmpty }
+        XCTAssertEqual(SendURLProtocol.arrived, ["ya voy para allá", "llevo las llaves", "hola"])
+    }
+
+    /// Si el primero está esperando su reintento, escribir otro no lo salta ni lo deja olvidado.
+    func testWritingAgainAlsoRetriesWhatWasWaitingAndInOrder() async throws {
+        let store = try makeStore()
+        SendURLProtocol.reset(answers: [503])
+        store.send("dm", body: "uno")
+        try await waitUntil(3, "que falle") { store.pending.first?.attempts == 1 }
+        store.send("dm", body: "dos")
+        try await waitUntil(3, "que salgan los dos") { store.pending.isEmpty }
+        XCTAssertEqual(SendURLProtocol.arrived, ["uno", "uno", "dos"])
+    }
+
+    func testOneChatThatFailsDoesNotHoldTheOthersAndIsRetriedAlone() async throws {
+        let store = try makeStore()
+        SendURLProtocol.reset(answers: [503])
+        store.send("dm", body: "uno"); store.send("otro", body: "hola")
+        try await waitUntil(5, "que salgan los dos") { store.pending.isEmpty }
+        XCTAssertEqual(SendURLProtocol.arrived, ["uno", "hola", "uno"])
+    }
+
+    func testWithoutNetworkTheRestWaitsAndEverythingGoesOutLater() async throws {
+        let store = try makeStore()
+        SendURLProtocol.reset(answers: [0])
+        store.send("dm", body: "uno"); store.send("otro", body: "hola")
+        try await waitUntil(3, "que falle") { store.pending.first?.attempts == 1 }
+        XCTAssertEqual(SendURLProtocol.arrived, ["uno"], "sin red no se prueban los demás")
+        try await waitUntil(5, "que salgan los dos") { store.pending.isEmpty }
+        XCTAssertEqual(SendURLProtocol.arrived, ["uno", "uno", "hola"])
+    }
+
+    /// Lo que quedó en camino no sale con la cuenta de quien entró después.
+    func testTheQueueStopsWhenAnotherAccountEnters() async throws {
+        let store = try makeStore()
+        SendURLProtocol.reset(hold: true)
+        store.send("dm", body: "uno"); store.send("dm", body: "dos")
+        try await waitUntil(3, "el primero en camino") { SendURLProtocol.arrived.count == 1 }
+        store.seedForTesting(try people("caro"))
+        SendURLProtocol.release()
+        try await Task.sleep(nanoseconds: 400_000_000)
+        XCTAssertEqual(SendURLProtocol.arrived, ["uno"])
+    }
+}

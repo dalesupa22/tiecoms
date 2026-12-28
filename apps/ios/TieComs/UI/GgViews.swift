@@ -122,7 +122,10 @@ struct GgActionsRow: View {
         guard let token = a.token else { return }
         patch(a) { $0.status = .done; $0.error = nil }
         Task {
-            do { try await store.api.ggRun(token: token, messageId: message.id, actionId: a.id) }
+            do {
+                if a.kind == .sendMessage { try await store.requireName(target: a.target) }
+                try await store.api.ggRun(token: token, messageId: message.id, actionId: a.id)
+            }
             catch { patch(a) { $0.status = .failed; $0.error = L10n.errorText(error) } }
         }
     }

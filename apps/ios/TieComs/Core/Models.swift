@@ -129,16 +129,25 @@ struct SleepWindow: Codable, Equatable, Sendable {
     }
 }
 
+/// Un texto vacío es lo mismo que ninguno.
+func filled(_ s: String?) -> String? { s.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : $0 } }
+
 struct OrganizationDTO: Codable, Equatable, Identifiable, Sendable {
     var id: String
     var name: String
     var mark: String
     var colorBg: String
     var colorFg: String
+    /// Su logo (/api/v1/avatars/<id>), si subió uno: reemplaza a la marca de letras.
+    var logoUrl: String?
     var myRole: String?
     /// none | idp | dns
     var verification: String
     var verifiedDomain: String?
+    /// El dominio de un correo que alguien de ahí comprobó, aunque la empresa no esté verificada.
+    var mailDomain: String?
+    /// No es una empresa: es esta persona, que entró con un correo personal y participa a su nombre.
+    var personId: String?
     /// 👀 y ✅ con acción para la gente de esta empresa (docs/REACCIONES_ENLACES.md). Activas por defecto.
     var reactionActions = true
 
@@ -149,10 +158,13 @@ struct OrganizationDTO: Codable, Equatable, Identifiable, Sendable {
         id = try c.decode(String.self, forKey: AnyKey("id"))
         verification = c.v("verification", "none")
         verifiedDomain = c.o("verifiedDomain")
+        mailDomain = filled(c.o("mailDomain"))
+        personId = filled(c.o("personId"))
         name = c.v("name", "")
         mark = c.v("mark", "")
         colorBg = c.v("colorBg", "#E0DACE")
         colorFg = c.v("colorFg", "#5C554C")
+        logoUrl = c.o("logoUrl")
         myRole = c.o("myRole")
         reactionActions = c.v("reactionActions", true)
     }
@@ -172,6 +184,10 @@ struct PersonDTO: Codable, Equatable, Identifiable, Sendable {
     /// Su horario de descanso (`people[].sleep`), o nil si lo tiene apagado.
     var sleep: SleepWindow?
     var availability: AvailabilityDTO?
+    /// Datos de su perfil (CH102 ficha de persona): opcionales, servidores viejos no los mandan.
+    var phone: String?
+    var company: String?
+    var bio: String?
 
     init(id: String, name: String, kind: String = "human", orgId: String? = nil, avatarUrl: String? = nil) {
         self.id = id; self.name = name; self.kind = kind; self.orgId = orgId; self.avatarUrl = avatarUrl; self.guest = false
@@ -190,6 +206,37 @@ struct PersonDTO: Codable, Equatable, Identifiable, Sendable {
         guest = c.v("guest", false)
         guestUntil = c.o("guestUntil")
         avatarUrl = c.o("avatarUrl")
+        phone = c.o("phone")
+        company = c.o("company")
+        bio = c.o("bio")
+    }
+}
+
+/// Lo que viaja con cada espacio que es una comunidad (CH125). Todo es opcional: un servidor anterior manda menos.
+struct CommunityInfoDTO: Codable, Equatable, Sendable {
+    var description: String
+    /// Su emoji y su color («#RRGGBB»); sin ellos, su inicial y un color fijo según su id.
+    var icon: String?
+    var color: String?
+    var photoUrl: String?
+    var coverUrl: String?
+    /// El grupo de avisos: lo leen todas las personas y escribe quien administra.
+    var announcementsId: String?
+    /// Personas que piden entrar a un grupo que yo administro.
+    var requests: Int
+    /// Grupos a la vista donde no estoy.
+    var more: Int
+
+    init(from decoder: Decoder) throws {
+        let c = try container(decoder)
+        description = c.v("description", "")
+        icon = c.o("icon")
+        color = c.o("color")
+        photoUrl = c.o("photoUrl")
+        coverUrl = filled(c.o("coverUrl"))
+        announcementsId = c.o("announcementsId")
+        requests = max(0, c.int("requests"))
+        more = max(0, c.int("more"))
     }
 }
 
@@ -208,11 +255,15 @@ struct WorkspaceDTO: Codable, Equatable, Identifiable, Sendable {
     var isOrgHome: Bool = false
     /// Empresa invitada que aún no entra: la relación se muestra con este nombre y como pendiente.
     var counterpartName: String?
+    /// Es una comunidad: junta gente de varias empresas y sus grupos no son una relación con ninguna de ellas.
+    var community: CommunityInfoDTO?
+    var isCommunity: Bool { community != nil }
 
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
         id = try c.decode(String.self, forKey: AnyKey("id"))
         isOrgHome = c.v("isOrgHome", false)
+        community = c.o("community")
         counterpartName = c.o("counterpartName")
         name = c.v("name", "")
         department = c.o("department")
@@ -277,7 +328,18 @@ struct ConversationDTO: Codable, Equatable, Identifiable, Sendable {
     var adminIds: [String]? = nil
     /// Quien creó el grupo: no se le quita el admin ni se le saca. nil = servidor anterior.
     var createdBy: String? = nil
+    /// Rol de cada quien en el grupo, con sus palabras (CH125, como la etiqueta de miembro de WhatsApp): persona → texto.
+    /// nil = servidor anterior o un directo (no se muestra nada de esto).
+    var memberTags: [String: String]? = nil
+    /// Archivado para mí: no sale en las listas ni cuenta; se encuentra al buscar y en «Archivados».
+    var archived = false
+    /// En una comunidad, quién entra: announcements, everyone, open, private o hidden. nil en los demás grupos.
+    var communityAccess: String? = nil
+    /// Aquí se puede escribir en anónimo, sea o no de una comunidad.
+    var anonAllowed = false
 
+    /// Un grupo de la comunidad al que no se entra solo. `closed` es como lo llamaba el servidor anterior.
+    var isPrivateHere: Bool { ["private", "hidden", "closed"].contains(communityAccess ?? "") }
     var isMuted: Bool { (ISODate.parse(mutedUntil) ?? .distantPast) > Date() }
 
     init(from decoder: Decoder) throws {
@@ -316,7 +378,36 @@ struct ConversationDTO: Codable, Equatable, Identifiable, Sendable {
         sound = c.o("sound")
         adminIds = c.o("adminIds")
         createdBy = c.o("createdBy")
+        memberTags = c.o("memberTags")
+        archived = c.v("archived", false)
+        communityAccess = c.o("communityAccess")
+        anonAllowed = c.v("anonAllowed", false)
     }
+}
+
+/// Quien escribe sin decir quién es (CH125): un alias fijo en ese grupo, distinto en cada uno.
+struct AnonAliasDTO: Codable, Equatable, Hashable, Sendable {
+    /// Autor de todos los mensajes anónimos. Es uno solo para todas las personas: no es nadie, no tiene perfil ni directo.
+    static let userId = "0a9a9a9a-0000-4000-8000-0000000000a0"
+    var key: String
+    var name: String
+    var nameEn: String
+    var emoji: String
+    var color: String
+
+    init(from decoder: Decoder) throws {
+        let c = try container(decoder)
+        key = c.v("key", "")
+        name = c.v("name", "")
+        nameEn = c.v("nameEn", "")
+        emoji = c.v("emoji", "")
+        color = c.v("color", "")
+    }
+
+    /// Su nombre en el idioma de la app.
+    var shown: String { L10n.lang == "en" && !nameEn.isEmpty ? nameEn : name }
+    /// Como firma en un aviso, donde no va su cara (igual que el push del servidor).
+    var signature: String { [emoji, shown].filter { !$0.isEmpty }.joined(separator: " ") }
 }
 
 struct MessageDTO: Codable, Equatable, Identifiable, Sendable {
@@ -324,6 +415,10 @@ struct MessageDTO: Codable, Equatable, Identifiable, Sendable {
     var conversationId: String
     var seq: Int
     var authorId: String
+    /// Escrito con un alias: `authorId` es el de todos los anónimos y quien escribe se reconoce por este.
+    var anon: AnonAliasDTO?
+    /// No hay una persona a quien escribirle, llamar, ver o bloquear: detrás de esa cuenta hay varias.
+    var isAnonymous: Bool { anon != nil || authorId == AnonAliasDTO.userId }
     var clientMessageId: String?
     var kind: String
     var body: String
@@ -360,10 +455,19 @@ struct MessageDTO: Codable, Equatable, Identifiable, Sendable {
 
     var isSystem: Bool { kind == "system" }
     /// Mensaje de sistema estructurado ({"k": …}).
+    /// Se decodifica una vez por texto (CH035): las tarjetas lo consultan varias veces por pintada.
     var systemPayload: [String: Any]? {
-        guard isSystem, body.hasPrefix("{"), let d = body.data(using: .utf8) else { return nil }
-        return (try? JSONSerialization.jsonObject(with: d)) as? [String: Any]
+        guard isSystem, body.hasPrefix("{") else { return nil }
+        let key = body as NSString
+        if let hit = Self.payloadCache.object(forKey: key) { return hit.value }
+        let parsed = body.data(using: .utf8).flatMap { (try? JSONSerialization.jsonObject(with: $0)) as? [String: Any] }
+        Self.payloadCache.setObject(PayloadBox(parsed), forKey: key, cost: key.length)
+        return parsed
     }
+    private final class PayloadBox { let value: [String: Any]?; init(_ v: [String: Any]?) { value = v } }
+    private static let payloadCache: NSCache<NSString, PayloadBox> = {
+        let c = NSCache<NSString, PayloadBox>(); c.countLimit = 600; c.totalCostLimit = 1_000_000; return c
+    }()
 
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
@@ -371,6 +475,7 @@ struct MessageDTO: Codable, Equatable, Identifiable, Sendable {
         conversationId = c.v("conversationId", "")
         seq = c.int("seq")
         authorId = c.v("authorId", "")
+        anon = c.o("anon")
         clientMessageId = c.o("clientMessageId")
         kind = c.v("kind", "text")
         body = c.v("body", "")
@@ -485,13 +590,16 @@ struct BootstrapDTO: Codable, Equatable, Sendable {
     var me: UserDTO
     var organizations: [OrganizationDTO] { didSet { lookup = Lookup() } }
     var workspaces: [WorkspaceDTO]
-    var conversations: [ConversationDTO]
+    var conversations: [ConversationDTO] { didSet { convLookup = ConvLookup() } }
     var people: [PersonDTO] { didSet { lookup = Lookup() } }
     /// Funciones que el servidor tiene prendidas (aditivo: un servidor viejo no lo manda).
     var features: FeaturesDTO?
     /// Índices por id (1.7.1): `Naming.person`/`org` se llaman miles de veces por pintada (autor de cada burbuja,
     /// filas de Inicio). Se arman la primera vez y se descartan al cambiar `people`/`organizations`.
     private var lookup = Lookup()
+    /// Índices de conversaciones (CH035): `meta(id)` y los hilos/laterales que cuelgan de cada mensaje se consultan por
+    /// cada burbuja en cada pintada. Aparte del de personas: `conversations` cambia con cada mensaje y no debe tirarlo.
+    private var convLookup = ConvLookup()
 
     private enum CodingKeys: String, CodingKey { case contract, serverTime, me, organizations, workspaces, conversations, people, features }
 
@@ -500,8 +608,59 @@ struct BootstrapDTO: Codable, Equatable, Sendable {
             && a.workspaces == b.workspaces && a.conversations == b.conversations && a.people == b.people && a.features == b.features
     }
 
+    /// Mismo contenido aunque el servidor lo haya generado en otro instante (`serverTime` cambia en cada respuesta).
+    /// Incluye lo que `==` deja fuera. Sirve para no reasignar el snapshot —y repintar toda la app— si nada cambió (CH035).
+    func sameContent(as o: BootstrapDTO) -> Bool {
+        contract == o.contract && me == o.me && organizations == o.organizations && workspaces == o.workspaces
+            && conversations == o.conversations && people == o.people && features == o.features
+            && myActiveCall == o.myActiveCall && missedCalls == o.missedCalls && waInbox == o.waInbox && mailPins == o.mailPins
+    }
+
     func person(id: String) -> PersonDTO? { lookup.person(id, people) }
     func organization(id: String) -> OrganizationDTO? { lookup.org(id, organizations) }
+    /// La primera conversación con ese id (como `conversations.first { $0.id == id }`), en O(1).
+    func conversation(id: String) -> ConversationDTO? { convLookup.byId(id, conversations) }
+    func conversationIndex(id: String) -> Int? { convLookup.index(id, conversations) }
+    /// Las que cuelgan de un mensaje (`parentMessageId`), en el orden de `conversations`.
+    func conversations(parentMessageId: String) -> [ConversationDTO] { convLookup.children(ofMessage: parentMessageId, conversations) }
+    /// Las que cuelgan de una conversación (`parentId`), en el orden de `conversations`.
+    func conversations(parentId: String) -> [ConversationDTO] { convLookup.children(of: parentId, conversations) }
+
+    final class ConvLookup: @unchecked Sendable {
+        private let lock = NSLock()
+        private var ids: [String: Int]?
+        private var byMessage: [String: [Int]]?
+        private var byParent: [String: [Int]]?
+        func index(_ id: String, _ list: [ConversationDTO]) -> Int? {
+            lock.lock(); defer { lock.unlock() }
+            if ids == nil {
+                var out: [String: Int] = [:]
+                out.reserveCapacity(list.count)
+                for (i, c) in list.enumerated() where out[c.id] == nil { out[c.id] = i }
+                ids = out
+            }
+            return ids?[id]
+        }
+        func byId(_ id: String, _ list: [ConversationDTO]) -> ConversationDTO? { index(id, list).map { list[$0] } }
+        func children(ofMessage id: String, _ list: [ConversationDTO]) -> [ConversationDTO] {
+            lock.lock(); defer { lock.unlock() }
+            if byMessage == nil {
+                var out: [String: [Int]] = [:]
+                for (i, c) in list.enumerated() { if let m = c.parentMessageId { out[m, default: []].append(i) } }
+                byMessage = out
+            }
+            return (byMessage?[id] ?? []).map { list[$0] }
+        }
+        func children(of id: String, _ list: [ConversationDTO]) -> [ConversationDTO] {
+            lock.lock(); defer { lock.unlock() }
+            if byParent == nil {
+                var out: [String: [Int]] = [:]
+                for (i, c) in list.enumerated() { if let p = c.parentId { out[p, default: []].append(i) } }
+                byParent = out
+            }
+            return (byParent?[id] ?? []).map { list[$0] }
+        }
+    }
 
     final class Lookup: @unchecked Sendable {
         private let lock = NSLock()
@@ -693,9 +852,12 @@ struct AuthResult: Decodable, Sendable {
     var refreshToken: String?
     var sessionId: String
     var user: UserDTO
+    /// A dónde entra quien acaba de crear su cuenta desde un enlace («/c/<grupo>»).
+    var next: String?
 
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
+        next = c.o("next")
         accessToken = try c.decode(String.self, forKey: AnyKey("accessToken"))
         accessExpiresAt = c.v("accessExpiresAt", "")
         refreshToken = c.o("refreshToken")
@@ -728,6 +890,19 @@ struct SendResult: Decodable, Sendable {
     }
 }
 
+/// Si la empresa de quien invita comprobó su dominio. Su nombre es lo que alguien escribió, y podría traer un «@banco.com».
+struct OrgProof: Equatable, Sendable {
+    var org: String
+    /// nil: sin comprobar.
+    var domain: String?
+    /// Nada que decir: un servidor anterior no lo manda, y quien invita a su nombre no trae empresa.
+    fileprivate init?(_ c: KeyedDecodingContainer<AnyKey>, _ key: String, org: String) {
+        guard !org.isEmpty, c.contains(AnyKey(key)) else { return nil }
+        self.org = org
+        domain = filled(c.o(key))
+    }
+}
+
 struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
     var workspaceName: String
     var invitedByName: String
@@ -742,8 +917,24 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
     var multiUse = false
     /// Invitación a un grupo interno de una empresa (se entra como invitado de fuera).
     var orgHome = false
+    /// Es para entrar a una empresa como colega: la cuenta se crea con el enlace del equipo.
+    var isTeam = false
+    var isCommunity = false
+    /// Lo que se ve de la comunidad antes de entrar.
+    var community: CommunityInfoDTO?
+    var communityMembers = 0
+    /// La hizo alguien a su nombre: a quien no tiene cuenta solo le sirve con el correo de su empresa.
+    var workEmailOnly = false
+    var proof: OrgProof?
+    /// A qué lo invitan: los grupos o, si es una comunidad (o no trae grupos), su nombre.
+    var target: String { isCommunity || groupNames.isEmpty ? workspaceName : groupNames.joined(separator: ", ") }
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
+        isTeam = c.v("kind", "") == "org"
+        isCommunity = c.contains(AnyKey("community")) && (try? c.decodeNil(forKey: AnyKey("community"))) == false
+        community = c.o("community")
+        communityMembers = (c.o("community") as CommunityPreviewCount?)?.memberCount ?? 0
+        workEmailOnly = c.v("workEmailOnly", false)
         groupNames = c.v("groupNames", [String]()).filter { !$0.isEmpty }
         multiUse = c.v("multiUse", false)
         orgHome = c.v("orgHome", false)
@@ -752,6 +943,7 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
         if workspaceName.isEmpty { workspaceName = c.v("orgName", "") }
         invitedByName = c.v("invitedByName", "")
         invitedByOrg = c.v("invitedByOrg", "")
+        proof = OrgProof(c, "invitedByDomain", org: filled(c.o("orgName")) ?? invitedByOrg)
         role = c.v("role", "member")
         email = c.o("email")
         expiresAt = c.v("expiresAt", "")
@@ -759,12 +951,17 @@ struct InvitationPreviewDTO: Decodable, Equatable, Sendable {
     }
 }
 
+private struct CommunityPreviewCount: Decodable { var memberCount: Int? }
+
 struct OrgInvitationPreviewDTO: Decodable, Equatable, Sendable {
     var orgName: String
     var invitedByName: String
     var email: String?
     var expiresAt: String
     var valid: Bool
+    /// Grupos a los que entra además de la empresa.
+    var groupNames: [String]
+    var proof: OrgProof?
     init(from decoder: Decoder) throws {
         let c = try container(decoder)
         orgName = c.v("orgName", "")
@@ -772,6 +969,8 @@ struct OrgInvitationPreviewDTO: Decodable, Equatable, Sendable {
         email = c.o("email")
         expiresAt = c.v("expiresAt", "")
         valid = c.v("valid", false)
+        groupNames = c.v("groupNames", [String]()).filter { !$0.isEmpty }
+        proof = OrgProof(c, "orgDomain", org: orgName)
     }
 }
 
@@ -794,7 +993,8 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
     case messageCreated(conversationId: String, eventSeq: Int, message: MessageDTO)
     case messageUpdated(conversationId: String, eventSeq: Int, message: MessageDTO)
     /// `adminIds` llega desde la migración 030; nil = servidor anterior (no cambia los admins conocidos).
-    case membersChanged(conversationId: String, eventSeq: Int, memberIds: [String], adminIds: [String]? = nil)
+    /// `memberTags`: los roles del grupo (CH125); nil = servidor anterior (no cambia los conocidos).
+    case membersChanged(conversationId: String, eventSeq: Int, memberIds: [String], adminIds: [String]? = nil, memberTags: [String: String]? = nil)
     case issueUpdated(conversationId: String, eventSeq: Int, issue: IssueDTO)
     case pinsChanged(conversationId: String, eventSeq: Int, messageIds: [String])
     /// Temas del chat: trae la lista completa (activos y archivados) y reemplaza la local.
@@ -808,13 +1008,13 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
 
     var conversationId: String {
         switch self {
-        case .messageCreated(let c, _, _), .messageUpdated(let c, _, _), .membersChanged(let c, _, _, _), .issueUpdated(let c, _, _),
+        case .messageCreated(let c, _, _), .messageUpdated(let c, _, _), .membersChanged(let c, _, _, _, _), .issueUpdated(let c, _, _),
              .pinsChanged(let c, _, _), .topicsChanged(let c, _, _), .calendarUpdated(let c, _, _), .callUpdated(let c, _, _), .mailUpdated(let c, _, _), .other(_, let c, _): return c
         }
     }
     var eventSeq: Int {
         switch self {
-        case .messageCreated(_, let s, _), .messageUpdated(_, let s, _), .membersChanged(_, let s, _, _), .issueUpdated(_, let s, _),
+        case .messageCreated(_, let s, _), .messageUpdated(_, let s, _), .membersChanged(_, let s, _, _, _), .issueUpdated(_, let s, _),
              .pinsChanged(_, let s, _), .topicsChanged(_, let s, _), .calendarUpdated(_, let s, _), .callUpdated(_, let s, _), .mailUpdated(_, let s, _), .other(_, _, let s): return s
         }
     }
@@ -830,7 +1030,7 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
         case "message.updated":
             if let m: MessageDTO = c.o("message") { self = .messageUpdated(conversationId: conv, eventSeq: seq, message: m); return }
         case "members.changed":
-            self = .membersChanged(conversationId: conv, eventSeq: seq, memberIds: c.v("memberIds", []), adminIds: c.o("adminIds")); return
+            self = .membersChanged(conversationId: conv, eventSeq: seq, memberIds: c.v("memberIds", []), adminIds: c.o("adminIds"), memberTags: c.o("memberTags")); return
         case "issue.updated":
             if let i: IssueDTO = c.o("issue") { self = .issueUpdated(conversationId: conv, eventSeq: seq, issue: i); return }
         case "pins.changed":
@@ -851,7 +1051,7 @@ enum ConversationEvent: Decodable, Equatable, Sendable {
 
 enum AccountEvent: Decodable, Equatable, Sendable {
     case scopeChanged(reason: String)
-    case readUpdated(conversationId: String, seq: Int, revision: Int? = nil)
+    case readUpdated(conversationId: String, seq: Int, revision: Int? = nil, unreadMentions: Int? = nil)
     case availabilityChanged(userId: String, availability: AvailabilityDTO)
     case reminderDue(ReminderDTO)
     /// Aviso de reunión (10 min antes). SPEC-v4 E.
@@ -889,6 +1089,8 @@ enum AccountEvent: Decodable, Equatable, Sendable {
     /// Un chat de WhatsApp de la bandeja cambió (se movió, se fijó, se sacó o le llegó un mensaje). Sin `chat`: recargar.
     case waInbox(WaChatDTO?)
     case waPrivacy(accountId: String, jids: [String], reset: Bool)
+    /// Cambió una comunidad mía: sus grupos, su gente o quién pide entrar.
+    case communityUpdated(id: String)
     case other(type: String)
 
     init(from decoder: Decoder) throws {
@@ -896,7 +1098,9 @@ enum AccountEvent: Decodable, Equatable, Sendable {
         let type: String = c.v("type", "")
         switch type {
         case "scope.changed": self = .scopeChanged(reason: c.v("reason", ""))
-        case "read.updated", "me.read": self = .readUpdated(conversationId: c.v("conversationId", ""), seq: c.intOpt("lastReadSeq") ?? c.int("seq"), revision: c.intOpt("readRevision"))
+        case "read.updated", "me.read":
+            self = .readUpdated(conversationId: c.v("conversationId", ""), seq: c.intOpt("lastReadSeq") ?? c.int("seq"),
+                                revision: c.intOpt("readRevision"), unreadMentions: c.intOpt("unreadMentions"))
         case "person.availability":
             if let a: AvailabilityDTO = c.o("availability") { self = .availabilityChanged(userId: c.v("userId", ""), availability: a) } else { self = .other(type: type) }
         case "reminder.due":
@@ -930,6 +1134,7 @@ enum AccountEvent: Decodable, Equatable, Sendable {
                                    segments: c.lossyArray("segments"), failed: c.v("failed", false))
         case "wa.inbox": self = .waInbox(c.o("chat"))
         case "wa.privacy": self = .waPrivacy(accountId: c.v("accountId", ""), jids: c.v("jids", []), reset: c.v("reset", false))
+        case "community.updated": self = .communityUpdated(id: c.v("communityId", ""))
         case "calls.missed":
             self = .callsMissed(callId: c.o("callId"), missedCalls: max(0, c.int("missedCalls")))
         case "call.ringing":
@@ -969,6 +1174,12 @@ struct ApiErrorBody: Decodable {
     /// details.userIds (p. ej. side_outsider: quienes no se pueden sumar).
     var userIds: [String]
     var meetingId: String?
+    /// details.orgName: la empresa a la que entra quien confirma su correo (email_confirm_sent).
+    var orgName: String?
+    /// details.join: ya hay una empresa con ese dominio. Al abrir el enlace del correo escoge si entra con ella o a su nombre.
+    var joinOrg: String?
+    /// details.reason: el motivo preciso; en inglés se dice con el texto `err.why.<motivo>` de la web.
+    var reason: String?
     struct ErrorDetail: Decodable { var path: String? }
     init(from decoder: Decoder) throws {
         let root = try container(decoder)
@@ -976,8 +1187,12 @@ struct ApiErrorBody: Decodable {
         code = c.v("code", "")
         message = c.v("message", "")
         details = c.v("details", [])
-        meetingId = (try? c.nestedContainer(keyedBy: AnyKey.self, forKey: AnyKey("details")))?.o("meetingId")
-        userIds = ((try? c.nestedContainer(keyedBy: AnyKey.self, forKey: AnyKey("details")))?.v("userIds", [String]())) ?? []
+        let d = try? c.nestedContainer(keyedBy: AnyKey.self, forKey: AnyKey("details"))
+        meetingId = d?.o("meetingId")
+        orgName = d?.o("orgName")
+        joinOrg = (try? d?.nestedContainer(keyedBy: AnyKey.self, forKey: AnyKey("join")))?.o("orgName")
+        reason = d?.o("reason")
+        userIds = d?.v("userIds", [String]()) ?? []
     }
 }
 

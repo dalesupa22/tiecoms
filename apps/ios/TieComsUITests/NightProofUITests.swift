@@ -89,6 +89,96 @@ extension NightProofUITests {
         if result != .completed { shot("composer-caret-failure") }
         XCTAssertEqual(result, .completed, app.staticTexts["proof.metrics"].label)
     }
+    func testContactActionsAndRealPasteFromMessages() {
+        let app = composerApp(extra: ["-TCProofContacts", "YES"])
+        func button(_ labels: [String]) -> XCUIElement {
+            app.buttons.matching(NSPredicate(format: "label IN %@", labels)).firstMatch
+        }
+        func open(_ label: String) {
+            let link = app.links.matching(NSPredicate(format: "label == %@", label)).firstMatch
+            XCTAssertTrue(link.waitForExistence(timeout: 8), app.debugDescription)
+            link.coordinate(withNormalizedOffset: CGVector(dx: 0.42, dy: 0.5)).tap()
+        }
+        func paste(_ expected: String) {
+            let field = app.textViews["composer.field"]
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.tap()
+            field.press(forDuration: 1.1)
+            let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+            XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+            paste.tap()
+            expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: field)
+            waitForExpectations(timeout: 5)
+        }
+        let mail = "ana+ventas@example.test"
+        XCTAssertTrue(app.descendants(matching: .any)["msg.qa-history-1"].firstMatch.waitForExistence(timeout: 10))
+        shot("ios-contactos-mensajes")
+        open(mail)
+        XCTAssertTrue(button(["Escribir correo", "Compose email"]).waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button(["Compartir tarjeta de contacto", "Share contact card"]).exists)
+        XCTAssertFalse(button(["Llamar", "Call"]).exists)
+        shot("ios-contactos-correo")
+        button(["Copiar correo", "Copy email address"]).tap()
+        paste(mail)
+        shot("ios-contactos-correo-pegado")
+        app.terminate()
+        app.launch()
+        open("300 123 4567")
+        XCTAssertTrue(button(["Llamar", "Call"]).waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertTrue(button(["Abrir en WhatsApp", "Open in WhatsApp"]).exists)
+        XCTAssertTrue(button(["Escribir un SMS", "Write a text message"]).exists)
+        XCTAssertTrue(button(["Compartir tarjeta de contacto", "Share contact card"]).exists)
+        shot("ios-contactos-telefono")
+        button(["Copiar número", "Copy number"]).tap()
+        paste("+573001234567")
+        shot("ios-contactos-telefono-pegado")
+    }
+
+    func testMessageLinkSelectsTopicFromAllAndOnLaunch() {
+        let args = ["-TCProofTopicLink", "YES"]
+        let app = composerApp(extra: args)
+        let all = app.buttons["topic.all"]
+        XCTAssertTrue(all.waitForExistence(timeout: 10))
+        all.tap()
+        XCTAssertTrue(all.isSelected)
+        let link = app.descendants(matching: .any)["msg.qa-history-2"].firstMatch
+        XCTAssertTrue(link.waitForExistence(timeout: 5))
+        link.coordinate(withNormalizedOffset: CGVector(dx: 0.4, dy: 0.3)).tap()
+        func checkTopic(_ app: XCUIApplication) {
+            let topic = app.buttons["topic.flag.QA"]
+            expectation(for: NSPredicate(format: "selected == YES"), evaluatedWith: topic)
+            waitForExpectations(timeout: 6)
+            XCTAssertTrue(app.descendants(matching: .any)["msg.qa-history-1"].firstMatch.isHittable)
+            XCTAssertFalse(app.descendants(matching: .any)["msg.qa-history-2"].firstMatch.exists)
+        }
+        checkTopic(app)
+        shot("ios-enlace-tema-desde-todo")
+        app.terminate()
+        let opened = composerApp(extra: args + ["-TCProofColdLink", "YES"])
+        checkTopic(opened)
+        shot("ios-enlace-tema-al-iniciar")
+    }
+
+    func testCopyMessageLinkAndPasteInComposer() {
+        let app = composerApp()
+        let message = app.descendants(matching: .any)["msg.qa-history-2"].firstMatch
+        XCTAssertTrue(message.waitForExistence(timeout: 10))
+        message.press(forDuration: 1.1)
+        let copy = app.buttons.matching(NSPredicate(format: "label IN %@", ["Copiar enlace", "Copy link"])).firstMatch
+        XCTAssertTrue(copy.waitForExistence(timeout: 5), app.debugDescription)
+        copy.tap()
+        let field = app.textViews["composer.field"]
+        field.tap()
+        field.press(forDuration: 1.1)
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+        XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
+        paste.tap()
+        let expected = "https://app.chaggu.com/c/qa-composer-chat?m=2"
+        expectation(for: NSPredicate(format: "value == %@", expected), evaluatedWith: field)
+        waitForExpectations(timeout: 5)
+        shot("ios-enlace-mensaje-pegado")
+    }
+
     func testRealConversationLongComposerScrollEditAndRestore() {
         let app = composerApp()
         let field = app.textViews["composer.field"]
@@ -103,16 +193,19 @@ extension NightProofUITests {
         XCTAssertGreaterThan(field.frame.height, small)
         XCTAssertLessThan(field.frame.height, 160)
         expectCaret(app)
+        XCTAssertGreaterThanOrEqual(metric(app, "h"), 140)
+        XCTAssertLessThanOrEqual(metric(app, "y"), 1, "se ven las seis líneas sin desplazar el borrador")
         shot("composer-6-lineas-sin-barra")
         app.buttons["proof.copy100"].tap()
         field.press(forDuration: 1.1)
-        let selectAll = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Select All", "Seleccionar todo"])).firstMatch
+        // En iOS 27 el menú expandido expone botones en lugar de MenuItem.
+        let selectAll = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Select All", "Seleccionar todo"])).firstMatch
         for _ in 0..<4 where !selectAll.exists {
-            let next = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "Adelante"])).firstMatch
+            let next = app.buttons.matching(NSPredicate(format: "label IN %@", ["Next", "Adelante", "Next Page", "Página siguiente"])).firstMatch
             if next.exists { next.tap() }
         }
         XCTAssertTrue(selectAll.waitForExistence(timeout: 5)); selectAll.tap()
-        let paste = app.menuItems.matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
+        let paste = app.descendants(matching: .any).matching(NSPredicate(format: "label IN %@", ["Paste", "Pegar"])).firstMatch
         XCTAssertTrue(paste.waitForExistence(timeout: 5), app.debugDescription)
         paste.tap()
         let allow = app.buttons.matching(NSPredicate(format: "label IN %@", ["Allow Paste", "Permitir pegar"])).firstMatch
@@ -129,6 +222,7 @@ extension NightProofUITests {
         let initialY = metric(app, "y")
         field.swipeDown(velocity: .fast)
         XCTAssertLessThan(metric(app, "y"), initialY)
+        XCTAssertTrue(app.keyboards.firstMatch.exists)
         for _ in 0..<15 where metric(app, "y") > 1 { field.swipeDown(velocity: .fast) }
         XCTAssertLessThanOrEqual(metric(app, "y"), 1)
         XCTAssertEqual(field.value as? String, original)

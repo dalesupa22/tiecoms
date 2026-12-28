@@ -9,6 +9,8 @@ final class SignSession {
     var selected: String? { didSet { if oldValue != selected { canvas?.syncMarks() } } }
     var signing: Bool
     var visiblePage = 1
+    var zoom: CGFloat = 1
+    static let zoomRange: ClosedRange<CGFloat> = 0.5...4
     /// Imágenes de las firmas guardadas (por id).
     var images: [String: UIImage] = [:]
     @ObservationIgnored weak var canvas: SignCanvasView?
@@ -103,8 +105,8 @@ final class SignCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
         super.init(frame: .zero)
         backgroundColor = UIColor(Theme.bubbleOther)
         scroll.delegate = self
-        scroll.minimumZoomScale = 1
-        scroll.maximumZoomScale = 4
+        scroll.minimumZoomScale = SignSession.zoomRange.lowerBound
+        scroll.maximumZoomScale = SignSession.zoomRange.upperBound
         scroll.delaysContentTouches = false
         scroll.alwaysBounceVertical = true
         scroll.keyboardDismissMode = .onDrag
@@ -193,7 +195,26 @@ final class SignCanvasView: UIView, UIScrollViewDelegate, UIGestureRecognizerDel
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { updateVisible() }
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { content }
-    func scrollViewDidZoom(_ scrollView: UIScrollView) { counterScaleHandles() }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        // El centro cambia en el contenedor, nunca en las coordenadas PDF de cada marca.
+        content.center.x = max(scrollView.bounds.width, content.frame.width) / 2
+        session.zoom = scrollView.zoomScale
+        counterScaleHandles()
+    }
+
+    /// Mantiene el mismo punto de lectura al usar los botones, incluso por debajo del ancho de pantalla.
+    func setZoom(_ requested: CGFloat) {
+        let range = SignSession.zoomRange
+        let scale = min(range.upperBound, max(range.lowerBound, requested))
+        let focus = visibleContentRect
+        scroll.setZoomScale(scale, animated: false)
+        let size = scroll.bounds.size
+        let x = min(max(0, scroll.contentSize.width - size.width), max(0, focus.midX * scale - size.width / 2))
+        let y = focus.minY <= 0 ? 0 : min(max(0, scroll.contentSize.height - size.height), max(0, focus.midY * scale - size.height / 2))
+        scroll.setContentOffset(CGPoint(x: x, y: y), animated: false)
+        updateVisible()
+    }
+
     func scrollViewDidEndZooming(_ scrollView: UIScrollView, with view: UIView?, atScale scale: CGFloat) { updateVisible() }
 
     private func updateVisible() {

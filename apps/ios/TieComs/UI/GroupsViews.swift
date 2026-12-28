@@ -13,6 +13,11 @@ enum NewGroupPreset: Hashable {
     case company(String?)
     /// «Nuevo grupo aquí»: en este espacio.
     case workspace(String)
+    /// «Con otra empresa» con «Empresa nueva» ya elegida, desde mi empresa (nil = la principal).
+    /// CH102: «Invitar empresa» de «Configura tu empresa».
+    case newCompany(String?)
+    /// Lo mismo, con su nombre ya puesto: una empresa con la que solo coincido en grupos de varias.
+    case withCompany(String)
 }
 
 /// A quién invita la hoja «Invitar».
@@ -41,6 +46,8 @@ struct NewGroupSheet: View {
     /// «Nuevo grupo aquí»: el espacio queda fijo.
     @State private var fixedWs: String?
     @State private var name = ""
+    /// Foto ya recortada; se sube apenas el grupo existe.
+    @State private var photo: Data?
     @State private var picked: [String] = []
     @State private var query = ""
     @State private var emails = ""
@@ -79,10 +86,12 @@ struct NewGroupSheet: View {
 
     private var myOrg: OrganizationDTO? {
         guard let d = store.data else { return nil }
-        return Naming.org(d, orgId ?? d.me.primaryOrgId) ?? Naming.myOrgsOrdered(d).first
+        return (orgId ?? d.me.primaryOrgId).flatMap { d.organization(id: $0) } ?? Naming.myOrgsOrdered(d).first
     }
+    /// Entré a mi nombre: no hay «mi empresa»; el grupo es mío e invito a quien quiera.
+    private var alone: Bool { myOrg?.personId != nil }
 
-    private func selectedRelation(_ d: BootstrapDTO) -> GroupsTree.CompanyNode? {
+    private func selectedRelation(_ d: BootstrapDTO) -> Relation? {
         Naming.relations(d).first { $0.id == relationKey }
     }
 
@@ -90,7 +99,7 @@ struct NewGroupSheet: View {
     private func targetWorkspace(_ d: BootstrapDTO) -> WorkspaceDTO? {
         if let fixedWs { return d.workspaces.first { $0.id == fixedWs } }
         guard forOther, relationKey != otherCompanyKey, let rel = selectedRelation(d) else { return nil }
-        return rel.workspaces.first { $0.ws.id == wsId }?.ws ?? rel.workspaces.first?.ws
+        return rel.workspaces.first { $0.id == wsId } ?? rel.workspaces.first
     }
 
     private func target(_ d: BootstrapDTO) -> GroupTarget? {
@@ -108,7 +117,7 @@ struct NewGroupSheet: View {
         if relationKey == otherCompanyKey { let n = newCompany.trimmingCharacters(in: .whitespaces); return n.isEmpty ? L("grp.otherCompany") : n }
         if let ws = targetWorkspace(d) {
             switch Naming.placement(d, ws) {
-            case .relation(let id): return Naming.org(d, id)?.name ?? L("grp.otherCompany")
+            case .relation(let id): return d.organization(id: id)?.name ?? L("grp.otherCompany")
             case .pending(let n): return n
             default: break
             }
@@ -145,6 +154,8 @@ struct NewGroupSheet: View {
         case .none: break
         case .org(let id): forOther = false; orgId = id
         case .company(let key): forOther = true; if let key, rels.contains(where: { $0.id == key }) { relationKey = key }
+        case .newCompany(let id): forOther = true; relationKey = otherCompanyKey; orgId = id
+        case .withCompany(let name): forOther = true; relationKey = otherCompanyKey; newCompany = name
         case .workspace(let id):
             fixedWs = id
             if let ws = d.workspaces.first(where: { $0.id == id }) {
@@ -152,7 +163,7 @@ struct NewGroupSheet: View {
                 switch p {
                 case .relation, .pending: forOther = true; relationKey = p.companyKey; wsId = id
                 case .mine(let o): forOther = false; orgId = o
-                case .guest: break
+                case .guest, .community: break
                 }
             }
         }
@@ -165,18 +176,20 @@ struct NewGroupSheet: View {
         let orgName = myOrg?.name ?? L("grp.myCompany")
         Section(L("grp.forWhom")) {
             if let fixedWs, let ws = d.workspaces.first(where: { $0.id == fixedWs }) {
-                Label(L("grp.inSpace", ["name": ws.isOrgHome ? orgName : ws.name]), systemImage: ws.isOrgHome ? "building.2" : "square.stack.3d.up")
+                let mine = ws.isOrgHome && alone
+                Label(mine ? L("groups.mine") : L("grp.inSpace", ["name": ws.isOrgHome ? orgName : ws.name]),
+                      systemImage: mine ? "person" : ws.isOrgHome ? "building.2" : "square.stack.3d.up")
                     .accessibilityIdentifier("grp.fixedSpace")
             } else {
                 Picker(L("grp.forWhom"), selection: $forOther) {
-                    Text(L("grp.onlyOrg", ["org": orgName])).tag(false)
+                    Text(alone ? L("groups.mine") : L("grp.onlyOrg", ["org": orgName])).tag(false)
                     Text(L("grp.withOther")).tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .onChange(of: forOther) { _, v in shareLink = v }
                 .accessibilityIdentifier("grp.forWhom")
-                Text(forOther ? L("grp.withOtherHint") : L("grp.onlyOrgHint", ["org": orgName])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                Text(forOther ? L("grp.withOtherHint") : alone ? L("groups.mineHint") : L("grp.onlyOrgHint", ["org": orgName])).font(.footnote).foregroundStyle(Theme.textSecondary)
             }
         }
         if forOther && fixedWs == nil {
@@ -195,21 +208,24 @@ struct NewGroupSheet: View {
                         .accessibilityIdentifier("grp.companyName")
                 }
                 if let rel = selectedRelation(d), rel.workspaces.count > 1 {
-                    Picker(L("grp.space"), selection: Binding(get: { wsId ?? rel.workspaces.first?.ws.id ?? "" }, set: { wsId = $0 })) {
-                        ForEach(rel.workspaces) { w in Text(w.ws.name).tag(w.ws.id) }
+                    Picker(L("grp.space"), selection: Binding(get: { wsId ?? rel.workspaces.first?.id ?? "" }, set: { wsId = $0 })) {
+                        ForEach(rel.workspaces) { w in Text(w.name).tag(w.id) }
                     }
                     .accessibilityIdentifier("grp.space")
                 }
             }
         }
         Section(L("grp.name")) {
-            TextField(L("grp.namePh"), text: $name)
-                .onChange(of: name) { _, v in if v.count > 120 { name = String(v.prefix(120)) } }
-                .accessibilityLabel(L("grp.name"))
-                .accessibilityIdentifier("grp.name")
+            HStack(spacing: 14) {
+                NewGroupPhoto(photo: $photo)
+                TextField(L("grp.namePh"), text: $name)
+                    .onChange(of: name) { _, v in if v.count > 120 { name = String(v.prefix(120)) } }
+                    .accessibilityLabel(L("grp.name"))
+                    .accessibilityIdentifier("grp.name")
+            }
         }
         let people = candidates(d)
-        Section(targetWorkspace(d) != nil ? L("grp.peopleSpace") : L("grp.people", ["org": orgName])) {
+        if !alone || targetWorkspace(d) != nil || !people.isEmpty || !query.isEmpty { Section(targetWorkspace(d) != nil ? L("grp.peopleSpace") : L("grp.people", ["org": orgName])) {
             if people.count > 8 || !query.isEmpty {
                 TextField(L("chat.searchPeople"), text: $query).textInputAutocapitalization(.never)
             }
@@ -231,7 +247,7 @@ struct NewGroupSheet: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityIdentifier("grp.member.\(p.id)")
             }
-        }
+        } }
         let parsed = InviteEmails.parse(emails)
         Section {
             TextField(L("grp.emailsPh"), text: $emails, axis: .vertical)
@@ -268,6 +284,10 @@ struct NewGroupSheet: View {
                                                     inviteEmails: InviteEmails.parse(emails).valid,
                                                     inviteRole: forOther ? inviteRole : "guest", shareLink: shareLink)
                 if r.invited > 0 { store.show(L("inv.sent", ["n": r.invited])) }
+                // El grupo ya existe: si la foto falla no se pierde nada, se avisa y se pone después desde su info.
+                if let photo {
+                    do { try await store.uploadConversationAvatar(r.conversationId, jpeg: photo) } catch { store.show(L("group.photoLater")) }
+                }
                 if let url = r.inviteUrl {
                     created = InviteShareData(name: groupName, url: url, code: r.inviteCode, expiresAt: Date().addingTimeInterval(14 * 86400),
                                               conversationId: r.conversationId)
@@ -278,6 +298,43 @@ struct NewGroupSheet: View {
             } catch { self.error = L10n.errorText(error) }
             busy = false
         }
+    }
+}
+
+/// La foto del grupo nuevo: un cuadro con cámara que, al elegirla, la muestra. Tocarla otra vez la cambia o la quita.
+private struct NewGroupPhoto: View {
+    @Binding var photo: Data?
+    @State private var choosing = false
+
+    var body: some View {
+        Group {
+            if let photo, let image = UIImage(data: photo) {
+                Menu {
+                    Button { choosing = true } label: { Label(L("group.changePhoto"), systemImage: "camera") }
+                    Button(role: .destructive) { self.photo = nil } label: { Label(L("group.removePhoto"), systemImage: "trash") }
+                } label: {
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: 60, height: 60).clipShape(Circle())
+                        .overlay(alignment: .bottomTrailing) { CameraBadge(size: 24) }
+                }
+                .accessibilityLabel(L("group.changePhoto"))
+            } else {
+                Button { choosing = true } label: {
+                    VStack(spacing: 3) {
+                        Image(systemName: "camera.fill").font(.system(size: 17, weight: .semibold))
+                        Text(L("group.photoShort")).font(.system(size: 11, weight: .semibold))
+                    }
+                    .foregroundStyle(Theme.accentText)
+                    .frame(width: 60, height: 60)
+                    .background(Circle().fill(Theme.orange.opacity(0.10)))
+                    .overlay(Circle().strokeBorder(Theme.accentText.opacity(0.5), style: StrokeStyle(lineWidth: 1.2, dash: [4, 3])))
+                    .contentShape(Circle())
+                }
+                .accessibilityLabel(L("group.addPhoto"))
+            }
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("grp.photo")
+        .photoChangeFlow(isPresented: $choosing, title: L("photo.cropGroupTitle"), onSave: { photo = $0 }, onSaved: {})
     }
 }
 
@@ -571,6 +628,7 @@ struct JoinWithCodeSheet: View {
 
 /// «{invitedByName} de {invitedByOrg} te invita a {groupNames} en {workspaceName}» (+ tercero / vencida).
 struct InvitePreviewSummary: View {
+    @Environment(AppStore.self) private var store
     let inv: InvitationPreviewDTO
     var body: some View {
         let org = inv.invitedByOrg.isEmpty ? "" : L("join.fromOrg", ["org": inv.invitedByOrg])
@@ -580,6 +638,12 @@ struct InvitePreviewSummary: View {
                  : L("join.preview", ["name": inv.invitedByName, "org": org, "groups": inv.groupNames.joined(separator: ", "), "space": inv.workspaceName]))
                 .font(.body).foregroundStyle(Theme.textPrimary)
                 .accessibilityIdentifier("join.preview")
+            OrgProofLine(proof: inv.proof)
+            if let email = inv.email { Text(L("invite.forEmail", ["email": email])).font(.footnote).foregroundStyle(Theme.textSecondary) }
+            if inv.isCommunity {
+                CommunityInvite(inv: inv)
+                Text(L("cm.joinAs", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+            }
             if inv.role == "guest" { Text(L("join.asGuest")).font(.footnote).foregroundStyle(Theme.textSecondary) }
             if inv.multiUse { Text(L("join.multiUse")).font(.caption).foregroundStyle(Theme.textSecondary) }
             if !inv.valid { ErrorBanner(text: L("join.invalid")) }
@@ -593,20 +657,30 @@ struct InvitePreviewSummary: View {
 /// Pestaña DMs: directos y chats grupales, incluidos los sidechats (con su burbuja y «desde #origen»).
 struct DMsView: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     @State private var query = ""
     @State private var newChat = false
     @State private var issuesFor: String?
     /// Correo fijado en la pantalla principal que se abrió (su vista previa).
     @State private var mailOpen: MailPinDTO?
+    /// La lista, memorizada por sus entradas (CH035).
+    @State private var derived = Derived()
+    final class Derived {
+        struct ListKey: Equatable { var d: BootstrapDTO; var query: String }
+        let list = Memo<ListKey, [InboxChat]>()
+    }
+
+    private var onScreen: Bool { store.tab == .dms && store.dmsPath.isEmpty }
+    private func totals(_ d: BootstrapDTO) -> InboxCount { InboxCount.totals(d, wa: store.waInbox, workOnly: store.waWorkOnly) }
 
     var body: some View {
         Group {
-            if let d = store.data {
-                let list = Naming.dms(d, query: query)
+            // Oculta (otra pestaña o un chat encima) sigue la copia agrupada del store, no cada evento (CH035).
+            if let d = store.data(visible: onScreen) {
+                let list = derived.list(.init(d: d, query: query)) { Naming.dmChats(d, query: query) }
                 // WhatsApp movido a DMs: se mezcla con el mismo orden y separadores.
                 let wa = WaInbox.rows(store.waInbox, place: WaInbox.dms, query: query, workOnly: store.waWorkOnly)
                 let searching = !query.trimmingCharacters(in: .whitespaces).isEmpty
-                let threadUnread = Naming.chatThreadUnread(d)
                 List {
                     if store.dndActive {
                         DndBanner()
@@ -630,13 +704,13 @@ struct DMsView: View {
                     }
                     if searching {
                         Section {
-                            ForEach(list) { c in dmRow(d, c, threadUnread: threadUnread[c.id] ?? 0) }
+                            ForEach(list) { chat in dmRow(d, chat) }
                             ForEach(wa) { w in waRow(w) }
                         } header: { if !list.isEmpty || !wa.isEmpty { HomeHeader(title: L("search.chats")) } }
                     } else {
                         // Orden único con separadores discretos Fijados · Sin leer · Recientes (1.6.4).
-                        let split = InboxBucket.split(list, conv: { $0 }, extraUnread: { threadUnread[$0.id] ?? 0 })
-                        let buckets = WaInbox.mix(split, wa: wa, activity: HomeOrder.activity, urgent: { $0.unreadMentions > 0 })
+                        let split = InboxBucket.split(list, conv: \.sum)
+                        let buckets = WaInbox.mix(split, wa: wa, activity: { HomeOrder.activity($0.sum) }, urgent: { $0.sum.unreadMentions > 0 })
                         // Correos fijados en la pantalla principal: en «Fijados», junto a los chats fijados.
                         let mailPins = !MailPins.main(store.mailPins).isEmpty
                         if mailPins && !buckets.contains(where: { $0.bucket == .pinned }) {
@@ -646,7 +720,7 @@ struct DMsView: View {
                             Section {
                                 ForEach(b.items) { item in
                                     switch item {
-                                    case .chaggu(let c): dmRow(d, c, threadUnread: threadUnread[c.id] ?? 0)
+                                    case .chaggu(let chat): dmRow(d, chat)
                                     case .wa(let w): waRow(w)
                                     }
                                 }
@@ -657,10 +731,11 @@ struct DMsView: View {
                     // Al buscar: personas con las que aún no hay directo en la lista (tocar = escribirle) y grupos.
                     if searching {
                         QuickSearchSections(d: d, query: query, showChats: false,
-                                            hidePeople: QuickSearch.directPeople(d, list))
+                                            hidePeople: QuickSearch.directPeople(d, list.map(\.conv)))
                     }
                 }
                 .listStyle(.insetGrouped)
+                .contentMargins(.top, 6, for: .scrollContent)
                 .scrollContentBackground(.hidden)
                 .animation(.spring(response: 0.45, dampingFraction: 0.9), value: list.map(\.id) + wa.map(\.inboxKey))
                 .overlay {
@@ -689,19 +764,24 @@ struct DMsView: View {
         // Como Grupos (test5BackToHome): título pequeño y buscador siempre visible, sin el bucle de maquetación al volver de un chat.
         .navigationBarTitleDisplayMode(.inline)
         .searchable(text: $query, placement: .navigationBarDrawer(displayMode: .always), prompt: L("dm.search"))
+        .toolbar { ToolbarItem(placement: .topBarLeading) { MarkAllReadButton(place: .dms, count: store.data(visible: onScreen).map { totals($0).dms } ?? 0) } }
         .quickActions()
         .sheet(isPresented: $newChat) { NewChatSheet() }
         .sheet(item: Binding(get: { issuesFor.map(IdBox.init) }, set: { issuesFor = $0?.id })) { ConversationIssuesSheet(conversationId: $0.id) }
     }
 
-    private func dmRow(_ d: BootstrapDTO, _ c: ConversationDTO, threadUnread: Int) -> some View {
-        NavigationLink(value: Route.conversation(c.id)) {
-            HierarchyConvRow(d: d, c: c, threadUnread: threadUnread, company: Naming.companyLine(d, c)) { issuesFor = c.id }
+    /// Un botón y no un NavigationLink: abre lo que la fila muestra (el chat o el hilo con lo nuevo) y no lleva chevron.
+    private func dmRow(_ d: BootstrapDTO, _ chat: InboxChat) -> some View {
+        let c = chat.conv
+        return Button { store.openRow(chat) } label: {
+            HierarchyConvRow(d: d, chat: chat, names: RowNames(open: { companies?.open($0.id, from: c.id, store) }, chat: { store.openRow(chat) })) { issuesFor = c.id }
+                .contentShape(Rectangle())
         }
+        .buttonStyle(RowPressStyle())
         .listRowInsets(EdgeInsets(top: 6, leading: 16, bottom: 6, trailing: 12))
         .accessibilityIdentifier("conv.row.\(c.id)")
-        .pinSwipe(pinned: c.pinnedAt != nil, id: c.id) { store.togglePin(c) }
-        .contextMenu { ConversationMenuItems(conv: c) }
+        .rowSwipe(chat, store: store)
+        .contextMenu { OpenItselfItem(chat: chat); ConversationMenuItems(conv: c) }
     }
 
     /// Fila de un chat de WhatsApp en DMs: abre sus mensajes; pulsación larga y deslizar para fijar, mover o sacar.
@@ -844,13 +924,12 @@ struct OversightReaderView: View {
         if m.isSystem {
             Text(L10n.systemText(m.body)).font(.caption).foregroundStyle(Theme.textSecondary).frame(maxWidth: .infinity)
         } else {
-            let p = Naming.person(d, m.authorId)
             HStack(alignment: .top, spacing: 10) {
-                Avatar(person: p, org: Naming.org(d, p?.orgId), size: 30)
+                AuthorFace(d: d, message: m, size: 30)
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(p?.name ?? L("common.participant")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                        if let o = Naming.org(d, p?.orgId) { Text(o.name).font(.caption2).foregroundStyle(Theme.textSecondary) }
+                        Text(Naming.author(d, m) ?? L("common.participant")).font(.caption.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                        if let o = Naming.org(d, Naming.person(d, m.authorId)?.orgId) { Text(o.name).font(.caption2).foregroundStyle(Theme.textSecondary) }
                         Text(L10n.timeLabel(m.createdAt)).font(.caption2).foregroundStyle(Theme.textSecondary)
                     }
                     Text(m.deletedAt != nil ? L("chat.deleted") : m.body).font(.subheadline).foregroundStyle(m.deletedAt != nil ? Theme.textSecondary : Theme.textPrimary)
@@ -882,6 +961,24 @@ struct OversightReaderView: View {
 
 /// Mi foto (o mis iniciales) en círculo como ícono de la pestaña «Tú», como el perfil de Instagram.
 enum TabAvatar {
+    /// El último ícono dibujado (CH035). La barra lo pide en cada pintada de la raíz, que ocurre con cada mensaje de
+    /// cualquier chat: redibujar el bitmap y entregar un `UIImage` nuevo hacía rehacer la barra entera.
+    struct MemoKey: Equatable {
+        var name: String, fillId: String, selected: Bool, moon: Bool, side: CGFloat, dark: Bool
+    }
+    @MainActor private static var memo: (key: MemoKey, photo: UIImage?, image: UIImage)?
+    /// Cuántas veces se dibujó de verdad (pruebas).
+    @MainActor private(set) static var draws = 0
+    @MainActor static func memoized(name: String, photo: UIImage?, fill: UIColor, fillId: String, selected: Bool, moon: Bool = false, side: CGFloat = 26) -> UIImage {
+        let key = MemoKey(name: name, fillId: fillId, selected: selected, moon: moon, side: side,
+                          dark: UITraitCollection.current.userInterfaceStyle == .dark)
+        if let m = memo, m.key == key, m.photo === photo { return m.image }
+        let img = image(name: name, photo: photo, fill: fill, selected: selected, moon: moon, side: side)
+        draws += 1
+        memo = (key, photo, img)
+        return img
+    }
+
     static func image(name: String, photo: UIImage?, fill: UIColor, selected: Bool, moon: Bool = false, side: CGFloat = 26) -> UIImage {
         let size = CGSize(width: side, height: side)
         let img = UIGraphicsImageRenderer(size: size).image { ctx in

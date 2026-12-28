@@ -12,8 +12,10 @@ enum KeyboardPolicy {
     static let composerId = "composer.field"
 
     /// ¿Un toque en la ventana debe cerrar el teclado? (función pura)
-    static func shouldDismissOnTap(editing: Bool, editorIsComposer: Bool, touchInTextInput: Bool) -> Bool {
-        editing && !editorIsComposer && !touchInTextInput
+    /// En una alerta con campo (p. ej. «Cambiar nombre») no: al irse el teclado la alerta baja bajo el dedo y el botón que se
+    /// tocó no responde; sus botones ya cierran las dos cosas.
+    static func shouldDismissOnTap(editing: Bool, editorIsComposer: Bool, touchInTextInput: Bool, editorInAlert: Bool = false) -> Bool {
+        editing && !editorIsComposer && !touchInTextInput && !editorInAlert
     }
 
     /// ¿Este editor lleva el botón «Listo»? Buscadores (su tecla «Buscar» ya cierra) y el compositor no.
@@ -48,6 +50,11 @@ final class KeyboardTracker {
     }
 
     var editorIsComposer: Bool { editor?.accessibilityIdentifier == KeyboardPolicy.composerId }
+    var editorInAlert: Bool {
+        var r: UIResponder? = editor
+        while let cur = r { if cur is UIAlertController { return true }; r = cur.next }
+        return false
+    }
 
     private func began(_ view: UIView?) {
         editor = view
@@ -113,7 +120,8 @@ final class KeyboardDismissTap: UITapGestureRecognizer, UIGestureRecognizerDeleg
             var inInput = false
             var v: UIView? = touch.view
             while let cur = v { if cur is UITextField || cur is UITextView { inInput = true; break }; v = cur.superview }
-            return KeyboardPolicy.shouldDismissOnTap(editing: tracker.editor != nil, editorIsComposer: tracker.editorIsComposer, touchInTextInput: inInput)
+            return KeyboardPolicy.shouldDismissOnTap(editing: tracker.editor != nil, editorIsComposer: tracker.editorIsComposer, touchInTextInput: inInput,
+                                                     editorInAlert: tracker.editorInAlert)
         }
     }
 

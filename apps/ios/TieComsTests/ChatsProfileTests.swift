@@ -202,6 +202,44 @@ final class LinkifyAndCropTests: XCTestCase {
         XCTAssertEqual(String(a.characters), "ver https://x.co", "el texto no cambia")
     }
 
+    @MainActor
+    func testMessageLinkPasteAndLegacyDesktopTargets() throws {
+        let pasteboard = try XCTUnwrap(UIPasteboard(name: UIPasteboard.Name("chaggu-link-\(UUID().uuidString)"), create: true))
+        defer { UIPasteboard.remove(withName: pasteboard.name) }
+        pasteboard.string = conversationLink("abc-123", seq: 2)
+        let pasted = try XCTUnwrap(pasteboard.string)
+        XCTAssertEqual(pasted, "https://app.chaggu.com/c/abc-123?m=2")
+        for origin in ["https://app.chaggu.com", "tauri://localhost", "http://tauri.localhost", "https://tauri.localhost"] {
+            let raw = "Ver (\(origin)/c/abc-123?m=2)."
+            let attributed = Linkify.attributed(raw)
+            XCTAssertEqual(String(attributed.characters), raw)
+            let target = try XCTUnwrap(attributed.runs.compactMap { $0.link }.first)
+            XCTAssertEqual(target.absoluteString, pasted)
+            XCTAssertEqual(DeepLink.fromChat(target), .conversation("abc-123", seq: 2))
+        }
+        XCTAssertEqual(Linkify.links(in: "tauri://localhost/w/w1").first?.url.absoluteString, "https://app.chaggu.com/w/w1")
+        XCTAssertEqual(Linkify.links(in: "tauri://localhost/asuntos?issue=t1").first?.url.absoluteString, "https://app.chaggu.com/asuntos?issue=t1")
+        for raw in ["tauri://localhost.evil/c/a", "tauri://localhost/auth/callback?code=x",
+                    "tauri://localhost/c/a?m=2&next=other", "tauri://localhost/c/../w/w1"] {
+            XCTAssertTrue(Linkify.links(in: raw).isEmpty, raw)
+        }
+    }
+
+    func testOnlySupportedTargetsAreHandledInsideChat() {
+        XCTAssertEqual(DeepLink.fromChat(URL(string: "https://app.tiecoms.com/c/abc-123?m=1")!), .conversation("abc-123", seq: 1))
+        XCTAssertEqual(DeepLink.fromChat(URL(string: "https://chaggu.com/w/w1")!), .workspace("w1"))
+        XCTAssertEqual(DeepLink.fromChat(URL(string: "https://www.chaggu.com/invite/a_b")!), .invite("a_b"))
+        XCTAssertEqual(DeepLink.fromChat(URL(string: "https://app.chaggu.com/llamada/Ab_9")!), .guestCall("Ab_9"))
+        for raw in ["https://example.com/c/c1", "https://app.chaggu.com.evil/c/c1", "https://app.chaggu.com:123/c/c1",
+                    "https://user@app.chaggu.com/c/c1", "https://app.chaggu.com/c/c1/file", "https://app.chaggu.com/c/c1?issue=",
+                    "https://app.chaggu.com/asuntos?issue=%2F..%2Fapi", "https://app.chaggu.com/auth/callback?code=x", "chaggu://handoff/id"] {
+            XCTAssertNil(DeepLink.fromChat(URL(string: raw)!), raw)
+        }
+        for seq in ["", "0", "-1", "3.14", "1x", "99999999999999999999999"] {
+            XCTAssertEqual(DeepLink.parse(URL(string: "https://app.chaggu.com/c/c1?m=\(seq)")!), .conversation("c1"))
+        }
+    }
+
     func testSquareCropTo512Jpeg() throws {
         let src = UIGraphicsImageRenderer(size: CGSize(width: 1200, height: 800), format: { let f = UIGraphicsImageRendererFormat(); f.scale = 1; return f }()).image { ctx in
             UIColor.red.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))

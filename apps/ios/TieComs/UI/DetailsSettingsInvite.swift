@@ -1,121 +1,6 @@
 import SwiftUI
 import UserNotifications
 
-struct ConversationDetailsView: View {
-    @Environment(AppStore.self) private var store
-    /// Foto del grupo: grupos/internos con canManage o cualquier miembro de un chat grupal; nunca directos.
-    static func canChangePhoto(_ c: ConversationDTO) -> Bool {
-        switch c.kind { case .direct: return false; case .multi: return true; default: return c.canManage }
-    }
-    let conversationId: String
-    @State private var adding = false
-    @State private var confirmLeave = false
-    @State private var choosePhoto = false
-    @State private var confirmRemovePhoto = false
-
-    var body: some View {
-        Group {
-            if let d = store.data, let c = store.meta(conversationId) {
-                let members = c.memberIds.compactMap { Naming.person(d, $0) }
-                let regular = members.filter { !$0.guest }.sorted { $0.name.localizedCompare($1.name) == .orderedAscending }
-                let guests = members.filter(\.guest)
-                List {
-                    Section {
-                        VStack(alignment: .leading, spacing: 6) {
-                            HStack(spacing: 10) {
-                                ConvIcon(d: d, c: c, size: 56)
-                                if c.kind == .internal { Image(systemName: "lock.fill") }
-                                Text(Naming.title(d, c)).font(.title3.weight(.semibold))
-                            }
-                            if let ws = d.workspaces.first(where: { $0.id == c.workspaceId }) {
-                                Text("\(L("chat.space")): \(ws.name)").font(.subheadline).foregroundStyle(Theme.textSecondary)
-                            }
-                            if c.kind == .multi {
-                                let orgs = Naming.companies(d, c)
-                                HStack(spacing: 6) {
-                                    HStack(spacing: -4) { ForEach(orgs.prefix(5)) { OrgMark(org: $0, size: 20) } }
-                                    Text(Naming.subtitle(d, c)).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                                }
-                            }
-                            if c.kind != .direct {
-                                Text(c.kind == .internal
-                                     ? L("chat.scopeInternal", ["org": Naming.org(d, c.internalOrgId)?.name ?? ""])
-                                     : c.kind == .multi ? L("chat.scopeMulti") : L("chat.scopeGroup"))
-                                    .font(.footnote).foregroundStyle(Theme.textSecondary)
-                            }
-                        }
-                        .padding(.vertical, 4)
-                        .accessibilityElement(children: .combine)
-                    }
-                    // CH028: los participantes a la vista, justo debajo del grupo (antes de silencio, foto y agenda);
-                    // tocar a alguien abre su ficha con «Enviar mensaje».
-                    Section(L("details.participants", ["n": regular.count])) {
-                        if c.kind == .multi {
-                            Button { adding = true } label: { Label(L("dlg.addToGroup"), systemImage: "person.badge.plus") }
-                                .accessibilityIdentifier("details.addPeople")
-                        }
-                        ForEach(regular) { p in PersonRow(d: d, p: p, isMe: p.id == d.me.id, conv: c) }
-                    }
-                    if !guests.isEmpty {
-                        Section(L("common.guests")) {
-                            ForEach(guests) { p in PersonRow(d: d, p: p, isMe: p.id == d.me.id, conv: c) }
-                        }
-                    }
-                    MuteSection(conv: c)
-                    ChatSoundRow(conv: c)
-                    if Self.canChangePhoto(c) {
-                        Section {
-                            Button { choosePhoto = true } label: { Label(c.avatarUrl == nil ? L("group.addPhoto") : L("group.changePhoto"), systemImage: "camera") }
-                                .accessibilityIdentifier("details.changePhoto")
-                            if c.avatarUrl != nil {
-                                Button(role: .destructive) { confirmRemovePhoto = true } label: { Label(L("group.removePhoto"), systemImage: "trash") }
-                            }
-                        }
-                    }
-                    if c.kind == .group || c.kind == .internal {
-                        Section {
-                            // «Agregar al grupo»: sumar a alguien del espacio o invitar por correo o enlace (SPEC-invitar).
-                            if c.workspaceId != nil && (c.canManage || !Naming.isGuest(d, c)) {
-                                Button { adding = true } label: { Label(L("dlg.addToGroup"), systemImage: "person.badge.plus") }
-                                    .accessibilityIdentifier("details.addPeople")
-                            }
-                        } footer: { Text(L("grp.adminsCanRead")).accessibilityIdentifier("details.oversightNote") }
-                    }
-                    ConversationAgendaSection(conversationId: c.id)
-                    if c.kind == .multi {
-                        Section {
-                            Button(L("chat.leave"), role: .destructive) { confirmLeave = true }
-                                .accessibilityIdentifier("details.leave")
-                        }
-                    }
-                }
-                .listStyle(.insetGrouped)
-                .sheet(isPresented: $adding) { AddMembersSheet(conversationId: c.id) }
-                .confirmationDialog(L("chat.leaveConfirm"), isPresented: $confirmLeave, titleVisibility: .visible) {
-                    Button(L("chat.leave"), role: .destructive) {
-                        Task { do { try await store.leaveConversation(c.id) } catch { store.show(L10n.errorText(error)) } }
-                    }
-                    Button(L("common.cancel"), role: .cancel) {}
-                }
-                .scrollContentBackground(.hidden)
-            } else {
-                ContentUnavailableView(L("chat.notFound"), systemImage: "lock.slash")
-            }
-        }
-        .background(Theme.background.ignoresSafeArea())
-        .navigationTitle(L("chat.details"))
-        .photoChangeFlow(isPresented: $choosePhoto, title: L("photo.cropGroupTitle"),
-                         onSave: { jpeg in try await store.uploadConversationAvatar(conversationId, jpeg: jpeg) },
-                         onSaved: { store.show(L("group.photoSaved")) })
-        .confirmationDialog(L("group.removeConfirm"), isPresented: $confirmRemovePhoto, titleVisibility: .visible) {
-            Button(L("group.removePhoto"), role: .destructive) {
-                Task { do { try await store.removeConversationAvatar(conversationId); store.show(L("group.photoRemoved")) } catch { store.show(L10n.errorText(error)) } }
-            }
-        }
-        .navigationBarTitleDisplayMode(.inline)
-    }
-}
-
 /// Detalles del chat: interruptor «Silenciar» con el tiempo restante (SPEC-silencio §2). Al encenderlo se elige cuánto.
 struct MuteSection: View {
     @Environment(AppStore.self) private var store
@@ -229,149 +114,6 @@ struct DndBanner: View {
     }
 }
 
-/// Próximas reuniones de la conversación (panel de detalles).
-struct ConversationAgendaSection: View {
-    @Environment(AppStore.self) private var store
-    let conversationId: String
-    var body: some View {
-        let list = store.events.values.filter { $0.conversationId == conversationId && !$0.isCancelled && $0.end > Date() }
-            .sorted { $0.startsAt < $1.startsAt }.prefix(5)
-        Section("\(L("cal.upcoming")) · \(list.count)") {
-            if list.isEmpty { Text(L("cal.noUpcoming")).foregroundStyle(Theme.textSecondary) }
-            ForEach(Array(list)) { e in NavigationLink(value: Route.event(e.id)) { EventRow(event: e, showConv: false) } }
-        }
-    }
-}
-
-private struct PersonRow: View {
-    @Environment(AppStore.self) private var store
-    /// El directo que ya existe con esa persona o uno nuevo (mismo camino que «Mensaje nuevo»).
-    private func message() {
-        Task {
-            do { try await store.openDirect(with: p.id) }
-            catch { store.show(L10n.errorText(error)) }
-        }
-    }
-    private var canMessage: Bool { !isMe && PersonCardSheet.canMessage(p, me: d.me.id, blocked: store.blockedUserIds) }
-    /// Tocar la fila abre la ficha de la persona («Enviar mensaje»).
-    @State private var card = false
-    @State private var report = false
-    @State private var confirmBlock = false
-    /// Acción de admin pendiente de confirmar (docs/ADMINS-INTEGRACIONES.md §1).
-    private struct PendingAdminAction {
-        let action: GroupMemberAction
-        let session: AppStore.SessionStamp
-    }
-    @State private var pendingAction: PendingAdminAction?
-    var d: BootstrapDTO
-    var p: PersonDTO
-    var isMe: Bool
-    /// Grupo del que se muestran los participantes: etiquetas «Admin»/«Bot» y menú de admin.
-    var conv: ConversationDTO? = nil
-
-    private func run(_ pending: PendingAdminAction) {
-        guard let conv else { return }
-        let a = pending.action
-        let stamp = pending.session
-        Task {
-            do {
-                try store.requireSession(stamp)
-                try await store.perform(a, conversationId: conv.id, userId: p.id, expectedSession: stamp)
-                try store.requireSession(stamp)
-                store.show(L("admin.done.\(a.rawValue)", ["name": p.name]))
-            } catch is CancellationError {
-                // The result belongs to a dismissed session, not the person now signed in.
-            } catch {
-                guard stamp == store.sessionStamp else { return }
-                store.show(L10n.errorText(error))
-            }
-        }
-    }
-
-    var body: some View {
-        let org = Naming.org(d, p.orgId)
-        let adminActions = conv.map { GroupAdmins.actions($0, person: p, me: d.me.id) } ?? []
-        HStack(spacing: 12) {
-            Avatar(person: p, org: org, size: 38, badge: true)
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(p.name + (isMe ? " " + L("common.you") : "")).font(.body)
-                    if let conv, let key = GroupAdmins.badgeKey(conv, person: p) {
-                        Text(L(key))
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(Theme.accentText)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background(Capsule().fill(Theme.orange.opacity(0.14)))
-                            .accessibilityIdentifier("person.badge.\(p.id)")
-                    }
-                }
-                let line = [p.title, p.area, org?.name ?? (p.guest ? L("common.guest") : L("common.noCompany"))].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
-                Text(line).font(.subheadline).foregroundStyle(Theme.textSecondary)
-                AvailabilityLabel(availability: p.availability)
-                if p.guest {
-                    Text(p.guestUntil != nil ? L("chat.guestUntil", ["date": L10n.shortDate(p.guestUntil)]) : L("common.guest"))
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(Theme.accentText)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Capsule().fill(Theme.orange.opacity(0.14)))
-                }
-            }
-            Spacer(minLength: 4)
-            if canMessage {
-                Button { message() } label: { Image(systemName: "message").font(.body.weight(.semibold)) }
-                    .buttonStyle(.borderless)
-                    .accessibilityLabel("\(L("people.sendMessage")), \(p.name)")
-                    .accessibilityIdentifier("person.message.\(p.id)")
-            }
-        }
-        .contentShape(Rectangle())
-        .onTapGesture { card = true }
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("person.row.\(p.id)")
-        .sheet(isPresented: $card) { PersonCardSheet(personId: p.id).presentationDetents([.height(300)]) }
-        .contextMenu {
-            if canMessage {
-                Button { message() } label: { Label(L("people.sendMessage"), systemImage: "message") }
-            }
-            if !adminActions.isEmpty {
-                Section {
-                    ForEach(adminActions) { a in
-                        Button(role: a.isDestructive ? .destructive : nil) { pendingAction = PendingAdminAction(action: a, session: store.sessionStamp) } label: {
-                            Label(L(a.labelKey), systemImage: a.systemImage)
-                        }
-                        .accessibilityIdentifier("person.\(a.rawValue).\(p.id)")
-                    }
-                }
-            }
-            if !isMe {
-                Button { report = true } label: { Label(L("safety.reportUser"), systemImage: "flag") }
-                Button(role: .destructive) { confirmBlock = true } label: {
-                    Label(L(store.blockedUserIds.contains(p.id) ? "safety.unblock" : "safety.block"), systemImage: "person.slash")
-                }
-            }
-        }
-        .sheet(isPresented: $report) { ReportContentSheet(userId: p.id) }
-        .confirmationDialog(pendingAction.map { L($0.action.confirmKey, ["name": p.name]) } ?? "",
-                            isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
-                            titleVisibility: .visible, presenting: pendingAction) { pending in
-            let a = pending.action
-            Button(L(a.labelKey), role: a.isDestructive ? .destructive : nil) { run(pending) }
-                .accessibilityIdentifier("person.confirm.\(a.rawValue)")
-            Button(L("common.cancel"), role: .cancel) {}
-        }
-        .onChange(of: store.sessionStamp) { _, _ in pendingAction = nil }
-        .confirmationDialog(L(store.blockedUserIds.contains(p.id) ? "safety.unblock" : "safety.blockConfirm"), isPresented: $confirmBlock, titleVisibility: .visible) {
-            Button(L(store.blockedUserIds.contains(p.id) ? "safety.unblock" : "safety.block"), role: .destructive) {
-                Task {
-                    do { try await store.setUserBlocked(p.id, blocked: !store.blockedUserIds.contains(p.id)) }
-                    catch { store.show(L10n.errorText(error)) }
-                }
-            }
-            Button(L("common.cancel"), role: .cancel) {}
-        } message: { Text(L("safety.blockHint")) }
-    }
-}
-
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(\.openURL) private var openURL
@@ -392,7 +134,7 @@ struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(d.me.name).font(.headline)
                             if let email = d.me.email { Text(email).font(.subheadline).foregroundStyle(Theme.textSecondary) }
-                            let line = [me?.title ?? d.me.title, me?.area ?? d.me.area, org?.name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                            let line = [me?.title ?? d.me.title, me?.area ?? d.me.area, org?.name ?? L("common.myOwnName")].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
                             if !line.isEmpty { Text(line).font(.subheadline).foregroundStyle(Theme.textSecondary) }
                         }
                     }
@@ -406,7 +148,7 @@ struct SettingsView: View {
                     Button { joining = true } label: { Label(L("join.title"), systemImage: "ticket") }
                         .accessibilityIdentifier("you.joinCode")
                     // Supervisión: una por cada empresa donde soy owner/admin.
-                    ForEach(d.organizations.filter(\.canAdmin)) { org in
+                    ForEach(d.organizations.filter { $0.canAdmin && $0.personId == nil }) { org in
                         NavigationLink(value: Route.oversight(org.id)) { Label(L("ovs.title", ["org": org.name]), systemImage: "eye") }
                             .accessibilityIdentifier("you.oversight.\(org.id)")
                     }
@@ -520,6 +262,23 @@ struct SettingsView: View {
     }
 }
 
+/// Que es una comunidad, con su cara, lo que dice de sí y cuánta gente hay.
+struct CommunityInvite: View {
+    let inv: InvitationPreviewDTO
+    var body: some View {
+        HStack(alignment: .top, spacing: 12) {
+            CommunityFace(company: Company(id: "community:invite", name: inv.workspaceName, org: nil, community: inv.community), size: 52).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text([L("cm.kind"), inv.communityMembers > 0 ? L10n.count(inv.communityMembers, "cm.person", "cm.persons") : ""].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
+                    .accessibilityIdentifier("invite.community")
+                if let text = inv.community?.description, !text.isEmpty { Text(text).font(.subheadline).foregroundStyle(Theme.textSecondary) }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
 /// Invitación a un espacio: vista previa pública y "Unirme".
 struct InviteView: View {
     @Environment(AppStore.self) private var store
@@ -528,6 +287,7 @@ struct InviteView: View {
     @State private var inv: InvitationPreviewDTO?
     @State private var error: String?
     @State private var busy = false
+    @State private var checking = false
 
     var body: some View {
         NavigationStack {
@@ -538,9 +298,11 @@ struct InviteView: View {
                     if inv == nil && error == nil { ProgressView().frame(maxWidth: .infinity).accessibilityLabel(L("common.loading")) }
                     if let inv {
                         Text(L("invite.title")).font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText).textCase(.uppercase)
+                        if inv.isCommunity { CommunityInvite(inv: inv) }
                         Text(inv.workspaceName).font(.largeTitle.weight(.semibold)).foregroundStyle(Theme.textPrimary)
                         Text(L("invite.by", ["name": inv.invitedByName, "org": inv.invitedByOrg.isEmpty ? "" : " · \(inv.invitedByOrg)", "role": L("role.\(inv.role)")]))
                             .foregroundStyle(Theme.textSecondary)
+                        OrgProofLine(proof: inv.proof)
                         if !inv.groupNames.isEmpty {
                             Label(inv.groupNames.joined(separator: ", "), systemImage: "number")
                                 .font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
@@ -549,10 +311,13 @@ struct InviteView: View {
                         }
                         if inv.role == "guest" { Text(L("join.asGuest")).font(.footnote).foregroundStyle(Theme.textSecondary) }
                         if let email = inv.email { Text(L("invite.forEmail", ["email": email])).font(.footnote).foregroundStyle(Theme.textSecondary) }
-                        if !inv.valid {
+                        if !inv.valid && checking {
+                            ProgressView().frame(maxWidth: .infinity).accessibilityLabel(L("common.loading"))
+                        } else if !inv.valid {
                             ErrorBanner(text: L("invite.invalid"))
                         } else if store.status == .ready {
-                            Text(L("invite.as", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                            Text(L(inv.isCommunity ? "cm.joinAs" : "invite.as", ["name": store.me?.name ?? ""])).font(.footnote).foregroundStyle(Theme.textSecondary)
+                                .accessibilityIdentifier("invite.as")
                             Button(action: accept) { Text(busy ? L("invite.accepting") : L("invite.join")) }
                                 .buttonStyle(PrimaryButtonStyle())
                                 .disabled(busy)
@@ -561,8 +326,11 @@ struct InviteView: View {
                             Text(L("invite.loginFirst")).font(.footnote).foregroundStyle(Theme.textSecondary)
                             Button(L("auth.createAccount")) { dismissForAuth(signup: true) }
                                 .buttonStyle(PrimaryButtonStyle())
+                                .accessibilityIdentifier("invite.signup")
                             Button(L("invite.have")) { dismissForAuth(signup: false) }
+                                .foregroundStyle(Theme.accentText)
                                 .frame(maxWidth: .infinity, minHeight: 44)
+                                .accessibilityIdentifier("invite.login")
                         }
                     }
                 }
@@ -573,8 +341,14 @@ struct InviteView: View {
                 ToolbarItem(placement: .cancellationAction) { Button(L("common.close")) { dismiss() } }
             }
         }
-        .task(id: token) {
-            do { inv = try await store.previewInvitation(token) } catch { self.error = L10n.errorText(error) }
+        .task(id: "\(token)|\(store.status == .ready)") {
+            do {
+                let p = try await store.previewInvitation(token)
+                checking = !p.valid && store.status == .ready
+                inv = p
+                // Ya no sirve, pero con mi sesión puedo estar adentro: se intenta entrar, como la web, antes de pintarlo en rojo.
+                if checking { try? await store.acceptInvitation(token); checking = false }
+            } catch { self.error = L10n.errorText(error) }
         }
     }
 
@@ -588,9 +362,12 @@ struct InviteView: View {
 
     /// Sin sesión: se entra o se crea la cuenta y luego se vuelve a la invitación.
     private func dismissForAuth(signup: Bool) {
-        store.rememberAfterLogin(.invite(token))
+        // La de un equipo se usa al crear la cuenta: al entrar ya no queda nada que aceptar.
+        let team = signup && inv?.isTeam == true
+        store.rememberAfterLogin(team ? nil : .invite(token))
         store.inviteToken = nil
-        if signup { store.signupOrgToken = nil; store.showSignup = true } else { store.showSignup = false }
+        if signup { store.signupOrgToken = team ? token : nil }
+        store.showSignup = signup
     }
 }
 

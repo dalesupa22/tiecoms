@@ -62,6 +62,7 @@ struct TieComsApp: App {
             s?.callCenter.stopRinging(callId: callId, declined: true)
             Task { try? await s?.declineCallRequest(callId) }
         }
+        AppFeedback.shared.onOpenCommunity = { [weak s] id in s?.handle(.workspace(id)) }
         AppFeedback.shared.onOpenSide = { [weak s] origin, side in s?.openSide(origin: origin, side: side) }
         AppFeedback.shared.onOpenMessage = { [weak s] conv, mid, seq, topic in s?.openMessage(conv, messageId: mid, seq: seq, topicId: topic) }
         AppFeedback.shared.onOpenIssue = { [weak s] issue, conv, inChat in s?.openIssue(issue, conversationId: conv, inChat: inChat) }
@@ -86,6 +87,11 @@ struct TieComsApp: App {
     /// Un enlace que llega en el primer segundo abrió la app en frío: splash corto.
     private func markLinkLaunch() {
         if Date().timeIntervalSince(launchedAt) < 1.5 { store.launchedByLink = true }
+    }
+
+    private func callFromRecents(_ activity: NSUserActivity) {
+        guard let r = CallKitRecents.request(activity) else { return }
+        store.callFromRecents(r)
     }
 
     private var isNightProof: Bool {
@@ -128,6 +134,10 @@ struct TieComsApp: App {
                     markLinkLaunch()
                     if let url = activity.webpageURL { store.handle(url: url) }
                 }
+                // CH038: tocar una llamada de chaggu en «Recientes» de Teléfono (o pedirla a Siri) vuelve a llamar.
+                .onContinueUserActivity(CallKitRecents.activityTypes[0], perform: callFromRecents)
+                .onContinueUserActivity(CallKitRecents.activityTypes[1], perform: callFromRecents)
+                .onContinueUserActivity(CallKitRecents.activityTypes[2], perform: callFromRecents)
         }
         .onChange(of: scenePhase) { _, phase in
             switch phase {

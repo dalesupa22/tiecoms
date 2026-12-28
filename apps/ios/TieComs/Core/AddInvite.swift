@@ -97,7 +97,7 @@ enum AddInvite {
     /// «· Empresa» o «· Tercero invitado» junto al nombre.
     static func personLine(_ d: BootstrapDTO, _ p: PersonDTO) -> String {
         if p.guest { return L("common.guest") }
-        return Naming.org(d, p.orgId)?.name ?? L("common.guest")
+        return Naming.org(d, p.orgId)?.name ?? L(p.orgId == nil ? "common.noCompany" : "common.guest")
     }
 
     /// ¿Este grupo admite invitar a alguien nuevo? Solo grupos de un espacio (no chats, laterales ni hilos).
@@ -124,7 +124,7 @@ enum AddInvite {
         if c.kind == .internal { return out }
         if !ws.isOrgHome {
             let mine = Naming.myOrgIds(d)
-            for id in ws.organizationIds where !mine.contains(id) {
+            for id in ws.organizationIds where !mine.contains(id) && d.organization(id: id)?.personId == nil {
                 let name = Naming.org(d, id)?.name ?? ws.name
                 out.append(.init(kind: .company(orgId: id, name: name), label: L("addinv.from", ["company": name])))
             }
@@ -147,7 +147,7 @@ enum AddInvite {
             if let k = list.first(where: { if case .myOrg = $0.kind { return true }; return false })?.kind { return k }
         case .relation, .pending:
             if let k = list.first(where: { if case .company = $0.kind { return true }; return false })?.kind { return k }
-        case .guest: break
+        case .guest, .community: break
         }
         return .guest
     }

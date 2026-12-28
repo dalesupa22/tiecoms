@@ -76,6 +76,25 @@ final class WaInboxGgTests: XCTestCase {
         XCTAssertEqual(WaInbox.applying(pinned, place: .some("dms")).inboxPinnedAt, pinned.inboxPinnedAt)
     }
 
+    /// El ✓ de Grupos cuenta los mismos chats que dice la pestaña y los que marca, con los de WhatsApp movidos a Grupos.
+    func testTheCheckInGroupsCountsWhatItMarks() throws {
+        let s = try ControlledURLProtocol.store()
+        s.seedForTesting(try dec(BootstrapDTO.self, #"""
+        {"me":{"id":"a","name":"A"},"conversations":[
+          {"id":"leido","kind":"group","name":"Al día","memberIds":["a"],"lastMessageSeq":3,"lastReadSeq":3,"unread":0},
+          {"id":"nuevo","kind":"group","name":"Finanzas","memberIds":["a"],"lastMessageSeq":3,"lastReadSeq":1,"unread":2},
+          {"id":"general","kind":"group","name":"General","memberIds":["a"],"lastMessageSeq":3,"lastReadSeq":3,"unread":0},
+          {"id":"hilo","kind":"internal","name":"Hilo","parentId":"general","deriveKind":"internal","memberIds":["a"],"lastMessageSeq":5,"lastReadSeq":0,"unread":5},
+          {"id":"viejo","kind":"group","name":"Archivado","archived":true,"memberIds":["a"],"lastMessageSeq":4,"lastReadSeq":0,"unread":4},
+          {"id":"directo","kind":"direct","memberIds":["a","b"],"lastMessageSeq":1,"lastReadSeq":0,"unread":1}]}
+        """#))
+        s.applyWaInbox([try dec(WaChatDTO.self, wa("1", place: "groups", unread: 2)), try dec(WaChatDTO.self, wa("2", place: "groups")), try dec(WaChatDTO.self, wa("3", unread: 3))])
+        let d = try XCTUnwrap(s.data), n = GroupNews.unread(Naming.groupRows(d), wa: s.waInbox, workOnly: false), marks = s.pendingRows(.groups)
+        XCTAssertEqual(n, 3, "Finanzas, General por su hilo y un chat de WhatsApp")
+        XCTAssertEqual(InboxCount.totals(d, wa: s.waInbox).groups, n, "lo que dice la pestaña")
+        XCTAssertEqual(Set(marks.chats.map(\.id)), ["nuevo", "general"]); XCTAssertEqual(marks.wa.map(\.jid), ["1"])
+    }
+
     func testPatchesAndStoreOptimisticUpdate() async throws {
         let s = try ControlledURLProtocol.store()
         let c = try dec(WaChatDTO.self, wa("57@s.whatsapp.net", place: nil))

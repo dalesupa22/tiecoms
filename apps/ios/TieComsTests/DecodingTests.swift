@@ -67,7 +67,10 @@ final class DecodingTests: XCTestCase {
 
         let members = try decode(ConversationEvent.self, #"{"type":"members.changed","conversationId":"c1","eventSeq":8,"memberIds":["a","b"]}"#)
         XCTAssertEqual(members, .membersChanged(conversationId: "c1", eventSeq: 8, memberIds: ["a", "b"]))
-        guard case .membersChanged(_, _, _, nil) = members else { return XCTFail("sin adminIds (servidor anterior) queda nil") }
+        guard case .membersChanged(_, _, _, nil, nil) = members else { return XCTFail("sin adminIds ni memberTags (servidor anterior) quedan nil") }
+        // CH125: el rol que cada persona se puso en el grupo.
+        let tags = try decode(ConversationEvent.self, #"{"type":"members.changed","conversationId":"c1","eventSeq":9,"memberIds":["a","b"],"adminIds":["a"],"memberTags":{"a":"Líder de obra"}}"#)
+        XCTAssertEqual(tags, .membersChanged(conversationId: "c1", eventSeq: 9, memberIds: ["a", "b"], adminIds: ["a"], memberTags: ["a": "Líder de obra"]))
     }
 
     /// docs/ADMINS-INTEGRACIONES.md §1: adminIds y createdBy son opcionales (un servidor viejo no los manda).

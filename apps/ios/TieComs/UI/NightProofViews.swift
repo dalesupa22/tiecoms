@@ -81,13 +81,13 @@ struct NightProofView: View {
 
 /// Runs the real conversation/container against an in-process transport. No account or network is used.
 private struct ComposerConversationProof: View {
-    @State private var proofStore: AppStore
     @State private var metrics = ""
     @State private var keyboardFrame = CGRect.null
     @State private var shown = true
     private let timer = Timer.publish(every: 0.15, on: .main, in: .common).autoconnect()
     static let longDraft = (1...100).map { "Línea \($0): borrador QA 👋" }.joined(separator: "\n")
-    init() {
+    // Un único escenario por lanzamiento. Reconstruir la vista no debe sembrar otra sesión ni borrar el borrador.
+    private static let proofStore: AppStore = {
         let base = URL(string: "https://composer-fixture.invalid")!
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [ComposerProofTransport.self]
@@ -96,9 +96,10 @@ private struct ComposerConversationProof: View {
         let messages = try! JSONDecoder().decode([MessageDTO].self, from: JSONSerialization.data(withJSONObject: ComposerProofTransport.history))
         store.ggSide.available = AppConfig.launchFlag("TCProofGg")
         store.seedForTesting(bootstrap, conversations: ["qa-composer-chat": ConversationState(messages: messages, lastEventSeq: 2, hasMore: false, loaded: true)])
+        if AppConfig.launchFlag("TCProofColdLink") { store.handle(url: URL(string: ComposerProofTransport.messageLink)!) }
         if !AppConfig.launchFlag("TCComposerResume"), let url = DraftStorage.url(server: base.absoluteString, account: "qa-composer", conversation: "qa-composer-chat") { try? FileManager.default.removeItem(at: url) }
-        _proofStore = State(initialValue: store)
-    }
+        return store
+    }()
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -118,7 +119,7 @@ private struct ComposerConversationProof: View {
                 }.font(.system(size: 12)).dynamicTypeSize(.medium).padding(4)
                 Text(metrics).font(.system(size: 9, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.5).accessibilityIdentifier("proof.metrics")
                 if shown { ConversationView(conversationId: "qa-composer-chat") } else { Spacer() }
-            }.environment(proofStore)
+            }.environment(Self.proofStore)
         }.onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
             keyboardFrame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .null
         }.onReceive(timer) { _ in
@@ -141,7 +142,21 @@ private struct ComposerConversationProof: View {
 }
 
 private final class ComposerProofTransport: URLProtocol, @unchecked Sendable {
-    static let history: [[String: Any]] = (1...2).map { i in ["id": "qa-history-\(i)", "conversationId": "qa-composer-chat", "seq": i, "authorId": "qa-other", "kind": "text", "body": "HISTORIAL QA \(i) — permanece quieto al desplazar el borrador", "createdAt": "2026-10-02T10:00:00Z"] }
+    static let messageLink = "https://app.chaggu.com/c/qa-composer-chat?m=1"
+    static let topicLink = AppConfig.launchFlag("TCProofTopicLink")
+    static let history: [[String: Any]] = {
+        var messages: [[String: Any]] = (1...2).map { i in ["id": "qa-history-\(i)", "conversationId": "qa-composer-chat", "seq": i, "authorId": "qa-other", "kind": "text", "body": "HISTORIAL QA \(i) — permanece quieto al desplazar el borrador", "createdAt": "2026-10-02T10:00:00Z"] }
+        if topicLink {
+            messages[0]["topicId"] = "qa-topic"
+            messages[1]["body"] = messageLink
+        }
+        if AppConfig.launchFlag("TCProofContacts") {
+            messages[0]["body"] = "ana+ventas@example.test"
+            messages[1]["authorId"] = "qa-composer"
+            messages[1]["body"] = "**300 123 4567**"
+        }
+        return messages
+    }()
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
@@ -154,7 +169,9 @@ private final class ComposerProofTransport: URLProtocol, @unchecked Sendable {
             json = ["message": ["id": "qa-local-sent", "conversationId": "qa-composer-chat", "seq": 3, "authorId": "qa-composer", "kind": "text", "body": body["body"] ?? "", "clientMessageId": body["clientMessageId"] ?? "", "createdAt": "2026-10-02T10:01:00Z"]]
         } else if path.hasSuffix("/events") { json = ["events": [], "resetRequired": false, "lastEventSeq": 2] }
         else if path.hasSuffix("/messages") { json = ["messages": Self.history, "hasMore": false, "lastEventSeq": 2] }
-        else if path.hasSuffix("/topics") { json = ["topics": []] }
+        else if path.hasSuffix("/topics") {
+            json = ["topics": Self.topicLink ? [["id": "qa-topic", "name": "QA", "conversationId": "qa-composer-chat"]] : []]
+        }
         else if path.hasSuffix("/pins") { json = ["messageIds": []] }
         else if path.hasSuffix("/issues") { json = ["issues": []] }
         let response = HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: ["content-type": "application/json"])!

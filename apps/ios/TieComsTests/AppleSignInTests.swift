@@ -3,7 +3,7 @@ import XCTest
 @testable import TieComs
 
 @MainActor
-private final class FakeAppleAuthorizer: AppleAuthorizing {
+final class FakeAppleAuthorizer: AppleAuthorizing {
     var onAuthorize: ((AppleChallenge) async throws -> AppleAuthorization)?
     var calls = 0
     func authorize(challenge: AppleChallenge) async throws -> AppleAuthorization {
@@ -15,7 +15,7 @@ private final class FakeAppleAuthorizer: AppleAuthorizing {
 }
 
 @MainActor
-private final class FakeAppleCredentialChecker: AppleCredentialChecking {
+final class FakeAppleCredentialChecker: AppleCredentialChecking {
     var credentialState: ASAuthorizationAppleIDProvider.CredentialState = .authorized
     var failure: Error?
     var onCheck: (() async -> Void)?

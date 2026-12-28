@@ -67,9 +67,9 @@ struct DeriveSheet: View {
             }
             Section {
                 // Fuera de un espacio (directos y chats grupales) solo hay hilo con las mismas personas.
-                let options = [("same", L("derive.same"), L("derive.sameNote")),
-                               ("internal", L("derive.internal", ["org": myOrg?.name ?? ""]), L("derive.internalNote")),
-                               ("directive", L("derive.directive"), L("derive.directiveNote"))]
+                let options = [("same", L("derive.same"), L("derive.sameNote"))]
+                    + (myOrg.map { [("internal", L("derive.internal", ["org": $0.name]), L("derive.internalNote"))] } ?? [])
+                    + [("directive", L("derive.directive"), L("derive.directiveNote"))]
                 ForEach(store.meta(conversationId)?.workspaceId == nil ? Array(options.prefix(1)) : options, id: \.0) { k, label, note in
                     Button { pick(k) } label: {
                         HStack {
@@ -215,6 +215,8 @@ struct NewIssueSheet: View {
     var attachFrom: [AttachmentDTO] = []
     /// Archivos que ya vienen elegidos (extensión Compartir, 1.7.15).
     var initialFiles: [LocalAttachment] = []
+    /// Responsables ya puestos («Asignarle una tarea» desde una ficha).
+    var assignTo: [String] = []
     /// Archivos elegidos aquí antes de guardar (se suben cuando la tarea ya existe).
     @State private var files: [LocalAttachment] = []
     @State private var uploadProgress: Double?
@@ -255,7 +257,7 @@ struct NewIssueSheet: View {
             }
             Section(L("taskFiles.title")) {
                 ForEach(attachFrom) { a in
-                    Label(a.name, systemImage: AttachmentRules.icon(a.contentType, a.name)).lineLimit(1)
+                    Label { Text(a.name).lineLimit(1) } icon: { FileBadge(contentType: a.contentType, name: a.name, height: 28) }
                         .accessibilityIdentifier("issue.newFile.\(a.id)")
                 }
                 StagedAttachments(staged: $files, progress: [:])
@@ -269,7 +271,7 @@ struct NewIssueSheet: View {
         .onAppear {
             if conv.isEmpty { conv = conversationId ?? IssueTasks.personalKey }
             if files.isEmpty && !initialFiles.isEmpty { files = initialFiles }
-            if ownerId.isEmpty { ownerId = d?.me.id ?? ""; assigneeIds = ownerId.isEmpty ? [] : [ownerId] }
+            if ownerId.isEmpty { ownerId = assignTo.first ?? d?.me.id ?? ""; assigneeIds = !assignTo.isEmpty ? Set(assignTo) : ownerId.isEmpty ? [] : [ownerId] }
             if title.isEmpty, let p = prefill {
                 title = String(p.title.prefix(200))
                 if let due = p.dueDate { hasDue = true; self.due = due }
@@ -402,11 +404,10 @@ struct PinsSheet: View {
                 if list?.filter({ !store.blockedUserIds.contains($0.authorId) }).isEmpty == true { Text(L("pins.empty")).foregroundStyle(Theme.textSecondary) }
                 if let d = store.data {
                     ForEach((list ?? []).filter { !store.blockedUserIds.contains($0.authorId) }) { m in
-                        let p = Naming.person(d, m.authorId)
                         HStack(alignment: .top, spacing: 10) {
-                            Avatar(name: p?.name ?? "?", org: Naming.org(d, p?.orgId), size: 30, photo: p?.avatarUrl)
+                            AuthorFace(d: d, message: m, size: 30)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(p?.name ?? L("common.participant")).font(.caption.weight(.semibold))
+                                Text(Naming.author(d, m) ?? L("common.participant")).font(.caption.weight(.semibold))
                                 Text(excerpt(m.body, 140)).font(.subheadline)
                             }
                         }

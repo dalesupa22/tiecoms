@@ -76,7 +76,7 @@ struct TaskQuickAdd: View {
             let selected = assigneeIds.isEmpty ? Set([owner]) : assigneeIds
             let outsiders = selected.subtracting(members.map(\.id))
             let outsider = !outsiders.isEmpty
-            let chosen = vis ?? (inSide ? .all : IssueTasks.defaultVisibility(members: issueMembers(store, d, parent.conversationId), myOrg: d.me.primaryOrgId))
+            let chosen = vis ?? (inSide ? .all : IssueTasks.defaultVisibility(members: issueMembers(store, d, parent.conversationId), myOrg: Naming.org(d, d.me.primaryOrgId)?.id))
             let effective = IssueTasks.effective(chosen, outsider: outsider)
             let myOrg = Naming.org(d, d.me.primaryOrgId)
             let contacts = d.people.filter { p in p.kind == "human" && p.id != d.me.id && !members.contains { $0.id == p.id } }

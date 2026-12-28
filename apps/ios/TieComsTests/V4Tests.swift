@@ -60,7 +60,30 @@ final class V4Tests: XCTestCase {
         XCTAssertEqual(AttachmentRules.mimeType(for: URL(fileURLWithPath: "/x/plan.pdf")), "application/pdf")
         XCTAssertEqual(AttachmentRules.icon("image/png", "a.png"), "photo")
         XCTAssertEqual(AttachmentRules.icon("application/octet-stream", "a.pdf"), "doc.richtext")
-        XCTAssertTrue(LocalAttachment(name: "big.bin", contentType: "application/octet-stream", data: Data(count: 25 * 1024 * 1024 + 1)).tooBig)
+        // Insignia por tipo: manda la extensión; si no hay, el tipo MIME.
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+        for (type, name, kind, label) in [
+            ("application/octet-stream", "Contrato.DOCX", FileKind.word, "W"), (docx, "contrato", .word, "W"),
+            ("", "a.xlsx", .excel, "X"), ("text/csv", "a.csv", .excel, "CSV"), ("", "a.pptx", .powerpoint, "P"),
+            ("application/pdf", "sin nombre", .pdf, "PDF"), ("", "a.rar", .archive, "RAR"), ("text/plain", "a.txt", .file, "TXT"), ("", "x", .file, "•"),
+        ] {
+            XCTAssertEqual(FileKind.of(type, name), kind, name)
+            XCTAssertEqual(FileKind.label(type, name), label, name)
+        }
+        for (name, key) in ["app.PY": "python", "a.tsx": "react", "Dockerfile": "docker", "x.test.js": "javascript", "Main.java": "openjdk"] {
+            XCTAssertEqual(FileLogos.of(name)?.key, key, name)
+            XCTAssertFalse(FileBadge.LogoShape(path: FileLogos.of(name)!.path).path(in: CGRect(x: 0, y: 0, width: 24, height: 24)).isEmpty, name)
+        }
+        for name in ["a.txt", "a.docx", "python", "a."] { XCTAssertNil(FileLogos.of(name), name) }
+        XCTAssertEqual(AttachmentRules.maxLargeBytes, 150 * 1024 * 1024)
+        func file(_ bytes: Int) -> LocalAttachment {
+            LocalAttachment(name: "big.bin", contentType: "application/octet-stream", data: Data(count: bytes))
+        }
+        XCTAssertFalse(file(AttachmentRules.maxBytes).isLarge)
+        XCTAssertTrue(file(AttachmentRules.maxBytes + 1).isLarge)
+        XCTAssertFalse(file(AttachmentRules.maxBytes + 1).tooBig)
+        XCTAssertFalse(file(AttachmentRules.maxLargeBytes).tooBig)
+        XCTAssertTrue(file(AttachmentRules.maxLargeBytes + 1).tooBig)
         let big = UIGraphicsImageRenderer(size: CGSize(width: 2400, height: 1200)).image { ctx in
             UIColor.systemOrange.setFill(); ctx.fill(CGRect(x: 0, y: 0, width: 2400, height: 1200))
         }
@@ -219,17 +242,14 @@ final class V4Tests: XCTestCase {
         let before = UserDefaults.standard.string(forKey: "tc.home.tab")
         HomeFilter.saved = .issues
         XCTAssertEqual(HomeFilter.saved, .issues, "se recuerda la pestaña")
+        XCTAssertEqual(HomeFilter.savedGroups, .all, "CH125: Grupos ya no filtra por tareas; a quien lo dejó así le abre todo")
         UserDefaults.standard.set(before, forKey: "tc.home.tab")
     }
 
-    func testUnreadBadgeContrast() throws {
-        XCTAssertEqual(try XCTUnwrap(Theme.contrastWithWhite("#ffffff")), 1, accuracy: 0.01)
-        XCTAssertEqual(try XCTUnwrap(Theme.contrastWithWhite("#000000")), 21, accuracy: 0.01)
-        XCTAssertNotNil(Theme.badgeColor("#112233"), "azul oscuro: AA con blanco")
-        XCTAssertNil(Theme.badgeColor("#f5c518"), "amarillo: naranja sobrio")
-        XCTAssertNil(Theme.badgeColor("#aaaaaa"))
-        XCTAssertNil(Theme.badgeColor("rojo"), "color inválido: naranja sobrio")
-        XCTAssertNotNil(Theme.badgeColor("2F6FDB"))
+    func testUnreadBadgeContrast() {
+        XCTAssertEqual(Companies.contrast(0xFFFFFF, 0xFFFFFF), 1, accuracy: 0.01)
+        XCTAssertEqual(Companies.contrast(0x000000, 0xFFFFFF), 21, accuracy: 0.01)
+        XCTAssertGreaterThanOrEqual(Companies.contrast(0xB45309, 0xFFFFFF), 4.5, "el naranja sobrio de los globos")
     }
 
     // MARK: Sesión
@@ -261,6 +281,38 @@ final class V4Tests: XCTestCase {
         do { try await api.requestData("/me") ; XCTFail("debía fallar") } catch {}
         XCTAssertNil(secrets.get(), "401 del refresh: sesión cerrada")
         XCTAssertTrue(signedOut)
+    }
+
+    /// Un 502 del refresh (API reiniciando, 2026-12-03 en producción) se reintenta enseguida: si el servidor alcanzó a
+    /// rotar, el mismo refresh dentro de la ventana de gracia recibe el mismo par. Nunca cierra la sesión.
+    @MainActor
+    func testRefreshRetriesTransientFailures() async throws {
+        MockURLProtocol.requests = []
+        MockURLProtocol.routes = ["/api/v1/auth/refresh": (502, "Bad Gateway")]
+        let secrets = MemorySecretStore()
+        secrets.set("rt-1")
+        let api = APIClient(baseURL: URL(string: "http://localhost:3043")!, secrets: secrets, session: MockURLProtocol.session())
+        let out = await api.refresh()
+        XCTAssertEqual(out, .network)
+        XCTAssertEqual(MockURLProtocol.requests.filter { $0.path == "/api/v1/auth/refresh" }.count, 1 + APIClient.refreshRetryDelays.count)
+        XCTAssertEqual(MockURLProtocol.requests.compactMap { $0.body["refreshToken"] as? String }, Array(repeating: "rt-1", count: 3), "reintenta con el mismo refresh")
+        XCTAssertEqual(secrets.get(), "rt-1")
+    }
+
+    /// Keychain bloqueado (push VoIP antes del primer desbloqueo tras reiniciar): no es «sin sesión».
+    @MainActor
+    func testLockedKeychainIsNotSignedOut() async throws {
+        final class LockedStore: SecretStore {
+            func get() -> String? { nil }
+            func set(_ value: String?) { XCTFail("no debe tocar la sesión guardada") }
+            var temporarilyUnavailable: Bool { true }
+        }
+        MockURLProtocol.requests = []
+        let api = APIClient(baseURL: URL(string: "http://localhost:3043")!, secrets: LockedStore(), session: MockURLProtocol.session())
+        XCTAssertTrue(api.hasStoredSession)
+        let out = await api.refresh()
+        XCTAssertEqual(out, .network)
+        XCTAssertTrue(MockURLProtocol.requests.isEmpty)
     }
 
     /// 8-oct: un 301 del proxy en /issues llevó la petición a /issues/ sin Authorization (401) y la app cerraba

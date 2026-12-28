@@ -28,7 +28,7 @@ struct MentionPicker: View {
                                 Avatar(person: p, org: Naming.org(d, p.orgId), size: 30)
                                 VStack(alignment: .leading, spacing: 1) {
                                     Text(p.name).font(.subheadline.weight(.semibold)).foregroundStyle(Theme.textPrimary)
-                                    let line = [Naming.roleLine(p), Naming.org(d, p.orgId)?.name ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
+                                    let line = [Naming.org(d, p.orgId)?.name ?? (p.guest ? L("common.guest") : ""), MemberTags.of(c, p.id) ?? Naming.roleLine(p)].filter { !$0.isEmpty }.joined(separator: " · ")
                                     if !line.isEmpty { Text(line).font(.caption).foregroundStyle(Theme.textSecondary).lineLimit(1) }
                                 }
                                 Spacer()
@@ -82,48 +82,5 @@ struct MentionPicker: View {
         .overlay(alignment: .top) { Divider() }
         .transition(.move(edge: .bottom).combined(with: .opacity))
         .accessibilityIdentifier("mention.picker")
-    }
-}
-
-/// Ficha de una persona (mencionada, autor de un mensaje o participante de un grupo): «Enviar mensaje» abre su directo.
-struct PersonCardSheet: View {
-    @Environment(AppStore.self) private var store
-    @Environment(\.dismiss) private var dismiss
-    let personId: String
-    @State private var busy = false
-
-    /// «Enviar mensaje» solo para otra persona humana que no bloqueé (ni a mí, ni a gg u otros agentes).
-    static func canMessage(_ p: PersonDTO, me: String, blocked: Set<String>) -> Bool {
-        p.id != me && p.kind == "human" && !blocked.contains(p.id)
-    }
-
-    var body: some View {
-        if let d = store.data, let p = Naming.person(d, personId) {
-            VStack(spacing: 10) {
-                Avatar(person: p, org: Naming.org(d, p.orgId), size: 72)
-                Text(p.name).font(.title3.weight(.bold))
-                let line = [Naming.roleLine(p), Naming.org(d, p.orgId)?.name ?? ""].filter { !$0.isEmpty }.joined(separator: " · ")
-                if !line.isEmpty { Text(line).font(.subheadline).foregroundStyle(Theme.textSecondary) }
-                if Self.canMessage(p, me: d.me.id, blocked: store.blockedUserIds) {
-                    Button {
-                        busy = true
-                        Task {
-                            // El directo que ya existe (QuickSearch.direct) o uno nuevo (POST /chats), como «Mensaje nuevo».
-                            do { dismiss(); try await store.openDirect(with: p.id) } catch { store.show(L10n.errorText(error)) }
-                            busy = false
-                        }
-                    } label: {
-                        Label(L("chat.openDirect"), systemImage: "bubble.left.fill").frame(maxWidth: .infinity).padding(.vertical, 6)
-                    }
-                    .primaryProminent()
-                    .disabled(busy)
-                    .padding(.horizontal, 30)
-                    .accessibilityIdentifier("person.sendMessage")
-                }
-            }
-            .padding(.top, 24)
-            .frame(maxWidth: .infinity)
-            .accessibilityIdentifier("person.card")
-        }
     }
 }

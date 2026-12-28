@@ -23,9 +23,8 @@ enum RichText {
         let literals = MessageFormat.literalRanges(text)
         let out = NSMutableAttributedString(string: text, attributes: [.font: baseFont(), .foregroundColor: mine ? UIColor.white : UIColor(Theme.textPrimary)])
         if linkify {
-            for (r, url) in Linkify.links(in: text) {
+            for (r, url) in Linkify.messageLinks(in: text, mentions: mentions) {
                 let nr = NSRange(r, in: text)
-                guard !literals.contains(where: { NSIntersectionRange($0, nr).length > 0 }) else { continue }
                 out.addAttributes([.link: url, .foregroundColor: mine ? UIColor.white : UIColor(Theme.accentText), .underlineStyle: NSUnderlineStyle.single.rawValue], range: nr)
             }
         }
@@ -176,7 +175,10 @@ struct RichMessageText: UIViewRepresentable {
     /// 0 = sin tope (mensaje muy largo plegado: 30).
     var maxLines = 0
     var onMention: (String) -> Void
-    @Environment(\.openURL) private var openURL
+    /// La referencia estable del chat (CH035), no `openURL` del entorno: con aquel cada cambio del entorno de arriba
+    /// actualizaba todas las burbujas con formato. Fuera de un chat abre el sistema.
+    @Environment(\.chatOpenURL) private var chatOpenURL
+    fileprivate func openURL(_ url: URL) { if let chatOpenURL { chatOpenURL.open(url) } else { UIApplication.shared.open(url) } }
 
     func makeUIView(context: Context) -> UITextView {
         let v = UITextView()
@@ -204,7 +206,11 @@ struct RichMessageText: UIViewRepresentable {
         }
         // Brillo de @gg: después de maquetar (las posiciones dependen del ancho).
         let gg = context.coordinator.ggRanges
-        DispatchQueue.main.async { GGShimmer.update(v, ranges: gg) }
+        // Sin @gg (casi todas las burbujas) no hay nada que programar en cada actualización; solo si antes sí hubo brillo.
+        if !gg.isEmpty || context.coordinator.shimmerOn {
+            context.coordinator.shimmerOn = !gg.isEmpty
+            DispatchQueue.main.async { GGShimmer.update(v, ranges: gg) }
+        }
         if v.textContainer.maximumNumberOfLines != maxLines {
             v.textContainer.maximumNumberOfLines = maxLines
             v.textContainer.lineBreakMode = maxLines > 0 ? .byTruncatingTail : .byWordWrapping
@@ -228,6 +234,7 @@ struct RichMessageText: UIViewRepresentable {
         var parent: RichMessageText
         var key: RichText.Key?
         var ggRanges: [NSRange] = []
+        var shimmerOn = false
         init(_ p: RichMessageText) { parent = p }
         func textView(_ textView: UITextView, primaryActionFor textItem: UITextItem, defaultAction: UIAction) -> UIAction? {
             guard case .link(let url) = textItem.content else { return defaultAction }
@@ -241,7 +248,7 @@ struct RichMessageText: UIViewRepresentable {
 }
 
 /// Compositor con UITextView: tokens de mención resaltados, cursor real (el buscador se abre con @ en cualquier posición),
-/// un retroceso borra el token entero, altura automática hasta 5 líneas, placeholder, dictado, pegado y Dynamic Type.
+/// un retroceso borra el token entero, altura automática hasta 6 líneas, placeholder, dictado, pegado y Dynamic Type.
 struct ComposerTextView: UIViewRepresentable {
     @Binding var text: String
     @Binding var mentions: [Mention]
@@ -254,11 +261,10 @@ struct ComposerTextView: UIViewRepresentable {
     /// Pegar imágenes (menú Pegar o ⌘V, 1.7.1): se adjuntan como si se eligieran de Fotos. nil = solo texto.
     var onPasteAttachments: (([LocalAttachment]) -> Void)? = nil
     var formatting: ComposerFormattingController? = nil
-    static let maxLines: CGFloat = 5
+    static let maxLines: CGFloat = 6
 
     func makeUIView(context: Context) -> UITextView {
         let v = PastingTextView()
-        v.formatting = formatting
         formatting?.editor = v
         v.onPasteAttachments = onPasteAttachments
         v.canApplyFormat = { [weak coord = context.coordinator, weak v] command in
@@ -276,6 +282,9 @@ struct ComposerTextView: UIViewRepresentable {
         // contentSize can equal the capped bounds, so it cannot be used to enable scrolling later.
         v.isScrollEnabled = true
         v.alwaysBounceVertical = false
+        v.keyboardDismissMode = .none
+        v.showsVerticalScrollIndicator = true
+        v.contentInsetAdjustmentBehavior = .never
         v.textContainerInset = UIEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         v.textContainer.lineFragmentPadding = 4
         v.allowsEditingTextAttributes = false   // pegar = texto plano
@@ -314,7 +323,6 @@ struct ComposerTextView: UIViewRepresentable {
         c.styledMentions = mentions
         v.typingAttributes = [.font: RichText.baseFont(), .foregroundColor: UIColor(Theme.textPrimary)]
         v.accessibilityValue = text.isEmpty ? placeholder : nil
-        (v as? PastingTextView)?.refreshFormatCommands()
         // Solo en el CAMBIO de `focused` (flanco): si el teclado se cerró por fuera (deslizar la lista, tocar fuera)
         // `focused` sigue en true un instante hasta que llega textViewDidEndEditing; reenfocar por nivel volvía a
         // abrir el teclado y no había forma de cerrarlo.
@@ -327,10 +335,12 @@ struct ComposerTextView: UIViewRepresentable {
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
         let w = proposal.width ?? 240
-        let lineH = RichText.baseFont().lineHeight
-        let maxH = lineH * Self.maxLines + uiView.textContainerInset.top + uiView.textContainerInset.bottom
+        let lineH = ceil(RichText.baseFont().lineHeight)
+        // TextKit redondea la línea y reserva espacio adicional para el cursor. Sin el punto extra
+        // por línea, escribir la sexta ya desplazaba la primera aunque aún cabía en pantalla.
+        let maxH = (lineH + 1) * Self.maxLines + uiView.textContainerInset.top + uiView.textContainerInset.bottom
         let minH = lineH + uiView.textContainerInset.top + uiView.textContainerInset.bottom
-        // Large accessibility text or a landscape keyboard may leave less than five lines.
+        // Con teclado horizontal o texto de accesibilidad puede caber menos de seis líneas.
         let available = min(maxH, max(minH, proposal.height ?? maxH))
         let fit = uiView.sizeThatFits(CGSize(width: w, height: .greatestFiniteMagnitude)).height
         return CGSize(width: w, height: min(available, max(minH, ceil(fit))))
@@ -400,7 +410,6 @@ struct ComposerTextView: UIViewRepresentable {
                 lastSelection = textView.selectedRange
                 (textView as? PastingTextView)?.revealSelectionAfterLayout()
             }
-            (textView as? PastingTextView)?.refreshFormatCommands()
             let loc = textView.selectedRange.location
             if parent.cursor != loc { DispatchQueue.main.async { self.parent.cursor = loc } }
         }
@@ -459,7 +468,6 @@ struct ComposerTextView: UIViewRepresentable {
             parent.cursor = textView.selectedRange.location
             parent.text = text
             parent.onChange(text)
-            (textView as? PastingTextView)?.refreshFormatCommands()
             textView.invalidateIntrinsicContentSize()
         }
     }
@@ -480,14 +488,8 @@ final class ComposerFormattingController: ObservableObject {
                         Item(command: "`", label: "format.inlineCode", symbol: "chevron.left.forwardslash.chevron.right"),
                         Item(command: "block", label: "format.code", symbol: "curlybraces.square")]
     weak var editor: PastingTextView?
-    @Published private(set) var available: Set<String> = []
-    func update(_ commands: Set<String>) {
-        guard commands != available else { return }
-        DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            self.available = Set(Self.items.map(\.command).filter { self.editor?.canFormat($0) == true })
-        }
-    }
+    // Simular los siete formatos prepara copias de todo el borrador. Solo hace falta al mostrar el menú.
+    func canApply(_ command: String) -> Bool { editor?.canFormat(command) == true }
     func apply(_ command: String) {
         guard let editor else { return }
         editor.becomeFirstResponder()
@@ -501,7 +503,7 @@ struct ComposerFormatMenu: View {
         Menu {
             ForEach(ComposerFormattingController.items, id: \.command) { item in
                 Button { controller.apply(item.command) } label: { Label(L(item.label), systemImage: item.symbol) }
-                    .disabled(!controller.available.contains(item.command))
+                    .disabled(!controller.canApply(item.command))
                     .accessibilityIdentifier("composer.format." + item.command)
             }
         } label: { Label(L("composer.format"), systemImage: "textformat") }
@@ -517,12 +519,6 @@ final class PastingTextView: UITextView {
     /// Formato con teclado o con Formato ▸ Negrita / Cursiva del menú: envuelve la selección en la marca («*», «_», «~»).
     var onWrap: ((String) -> Void)?
     var canApplyFormat: ((String) -> Bool)?
-
-    weak var formatting: ComposerFormattingController?
-    func refreshFormatCommands() {
-        let commands = Set(ComposerFormattingController.items.map(\.command).filter(canFormat))
-        formatting?.update(commands)
-    }
 
     func canFormat(_ command: String) -> Bool {
         canWrap && (canApplyFormat?(command) ?? true)
@@ -540,17 +536,16 @@ final class PastingTextView: UITextView {
         setNeedsLayout()
         DispatchQueue.main.async { [weak self] in
             guard let self, self.revealGeneration == generation, self.isFirstResponder,
-                  !self.isDragging, !self.isDecelerating else { return }
+                  !self.isTracking, !self.isDragging, !self.isDecelerating else { return }
             self.layoutIfNeeded()
-            // A large paste may still have estimated TextKit 2 fragments outside the viewport.
-            if let layout = self.textLayoutManager, let document = layout.textContentManager?.documentRange {
-                layout.ensureLayout(for: document)
-            }
-            self.scrollRangeToVisible(self.selectedRange)
             guard let selection = self.selectedTextRange else { return }
+            // Desplazar una selección completa puede traer el inicio de un borrador largo de vuelta a la vista.
+            // TextKit resuelve el fragmento del cursor sin forzar la composición del documento en cada tecla.
             let caret = self.caretRect(for: selection.end)
             guard caret.height > 0 else { return }
-            self.scrollRectToVisible(caret.insetBy(dx: 0, dy: -self.textContainerInset.bottom), animated: false)
+            if caret.minY < self.bounds.minY || caret.maxY > self.bounds.maxY {
+                self.scrollRectToVisible(caret.insetBy(dx: 0, dy: -self.textContainerInset.bottom), animated: false)
+            }
         }
     }
 

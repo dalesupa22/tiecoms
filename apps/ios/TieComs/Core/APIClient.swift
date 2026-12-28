@@ -9,6 +9,9 @@ struct ApiRequestError: Error, Equatable, LocalizedError {
     /// details.userIds del error (personas que no se pueden sumar).
     var userIds: [String] = []
     var meetingId: String? = nil
+    var orgName: String? = nil
+    var joinOrg: String? = nil
+    var reason: String? = nil
 
     /// Errores que no se arreglan reintentando (permiso, validación, conflicto).
     var permanent: Bool { status >= 400 && status < 500 && status != 408 && status != 429 && status != 401 }
@@ -31,6 +34,7 @@ enum AuthRoutes {
     static var refresh: String { base + "/refresh" }
     static var logout: String { base + "/logout" }
     static var ssoExchange: String { base + "/sso/exchange" }
+    static var signupOptions: String { base + "/signup/options" }
     static func ssoStart(_ provider: SSOProvider) -> String { base + "/\(provider.rawValue)/start" }
 }
 
@@ -177,11 +181,15 @@ final class APIClient {
             cfg.timeoutIntervalForRequest = 20
             cfg.waitsForConnectivity = false
             cfg.httpShouldSetCookies = false
+            // Las respuestas del API (mensajes, correos, llaves de sesión) no se guardan en disco, diga lo que diga el servidor.
+            cfg.urlCache = nil
             self.session = URLSession(configuration: cfg)
         }
     }
 
-    var hasStoredSession: Bool { secrets.get() != nil }
+    /// Con el Keychain bloqueado (antes del primer desbloqueo) la sesión puede existir: se trata como guardada y el
+    /// refresh devuelve `.network` (la app reintenta al volver a primer plano) en vez de mostrar la pantalla de entrar.
+    var hasStoredSession: Bool { secrets.get() != nil || secrets.temporarilyUnavailable }
 
     func device() -> [String: Any] {
         ["deviceId": Prefs.deviceId, "name": String(AppConfig.deviceModelName.prefix(120)), "platform": "ios", "contract": Contract.version]
@@ -201,7 +209,7 @@ final class APIClient {
     }
 
     private func raw(_ path: String, method: String = "GET", json: [String: Any]? = nil, body: RawBody? = nil, auth: Bool = true, uncached: Bool = false) async throws -> (Data, HTTPURLResponse) {
-        let uncached = uncached || path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap" || path.hasPrefix(AuthRoutes.base + "/apple/")
+        let uncached = uncached || path.contains("/whatsapp/") || path.contains("/gg/side") || path == "/bootstrap" || path.hasPrefix("/anon/") || path.hasPrefix(AuthRoutes.base + "/apple/")
         var req = URLRequest(url: url(path))
         if uncached { req.cachePolicy = .reloadIgnoringLocalCacheData; req.setValue("no-store", forHTTPHeaderField: "cache-control") }
         req.httpMethod = method
@@ -231,7 +239,7 @@ final class APIClient {
     nonisolated static func parseError(_ data: Data, status: Int) -> ApiRequestError {
         if let body = try? JSONDecoder().decode(ApiErrorBody.self, from: data) {
             return ApiRequestError(status: status, code: body.code.isEmpty ? "http_\(status)" : body.code, message: body.message,
-                                   paths: body.details.compactMap(\.path), userIds: body.userIds, meetingId: body.meetingId)
+                                   paths: body.details.compactMap(\.path), userIds: body.userIds, meetingId: body.meetingId, orgName: body.orgName, joinOrg: body.joinOrg, reason: body.reason)
         }
         // 502/503/504 sin JSON: lo responde el proxy mientras el API se reinicia (despliegue). En vez del «bad gateway»
         // del sistema, un texto propio en el idioma de la app.
@@ -241,7 +249,15 @@ final class APIClient {
         return ApiRequestError(status: status, code: "http_\(status)", message: HTTPURLResponse.localizedString(forStatusCode: status))
     }
 
-    private func decode<T: Decodable>(_ data: Data) throws -> T {
+    /// Las respuestas grandes (`/bootstrap`, páginas de mensajes) se decodifican fuera del hilo principal (CH035): en main
+    /// frenaban el scroll y la transición al abrir un chat. Las pequeñas no saltan de hilo: cuesta más el salto.
+    static let offMainDecodeBytes = 8 * 1024
+    private func decode<T: Decodable>(_ data: Data) async throws -> T {
+        if data.count < Self.offMainDecodeBytes { return try Self.decodeNow(data) }
+        return try await Self.decodeOffMain(data)
+    }
+    nonisolated private static func decodeOffMain<T: Decodable>(_ data: Data) async throws -> T { try decodeNow(data) }
+    nonisolated static func decodeNow<T: Decodable>(_ data: Data) throws -> T {
         do { return try JSONDecoder().decode(T.self, from: data) } catch {
             throw ApiRequestError(status: 200, code: "decode", message: "Respuesta inesperada del servidor")
         }
@@ -250,13 +266,13 @@ final class APIClient {
     /// Petición autenticada. Renueva el access token si está por vencer y reintenta una vez ante 401.
     func request<T: Decodable>(_ path: String, method: String = "GET", json: [String: Any]? = nil) async throws -> T {
         let data = try await requestData(path, method: method, json: json)
-        return try decode(data)
+        return try await decode(data)
     }
 
     /// Petición autenticada con cuerpo crudo (foto de perfil, archivos).
     func upload<T: Decodable>(_ path: String, method: String = "POST", body: RawBody) async throws -> T {
         let data = try await requestData(path, method: method, body: body)
-        return try decode(data)
+        return try await decode(data)
     }
 
     @discardableResult
@@ -340,7 +356,7 @@ final class APIClient {
         if res.statusCode == 401 { throw APIClient.parseError(body, status: 401) }
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(body, status: res.statusCode) }
         progress(1)
-        return try decode(body)
+        return try await decode(body)
     }
 
     /// Descarga autenticada (adjuntos): Bearer en la cabecera; sigue la redirección firmada si la hay.
@@ -367,7 +383,7 @@ final class APIClient {
     func publicRequest<T: Decodable>(_ path: String, method: String = "GET", json: [String: Any]? = nil) async throws -> T {
         let (data, res) = try await raw(path, method: method, json: json, auth: false)
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(data, status: res.statusCode) }
-        return try decode(data)
+        return try await decode(data)
     }
 
     // MARK: Sesión
@@ -378,7 +394,7 @@ final class APIClient {
         let (data, res) = try await raw(AuthRoutes.login, method: "POST", json: ["email": email, "password": password, "device": device()], auth: false)
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(data, status: res.statusCode) }
         try requireGeneration(generation)
-        let r: AuthResult = try decode(data)
+        let r: AuthResult = try await decode(data)
         apply(r)
         return r
     }
@@ -391,7 +407,7 @@ final class APIClient {
         let (data, res) = try await raw(AuthRoutes.signup, method: "POST", json: body, auth: false)
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(data, status: res.statusCode) }
         try requireGeneration(generation)
-        let r: AuthResult = try decode(data)
+        let r: AuthResult = try await decode(data)
         apply(r)
         return r
     }
@@ -404,16 +420,17 @@ final class APIClient {
                                         json: ["code": code, "code_verifier": verifier, "device": device()], auth: false)
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(data, status: res.statusCode) }
         try requireGeneration(generation)
-        let r: AuthResult = try decode(data)
+        let r: AuthResult = try await decode(data)
         apply(r)
         return r
     }
 
     #if !SHARE_EXTENSION
-    func appleChallenge(proof: PKCE, linking: Bool = false, orgInviteToken: String? = nil, orgName: String? = nil) async throws -> AppleChallenge {
+    func appleChallenge(proof: PKCE, linking: Bool = false, orgInviteToken: String? = nil, orgName: String? = nil, next: String? = nil) async throws -> AppleChallenge {
         var body: [String: Any] = ["codeChallenge": proof.challenge, "device": device()]
         if let orgInviteToken { body["orgInviteToken"] = orgInviteToken }
         else if let orgName, !orgName.isEmpty { body["orgName"] = orgName }
+        if let next { body["next"] = next }
         let path = AuthRoutes.base + (linking ? "/apple/link/challenge" : "/apple/challenge")
         if linking { return try await request(path, method: "POST", json: body) }
         return try await publicRequest(path, method: "POST", json: body)
@@ -427,7 +444,7 @@ final class APIClient {
         let (data, res) = try await raw(AuthRoutes.base + "/apple/complete", method: "POST", json: body, auth: false, uncached: true)
         guard (200..<300).contains(res.statusCode) else { throw APIClient.parseError(data, status: res.statusCode) }
         try requireGeneration(generation)
-        let result: AuthResult = try decode(data)
+        let result: AuthResult = try await decode(data)
         apply(result)
         return result
     }
@@ -443,7 +460,7 @@ final class APIClient {
             json: authorization.completionBody(challenge: challenge, proof: proof, device: device()), uncached: true)
         try requireGeneration(generation)
         guard (200..<300).contains(response.statusCode) else { throw APIClient.parseError(data, status: response.statusCode) }
-        let result: Linked = try decode(data)
+        let result: Linked = try await decode(data)
         guard result.linked else { throw AppleSignInError.invalidResponse }
     }
     #endif
@@ -454,24 +471,43 @@ final class APIClient {
         if let rt = r.refreshToken { secrets.set(rt) }
     }
 
+    /// Reintentos de /auth/refresh ante un fallo transitorio; caben en la ventana de gracia del API (120 s).
+    nonisolated static let refreshRetryDelays: [UInt64] = [1_000_000_000, 3_000_000_000]
+
     /// Vuelo único: llamadas concurrentes esperan el mismo refresh.
+    /// Solo un 401/403 del propio refresh es `.unauthorized` (cierra la sesión). Sin red, timeout, 5xx (502 mientras el
+    /// API se reinicia en un despliegue), 429 o el Keychain bloqueado son `.network`: se conserva todo. Ante esos fallos
+    /// se reintenta enseguida: si el servidor rotó y la respuesta se perdió, el mismo refresh dentro de la ventana de
+    /// gracia devuelve el mismo par; esperar a la próxima apertura haría que el servidor lo viera como reuso y revocara.
     func refresh() async -> RefreshOutcome {
         if let refreshing { return await refreshing.value }
         let generation = requestGeneration
         let t = Task { @MainActor () -> RefreshOutcome in
-            guard let stored = self.secrets.get() else { return .unauthorized }
-            do {
-                let (data, res) = try await self.raw(AuthRoutes.refresh, method: "POST", json: ["refreshToken": stored], auth: false)
-                try self.requireGeneration(generation)
-                if res.statusCode == 401 || res.statusCode == 403 {
-                    self.accessToken = nil
-                    return .unauthorized
-                }
-                guard (200..<300).contains(res.statusCode), let r = try? JSONDecoder().decode(AuthResult.self, from: data) else { return .network }
-                self.apply(r)
-                return .ok
-            } catch {
-                return .network
+            // Si iOS suspende la app con el refresh en vuelo, el servidor rota pero la app no guarda el par nuevo:
+            // se pide tiempo para terminar (funciona también en la extensión de Compartir).
+            let finish = ExpiringActivity.begin("chaggu.refresh")
+            defer { finish() }
+            var attempt = 0
+            while true {
+                guard let stored = self.secrets.get() else { return self.secrets.temporarilyUnavailable ? .network : .unauthorized }
+                do {
+                    let (data, res) = try await self.raw(AuthRoutes.refresh, method: "POST", json: ["refreshToken": stored], auth: false)
+                    try self.requireGeneration(generation)
+                    if res.statusCode == 401 || res.statusCode == 403 {
+                        self.accessToken = nil
+                        return .unauthorized
+                    }
+                    if (200..<300).contains(res.statusCode), let r = try? JSONDecoder().decode(AuthResult.self, from: data) {
+                        self.apply(r)
+                        return .ok
+                    }
+                } catch is CancellationError {
+                    return .network
+                } catch {}
+                guard attempt < Self.refreshRetryDelays.count, (try? self.requireGeneration(generation)) != nil else { return .network }
+                try? await Task.sleep(nanoseconds: Self.refreshRetryDelays[attempt])
+                attempt += 1
+                guard (try? self.requireGeneration(generation)) != nil else { return .network }
             }
         }
         refreshing = t
@@ -503,5 +539,18 @@ final class APIClient {
     private func signedOut() {
         clearCredentials()
         onSignedOut?()
+    }
+}
+
+/// Tiempo extra para terminar algo corto si iOS manda la app (o la extensión) a segundo plano a mitad de camino.
+/// `performExpiringActivity` sirve en la app y en extensiones (UIApplication.shared no existe en estas).
+enum ExpiringActivity {
+    static func begin(_ reason: String) -> () -> Void {
+        let done = DispatchSemaphore(value: 0)
+        ProcessInfo.processInfo.performExpiringActivity(withReason: reason) { expired in
+            // expired = false: se nos da tiempo mientras este bloque no vuelva. true: el sistema lo retira; nada que hacer.
+            if !expired { _ = done.wait(timeout: .now() + 25) }
+        }
+        return { done.signal() }
     }
 }

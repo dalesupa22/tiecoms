@@ -3,11 +3,12 @@ import Foundation
 /// Enlaces que abre la app: https://{app.,www.,}chaggu.com/..., los viejos de tiecoms.com y chaggu://...
 /// (también se entiende tiecoms://..., aunque la app ya no registra ese esquema).
 enum DeepLink: Equatable, Hashable {
-    case conversation(String)
+    case conversation(String, seq: Int? = nil)
     case workspace(String)
     case invite(String)
     case signup(orgToken: String?)
     case issues
+    case issue(String, conversationId: String?)
     case agenda
     case trazo
     case whatsapp
@@ -26,7 +27,39 @@ enum DeepLink: Equatable, Hashable {
 
     /// ?m=<seq> en /c/<id>: saltar a ese mensaje.
     static func messageSeq(_ url: URL) -> Int? {
-        URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "m" }?.value.flatMap(Int.init)
+        guard let value = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "m" })?.value,
+              value.allSatisfy({ $0.isASCII && $0.isNumber }), let seq = Int(value), seq > 0 else { return nil }
+        return seq
+    }
+
+    /// Solo las rutas que la app puede resolver por completo desde una burbuja.
+    static func fromChat(_ url: URL) -> DeepLink? {
+        guard url.scheme?.lowercased() == "https", url.user == nil, url.password == nil,
+              url.port == nil || url.port == 443, let link = parse(url) else { return nil }
+        let count = url.pathComponents.filter { $0 != "/" }.count
+        switch link {
+        case .conversation, .workspace, .guestCall: return count == 2 ? link : nil
+        case .invite(let token): return count == 2 && validCallToken(token) ? link : nil
+        case .issue(_, let chat): return count == (chat == nil ? 1 : 2) ? link : nil
+        default: return nil
+        }
+    }
+
+    /// Algunos escritorios copiaban el origen local de Tauri. Se reconstruyen únicamente los destinos compartibles.
+    static func repairDesktopLink(_ url: URL) -> URL? {
+        let scheme = url.scheme?.lowercased(), host = url.host?.lowercased()
+        guard (scheme == "tauri" && host == "localhost") ||
+              ((scheme == "http" || scheme == "https") && host == "tauri.localhost") else { return url }
+        guard url.user == nil, url.password == nil, url.port == nil, url.fragment == nil,
+              let parts = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              parts.percentEncodedPath.range(of: #"^/(?:[cw]/[A-Za-z0-9-]{1,64}|asuntos)$"#, options: .regularExpression) != nil else { return nil }
+        let base = AppConfig.defaultAPI + parts.percentEncodedPath
+        if parts.query == nil { return parts.path == "/asuntos" ? nil : URL(string: base) }
+        guard parts.queryItems?.count == 1 else { return nil }
+        if parts.path.hasPrefix("/c/"), let seq = messageSeq(url) { return URL(string: base + "?m=\(seq)") }
+        guard !parts.path.hasPrefix("/w/"), let item = parts.queryItems?.first, item.name == "issue",
+              let id = item.value, valid(id) else { return nil }
+        return URL(string: base + "?issue=\(id)")
     }
 
     static func parse(_ url: URL) -> DeepLink? {
@@ -44,8 +77,17 @@ enum DeepLink: Equatable, Hashable {
         parts = parts.filter { !$0.isEmpty }
         guard let head = parts.first?.lowercased() else { return nil }
         let arg = parts.count > 1 ? parts[1].removingPercentEncoding ?? parts[1] : nil
+        if ["c", "asuntos", "issues"].contains(head),
+           let item = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "issue" }) {
+            guard let id = item.value, valid(id) else { return nil }
+            if head == "c" {
+                guard parts.count == 2, let arg, valid(arg) else { return nil }
+                return .issue(id, conversationId: arg)
+            }
+            return parts.count == 1 ? .issue(id, conversationId: nil) : nil
+        }
         switch head {
-        case "c": return arg.flatMap { valid($0) ? .conversation($0) : nil }
+        case "c": return arg.flatMap { valid($0) ? .conversation($0, seq: messageSeq(url)) : nil }
         case "w": return arg.flatMap { valid($0) ? .workspace($0) : nil }
         case "invite": return arg.flatMap { $0.count <= 300 ? .invite($0) : nil }
         case "asuntos", "issues": return .issues
@@ -59,8 +101,14 @@ enum DeepLink: Equatable, Hashable {
             let text = ["title", "text", "url"].compactMap { k in items.first(where: { $0.name == k })?.value }.filter { !$0.isEmpty }.joined(separator: "\n")
             return .share(text: text.isEmpty ? nil : text)
         case "signup":
-            let org = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "org" })?.value
-            return .signup(orgToken: org?.isEmpty == false ? org : nil)
+            let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+            if let org = items.first(where: { $0.name == "org" })?.value, !org.isEmpty { return .signup(orgToken: org) }
+            // «Crear cuenta» en la web de una invitación: `next` dice cuál, y sin ella el servidor no lo deja entrar.
+            if let next = items.first(where: { $0.name == "next" })?.value, next.hasPrefix("/invite/") {
+                let token = next.dropFirst("/invite/".count).prefix { !"/?#".contains($0) }
+                if !token.isEmpty, token.count <= 300 { return .invite(token.removingPercentEncoding ?? String(token)) }
+            }
+            return .signup(orgToken: nil)
         default: return nil
         }
     }
@@ -71,6 +119,6 @@ enum DeepLink: Equatable, Hashable {
     }
 
     private static func valid(_ id: String) -> Bool {
-        id.count <= 64 && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
+        !id.isEmpty && id.count <= 64 && id.allSatisfy { $0.isLetter || $0.isNumber || $0 == "-" }
     }
 }

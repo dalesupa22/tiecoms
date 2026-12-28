@@ -143,8 +143,17 @@ final class ShareModel {
 
     /// `asGroup`: crea (o retoma, si ya existe con las mismas personas) el chat grupal con las personas de los
     /// directos elegidos —el mismo POST /chats que «Mensaje nuevo» de la app— y envía ahí una sola vez.
+    /// Ya dije que sí a enviar con mi nombre donde se puede escribir en anónimo (vale para este envío).
+    var namedConfirmed = false
+    /// La pregunta está a la vista; `asGroup` es lo que se había tocado.
+    var askingName: Bool?
+    var needsName: Bool { !namedConfirmed && targets.contains { selected.contains($0.id) && $0.anonAllowed } }
+
     func send(asGroup: Bool = false) async {
         guard let apiURL, canSend else { return }
+        // El grupo nuevo de «enviar en grupo» no permite anónimo.
+        if !asGroup && needsName { askingName = asGroup; return }
+        namedConfirmed = false
         sending = true
         error = nil
         let api = APIClient(baseURL: apiURL, secrets: KeychainSecretStore(apiURL: apiURL))
@@ -309,6 +318,10 @@ struct ShareExtensionView: View {
                 }
             }
             .navigationTitle(model.picking ? L("share.pickTitle") : L("share.header"))
+            .alert(L("anon.phoneAskTitle"), isPresented: Binding(get: { model.askingName != nil }, set: { if !$0 { model.askingName = nil } })) {
+                Button(L("anon.phoneSend")) { let group = model.askingName == true; model.askingName = nil; model.namedConfirmed = true; Task { await model.send(asGroup: group) } }
+                Button(L("common.cancel"), role: .cancel) { model.askingName = nil }
+            } message: { Text(L("anon.phoneAskShare")) }
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -352,8 +365,7 @@ struct ShareExtensionView: View {
                 }
                 HStack(spacing: 12) {
                     if first.kind != .image {
-                        Image(systemName: first.kind == .video ? "film" : AttachmentRules.icon(first.contentType, first.name))
-                            .font(.system(size: 30)).foregroundStyle(accent)
+                        FileBadge(contentType: first.contentType, name: first.name, height: 42).foregroundStyle(accent)
                             .frame(width: 56, height: 56).background(RoundedRectangle(cornerRadius: 12).fill(orange.opacity(0.14)))
                     }
                     VStack(alignment: .leading, spacing: 3) {
@@ -477,7 +489,7 @@ struct ShareExtensionView: View {
         if let first = model.attachments.first {
             Group {
                 if first.kind == .image, let d = first.data, let img = UIImage(data: d) { Image(uiImage: img).resizable().scaledToFill() }
-                else { Image(systemName: AttachmentRules.icon(first.contentType, first.name)).foregroundStyle(accent) }
+                else { FileBadge(contentType: first.contentType, name: first.name, height: 24).foregroundStyle(accent) }
             }
             .frame(width: 30, height: 30).background(orange.opacity(0.14)).clipShape(RoundedRectangle(cornerRadius: 7))
             .overlay(alignment: .topTrailing) {

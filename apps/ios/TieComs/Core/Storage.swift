@@ -5,6 +5,12 @@ import Security
 protocol SecretStore: AnyObject {
     func get() -> String?
     func set(_ value: String?)
+    /// La última lectura falló por un motivo pasajero (Keychain bloqueado antes del primer desbloqueo tras reiniciar,
+    /// p. ej. cuando un push VoIP despierta la app): el dato puede seguir ahí. No es «sin sesión».
+    var temporarilyUnavailable: Bool { get }
+}
+extension SecretStore {
+    var temporarilyUnavailable: Bool { false }
 }
 
 /// Refresh token en el Keychain, solo en este dispositivo y tras el primer desbloqueo.
@@ -18,6 +24,9 @@ final class KeychainSecretStore: SecretStore {
     private static let legacyAccount = "refreshToken"
     private let account: String
     private let group: String?
+    /// Resultado de la última lectura (ver `temporarilyUnavailable`).
+    private var lastReadStatus: OSStatus = errSecSuccess
+    var temporarilyUnavailable: Bool { lastReadStatus == errSecInteractionNotAllowed }
 
     /// La sesión se guarda por servidor: cambiar de API (producción, 3043, otro puerto) nunca borra
     /// la sesión de otro. Producción usa la cuenta "refreshToken".
@@ -45,11 +54,14 @@ final class KeychainSecretStore: SecretStore {
         q[kSecReturnData as String] = true
         q[kSecMatchLimit as String] = kSecMatchLimitOne
         var out: AnyObject?
-        guard SecItemCopyMatching(q as CFDictionary, &out) == errSecSuccess, let data = out as? Data else { return nil }
+        let status = SecItemCopyMatching(q as CFDictionary, &out)
+        if status == errSecInteractionNotAllowed { lastReadStatus = status }
+        guard status == errSecSuccess, let data = out as? Data else { return nil }
         return String(data: data, encoding: .utf8)
     }
 
     func get() -> String? {
+        lastReadStatus = errSecSuccess
         if let group, let v = read(group: group) { return v }
         // Grupo no disponible cuando se guardó (se usó el Keychain propio de la app).
         if let local = read(group: nil) {
@@ -124,11 +136,13 @@ enum ShareTargets {
         /// En un directo, la otra persona (humana). Con dos o más directos elegidos la extensión ofrece
         /// «Enviar en un grupo» (POST /chats con estas personas). nil en grupos, notas propias, gg y datos viejos.
         var peerId: String? = nil
+        /// Ahí se puede escribir en anónimo en la web: antes de enviar con mi nombre, se pregunta.
+        var anonAllowed: Bool = false
 
         init(id: String, title: String, subtitle: String, group: String? = nil, kind: String = "group", lastMessageAt: String? = nil,
-             avatarPath: String? = nil, isSide: Bool = false, peerId: String? = nil) {
+             avatarPath: String? = nil, isSide: Bool = false, peerId: String? = nil, anonAllowed: Bool = false) {
             self.id = id; self.title = title; self.subtitle = subtitle; self.group = group; self.kind = kind
-            self.lastMessageAt = lastMessageAt; self.avatarPath = avatarPath; self.isSide = isSide; self.peerId = peerId
+            self.lastMessageAt = lastMessageAt; self.avatarPath = avatarPath; self.isSide = isSide; self.peerId = peerId; self.anonAllowed = anonAllowed
         }
 
         init(from decoder: Decoder) throws {
@@ -142,6 +156,7 @@ enum ShareTargets {
             avatarPath = c.o("avatarPath")
             isSide = c.v("isSide", false)
             peerId = c.o("peerId")
+            anonAllowed = c.v("anonAllowed", false)
         }
     }
 
@@ -152,7 +167,7 @@ enum ShareTargets {
             return Target(id: c.id, title: Naming.title(d, c),
                    subtitle: d.workspaces.first(where: { $0.id == c.workspaceId })?.name ?? Naming.subtitle(d, c),
                    group: Naming.route(d, c), kind: c.kind.rawValue, lastMessageAt: c.lastMessageAt,
-                   avatarPath: c.avatarUrl ?? other?.avatarUrl, isSide: Naming.isSide(c), peerId: peer)
+                   avatarPath: c.avatarUrl ?? other?.avatarUrl, isSide: Naming.isSide(c), peerId: peer, anonAllowed: c.anonAllowed)
         }
     }
 
@@ -233,8 +248,12 @@ enum Prefs {
 }
 
 /// Cola de salida persistente (JSON en Application Support), por usuario.
-final class OutboxStore {
+/// Las escrituras van a una cola en serie fuera del hilo principal (CH035: eran 3 o 4 por mensaje enviado, la primera
+/// antes de pintar la burbuja). El orden se conserva; `drained()` espera a que lo pendiente esté en disco y la lectura
+/// y el borrado pasan por la misma cola, así que siempre ven la última escritura.
+final class OutboxStore: @unchecked Sendable {
     private let dir: URL
+    private let queue = DispatchQueue(label: "com.chaggu.outbox", qos: .userInitiated)
 
     init(directory: URL? = nil) {
         let base = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -257,16 +276,30 @@ final class OutboxStore {
     private func file(_ userId: String) -> URL { dir.appendingPathComponent("outbox-\(userId).json") }
 
     func load(userId: String) -> [PendingMessage] {
-        guard let data = try? Data(contentsOf: file(userId)) else { return [] }
-        return (try? JSONDecoder().decode([PendingMessage].self, from: data)) ?? []
+        let url = file(userId)
+        return queue.sync {
+            guard let data = try? Data(contentsOf: url) else { return [] }
+            return (try? JSONDecoder().decode([PendingMessage].self, from: data)) ?? []
+        }
     }
 
     func save(_ list: [PendingMessage], userId: String) {
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? data.write(to: file(userId), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        let url = file(userId)
+        queue.async {
+            guard let data = try? JSONEncoder().encode(list) else { return }
+            try? data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        }
     }
 
-    func clear(userId: String) { try? FileManager.default.removeItem(at: file(userId)) }
+    /// Vuelve cuando todo lo guardado hasta ahora está en disco: la cola de envío lo espera antes de mandar nada.
+    func drained() async {
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { c.resume() } }
+    }
+
+    func clear(userId: String) {
+        let url = file(userId)
+        queue.sync { try? FileManager.default.removeItem(at: url) }
+    }
 }
 
 struct PendingMessage: Codable, Equatable, Identifiable, Sendable {
@@ -295,4 +328,24 @@ struct PendingMessage: Codable, Equatable, Identifiable, Sendable {
     var nextAttemptAt: Double
 
     var id: String { clientMessageId }
+}
+
+/// En qué orden salen los mensajes que esperan. La cola se mira en cada vuelta y no solo al empezar: lo que se escribe mientras sale otro también
+/// tiene que salir. Dentro de un chat nadie se adelanta: si el primero espera su reintento, los de ese chat lo esperan a él.
+enum SendQueue {
+    /// El que sigue a esta hora (milisegundos), o nil si ninguno está listo.
+    static func next(_ pending: [PendingMessage], now: Double) -> PendingMessage? {
+        var waiting: Set<String> = []
+        for p in pending where p.status != .failed && !waiting.contains(p.conversationId) {
+            if p.nextAttemptAt <= now { return p }
+            waiting.insert(p.conversationId)
+        }
+        return nil
+    }
+    /// A qué hora hay que volver a mirar: la del primer reintento que queda.
+    static func wake(_ pending: [PendingMessage]) -> Double? { pending.filter { $0.status != .failed }.map(\.nextAttemptAt).min() }
+    /// Los que esperaban su reintento salen ya: volvió la red, o se escribió otro mensaje en ese chat (y tienen que salir antes que él).
+    static func hurry(_ pending: [PendingMessage], in conversationId: String? = nil) -> [PendingMessage] {
+        pending.map { var p = $0; if p.status == .pending, conversationId == nil || p.conversationId == conversationId { p.nextAttemptAt = 0 }; return p }
+    }
 }

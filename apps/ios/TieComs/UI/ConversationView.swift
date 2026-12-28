@@ -1,11 +1,12 @@
 import SwiftUI
 import UIKit
 
-private enum ChatItem: Identifiable {
+private enum ChatItem: Identifiable, Equatable, Sendable {
     case day(String, Date)
     case message(MessageDTO, showAuthor: Bool)
     case system(MessageDTO)
-    case pending(PendingMessage)
+    /// `startsRun`: igual que `showAuthor` del mensaje ya enviado (primera burbuja de una racha mía).
+    case pending(PendingMessage, startsRun: Bool)
     /// Línea «N mensajes nuevos» antes del primer no leído (1.6.4).
     case newDivider(Int)
 
@@ -13,8 +14,8 @@ private enum ChatItem: Identifiable {
         switch self {
         case .newDivider: return ChatNavIds.divider
         case .day(let k, _): return "day-\(k)"
-        case .message(let m, _), .system(let m): return m.id
-        case .pending(let p): return "p-\(p.clientMessageId)"
+        case .message(let m, _), .system(let m): return SentRows.rowId(m)
+        case .pending(let p, _): return SentRows.pendingId(p.clientMessageId)
         }
     }
 }
@@ -25,9 +26,9 @@ enum ChatNavIds {
 }
 
 /// Borde inferior del contenido del chat y posición de la línea de no leídos, en coordenadas de la vista del chat.
-private struct ChatContentBottomKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = max(value, nextValue()) }
+private struct ChatContentFrameKey: PreferenceKey {
+    static let defaultValue: CGRect = .zero
+    static func reduce(value: inout CGRect, nextValue: () -> CGRect) { let v = nextValue(); if v.maxY > value.maxY { value = v } }
 }
 /// Secuencias de filas cuyo centro está dentro de la pantalla; estar por encima no cuenta como visto.
 private struct ChatSeenSeqKey: PreferenceKey {
@@ -90,124 +91,382 @@ enum ChatSheet: Identifiable {
     }
 }
 
+private let excerptSpaces = try? NSRegularExpression(pattern: "\\s+")
 func excerpt(_ s: String, _ n: Int = 120) -> String {
-    let t = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+    // El patrón se compila una vez (CH035); antes se compilaba por cada cita en cada pintada.
+    let t = (excerptSpaces?.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: " ") ?? s)
+        .trimmingCharacters(in: .whitespaces)
     return t.count > n ? String(t.prefix(n)) + "…" : t
+}
+
+/// Frontera de invalidación (CH035): lo que `content` lee del modelo del chat o del store queda suscrito a ESTA vista y
+/// no a la pantalla entera. Así cada tecla solo vuelve a evaluar el compositor, y cruzar un umbral del scroll, los
+/// botones flotantes.
+private struct ChatSection<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+    var body: some View { content() }
+}
+
+/// Lo que hace distinta a una fila del chat (CH035). Mientras su clave no cambie, SwiftUI no vuelve a evaluarla aunque
+/// la pantalla sí se evalúe (mensaje en otro chat, «escribiendo…», teclado, una fila nueva al final).
+private struct ChatRowKey: Equatable, Sendable {
+    var item: ChatItem
+    /// Personas, empresas, espacios, yo y funciones del servidor (ChatDerived.envRev): cambia muy poco.
+    var env = 0
+    /// Este chat sin lo que cambia con cada mensaje (no leídos, último mensaje, cursor de lectura).
+    var conv: ConversationDTO
+    var embedded = false
+    var quoted: MessageDTO?
+    var pinned = false
+    /// Texto que la búsqueda resalta en esta fila.
+    var search: String?
+    var anchor = false
+    var topic: TopicDTO?
+    var selecting = false
+    var selected = false
+    var highlighted = false
+    var threads: [ConversationDTO] = []
+    var sides: [ConversationDTO] = []
+    var merged: String?
+    var forwarded: String?
+    /// «Abrir» el chat de origen de una respuesta en privado.
+    var origin = false
+    /// Lo escribí yo en anónimo (desde la web).
+    var ownAlias = false
+    /// Día en curso: las etiquetas «Hoy» y «Ayer» cambian a medianoche.
+    var today = 0
+}
+
+/// Una fila que solo se evalúa cuando cambia su clave. Su contenido NO debe leer del store nada que cambie con cada
+/// evento (`data`, `conversations`, `typing`): todo eso le llega por la clave.
+private struct ChatRow<Content: View>: View, Equatable {
+    let key: ChatRowKey
+    @ViewBuilder let content: () -> Content
+    nonisolated static func == (a: ChatRow, b: ChatRow) -> Bool { a.key == b.key }
+    var body: some View {
+        let _ = PerfCounters.bump("chat.row.body")
+        content()
+    }
+}
+
+/// Derivados del chat memorizados por sus entradas reales (CH035): antes se recalculaban en cada evaluación de la vista
+/// (cada tecla, cada evento de cualquier chat). No es observable: escribir aquí no invalida nada.
+@MainActor
+private final class ChatDerived {
+    struct ItemsKey: Equatable {
+        var messages: [MessageDTO]
+        var pending: [PendingMessage]
+        var blocked: Set<String>
+        var filter: String?
+        var active: Set<String>
+        var all: Bool
+        var revealed: Set<Int>
+        var dividerId: String?
+        var dividerCount: Int
+        /// Los asuntos solo cuentan con temas (tarjetas de tarea dentro de un tema); sin temas no entran a la clave.
+        var issues: [String: IssueDTO]?
+    }
+    private var itemsKey: ItemsKey?
+    private var cachedItems: [ChatItem] = []
+    func items(_ key: ItemsKey, build: () -> [ChatItem]) -> [ChatItem] {
+        if key == itemsKey { return cachedItems }
+        cachedItems = PerfCounters.measure("chat.buildItems", build)
+        itemsKey = key
+        return cachedItems
+    }
+
+    private var byIdKey: (messages: [MessageDTO], blocked: Set<String>)?
+    private var cachedById: [String: MessageDTO] = [:]
+    func byId(_ messages: [MessageDTO], blocked: Set<String>) -> [String: MessageDTO] {
+        if let k = byIdKey, k.blocked == blocked, k.messages == messages { return cachedById }
+        cachedById = Dictionary(messages.filter { !blocked.contains($0.authorId) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        byIdKey = (messages, blocked)
+        return cachedById
+    }
+
+    private var countsKey: [MessageDTO]?
+    private var cachedCounts: [String: Int] = [:]
+    func topicCounts(_ messages: [MessageDTO]) -> [String: Int] {
+        if let k = countsKey, k == messages { return cachedCounts }
+        cachedCounts = TopicRules.counts(messages)
+        countsKey = messages
+        return cachedCounts
+    }
+
+    private var unreadKey: (messages: [MessageDTO], read: Int, me: String, active: Set<String>)?
+    private var cachedUnread: [String: Int] = [:]
+    func topicUnread(_ messages: [MessageDTO], read: Int, me: String, active: Set<String>) -> [String: Int] {
+        if let k = unreadKey, k.read == read, k.me == me, k.active == active, k.messages == messages { return cachedUnread }
+        cachedUnread = TopicRules.unreadCounts(messages, read: read, me: me, active: active)
+        unreadKey = (messages, read, me, active)
+        return cachedUnread
+    }
+
+    /// Lo que las filas toman del snapshot aparte de las conversaciones. Los arreglos comparten memoria entre un
+    /// snapshot y el siguiente (un mensaje nuevo solo toca `conversations`), así que comparar es inmediato.
+    private var envOf: BootstrapDTO?
+    private(set) var envRev = 0
+    func env(_ d: BootstrapDTO) -> Int {
+        if let e = envOf, e.me == d.me, e.people == d.people, e.organizations == d.organizations, e.workspaces == d.workspaces, e.features == d.features { return envRev }
+        var e = d
+        e.conversations = []
+        envOf = e
+        envRev += 1
+        PerfCounters.bump("chat.env.changed")
+        return envRev
+    }
+
+    /// Valores de entorno que se crean una vez: las vistas que los leen (burbujas, adjuntos) se invalidan cuando el
+    /// entorno «cambia», y un cierre nuevo en cada evaluación cuenta como cambio (ver `ChatLinkOpener`).
+    private var urlAction: OpenURLAction?
+    func openURL(_ handler: @escaping (URL) -> OpenURLAction.Result) -> OpenURLAction {
+        if let a = urlAction { return a }
+        let a = OpenURLAction(handler: handler)
+        urlAction = a
+        return a
+    }
+    private var chatOpenAction: ChatLinkOpener?
+    func chatOpen(_ handler: @escaping (URL) -> Void) -> ChatLinkOpener {
+        if let a = chatOpenAction { return a }
+        let a = ChatLinkOpener(handler)
+        chatOpenAction = a
+        return a
+    }
+    private var askGgAction: ((String) -> Void)?
+    func askGg(_ handler: @escaping (String) -> Void) -> (String) -> Void {
+        if let a = askGgAction { return a }
+        askGgAction = handler
+        return handler
+    }
+
+    /// Pila perezosa o normal (CH035): se decide al abrir el chat y no se cambia en caliente — pasar de una a otra
+    /// destruye y vuelve a crear la lista entera (se perdía el estado de las filas y las fotos volvían a cargar, justo al
+    /// paginar hacia atrás). Única excepción: un historial enorme cargado en una pila normal pasa a la perezosa.
+    private var lazyDecided: Bool?
+    func lazy(count: Int) -> Bool {
+        if let v = lazyDecided {
+            if !v && count > ChatStackRule.lazyAbove * ChatStackRule.hardFactor { lazyDecided = true }
+            return lazyDecided ?? v
+        }
+        let v = count > ChatStackRule.lazyAbove
+        lazyDecided = v
+        return v
+    }
+
+    /// Este chat sin lo que cambia con cada mensaje: lo que de él depende una fila (permisos, tipo, nombre, miembros).
+    static func stable(_ c: ConversationDTO) -> ConversationDTO {
+        var k = c
+        k.lastMessageSeq = 0; k.lastEventSeq = 0; k.lastMessageAt = nil; k.lastMessagePreview = nil; k.lastHumanPreview = nil
+        k.lastReadSeq = 0; k.unread = 0; k.readRevision = nil; k.unreadMentions = 0; k.openIssues = 0
+        return k
+    }
+}
+
+/// Estado de la pantalla de un chat (CH035). Antes eran ~60 `@State` de `ConversationView`: cualquier cambio (cada tecla,
+/// cada umbral del scroll) reevaluaba la vista entera con su lista. En un `@Observable` cada propiedad invalida solo las
+/// vistas que la leen: el compositor lee `draft`, los botones flotantes `farFromBottom`, la lista sus filas.
+@MainActor @Observable
+private final class ChatModel {
+    var draft: String = ""
+    var sidePanel: String? = nil
+    /// Pide desplazar el chat a un mensaje (ancla de un sidechat) y resaltarlo.
+    var reveal: String? = nil
+    var addingToSide: Bool = false
+    /// Menciones del borrador (offsets UTF-16) y ficha de una persona mencionada.
+    var draftMentions: [Mention] = []
+    /// Programar envío: «Elegir fecha y hora…» y la lista de programados del chat.
+    var pickingSchedule: Bool = false
+    var showScheduled: Bool = false
+    var personCard: String? = nil
+    var contact: MessageContact?
+    var sideForPerson: String? = nil
+    var highlighted: String? = nil
+    var staged: [LocalAttachment] = []
+    var stagedGifs: [GifMediaItem] = []
+    var pickingGifs: Bool = false
+    var uploadProgress: [UUID: Double] = [:]
+    var uploading: Bool = false
+    var askSide: MessageDTO? = nil
+    var replyTo: MessageDTO? = nil
+    var editing: MessageDTO? = nil
+    /// «Comenta esta tarea…» desde su tarjeta: lo que se escribe va como comentario de la tarea (no al chat).
+    var commentingIssue: IssueDTO? = nil
+    /// «Responder» de la franja de comentarios de un evento (tanda 1.7 §5): el compositor comenta el evento.
+    var commentingEvent: CalendarEventDTO? = nil
+    /// Para medir de tocar el chat a ver sus mensajes (Perf).
+    @ObservationIgnored var openedAt: Date = Date()
+    /// Buscar dentro del chat (tanda 1.7 §6).
+    var search: ChatSearchState = ChatSearchState()
+    /// ① «una vista» para el próximo mensaje (tanda 1.7 §7).
+    var viewOnceNext: Bool = false
+    var sheet: ChatSheet? = nil
+    var confirmDelete: MessageDTO? = nil
+    /// Banderita elegida: filtra el chat y es el tema de lo que escribo (nil = «Todo»).
+    var topicFilter: String? = nil
+    var confirmRemoveTopic: TopicDTO? = nil
+    /// Mensajes con tema a los que se saltó desde «Todo»: quedan a la vista aunque «Todo» esconda lo leído de los temas.
+    var revealed: Set<Int> = []
+    /// El filtro lo puso la apertura (todo lo no leído en un tema): no se baja al final, se queda en el primer no leído.
+    var autoFiltered: Bool = false
+    /// Se abrió (o se está abriendo) en un mensaje concreto: la apertura por no leídos no cambia el tema ni baja al divisor.
+    var jumped: Bool = false
+    @ObservationIgnored var unreadJumpTask: Task<Void, Never>? = nil
+    var jumpingUnread: Bool = false
+    @ObservationIgnored var gapFix: Task<Void, Never>? = nil
+    var blockUserId: String? = nil
+    @ObservationIgnored var draftFileURL: URL? = nil
+    @ObservationIgnored var draftSave: Task<Void, Never>? = nil
+    @ObservationIgnored var uploadedFiles: [UUID: AttachmentDTO] = [:]
+    @ObservationIgnored var uploadedGifs: [String: GifImport] = [:]
+    var pendingVoice: PendingVoiceSend? = nil
+    /// Nota cuya subida falló (413, red…): se conserva para reintentar, no se pierde en silencio.
+    var failedVoice: PendingVoiceSend? = nil
+    var showingVoiceAIConsent: Bool = false
+    var composerFocused: Bool = false
+    /// Cursor del compositor (UTF-16).
+    var draftCursor: Int = 0
+    /// ✅ sobre un mensaje que abrió un asunto aún abierto: «¿Cerrar también el asunto?».
+    var closeIssuePrompt: String? = nil
+    /// Lo no leído al abrir (antes de marcar leído); la línea «N mensajes nuevos» queda hasta salir del chat.
+    var unreadSnap: ChatNav.Snapshot? = nil
+    @ObservationIgnored var readingSession: AppStore.SessionStamp? = nil
+    /// Primer mensaje no leído (la línea va justo antes).
+    var dividerId: String? = nil
+    /// Ya se colocó el chat al abrir (en el primer no leído o al final).
+    var positioned: Bool = false
+    /// Hay una página vieja en camino (no se pide otra a la vez).
+    var loadingOlder: Bool = false
+    /// A más de una pantalla del final: sale el botón ⌄ y los mensajes nuevos no arrastran la vista.
+    var farFromBottom: Bool = false
+    /// Último seq visto estando al final: lo que llegue después cuenta en el globo del ⌄.
+    var bottomSeq: Int = 0
+    /// La línea de no leídos quedó por encima de la vista: píldora «↑ N nuevos».
+    var dividerAbove: Bool = false
+    /// Lo que está a la vista ya se leyó: lo pendiente sigue hacia abajo y la píldora «↑ N nuevos» sobra.
+    var pendingBelow: Bool = false
+    /// Último sin leer al que llevó una flecha; se olvida si la persona mueve la lista.
+    @ObservationIgnored var unreadStepSeq: Int? = nil
+    /// Menciones a mí sin leer al abrir, por visitar con el botón «@».
+    var mentionQueue: [String] = []
+    var viewportHeight: CGFloat = 0
+    /// Al final del chat (a menos de 40 pt); esto no implica que se hayan visto las filas anteriores.
+    var atBottom: Bool = false
+    /// Filas visibles y visitadas desde la colocación inicial, sin saltar huecos del cursor.
+    @ObservationIgnored var readPauseID: UUID? = nil
+    var positioning: Bool = false
+    var positioningFailed: Bool = false
+    var initialLayoutAnchor: String? = nil
+    @ObservationIgnored var waitingForUnreadViewport: Bool = false
+    @ObservationIgnored var dividerPositionY: CGFloat? = nil
+    /// gg dentro del chat (contrato 1-oct-2026, parte B).
+    var gg: GgChatState = GgChatState()
+    /// Cambia al tocar la ✕ de la píldora gg o al volver a mostrarla (GgPillPrefs vive en UserDefaults).
+    var ggPillRev: Int = 0
+    /// Ancho de la pantalla del chat, para que el nombre en la cabecera quepa con los botones (headerTitleWidth).
+    var screenWidth: CGFloat = 393
 }
 
 struct ConversationView: View {
     @Environment(AppStore.self) private var store
+    @Environment(CompanyDesk.self) private var companies: CompanyDesk?
     @Environment(\.scenePhase) private var scenePhase
-    @Environment(\.openURL) private var openURL
+    /// Enlaces que abre la propia pantalla (wa.me, mailto): directo al sistema. No se lee `openURL` del entorno: ese
+    /// valor nunca compara igual y cada cambio del entorno de arriba volvía a evaluar el chat (CH035).
+    private func openURL(_ url: URL) { UIApplication.shared.open(url) }
     @Environment(\.horizontalSizeClass) private var sizeClass
     let conversationId: String
     /// Dentro del panel de una conversación lateral.
     var embedded = false
-    @State private var draft = ""
-    @State private var sidePanel: String?
-    /// Pide desplazar el chat a un mensaje (ancla de un sidechat) y resaltarlo.
-    @State private var reveal: String?
-    @State private var addingToSide = false
-    /// Menciones del borrador (offsets UTF-16) y ficha de una persona mencionada.
-    @State private var draftMentions: [Mention] = []
-    /// Programar envío: «Elegir fecha y hora…» y la lista de programados del chat.
-    @State private var pickingSchedule = false
-    @State private var showScheduled = false
-    @State private var personCard: String?
-    @State private var sideForPerson: String?
-    @State private var highlighted: String?
-    @State private var staged: [LocalAttachment] = []
-    @State private var stagedGifs: [GifMediaItem] = []
-    @State private var pickingGifs = false
-    @State private var uploadProgress: [UUID: Double] = [:]
-    @State private var uploading = false
-    @State private var askSide: MessageDTO?
-    @State private var replyTo: MessageDTO?
-    @State private var editing: MessageDTO?
-    /// «Comenta esta tarea…» desde su tarjeta: lo que se escribe va como comentario de la tarea (no al chat).
-    @State private var commentingIssue: IssueDTO?
-    /// «Responder» de la franja de comentarios de un evento (tanda 1.7 §5): el compositor comenta el evento.
-    @State private var commentingEvent: CalendarEventDTO?
-    /// Para medir de tocar el chat a ver sus mensajes (Perf).
-    @State private var openedAt = Date()
-    /// Buscar dentro del chat (tanda 1.7 §6).
-    @State private var search = ChatSearchState()
+    /// Todo el estado vive en `ChatModel` (CH035); estas propiedades solo lo reenvían para no cambiar el resto del código.
+    @State private var m = ChatModel()
+    /// Enlaces (`bind.draft` de antes): `bind.draft`.
+    private var bind: Bindable<ChatModel> { Bindable(m) }
+    private var draft: String { get { m.draft } nonmutating set { m.draft = newValue } }
+    private var sidePanel: String? { get { m.sidePanel } nonmutating set { m.sidePanel = newValue } }
+    private var reveal: String? { get { m.reveal } nonmutating set { m.reveal = newValue } }
+    private var addingToSide: Bool { get { m.addingToSide } nonmutating set { m.addingToSide = newValue } }
+    private var draftMentions: [Mention] { get { m.draftMentions } nonmutating set { m.draftMentions = newValue } }
+    private var pickingSchedule: Bool { get { m.pickingSchedule } nonmutating set { m.pickingSchedule = newValue } }
+    private var showScheduled: Bool { get { m.showScheduled } nonmutating set { m.showScheduled = newValue } }
+    private var personCard: String? { get { m.personCard } nonmutating set { m.personCard = newValue } }
+    private var sideForPerson: String? { get { m.sideForPerson } nonmutating set { m.sideForPerson = newValue } }
+    private var highlighted: String? { get { m.highlighted } nonmutating set { m.highlighted = newValue } }
+    private var staged: [LocalAttachment] { get { m.staged } nonmutating set { m.staged = newValue } }
+    private var stagedGifs: [GifMediaItem] { get { m.stagedGifs } nonmutating set { m.stagedGifs = newValue } }
+    private var pickingGifs: Bool { get { m.pickingGifs } nonmutating set { m.pickingGifs = newValue } }
+    private var uploadProgress: [UUID: Double] { get { m.uploadProgress } nonmutating set { m.uploadProgress = newValue } }
+    private var uploading: Bool { get { m.uploading } nonmutating set { m.uploading = newValue } }
+    private var askSide: MessageDTO? { get { m.askSide } nonmutating set { m.askSide = newValue } }
+    private var replyTo: MessageDTO? { get { m.replyTo } nonmutating set { m.replyTo = newValue } }
+    private var editing: MessageDTO? { get { m.editing } nonmutating set { m.editing = newValue } }
+    private var commentingIssue: IssueDTO? { get { m.commentingIssue } nonmutating set { m.commentingIssue = newValue } }
+    private var commentingEvent: CalendarEventDTO? { get { m.commentingEvent } nonmutating set { m.commentingEvent = newValue } }
+    private var openedAt: Date { get { m.openedAt } nonmutating set { m.openedAt = newValue } }
+    private var search: ChatSearchState { get { m.search } nonmutating set { m.search = newValue } }
+    private var viewOnceNext: Bool { get { m.viewOnceNext } nonmutating set { m.viewOnceNext = newValue } }
+    private var sheet: ChatSheet? { get { m.sheet } nonmutating set { m.sheet = newValue } }
+    private var confirmDelete: MessageDTO? { get { m.confirmDelete } nonmutating set { m.confirmDelete = newValue } }
+    private var topicFilter: String? { get { m.topicFilter } nonmutating set { m.topicFilter = newValue } }
+    private var confirmRemoveTopic: TopicDTO? { get { m.confirmRemoveTopic } nonmutating set { m.confirmRemoveTopic = newValue } }
+    private var revealed: Set<Int> { get { m.revealed } nonmutating set { m.revealed = newValue } }
+    private var autoFiltered: Bool { get { m.autoFiltered } nonmutating set { m.autoFiltered = newValue } }
+    private var jumped: Bool { get { m.jumped } nonmutating set { m.jumped = newValue } }
+    private var unreadJumpTask: Task<Void, Never>? { get { m.unreadJumpTask } nonmutating set { m.unreadJumpTask = newValue } }
+    private var jumpingUnread: Bool { get { m.jumpingUnread } nonmutating set { m.jumpingUnread = newValue } }
+    private var gapFix: Task<Void, Never>? { get { m.gapFix } nonmutating set { m.gapFix = newValue } }
+    private var blockUserId: String? { get { m.blockUserId } nonmutating set { m.blockUserId = newValue } }
+    private var draftFileURL: URL? { get { m.draftFileURL } nonmutating set { m.draftFileURL = newValue } }
+    private var draftSave: Task<Void, Never>? { get { m.draftSave } nonmutating set { m.draftSave = newValue } }
+    private var uploadedFiles: [UUID: AttachmentDTO] { get { m.uploadedFiles } nonmutating set { m.uploadedFiles = newValue } }
+    private var uploadedGifs: [String: GifImport] { get { m.uploadedGifs } nonmutating set { m.uploadedGifs = newValue } }
+    private var pendingVoice: PendingVoiceSend? { get { m.pendingVoice } nonmutating set { m.pendingVoice = newValue } }
+    private var failedVoice: PendingVoiceSend? { get { m.failedVoice } nonmutating set { m.failedVoice = newValue } }
+    private var showingVoiceAIConsent: Bool { get { m.showingVoiceAIConsent } nonmutating set { m.showingVoiceAIConsent = newValue } }
+    private var composerFocused: Bool { get { m.composerFocused } nonmutating set { m.composerFocused = newValue } }
+    private var draftCursor: Int { get { m.draftCursor } nonmutating set { m.draftCursor = newValue } }
+    private var closeIssuePrompt: String? { get { m.closeIssuePrompt } nonmutating set { m.closeIssuePrompt = newValue } }
+    private var unreadSnap: ChatNav.Snapshot? { get { m.unreadSnap } nonmutating set { m.unreadSnap = newValue } }
+    private var readingSession: AppStore.SessionStamp? { get { m.readingSession } nonmutating set { m.readingSession = newValue } }
+    private var dividerId: String? { get { m.dividerId } nonmutating set { m.dividerId = newValue } }
+    private var positioned: Bool { get { m.positioned } nonmutating set { m.positioned = newValue } }
+    private var loadingOlder: Bool { get { m.loadingOlder } nonmutating set { m.loadingOlder = newValue } }
+    private var farFromBottom: Bool { get { m.farFromBottom } nonmutating set { m.farFromBottom = newValue } }
+    private var bottomSeq: Int { get { m.bottomSeq } nonmutating set { m.bottomSeq = newValue } }
+    private var dividerAbove: Bool { get { m.dividerAbove } nonmutating set { m.dividerAbove = newValue } }
+    private var mentionQueue: [String] { get { m.mentionQueue } nonmutating set { m.mentionQueue = newValue } }
+    private var viewportHeight: CGFloat { get { m.viewportHeight } nonmutating set { m.viewportHeight = newValue } }
+    private var atBottom: Bool { get { m.atBottom } nonmutating set { m.atBottom = newValue } }
+    private var readPauseID: UUID? { get { m.readPauseID } nonmutating set { m.readPauseID = newValue } }
+    private var positioning: Bool { get { m.positioning } nonmutating set { m.positioning = newValue } }
+    private var positioningFailed: Bool { get { m.positioningFailed } nonmutating set { m.positioningFailed = newValue } }
+    private var initialLayoutAnchor: String? { get { m.initialLayoutAnchor } nonmutating set { m.initialLayoutAnchor = newValue } }
+    private var waitingForUnreadViewport: Bool { get { m.waitingForUnreadViewport } nonmutating set { m.waitingForUnreadViewport = newValue } }
+    private var dividerPositionY: CGFloat? { get { m.dividerPositionY } nonmutating set { m.dividerPositionY = newValue } }
+    private var gg: GgChatState { get { m.gg } nonmutating set { m.gg = newValue } }
+    private var ggPillRev: Int { get { m.ggPillRev } nonmutating set { m.ggPillRev = newValue } }
+    private var screenWidth: CGFloat { get { m.screenWidth } nonmutating set { m.screenWidth = newValue } }
     @FocusState private var searchFocused: Bool
-    /// ① «una vista» para el próximo mensaje (tanda 1.7 §7).
-    @State private var viewOnceNext = false
-    @State private var sheet: ChatSheet?
-    @State private var confirmDelete: MessageDTO?
-    /// Banderita elegida: filtra el chat y es el tema de lo que escribo (nil = «Todo»).
-    @State private var topicFilter: String?
-    @State private var confirmRemoveTopic: TopicDTO?
-    /// Mensajes con tema a los que se saltó desde «Todo»: quedan a la vista aunque «Todo» esconda lo leído de los temas.
-    @State private var revealed: Set<Int> = []
-    /// El filtro lo puso la apertura (todo lo no leído en un tema): no se baja al final, se queda en el primer no leído.
-    @State private var autoFiltered = false
-    /// Se abrió (o se está abriendo) en un mensaje concreto: la apertura por no leídos no cambia el tema ni baja al divisor.
-    @State private var jumped = false
-    /// Borde inferior del contenido en la vista (para detectar el hueco en blanco al final, ver ChatContentBottomKey).
     /// Medidas del scroll que cambian en cada fotograma (fondo del contenido, filas visibles y vistas). Viven en una
     /// referencia: escribirlas no vuelve a pintar el chat entero (1.7.1; antes, una pintada por cada arrastre).
     @State private var track = ScrollTrack()
     final class ScrollTrack {
         var contentBottom: CGFloat = 0
+        var contentTop: CGFloat = 0
+        var contentHeight: CGFloat = 0
+        /// El dedo (o su impulso) está moviendo la lista; nil en iOS 17, donde no se sabe.
+        var scrolling: Bool?
+        var endFix: Task<Void, Never>?
+        /// Recién abierto en el primer no leído: hasta cuándo se cuida que la línea siga a la vista.
+        var holdDividerUntil: Date?
         var visibleSeqs: Set<Int> = []
         var seenSeqs: Set<Int> = []
+        /// Alto visible (copia de `viewportHeight` para los cierres de medición, sin que leerlo suscriba la lista).
+        var viewport: CGFloat = 0
     }
-    @State private var unreadJumpTask: Task<Void, Never>?
-    @State private var jumpingUnread = false
-    @State private var gapFix: Task<Void, Never>?
-    @State private var blockUserId: String?
-    @State private var draftFileURL: URL?
-    @State private var draftSave: Task<Void, Never>?
-    @State private var uploadedFiles: [UUID: AttachmentDTO] = [:]
-    @State private var uploadedGifs: [String: GifImport] = [:]
     @State private var recorder = VoiceRecorder()
-    @State private var pendingVoice: PendingVoiceSend?
-    /// Nota cuya subida falló (413, red…): se conserva para reintentar, no se pierde en silencio.
-    @State private var failedVoice: PendingVoiceSend?
-    @State private var showingVoiceAIConsent = false
     @StateObject private var composerFormatting = ComposerFormattingController()
-    @State private var composerFocused = false
-    /// Cursor del compositor (UTF-16).
-    @State private var draftCursor = 0
-    /// ✅ sobre un mensaje que abrió un asunto aún abierto: «¿Cerrar también el asunto?».
-    @State private var closeIssuePrompt: String?
-    // 1.6.4 · Navegar un chat largo (SPEC-bandeja D).
-    /// Lo no leído al abrir (antes de marcar leído); la línea «N mensajes nuevos» queda hasta salir del chat.
-    @State private var unreadSnap: ChatNav.Snapshot?
-    @State private var readingSession: AppStore.SessionStamp?
-    /// Primer mensaje no leído (la línea va justo antes).
-    @State private var dividerId: String?
-    /// Ya se colocó el chat al abrir (en el primer no leído o al final).
-    @State private var positioned = false
-    /// Hay una página vieja en camino (no se pide otra a la vez).
-    @State private var loadingOlder = false
-    /// A más de una pantalla del final: sale el botón ⌄ y los mensajes nuevos no arrastran la vista.
-    @State private var farFromBottom = false
-    /// Último seq visto estando al final: lo que llegue después cuenta en el globo del ⌄.
-    @State private var bottomSeq = 0
-    /// La línea de no leídos quedó por encima de la vista: píldora «↑ N nuevos».
-    @State private var dividerAbove = false
-    /// Menciones a mí sin leer al abrir, por visitar con el botón «@».
-    @State private var mentionQueue: [String] = []
-    @State private var viewportHeight: CGFloat = 0
-    /// Al final del chat (a menos de 40 pt); esto no implica que se hayan visto las filas anteriores.
-    @State private var atBottom = false
-    /// Filas visibles y visitadas desde la colocación inicial, sin saltar huecos del cursor.
-    @State private var readPauseID: UUID?
-    @State private var positioning = false
-    @State private var positioningFailed = false
-    @State private var initialLayoutAnchor: String?
-    @State private var waitingForUnreadViewport = false
-    @State private var dividerPositionY: CGFloat?
-    // gg dentro del chat (contrato 1-oct-2026, parte B).
-    @State private var gg = GgChatState()
-    /// Cambia al tocar la ✕ de la píldora gg o al volver a mostrarla (GgPillPrefs vive en UserDefaults).
-    @State private var ggPillRev = 0
-    /// Ancho de la pantalla del chat, para que el nombre en la cabecera quepa con los botones (headerTitleWidth).
-    @State private var screenWidth: CGFloat = 393
+    /// Derivados memorizados (filas, índices, conteos por tema): no se recalculan si sus entradas no cambiaron.
+    @State private var derived = ChatDerived()
 
     @ViewBuilder private var chatPresentation: some View {
         let _ = PerfCounters.bump("chat.body")
@@ -215,10 +474,11 @@ struct ConversationView: View {
             if let d = store.data, let c = store.meta(conversationId) {
                 content(d, c).modifier(removeTopicDialog)
                     // 1.7.14: «✨ Preguntar a gg» desde el visor de un archivo cita el mensaje que lo trae.
-                    .environment(\.askGgAboutMessage, embedded || store.ggSide.available != true ? nil : { id in
+                    .environment(\.askGgAboutMessage, embedded || store.ggSide.available != true ? nil : derived.askGg { id in
                         guard let d = store.data, let m = store.conversations[conversationId]?.messages.first(where: { $0.id == id }) else { return }
                         showGgPill(); gg.quotes = [ggQuote(d, m)]; gg.open = true
                     })
+                    .officeEditorHost()
             } else {
                 ContentUnavailableView(L("chat.notFound"), systemImage: "lock.slash")
             }
@@ -233,6 +493,7 @@ struct ConversationView: View {
             snapshotUnread()
             // Un hilo o sidechat abierto al lado recibe el cursor.
             store.openConversationId = conversationId
+            markReadIfVisible()
             // A los 15 min la grabación se detiene sola: se envía lo grabado (pasa por el permiso de IA).
             recorder.onAutoStop = { if let r = recorder.finish() { sendVoice(r.data, r.durationMs, r.waveform) } }
             let id = conversationId
@@ -243,6 +504,7 @@ struct ConversationView: View {
         .modifier(BurstLayer(conversationId: conversationId))
         .onDisappear {
             store.cancelConversationRecovery(conversationId)
+            store.namedOK.remove(conversationId)
             if store.openConversationId == conversationId { store.openConversationId = nil }
         }
         .task(id: conversationId) {
@@ -256,18 +518,30 @@ struct ConversationView: View {
             guard await store.openConversationRecovering(conversationId), !Task.isCancelled, stamp == store.sessionStamp else { return }
             // Sugerencias de la hoja de compartir: abrir una conversación también cuenta (como mucho una vez por hora).
             Donations.donate(store, conversationId: conversationId, minInterval: 3600)
-            _ = try? await store.loadPins(conversationId)
+            // Fijados, tareas y eventos (CH035): cuando ya terminó la transición de entrada (sus respuestas no caen en
+            // plena animación) y los tres a la vez, no uno detrás de otro.
+            await settleAfterOpen()
             guard !Task.isCancelled, stamp == store.sessionStamp else { return }
-            _ = try? await store.loadIssues(conversationId: conversationId)
-            guard !Task.isCancelled, stamp == store.sessionStamp else { return }
-            _ = try? await store.loadEvents(from: Date().addingTimeInterval(-30 * 86400), to: Date().addingTimeInterval(90 * 86400), conversationId: conversationId)
+            let app = store
+            await withTaskGroup(of: Void.self) { group in
+                group.addTask { _ = try? await app.loadPins(id) }
+                group.addTask { _ = try? await app.loadIssues(conversationId: id) }
+                group.addTask { _ = try? await app.loadEvents(from: Date().addingTimeInterval(-30 * 86400), to: Date().addingTimeInterval(90 * 86400), conversationId: id) }
+            }
         }
-        .sheet(item: $sheet) { s in sheetView(s) }
-        .modifier(GgChatSheets(gg: $gg, source: ggSource, conversationId: conversationId, chatTitle: store.data.flatMap { d in store.meta(conversationId).map { Naming.title(d, $0) } } ?? "",
+        // Qué mensajes en anónimo son míos: solo donde se puede (o se pudo) escribir así, y otra vez si cambia el día, porque
+        // el alias también.
+        .task(id: "\(conversationId)|\(anonHere)|\(Calendar.current.startOfDay(for: Date()).timeIntervalSince1970)") {
+            if anonHere { await store.loadAnonMine(conversationId) }
+        }
+        .sheet(item: bind.sheet) { s in sheetView(s) }
+        .modifier(GgChatSheets(gg: bind.gg, source: ggSource, conversationId: conversationId, chatTitle: store.data.flatMap { d in store.meta(conversationId).map { Naming.title(d, $0) } } ?? "",
                                messages: store.conversations[conversationId]?.messages ?? [], onDraft: putGgDraft))
         // El número del botón gg (y saber que el servidor tiene gg). Se había perdido en 1.7.8 y el botón no salía (2-oct-2026).
         .task(id: conversationId) {
             guard !embedded else { return }
+            await settleAfterOpen()
+            guard !Task.isCancelled else { return }
             await store.ggSidePending([ggSource])
             // Mensajes nuevos de otra persona: el API recalcula el número (con tope por fuente).
             if let d = store.data, lastIsFromOther(d) { await store.ggSideRefreshPending(ggSource) }
@@ -276,11 +550,10 @@ struct ConversationView: View {
 
     private var composerLifecycle: some View {
         chatPresentation
-        .task(id: "\(conversationId)|\(store.foregroundOwner)") { await restoreComposerDraft() }
-        .onChange(of: draft) { _, v in if v.isEmpty && gg.draftActive { gg.draftActive = false }; saveComposerDraft() }
-        .onChange(of: staged) { _, _ in saveComposerDraft() }
-        .onChange(of: stagedGifs) { _, _ in saveComposerDraft() }
-        .onChange(of: pendingVoice?.durationMs) { _, _ in saveComposerDraft() }
+        .task(id: "\(conversationId)|\(store.foregroundOwner)") { await restoreComposerDraft(); putPrefill() }
+        .onChange(of: store.prefills[conversationId]) { putPrefill() }
+        // Guardar el borrador al cambiar el texto o los adjuntos: va en la sección del compositor (`composerSection`),
+        // para que cada tecla no vuelva a evaluar la pantalla (CH035).
         .onDisappear {
             composerFocused = false; searchFocused = false
             UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
@@ -304,25 +577,35 @@ struct ConversationView: View {
             NewSideSheet(conversationId: conversationId, message: m, preselect: sideForPerson.map { [$0] } ?? []) { id in sidePanel = id; sideForPerson = nil }
         }
         // iPad / pantalla ancha: panel a la derecha; iPhone: hoja casi completa sobre el chat.
-        .modifier(SidePanelPresenter(sideId: $sidePanel,
+        .modifier(SidePanelPresenter(sideId: bind.sidePanel,
                                      anchorColor: activeAnchor.flatMap { id in store.conversations[conversationId]?.messages.first { $0.id == id } }
-                                        .map { PersonColor.text($0.authorId) } ?? Theme.orange,
+                                        .map(\.authorInk) ?? Theme.orange,
                                      onRevealAnchor: { reveal = $0 }))
+        // «Buscar» desde la ficha del chat: al volver se abre la búsqueda.
+        .onChange(of: store.searchInChat, initial: true) { _, v in
+            if v == conversationId { store.searchInChat = nil; openSearch() }
+        }
         // Push de un sidechat: abre el origen con el sidechat desplegado.
         .onChange(of: store.sideToOpen[conversationId], initial: true) { _, v in
             if let v { sidePanel = v; store.sideToOpen[conversationId] = nil }
         }
-        .sheet(isPresented: $addingToSide) { AddMembersSheet(conversationId: conversationId) }
+        .sheet(isPresented: bind.addingToSide) { AddMembersSheet(conversationId: conversationId) }
         .sheet(item: Binding(get: { personCard.map(IdBox.init) }, set: { personCard = $0?.id })) { box in
-            PersonCardSheet(personId: box.id).presentationDetents([.height(300)])
+            PersonCardSheet(personId: box.id, conversationId: conversationId).presentationDetents([.medium, .large])
         }
+        .sheet(item: bind.contact) { MessageContactSheet(contact: $0) }
         // Tocar una mención abre la ficha de la persona.
-        .environment(\.openURL, OpenURLAction { url in
-            if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return .handled }
-            if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return .handled }
-            return .systemAction
+        // Para los `Text` con enlaces y las tarjetas, que usan `openURL` del sistema. Las burbujas leen `chatOpenURL`,
+        // una referencia creada una sola vez: así un cambio del entorno no vuelve a pintarlas todas (CH035).
+        .environment(\.openURL, derived.openURL { url in
+            handleChatURL(url) ? .handled : .systemAction
         })
-        .onChange(of: sidePanel) { _, v in if v == nil { store.openConversationId = conversationId } }
+        .environment(\.chatOpenURL, derived.chatOpen { url in
+            if !handleChatURL(url) { UIApplication.shared.open(url) }
+        })
+        .onChange(of: sidePanel) { _, v in
+            if v == nil { store.openConversationId = conversationId; markReadIfVisible() }
+        }
         .confirmationDialog(L("safety.blockConfirm"), isPresented: Binding(get: { blockUserId != nil }, set: { if !$0 { blockUserId = nil } }), titleVisibility: .visible) {
             Button(L("safety.block"), role: .destructive) {
                 if let id = blockUserId { act(toast: L("safety.blocked")) { try await store.setUserBlocked(id, blocked: true) } }
@@ -342,16 +625,22 @@ struct ConversationView: View {
             }
             Button(L("common.cancel"), role: .cancel) {}
         }
-        .alert(L("ai.voice.title"), isPresented: $showingVoiceAIConsent, presenting: pendingVoice) { voice in
+        .alert(L("ai.voice.title"), isPresented: bind.showingVoiceAIConsent, presenting: pendingVoice) { voice in
             Button(L("ai.voice.allow")) { uploadVoice(voice, aiConsent: true) }
             Button(L("ai.voice.without")) { uploadVoice(voice, aiConsent: false) }
             Button(L("common.cancel"), role: .cancel) {}
         } message: { _ in Text(L("ai.voice.message")) }
     }
 
+    /// Lo que no hace falta para pintar el chat espera a que termine la transición de entrada (≈0,35 s desde abrir).
+    private func settleAfterOpen() async {
+        let left = ChatOpenRule.settle - Date().timeIntervalSince(openedAt)
+        if left > 0 { try? await Task.sleep(nanoseconds: UInt64(left * 1_000_000_000)) }
+    }
+
     /// Quitar un tema: pide confirmación; sus mensajes quedan sin tema y no se borra ningún mensaje.
     private var removeTopicDialog: RemoveTopicDialog {
-        RemoveTopicDialog(topic: $confirmRemoveTopic, count: confirmRemoveTopic.flatMap { topicCounts[$0.id] } ?? 0) { t in
+        RemoveTopicDialog(topic: bind.confirmRemoveTopic, count: confirmRemoveTopic.flatMap { topicCounts[$0.id] } ?? 0) { t in
             if topicFilter == t.id { topicFilter = nil }
             act(toast: L("topic.removed", ["name": t.name])) { try await store.deleteTopic(t) }
         }
@@ -366,7 +655,7 @@ struct ConversationView: View {
         case .newEvent(let m): EventEditorSheet(conversationId: conversationId, origin: m, event: nil)
         case .forward(let m): ForwardSheet(source: m)
         case .reminder(let m): ReminderSheet(conversationId: conversationId, message: m)
-        case .report(let m): ReportContentSheet(userId: m.authorId, messageId: m.id)
+        case .report(let m): ReportContentSheet(userId: m.authorId, messageId: m.id, alias: m.anon?.shown)
         case .pins: PinsSheet(conversationId: conversationId)
         case .issuesHere: ConversationIssuesSheet(conversationId: conversationId)
         case .threads: ChatThreadsSheet(conversationId: conversationId) { id in openThread(id) }
@@ -396,11 +685,11 @@ struct ConversationView: View {
     private var showAll: Bool { !embedded && topicFilter == TopicRules.all && !activeTopicIds.isEmpty }
 
     /// Saltar a un mensaje (burbuja, notificación, mención, búsqueda o enlace): el filtro pasa a su tema, o a «Todo» si no
-    /// tiene. En «Todo» no cambia (ya se ve).
-    private func followTopic(_ m: MessageDTO?) {
+    /// tiene. En «Todo» no cambia salvo al abrir un enlace directo.
+    private func followTopic(_ m: MessageDTO?, fromLink: Bool = false) {
         guard !embedded, let m else { return }
         let issueTopic = m.isSystem ? ChatCards.kind(m)?.issueId.flatMap { store.issues[$0]?.topicId } : nil
-        setJumpFilter(TopicRules.filterForJump(m, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, issueTopic: issueTopic))
+        setJumpFilter(TopicRules.filterForJump(m, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, issueTopic: issueTopic, fromLink: fromLink))
     }
 
     private func setJumpFilter(_ want: String?) {
@@ -409,13 +698,14 @@ struct ConversationView: View {
 
     /// Antes de saltar: los temas tienen que estar cargados (si no, el salto no sabe que el tema existe y queda en General).
     /// Con la pista del push (`topicId`) el chat ya se ve en ese tema mientras carga el mensaje.
-    private func prepareJump(messageId: String?, seq: Int?) async {
+    private func prepareJump(messageId: String?, seq: Int?, fromLink: Bool = false) async {
         guard !embedded else { return }
         jumped = true
         if store.topics[conversationId] == nil { try? await store.loadTopics(conversationId) }
+        guard !Task.isCancelled else { return }
         let hint = store.jumpTopic.removeValue(forKey: conversationId)
         if let want = TopicRules.filterForJump(messageId: messageId, seq: seq, in: store.conversations[conversationId]?.messages ?? [],
-                                               hint: hint, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id) {
+                                               hint: hint, active: activeTopicIds, current: showAll ? TopicRules.all : activeTopic?.id, fromLink: fromLink) {
             setJumpFilter(want)
         }
     }
@@ -426,14 +716,14 @@ struct ConversationView: View {
         return store.topics[conversationId]?.first { $0.id == id }
     }
 
-    private var topicCounts: [String: Int] { TopicRules.counts(store.conversations[conversationId]?.messages ?? []) }
+    private var topicCounts: [String: Int] { derived.topicCounts(store.conversations[conversationId]?.messages ?? []) }
     private var activeTopicIds: Set<String> { embedded ? [] : TopicRules.activeIds(store.topics[conversationId] ?? []) }
     /// Lo leído al abrir (la regla de «Todo» no cambia mientras se lee).
     private var baseRead: Int { max(unreadSnap?.lastReadSeq ?? store.meta(conversationId)?.lastReadSeq ?? 0, store.meta(conversationId)?.historyFromSeq ?? 0) }
     /// Sin leer por banderita, con lo leído en vivo.
     private var topicUnread: [String: Int] {
         guard let c = store.meta(conversationId), let me = store.me?.id else { return [:] }
-        return TopicRules.unreadCounts(store.conversations[conversationId]?.messages ?? [], read: max(c.lastReadSeq, c.historyFromSeq), me: me, active: activeTopicIds)
+        return derived.topicUnread(store.asMine(store.conversations[conversationId]?.messages ?? [], in: conversationId), read: max(c.lastReadSeq, c.historyFromSeq), me: me, active: activeTopicIds)
     }
 
     /// Asuntos: solo quien puede escribir y no es tercero (el API responde 403 a los terceros).
@@ -499,10 +789,16 @@ struct ConversationView: View {
                           onArchived: { sheet = .archivedTopics })
                 TreeUnreadStrip(conversationId: conversationId) { sheet = .treePending }
                 CallBanner(conversationId: conversationId)
+                // La reunión de este chat que está pasando o empieza pronto, con «Unirse» (CH125).
+                if !search.active { MeetingStrip(conversationId: conversationId) }
+                // CH102: «Configura tu empresa» en los grupos de una relación que otra empresa abrió conmigo.
+                CompanySetupBanner(conversation: c)
                 if search.active { searchBar }
             }
             if let state, state.loaded {
-                messages(d, c, state)
+                // Sección propia: lo que la lista lee del modelo (colocación, altura visible, resaltado) no vuelve a
+                // evaluar la cabecera ni el compositor.
+                ChatSection { messages(d, c, state) }
             } else if let state, state.error != nil, state.transient {
                 // Error pasajero: se sigue reintentando (y al reconectar el socket). Sin «bad gateway».
                 ContentUnavailableView {
@@ -525,7 +821,8 @@ struct ConversationView: View {
             } else {
                 ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel(L("common.loading"))
             }
-            typingLine
+            // «Escribiendo…» de CUALQUIER chat cambia `store.typing`: que solo se entere esta línea.
+            ChatSection { typingLine }
         }
         .frame(width: available.size.width, height: available.size.height, alignment: .top)
         .clipped()
@@ -534,17 +831,20 @@ struct ConversationView: View {
         }
         // Anchor input above the keyboard even when landscape/accessibility chrome needs more room.
         .safeAreaInset(edge: .bottom, spacing: 0) {
+            Group {
             if gg.selecting {
                 GgSelectionBar(count: gg.selected.count, onCancel: { gg.selecting = false; gg.selected = [] }, onAsk: { gg.suggesting = true })
             } else if c.kind == .direct && c.memberIds.contains(where: { store.blockedUserIds.contains($0) }) {
                 Text(L("safety.directBlocked")).font(.footnote).foregroundStyle(Theme.textSecondary).padding(14)
-            } else if c.canPost { composer(d, c) } else {
+            } else if c.canPost { composerSection(d, c) } else {
                 Text(L("chat.readOnly"))
                     .font(.footnote).foregroundStyle(Theme.textSecondary)
                     .frame(maxWidth: .infinity).padding(14)
                     .background(Theme.surface)
                     .accessibilityIdentifier("chat.readOnly")
             }
+            }
+            .modifier(LiftsToast(id: conversationId))
         }
 
         .toolbar {
@@ -552,28 +852,35 @@ struct ConversationView: View {
             if !embedded {
             ToolbarItem(placement: .principal) {
                 // 1.7.13: gg ya no va en la cabecera (vive abajo, en la píldora «✨ Preguntar a gg»): el nombre gana ese espacio.
-                NavigationLink(value: Route.details(conversationId)) {
-                    VStack(spacing: 1) {
-                        HStack(spacing: 4) {
-                            if c.avatarUrl != nil { ConvIcon(d: d, c: c, size: 20) }
-                            if c.kind == .internal { Image(systemName: "lock.fill").font(.caption2) }
-                            Text(Naming.title(d, c)).font(.headline).lineLimit(1)
-                            if c.isMuted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.textSecondary) }
+                // El nombre abre la info; debajo, cada empresa abre su perfil (CH125).
+                let with = Naming.headerPieces(d, c), wide = Naming.headerPieces(d, c, wide: true)
+                // Ancho según lo que queda entre ‹ y la píldora de botones: el nombre termina en «…» en vez de recortarse a los
+                // lados o montarse sobre la flecha de volver (2-oct-2026). Va dentro del botón: la barra le da lo que mida.
+                let width = headerTitleWidth(c)
+                VStack(spacing: 1) {
+                    NavigationLink(value: Route.details(conversationId)) {
+                        NoWider(width: width) {
+                            HStack(spacing: 4) {
+                                if c.avatarUrl != nil { ConvIcon(d: d, c: c, size: 20) }
+                                if c.kind == .internal { Image(systemName: "lock.fill").font(.caption2) }
+                                Text(Naming.title(d, c)).font(.headline).lineLimit(1)
+                                if c.isMuted { Image(systemName: "bell.slash.fill").font(.caption2).foregroundStyle(Theme.textSecondary) }
+                            }
                         }
                         .foregroundStyle(Theme.textPrimary)
-                        // 1.7.1: arriba solo el grupo o la persona; debajo, pequeño y en gris, la empresa (grupos) o
-                        // «cargo · empresa» (directos); los chats de varias personas, sus empresas.
-                        let sub = headerSubtitle(d, c)
-                        if !sub.isEmpty { Text(sub).font(.caption2).foregroundStyle(Theme.textSecondary).lineLimit(1).truncationMode(.tail)
-                            .accessibilityIdentifier("chat.header.company") }
+                        // El dedo tiene todo el alto de la barra que no es de las empresas.
+                        .padding(.top, 9).padding(.bottom, with.isEmpty ? 9 : 0).contentShape(Rectangle())
+                        .padding(.top, -9).padding(.bottom, with.isEmpty ? -9 : 0)
                     }
-                    // Ancho según lo que queda entre ‹ y la píldora de botones: el nombre termina en «…» en vez de
-                    // recortarse a los lados o montarse sobre la flecha de volver (2-oct-2026).
-                    .frame(maxWidth: headerTitleWidth(c))
+                    .accessibilityLabel(([Naming.title(d, c)] + (with.isEmpty ? [] : [wide.map(\.text).joined()])).joined(separator: ", "))
+                    .accessibilityHint(L("chat.details"))
+                    .accessibilityIdentifier("chat.header")
+                    // 1.7.1: arriba solo el grupo o la persona; debajo, pequeño y en gris, la empresa (grupos) o
+                    // «cargo · empresa» (directos); los chats de varias personas, sus empresas.
+                    if !with.isEmpty {
+                        NoWider(width: width) { ChatWithLine(pieces: with, wide: wide) { store.push(.details(conversationId)) } }
+                    }
                 }
-                .accessibilityLabel([Naming.title(d, c), headerSubtitle(d, c)].filter { !$0.isEmpty }.joined(separator: ", "))
-                .accessibilityHint(L("chat.details"))
-                .accessibilityIdentifier("chat.header")
             }
             ToolbarItem(placement: .topBarTrailing) { CallHeaderButtons(conv: c, compact: true) }
             ToolbarItem(placement: .topBarTrailing) {
@@ -615,6 +922,12 @@ struct ConversationView: View {
         return max(72, min(280, screenWidth - leading - trailing - 12))
     }
 
+    /// Aquí se puede escribir en anónimo, o se pudo antes y quedaron mensajes con alias.
+    private var anonHere: Bool {
+        guard let c = store.meta(conversationId), c.canPost else { return false }
+        return c.anonAllowed || store.conversations[conversationId]?.messages.contains { $0.anon != nil } == true
+    }
+
     /// ¿Escondió la píldora gg de este chat con su ✕? (ggPillRev la vuelve a leer al cambiar).
     private var ggPillHidden: Bool { let _ = ggPillRev; return GgPillPrefs.hidden(ggSource) }
 
@@ -628,14 +941,6 @@ struct ConversationView: View {
     private func showGgPill() {
         guard ggPillHidden else { return }
         GgPillPrefs.setHidden(false, ggSource); ggPillRev += 1
-    }
-
-    /// Línea bajo el título del chat: la empresa en un grupo (sin repetirla si el nombre ya la trae).
-    private func headerSubtitle(_ d: BootstrapDTO, _ c: ConversationDTO) -> String {
-        switch c.kind {
-        case .group, .internal: return Naming.isSide(c) ? Naming.subtitle(d, c) : (Naming.companyLine(d, c) ?? "")
-        case .direct, .multi: return Naming.subtitle(d, c)
-        }
     }
 
     private func buildItems(_ state: ConversationState, pending: [PendingMessage]) -> [ChatItem] {
@@ -659,7 +964,8 @@ struct ConversationView: View {
                 lastDay = day
                 prev = nil
             }
-            if m.id == dividerId, let n = unreadSnap?.unread, n > 0 { items.append(.newDivider(n)) }
+            // Bajo «N mensajes nuevos» el primero vuelve a decir quién escribe, como en la web.
+            if m.id == dividerId, let n = unreadSnap?.unread, n > 0 { items.append(.newDivider(n)); prev = nil }
             if m.isSystem {
                 // Los hilos no ensucian el chat: el aviso «se abrió un hilo» lo reemplaza el chip bajo su mensaje.
                 if (m.systemPayload?["k"] as? String) == "derived.from" { continue }
@@ -671,15 +977,27 @@ struct ConversationView: View {
             }
             prevDate = date
         }
-        items += pending.filter { filter == nil || $0.topicId == filter }.map(ChatItem.pending)
+        // Un pendiente cuyo mensaje ya llegó no se repite (comparten id de fila, SentRows).
+        let confirmed = pending.isEmpty ? [] : Set(state.messages.suffix(60).compactMap(\.clientMessageId))
+        // El margen de arriba de un pendiente es el que tendrá al confirmarse (misma racha o no): la burbuja no se mueve.
+        var mineBefore = prev.map { $0.authorId == store.me?.id && Date().timeIntervalSince(prevDate ?? .distantPast) < ChatGrouping.window } ?? false
+        for p in pending where (filter == nil || p.topicId == filter) && !confirmed.contains(p.clientMessageId) {
+            items.append(.pending(p, startsRun: !(mineBefore && p.replyTo == nil && p.forwarded == nil)))
+            mineBefore = true
+        }
         return items
     }
 
     @ViewBuilder
     private func messages(_ d: BootstrapDTO, _ c: ConversationDTO, _ state: ConversationState) -> some View {
-        let items = PerfCounters.measure("chat.buildItems") { buildItems(state, pending: store.pendingFor(conversationId)) }
-        let lazyRows = items.count > ChatStackRule.lazyAbove
-        let byId = Dictionary(state.messages.filter { !store.blockedUserIds.contains($0.authorId) }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        // Filas e índice memorizados (CH035): solo se rehacen si cambian los mensajes de ESTE chat, lo pendiente, el
+        // tema elegido o el divisor; no con cada tecla ni con cada evento de otro chat.
+        let _ = PerfCounters.bump("chat.list.body")
+        let key = itemsKey(state)
+        let items = derived.items(key) { buildItems(state, pending: key.pending) }
+        // Pila perezosa o normal: se decide una vez, al abrir, y no se cambia en caliente (cambiarla destruye la lista).
+        let lazyRows = derived.lazy(count: items.count)
+        let shared = rowShared(d, c, state)
         ScrollViewReader { proxy in
             ScrollView {
                 ChatStack(lazy: lazyRows) {
@@ -687,9 +1005,11 @@ struct ConversationView: View {
                         ProgressView()
                             .padding(8)
                             .accessibilityLabel(L("chat.loadingOlder"))
-                            .onAppear { loadOlder(proxy, state) }
-                            // En la pila normal (VStack) la rueda existe desde que abre el chat y onAppear no vuelve a
-                            // llegar: las páginas viejas se piden cuando la rueda entra en la pantalla al desplazar.
+                            // Solo en la perezosa: ahí aparecer es estar a la vista. En la pila normal (VStack) la rueda existe
+                            // desde que abre el chat y `onAppear` llega otra vez al volver de una pantalla de encima (la ficha del
+                            // grupo): pedía la página vieja y mandaba al primer mensaje a quien estaba leyendo abajo (CH125).
+                            .onAppear { if lazyRows { loadOlder(proxy, state) } }
+                            // En la normal, las páginas viejas se piden cuando la rueda entra en la pantalla al desplazar.
                             .background(GeometryReader { g in
                                 Color.clear.onChange(of: positioned && !loadingOlder && g.frame(in: .named("chat.scroll")).minY > -40) { _, visible in
                                     if visible { loadOlder(proxy, state) }
@@ -710,7 +1030,8 @@ struct ConversationView: View {
                         Text(L("conv.noMessages")).font(.subheadline).foregroundStyle(Theme.textSecondary).padding(.top, 40)
                     }
                     ForEach(items) { item in
-                        row(d, c, item, byId: byId)
+                        let k = rowKey(d, item, shared)
+                        ChatRow(key: k) { row(d, c, k) }.equatable()
                             .modifier(LazyRowCap(cap: lazyRows ? ChatRowCapRule.cap(viewport: viewportHeight) : 0))
                             .environment(\.chatRowCap, lazyRows ? ChatRowCapRule.cap(viewport: viewportHeight) : 0)
                             .id(item.id)
@@ -728,7 +1049,7 @@ struct ConversationView: View {
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
                 .background(GeometryReader { g in
-                    Color.clear.preference(key: ChatContentBottomKey.self, value: g.frame(in: .named("chat.scroll")).maxY)
+                    Color.clear.preference(key: ChatContentFrameKey.self, value: g.frame(in: .named("chat.scroll")))
                         .preference(key: ChatInitialLayoutKey.self, value: initialLayoutAnchor)
                 })
             }
@@ -736,7 +1057,10 @@ struct ConversationView: View {
             .background(GeometryReader { g in
                 Color.clear
                     .onAppear { viewportHeight = g.size.height }
-                    .onChange(of: g.size.height) { _, h in viewportHeight = h }
+                    .onChange(of: g.size.height) { old, h in
+                        viewportHeight = h
+                        viewportShrank(by: old - h, proxy)
+                    }
             })
             .onPreferenceChange(ChatInitialLayoutKey.self) { anchor in
                 guard let anchor, initialLayoutAnchor == anchor else { return }
@@ -749,13 +1073,16 @@ struct ConversationView: View {
                 let jumping = jumped || store.jumpTo[conversationId] != nil || store.jumpToMessage[conversationId] != nil
                 waitingForUnreadViewport = anchor == ChatNavIds.divider && !jumping
                 if !waitingForUnreadViewport || dividerPositionY.map({ $0 >= -1 && $0 < viewportHeight }) == true { finishInitialPosition() }
+                else { insistOnDivider(proxy) }
             }
             .onPreferenceChange(ChatSeenSeqKey.self) { seqs in
                 track.visibleSeqs = seqs
+                updatePendingBelow()
                 if positioned { markReadIfVisible() }
             }
-            .onPreferenceChange(ChatContentBottomKey.self) { maxY in
-                track.contentBottom = maxY
+            .onPreferenceChange(ChatContentFrameKey.self) { f in
+                let maxY = f.maxY, grew = f.height - track.contentHeight, moved = abs(f.minY - track.contentTop)
+                track.contentBottom = maxY; track.contentTop = f.minY; track.contentHeight = f.height
                 // La LazyVStack re-estima el alto de filas que aún no ha dibujado (tarjetas de tarea): tras ubicar el chat
                 // podía quedar pasada del final, con la pantalla en blanco. Si el hueco sigue un momento después, al final.
                 if positioned, readPauseID == nil, viewportHeight > 0, maxY < viewportHeight - 80, gapFix == nil {
@@ -765,10 +1092,16 @@ struct ConversationView: View {
                         gapFix = nil
                     }
                 }
+                let bottom = viewportHeight > 0 && maxY - viewportHeight < 40
+                // Una tarjeta que termina de cargar crece: quien estaba al final sigue al final (antes quedaba tapada, CH125).
+                if !bottom, readPauseID == nil, ChatNav.keepsEnd(wasAtBottom: positioned && atBottom, changed: grew, moved: moved, scrolling: track.scrolling) {
+                    keepEnd(proxy)
+                    return
+                }
                 let far = ChatNav.showsJumpToLatest(distanceFromBottom: maxY - viewportHeight, viewport: viewportHeight)
                 if far != farFromBottom { farFromBottom = far }
-                let bottom = viewportHeight > 0 && maxY - viewportHeight < 40
-                if bottom != atBottom { atBottom = bottom }
+                // Llegar al final marca leído aquí mismo (antes era un `onChange(of: atBottom)` que suscribía la lista).
+                if bottom != atBottom { atBottom = bottom; if bottom { markReadIfVisible() } }
                 // De vuelta al final: lo que llegó mientras estaba arriba ya se vio.
                 if !far, let last = store.conversations[conversationId]?.messages.last?.seq, last > bottomSeq {
                     bottomSeq = last
@@ -781,35 +1114,12 @@ struct ConversationView: View {
                 let above = y.map { $0 < 0 } ?? false
                 if above != dividerAbove { dividerAbove = above }
             }
-            .overlay(alignment: .bottomTrailing) { jumpButtons(d, proxy) }
-            .overlay(alignment: .top) {
-                if positioningFailed {
-                    Button { Task { await positionAtFirstUnread(proxy) } } label: {
-                        Label(L("chat.ios.unreadRetry"), systemImage: "arrow.clockwise").font(.footnote).padding(10)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                    }.accessibilityIdentifier("chat.retryUnread")
-                } else if store.readFailures.contains(conversationId) {
-                    Button { markReadIfVisible() } label: {
-                        Label(L("chat.ios.readRetry"), systemImage: "arrow.clockwise").font(.footnote).padding(10)
-                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
-                    }.accessibilityIdentifier("chat.retryRead")
-                } else if positioning { ProgressView().padding(10).background(Theme.surface) }
-                else if let n = store.meta(conversationId)?.unread, n > 0, dividerAbove || farFromBottom {
-                    Button { jumpToCurrentUnread(proxy) } label: {
-                        Text(activeTopic != nil ? L("chat.jumpNew") : L("chat.newAbove", ["n": n])).font(.footnote.weight(.semibold)).foregroundStyle(.white)
-                            .padding(.horizontal, 12).padding(.vertical, 6)
-                            .background(Capsule().fill(Theme.accentText))
-                            .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
-                    }
-                    .buttonStyle(.plain).disabled(jumpingUnread)
-                    .padding(.top, 8)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-                    .accessibilityLabel(L("chat.jumpNew"))
-                    .accessibilityIdentifier("chat.jumpNew")
-                }
+            // Los flotantes y la píldora de «nuevos» van en secciones: cruzar el umbral del final o del divisor en pleno
+            // scroll solo las vuelve a evaluar a ellas (CH035; antes, la lista entera a mitad del gesto).
+            .overlay(alignment: .bottomTrailing) {
+                ChatSection { jumpButtons(d, proxy).animation(.easeInOut(duration: 0.2), value: farFromBottom) }
             }
-            .animation(.easeInOut(duration: 0.2), value: farFromBottom)
-            .animation(.easeInOut(duration: 0.2), value: dividerAbove)
+            .overlay(alignment: .top) { ChatSection { topNotice(proxy) } }
             // Al abrir: si hay no leídos, al primero (cargando todas las páginas necesarias) con la línea «N mensajes nuevos».
             // Tras la recuperación (ios-avisos) la primera página llega con loaded y aún loading: se espera a que termine.
             .task(id: state.loaded && (!state.loading || positioning)) {
@@ -818,21 +1128,41 @@ struct ConversationView: View {
                 await positionAtFirstUnread(proxy)
             }
             .defaultScrollAnchor(.bottom)
+            .modifier(ChatScrollPhase { track.scrolling = $0; if $0 { m.unreadStepSeq = nil } })
             // Teléfono con el sidechat a medias: espacio abajo para que el ancla pueda subir sobre la hoja.
             .contentMargins(.bottom, sidePanel != nil && sizeClass == .compact ? 420 : 0, for: .scrollContent)
             // ?m=<seq>: cargar hacia atrás hasta el mensaje, centrarlo y resaltarlo.
             .task(id: store.jumpTo[conversationId]) {
-                guard let seq = store.jumpTo[conversationId] else { return }
+                guard let target = store.jumpTo[conversationId] else { return }
+                let seq = target.seq
                 let pause = UUID()
                 readPauseID = pause
-                defer { if readPauseID == pause { readPauseID = nil } }
-                await prepareJump(messageId: nil, seq: seq)
+                defer {
+                    if readPauseID == pause {
+                        readPauseID = nil
+                        if !Task.isCancelled { markReadIfVisible() }
+                    }
+                }
+                // Si ya está en memoria no hay nada que esperar de la red ni del historial (CH035): solo un cuadro para que
+                // la lista aplique el filtro de tema. Si hubo que cargarlo, la espera de siempre a que se maquete.
+                let known = store.conversations[conversationId]?.messages.contains { $0.seq == seq } == true
+                await prepareJump(messageId: nil, seq: seq, fromLink: target.fromLink)
+                guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
                 if let id = await store.ensureMessage(conversationId, seq: seq) {
-                    followTopic(store.conversations[conversationId]?.messages.first { $0.seq == seq })
+                    guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
+                    let message = store.conversations[conversationId]?.messages.first { $0.seq == seq }
+                    if target.fromLink, !embedded, let topicId = message?.topicId,
+                       store.topics[conversationId]?.contains(where: { $0.id == topicId }) != true {
+                        // El tema pudo crearse en otro dispositivo después de abrir este chat.
+                        try? await store.loadTopics(conversationId)
+                        guard !Task.isCancelled, store.jumpTo[conversationId] == target else { return }
+                    }
+                    followTopic(message, fromLink: target.fromLink)
                     revealed.insert(seq)
-                    do { try await Task.sleep(nanoseconds: 250_000_000) } catch { return }
-                    guard store.jumpTo[conversationId] == seq else { return }
-                    withAnimation { proxy.scrollTo(id, anchor: .center) }
+                    do { try await Task.sleep(nanoseconds: known ? 30_000_000 : 250_000_000) } catch { return }
+                    guard store.jumpTo[conversationId] == target else { return }
+                    // Animado y rematado sin animar: en una lista larga un solo `scrollTo` se queda corto.
+                    jump(proxy, to: id, anchor: .center)
                     highlighted = id
                     do { try await Task.sleep(nanoseconds: 1_800_000_000) } catch {
                         if highlighted == id { highlighted = nil }
@@ -840,7 +1170,7 @@ struct ConversationView: View {
                     }
                     if highlighted == id { withAnimation { highlighted = nil } }
                 }
-                if !Task.isCancelled, store.jumpTo[conversationId] == seq { store.jumpTo[conversationId] = nil }
+                if !Task.isCancelled, store.jumpTo[conversationId] == target { store.jumpTo[conversationId] = nil }
             }
             // Push de reacción: se conoce el id del mensaje, no su seq.
             .task(id: store.jumpToMessage[conversationId]) {
@@ -854,7 +1184,7 @@ struct ConversationView: View {
                 // En teléfono queda arriba, visible sobre la hoja a medias.
                 Task {
                     try? await Task.sleep(nanoseconds: 350_000_000)
-                    withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(id, anchor: UnitPoint(x: 0.5, y: sizeClass == .compact ? 0.12 : 0.4)) }
+                    withAnimation(.easeInOut(duration: 0.35)) { proxy.scrollTo(rowId(id), anchor: UnitPoint(x: 0.5, y: sizeClass == .compact ? 0.12 : 0.4)) }
                 }
             }
             .scrollDismissesKeyboard(.interactively)
@@ -880,15 +1210,138 @@ struct ConversationView: View {
             .onChange(of: composerFocused) { _, focused in
                 if focused && atBottom && readPauseID == nil { DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { if readPauseID == nil && atBottom { proxy.scrollTo("bottom", anchor: .bottom) } } }
             }
-            .onAppear { markReadIfVisible() }
+            .onAppear { positionFromMemory(); markReadIfVisible() }
             .onChange(of: store.meta(conversationId)?.lastReadSeq) { old, new in
-                if let old, let new, new < old {
+                updatePendingBelow()
+                guard let old, let new else { return }
+                if new < old {
                     track.seenSeqs = []; unreadSnap = .init(lastReadSeq: new, unread: store.meta(conversationId)?.unread ?? 0)
+                } else if new > old {
+                    track.seenSeqs = track.seenSeqs.filter { $0 > new }
+                    // Otro dispositivo puede haber cerrado el hueco hasta las filas ya visibles.
+                    markReadIfVisible()
                 }
             }
-            .onChange(of: atBottom) { _, v in if v { markReadIfVisible() } }
             .onChange(of: scenePhase) { _, p in if p == .active { markReadIfVisible() } }
         }
+    }
+
+    /// Avisos sobre la lista: reintentos de colocación o de lectura, la rueda al colocar y la píldora «N nuevos arriba».
+    @ViewBuilder
+    private func topNotice(_ proxy: ScrollViewProxy) -> some View {
+        Group {
+                if positioningFailed {
+                    Button { Task { await positionAtFirstUnread(proxy) } } label: {
+                        Label(L("chat.ios.unreadRetry"), systemImage: "arrow.clockwise").font(.footnote).padding(10)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    }.accessibilityIdentifier("chat.retryUnread")
+                } else if store.readFailures.contains(conversationId) {
+                    Button { markReadIfVisible() } label: {
+                        Label(L("chat.ios.readRetry"), systemImage: "arrow.clockwise").font(.footnote).padding(10)
+                            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 10))
+                    }.accessibilityIdentifier("chat.retryRead")
+                } else if positioning { ProgressView().padding(10).background(Theme.surface) }
+                else if let n = store.meta(conversationId)?.unread, n > 0,
+                        dividerId != nil || ((dividerAbove || farFromBottom) && !m.pendingBelow) {
+                    unreadBar(n, proxy)
+                        .padding(.top, 8).padding(.horizontal, 8)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+        }
+        .animation(.easeInOut(duration: 0.2), value: farFromBottom)
+        .animation(.easeInOut(duration: 0.2), value: dividerAbove)
+        .animation(.easeInOut(duration: 0.2), value: m.pendingBelow)
+    }
+
+    /// ↑ · cuántos · ↓ · «Leer todo»: recorrer lo pendiente uno por uno o darlo por leído.
+    private func unreadBar(_ n: Int, _ proxy: ScrollViewProxy) -> some View {
+        HStack(spacing: 0) {
+            unreadBarButton("chevron.up", L("chat.unreadPrev"), "chat.unreadPrev") { stepUnread(proxy, forward: false) }
+            Button { stepUnread(proxy, forward: false, toNewest: true) } label: {
+                Text(activeTopic != nil ? L("chat.newHere") : (n == 1 ? L("chat.unreadOne") : L("chat.unreadCount", ["n": n])))
+                    .lineLimit(1).monospacedDigit().padding(.horizontal, 2).frame(height: 36).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("chat.jumpNew")
+            unreadBarButton("chevron.down", L("chat.unreadNext"), "chat.unreadNext") { stepUnread(proxy, forward: true) }
+            Button { readEverything(proxy) } label: {
+                Text(L("chat.readAll")).lineLimit(1).fixedSize()
+                    .padding(.horizontal, 12).frame(height: 32)
+                    .background(Capsule().fill(.white.opacity(0.22)))
+            }
+            .buttonStyle(.plain)
+            .padding(.leading, 4)
+            .accessibilityHint(L("chat.readAllHint"))
+            .accessibilityIdentifier("chat.readAll")
+        }
+        .font(.footnote.weight(.semibold)).foregroundStyle(.white)
+        .padding(3)
+        .background(Capsule().fill(Theme.accentText))
+        .shadow(color: .black.opacity(0.15), radius: 4, y: 2)
+        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+    }
+
+    private func unreadBarButton(_ icon: String, _ label: String, _ id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Image(systemName: icon).font(.footnote.weight(.bold)).frame(width: 40, height: 36).contentShape(Rectangle()) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityIdentifier(id)
+    }
+
+    private func stepUnread(_ proxy: ScrollViewProxy, forward: Bool, toNewest: Bool = false) {
+        guard let snap = unreadSnap, let messages = store.conversations[conversationId]?.messages else { return }
+        // Historial pendiente sin cargar (se entró por un enlace): primero se trae y se salta al primero.
+        if !toNewest, let first = messages.first, first.seq > snap.lastReadSeq + 1, store.conversations[conversationId]?.hasMore == true, dividerId == nil {
+            jumpToCurrentUnread(proxy); return
+        }
+        let filter = activeTopic?.id
+        // Solo lo que está en este filtro, igual que las filas pintadas.
+        let unread = messages.filter { msg in
+            msg.seq > snap.lastReadSeq && !msg.isSystem && msg.deletedAt == nil && msg.authorId != store.me?.id
+                && !store.blockedUserIds.contains(msg.authorId)
+                && (filter == nil || TaskCard.matches(msg, filter: filter, issues: store.issues))
+                && !TopicRules.hiddenInGeneral(msg, filter: filter, showAll: showAll, active: activeTopicIds, revealed: revealed)
+        }
+        let seqs = unread.map(\.seq)
+        let current = m.unreadStepSeq ?? messages.first { $0.id == dividerId }?.seq
+        guard !seqs.isEmpty else { store.show(activeTopic != nil || !showAll ? L("chat.unreadOtherView") : L("chat.unreadNone")); return }
+        // Tocar el número va al pendiente más nuevo; si ya estoy ahí, al anterior.
+        let newest = toNewest ? seqs.last : nil
+        let jumpNewest = newest.map { !($0 == current && track.visibleSeqs.contains($0)) } ?? false
+        guard let seq = jumpNewest ? newest : ChatNav.unreadStep(unread: seqs, current: current, visible: track.visibleSeqs, forward: forward, atEnd: atBottom),
+              let target = unread.first(where: { $0.seq == seq }) else {
+            // ↓ sin otro pendiente por debajo: al final.
+            jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
+            return
+        }
+        // Se pasó al siguiente: el que se deja atrás cuenta como visto aunque su centro no haya cruzado la pantalla.
+        if forward, let current, seqs.contains(current), current < seq { track.seenSeqs.insert(current) }
+        m.unreadStepSeq = seq
+        jump(proxy, to: target.id, anchor: .top)
+        highlighted = target.id
+        Task {
+            try? await Task.sleep(nanoseconds: 1_600_000_000)
+            if highlighted == target.id { withAnimation { highlighted = nil } }
+        }
+        Haptics.tap()
+    }
+
+    /// Todo el chat queda leído sin recorrerlo; se puede deshacer.
+    private func readEverything(_ proxy: ScrollViewProxy) {
+        guard let c = store.meta(conversationId) else { return }
+        let from = c.lastReadSeq
+        store.markRead(conversationId, upTo: c.lastMessageSeq)
+        jump(proxy, to: ChatNavIds.bottom, anchor: .bottom)
+        bottomSeq = max(bottomSeq, c.lastMessageSeq)
+        store.show(L("toast.markedRead"), undo: {
+            Task { try? await store.markUnread(conversationId, seq: from + 1) }
+        })
+        Haptics.tap()
+    }
+
+    private func updatePendingBelow() {
+        let below = ChatNav.pendingIsBelow(visible: track.visibleSeqs, lastRead: store.meta(conversationId)?.lastReadSeq ?? 0)
+        if below != m.pendingBelow { m.pendingBelow = below }
     }
 
     /// «@consulta» justo antes del cursor, en cualquier posición (no si ese "@" ya es un token).
@@ -913,6 +1366,14 @@ struct ConversationView: View {
         Haptics.tap()
     }
 
+    private func handleChatURL(_ url: URL) -> Bool {
+        if url.scheme == "chaggu-mention", let id = url.host { personCard = id; return true }
+        if url.scheme == "chaggu-company", let id = url.host { companies?.open(id, store); return true }
+        if url.scheme == "chaggu-ref", let id = url.host { openRef(id); return true }
+        if let contact = MessageContact.from(url) { m.contact = contact; return true }
+        return store.openChatLink(url, in: conversationId)
+    }
+
     /// Tocar #grupo: lo abre si está en mi lista; si no, «No tienes acceso a #Nombre» (no navega).
     private func openRef(_ id: String) {
         if store.meta(id) != nil { store.push(.conversation(id)) }
@@ -929,7 +1390,7 @@ struct ConversationView: View {
     private var searchBar: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass").foregroundStyle(Theme.textSecondary)
-            TextField(L("search.inChatPh"), text: $search.query)
+            TextField(L("search.inChatPh"), text: bind.search.query)
                 .focused($searchFocused)
                 .textInputAutocapitalization(.never).autocorrectionDisabled()
                 .submitLabel(.search)
@@ -988,7 +1449,7 @@ struct ConversationView: View {
         guard let m = search.current else { return }
         followTopic(m)
         revealed.insert(m.seq)
-        store.jumpTo[conversationId] = m.seq
+        store.jumpTo[conversationId] = .init(seq: m.seq)
     }
 
     private var mentionQuery: (start: Int, query: String)? {
@@ -1052,9 +1513,12 @@ struct ConversationView: View {
         guard scenePhase == .active, store.openConversationId == conversationId else { return }
         snapshotUnread()
         guard positioned, readPauseID == nil, readingSession == store.sessionStamp else { return }
-        track.seenSeqs.formUnion(track.visibleSeqs)
         guard let c = store.meta(conversationId), let state = store.conversations[conversationId] else { return }
-        let cursor = ChatNav.visibleReadCursor(state.messages, after: max(c.lastReadSeq, c.historyFromSeq), seen: track.seenSeqs, me: store.me?.id ?? "")
+        let floor = max(c.lastReadSeq, c.historyFromSeq)
+        guard c.lastMessageSeq > floor else { return }
+        track.seenSeqs.formUnion(track.visibleSeqs.lazy.filter { $0 > floor })
+        let cursor = ChatNav.visibleReadCursor(store.asMine(state.messages, in: conversationId), after: floor, seen: track.seenSeqs,
+                                               me: store.me?.id ?? "", blocked: store.blockedUserIds)
         if cursor > c.lastReadSeq { store.markRead(conversationId, upTo: cursor) }
     }
 
@@ -1080,13 +1544,56 @@ struct ConversationView: View {
         let anchor = state.messages.first?.id
         Task {
             await store.loadOlder(conversationId)
-            if let anchor { proxy.scrollTo(anchor, anchor: .top) }
+            if let anchor { proxy.scrollTo(rowId(anchor), anchor: .top) }
             try? await Task.sleep(nanoseconds: 300_000_000)
             loadingOlder = false
         }
     }
 
+    /// Al final otra vez, ya con el alto nuevo. Uno a la vez: en una pila perezosa el alto se re-estima varias veces.
+    private func keepEnd(_ proxy: ScrollViewProxy, animated: Bool = false) {
+        guard track.endFix == nil else { return }
+        track.endFix = Task { @MainActor in
+            await Task.yield()
+            if readPauseID == nil {
+                if animated { withAnimation(.easeOut(duration: 0.22)) { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) } }
+                else { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) }
+            }
+            try? await Task.sleep(nanoseconds: animated ? 280_000_000 : 60_000_000)
+            track.endFix = nil
+            if readPauseID == nil, track.scrolling != true, atBottom, track.contentBottom - viewportHeight > 4 { proxy.scrollTo(ChatNavIds.bottom, anchor: .bottom) }
+        }
+    }
+
+    /// La lista perdió alto (teclado, borrador de varias líneas, la franja de la reunión que aparece arriba).
+    private func viewportShrank(by lost: CGFloat, _ proxy: ScrollViewProxy) {
+        guard lost > 1, positioned else { return }
+        if atBottom {
+            if ChatNav.keepsEnd(wasAtBottom: true, changed: lost, moved: 0, scrolling: track.scrolling) { keepEnd(proxy, animated: true) }
+            return
+        }
+        // Recién abierto en «N mensajes nuevos»: la franja no tapa esa línea.
+        guard !composerFocused, readPauseID == nil, track.scrolling != true, let until = track.holdDividerUntil, Date() < until else { return }
+        DispatchQueue.main.async { proxy.scrollTo(ChatNavIds.divider, anchor: .top) }
+    }
+
+    /// El salto a «N mensajes nuevos» se pierde si en ese mismo instante cambia el alto de la lista (un borrador de dos líneas,
+    /// la franja de la reunión): el chat quedaba a la mitad, con la rueda puesta y sin marcarse leído (CH125). Se repite
+    /// hasta ver la línea y, si no se logra, el chat queda usable donde esté.
+    private func insistOnDivider(_ proxy: ScrollViewProxy) {
+        Task { @MainActor in
+            for _ in 0..<10 {
+                try? await Task.sleep(nanoseconds: 60_000_000)
+                guard waitingForUnreadViewport else { return }
+                proxy.scrollTo(ChatNavIds.divider, anchor: .top)
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            if waitingForUnreadViewport { finishInitialPosition() }
+        }
+    }
+
     private func finishInitialPosition() {
+        if waitingForUnreadViewport { track.holdDividerUntil = Date().addingTimeInterval(1.5) }
         waitingForUnreadViewport = false
         positioned = true
         positioning = false
@@ -1094,6 +1601,29 @@ struct ConversationView: View {
         // The unread divider is now measured in the viewport (or there were no unread rows).
         markReadIfVisible()
         Perf.mark("chat.positioned", "\(Int(Date().timeIntervalSince(openedAt) * 1000)) ms desde abrir")
+    }
+
+    /// Colocación inmediata (CH035): si el chat ya está en memoria (copia local o precarga), el primer no leído, el tema
+    /// y el ancla se resuelven aquí, al aparecer la lista, sin esperar a ninguna respuesta. Antes el chat se pintaba al
+    /// final y saltaba al divisor cuando llegaban los temas. Si falta algo (historial, temas), sigue el camino de siempre.
+    private func positionFromMemory() {
+        guard !positioned, !positioning, !positioningFailed, initialLayoutAnchor == nil else { return }
+        guard let state = store.conversations[conversationId], state.loaded, !state.loading else { return }
+        snapshotUnread()
+        guard let snap = unreadSnap, let c = store.meta(conversationId),
+              let found = ChatNav.firstUnreadInMemory(store.asMine(state.messages, in: conversationId), snapshot: snap, historyFromSeq: c.historyFromSeq, lastMessageSeq: c.lastMessageSeq,
+                                                      me: store.me?.id, blocked: store.blockedUserIds) else { return }
+        if let first = found {
+            let jumping = jumped || store.jumpTo[conversationId] != nil || store.jumpToMessage[conversationId] != nil
+            if !embedded, !jumping, topicFilter == nil, let me = store.me?.id {
+                guard let want = ChatNav.openFilterInMemory(state.messages, after: max(snap.lastReadSeq, c.historyFromSeq), me: me, topics: store.topics[conversationId]) else { return }
+                if let want { autoFiltered = true; topicFilter = want }
+            }
+            dividerId = first.id
+            mentionQueue = ChatNav.mentionIds(state.messages, after: first.seq - 1, me: store.me?.id ?? "")
+        }
+        positioning = true; track.seenSeqs = []
+        initialLayoutAnchor = found == nil ? ChatNavIds.bottom : ChatNavIds.divider
     }
 
     private func positionAtFirstUnread(_ proxy: ScrollViewProxy) async {
@@ -1134,7 +1664,7 @@ struct ConversationView: View {
     @ViewBuilder
     private func jumpButtons(_ d: BootstrapDTO, _ proxy: ScrollViewProxy) -> some View {
         let fresh = farFromBottom ? (store.conversations[conversationId]?.messages ?? [])
-            .filter { $0.seq > bottomSeq && !$0.isSystem && $0.authorId != d.me.id }.count : 0
+            .filter { $0.seq > bottomSeq && !$0.isSystem && $0.authorId != d.me.id && !store.isOwnAlias($0) }.count : 0
         VStack(spacing: 10) {
             if let next = mentionQueue.first {
                 Button {
@@ -1191,7 +1721,7 @@ struct ConversationView: View {
                 for _ in 0..<5 {
                     try await Task.sleep(nanoseconds: 180_000_000)
                     guard readPauseID == token, !Task.isCancelled else { return }
-                    proxy.scrollTo(target.id, anchor: .center)
+                    proxy.scrollTo(rowId(target.id), anchor: .center)
                     try await Task.sleep(nanoseconds: 140_000_000)
                     if track.visibleSeqs.contains(target.seq) {
                         try await Task.sleep(nanoseconds: 200_000_000)
@@ -1205,8 +1735,24 @@ struct ConversationView: View {
         }
     }
 
+    /// Tocar la cita de una respuesta: salta al mensaje citado; si no está cargado, se trae el historial hasta él
+    /// (el mismo camino que un aviso que solo conoce el id del mensaje).
+    private func openQuoted(_ messageId: String) {
+        if let m = store.conversations[conversationId]?.messages.first(where: { $0.id == messageId }) {
+            store.jumpTo[conversationId] = .init(seq: m.seq)
+        } else {
+            store.jumpToMessage[conversationId] = messageId
+        }
+    }
+
+    /// Id de la fila de un mensaje (lo que mandé en esta sesión conserva el de su burbuja pendiente, SentRows).
+    private func rowId(_ messageId: String) -> String {
+        SentRows.rowId(messageId: messageId, in: store.conversations[conversationId]?.messages ?? [])
+    }
+
     /// Salto animado; en una LazyVStack larga la animación se queda corta (alturas estimadas): se remata sin animar.
-    private func jump(_ proxy: ScrollViewProxy, to id: String, anchor: UnitPoint) {
+    private func jump(_ proxy: ScrollViewProxy, to messageId: String, anchor: UnitPoint) {
+        let id = rowId(messageId)
         unreadJumpTask?.cancel(); unreadJumpTask = nil; jumpingUnread = false
         let pause = UUID()
         readPauseID = pause
@@ -1234,110 +1780,229 @@ struct ConversationView: View {
             .contentShape(Circle())
     }
 
-    @ViewBuilder
-    private func row(_ d: BootstrapDTO, _ c: ConversationDTO, _ item: ChatItem, byId: [String: MessageDTO]) -> some View {
+    // MARK: Filas (CH035)
+
+    /// Entradas de `buildItems`: mientras no cambien, las filas no se rehacen (ChatDerived.items).
+    private func itemsKey(_ state: ConversationState) -> ChatDerived.ItemsKey {
+        let active = activeTopicIds, filter = activeTopic?.id
+        // Lo pendiente de este chat; casi siempre vacío (y entonces no hace falta cruzarlo con lo ya recibido).
+        let pending = store.pending.contains { $0.conversationId == conversationId } ? store.pendingFor(conversationId) : []
+        return .init(messages: state.messages, pending: pending, blocked: store.blockedUserIds, filter: filter, active: active, all: showAll,
+                     revealed: revealed, dividerId: dividerId, dividerCount: unreadSnap?.unread ?? 0,
+                     issues: filter != nil || !active.isEmpty ? store.issues : nil)
+    }
+
+    /// Lo que comparten todas las filas en una pasada: se calcula una vez y cada fila toma de aquí su parte.
+    private struct RowShared {
+        var env: Int
+        var conv: ConversationDTO
+        var byId: [String: MessageDTO]
+        var pins: Set<String>
+        var topics: [TopicDTO]
+        var anchor: String?
+        var matchIds: Set<String>
+        var query: String
+        var selecting: Bool
+        var selected: Set<String>
+        var highlighted: String?
+        var today: Int
+    }
+
+    private func rowShared(_ d: BootstrapDTO, _ c: ConversationDTO, _ state: ConversationState) -> RowShared {
+        RowShared(env: derived.env(d), conv: ChatDerived.stable(c), byId: derived.byId(state.messages, blocked: store.blockedUserIds),
+                  pins: Set(store.pins[conversationId] ?? []), topics: embedded ? [] : (store.topics[conversationId] ?? []),
+                  anchor: activeAnchor, matchIds: search.active ? search.matchIds : [], query: search.query,
+                  selecting: gg.selecting, selected: gg.selected, highlighted: highlighted,
+                  today: Int(Calendar.current.startOfDay(for: Date()).timeIntervalSinceReferenceDate))
+    }
+
+    /// La clave de una fila: todo lo que su dibujo toma de fuera del propio mensaje. Lo que cambia con cada evento del
+    /// store (`data`, `conversations`) se resuelve AQUÍ, en la lista, y a la fila le llega ya como valor.
+    private func rowKey(_ d: BootstrapDTO, _ item: ChatItem, _ s: RowShared) -> ChatRowKey {
+        var k = ChatRowKey(item: item, env: s.env, conv: s.conv, embedded: embedded)
         switch item {
-        case .newDivider(let n):
-            HStack(spacing: 8) {
-                Rectangle().fill(Theme.accentText.opacity(0.55)).frame(height: 1)
-                Text(n == 1 ? L("chat.newMessagesOne") : L("chat.newMessages", ["n": n]))
-                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText).lineLimit(1).fixedSize()
-                Rectangle().fill(Theme.accentText.opacity(0.55)).frame(height: 1)
+        case .day: k.today = s.today
+        case .newDivider, .system: break
+        case .pending(let p, _): k.forwarded = p.forwarded.map { forwardedLabel(d, $0) }
+        case .message(let m, _):
+            k.ownAlias = store.isOwnAlias(m)
+            let mine = m.authorId == d.me.id || k.ownAlias
+            k.quoted = m.replyTo.flatMap { s.byId[$0] }
+            k.pinned = s.pins.contains(m.id)
+            k.search = s.matchIds.contains(m.id) ? s.query : nil
+            k.anchor = s.anchor == m.id
+            k.topic = embedded || m.deletedAt != nil ? nil : m.topicId.flatMap { id in s.topics.first { $0.id == id } }
+            k.selecting = s.selecting
+            k.selected = s.selecting && s.selected.contains(m.id)
+            k.highlighted = s.highlighted == m.id
+            if !embedded { k.threads = ChatThreads.of(d, conversationId, messageId: m.id).filter { !Naming.isSide($0) } }
+            k.sides = d.conversations(parentMessageId: m.id).filter { Naming.isSide($0) }.sorted { ($0.lastMessageAt ?? "") > ($1.lastMessageAt ?? "") }
+            if m.mergedKind == "side" { k.merged = L("side.fromSidechat") }
+            else if let id = m.mergedFrom { k.merged = d.conversation(id: id).map { L("lin.resultOf", ["name": Naming.title(d, $0)]) } ?? L("lin.resultHidden") }
+            if let f = m.forwarded {
+                k.forwarded = forwardedLabel(d, f, mine: mine, authorName: Naming.author(d, m))
+                if f.messageId != nil, let fromId = f.fromConversationId { k.origin = d.conversation(id: fromId) != nil }
             }
-            .padding(.vertical, 6)
-            .background(GeometryReader { g in Color.clear.preference(key: ChatDividerYKey.self, value: g.frame(in: .named("chat.scroll")).minY) })
-            .accessibilityElement(children: .combine)
-            .accessibilityIdentifier("chat.newDivider")
-        case .day(_, let date):
-            Text(L10n.dayLabel(date))
-                .font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
-                .padding(.horizontal, 10).padding(.vertical, 4)
-                .background(Capsule().fill(Theme.surface))
-                .padding(.vertical, 8)
-                .accessibilityAddTraits(.isHeader)
-        case .system(let m):
-            // 1.7.13: evento, tarea, correo y WhatsApp aceptan reacciones como un mensaje (barra arriba del menú y chips debajo).
-            let reactable = CardReactions.allowed(m) && !embedded
-            VStack(alignment: .leading, spacing: 3) {
-                systemCard(d, c, m)
-                    .environment(\.cardReactions, reactable && c.canPost ? CardReactionContext(
-                        mine: Set(m.reactions.filter { $0.userIds.contains(d.me.id) }.map(\.emoji)), actions: Reactions.actionsEnabled(d),
-                        onPick: { react(m, $0) }, onMore: { sheet = .react(m) }) : nil)
-                if reactable && !m.reactions.isEmpty {
-                    ReactionChips(d: d, message: m, mine: false, canReact: c.canPost, onToggle: { react(m, $0) }, onMore: { sheet = .react(m) })
-                        .padding(.leading, 4)
-                        .accessibilityIdentifier("card.reactions.\(m.id)")
+        }
+        return k
+    }
+
+    @ViewBuilder
+    private func row(_ d: BootstrapDTO, _ c: ConversationDTO, _ k: ChatRowKey) -> some View {
+        // Un mensaje mío en camino y el mismo ya confirmado pasan por la MISMA rama (`bubbleRow`): al confirmarse la
+        // fila se actualiza en su sitio, sin destruirse ni volver a cargar sus adjuntos (CH035).
+        if let b = BubbleItem(k.item) {
+            bubbleRow(d, c, b, k)
+        } else {
+            switch k.item {
+            case .newDivider(let n):
+                HStack(spacing: 8) {
+                    Rectangle().fill(Theme.accentText.opacity(0.55)).frame(height: 1)
+                    Text(n == 1 ? L("chat.newMessagesOne") : L("chat.newMessages", ["n": n]))
+                        .font(.caption.weight(.semibold)).foregroundStyle(Theme.accentText).lineLimit(1).fixedSize()
+                    Rectangle().fill(Theme.accentText.opacity(0.55)).frame(height: 1)
                 }
+                .padding(.vertical, 6)
+                .background(GeometryReader { g in Color.clear.preference(key: ChatDividerYKey.self, value: g.frame(in: .named("chat.scroll")).minY) })
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier("chat.newDivider")
+            case .day(_, let date):
+                Text(L10n.dayLabel(date))
+                    .font(.caption.weight(.semibold)).foregroundStyle(Theme.textSecondary)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Capsule().fill(Theme.surface))
+                    .padding(.vertical, 8)
+                    .accessibilityAddTraits(.isHeader)
+            case .system(let m):
+                // 1.7.13: evento, tarea, correo y WhatsApp aceptan reacciones como un mensaje (barra arriba del menú y chips debajo).
+                let reactable = CardReactions.allowed(m) && !embedded
+                VStack(alignment: .leading, spacing: 3) {
+                    systemCard(d, c, m)
+                        .environment(\.cardReactions, reactable && c.canPost ? CardReactionContext(
+                            mine: Set(m.reactions.filter { $0.userIds.contains(d.me.id) }.map(\.emoji)), actions: Reactions.actionsEnabled(d),
+                            onPick: { react(m, $0) }, onMore: { sheet = .react(m) }) : nil)
+                    if reactable && !m.reactions.isEmpty {
+                        ReactionChips(d: d, message: m, mine: false, canReact: c.canPost, onToggle: { react(m, $0) }, onMore: { sheet = .react(m) })
+                            .padding(.leading, 4)
+                            .accessibilityIdentifier("card.reactions.\(m.id)")
+                    }
+                }
+            case .message, .pending: EmptyView()
             }
-        case .message(let m, let showAuthor):
-            let mine = m.authorId == d.me.id
-            let quoted = m.replyTo.flatMap { byId[$0] }
+        }
+    }
+
+    /// Una burbuja: un mensaje del chat o uno mío que aún se está enviando.
+    private struct BubbleItem {
+        var message: MessageDTO?
+        var pending: PendingMessage?
+        var showAuthor: Bool
+        init?(_ item: ChatItem) {
+            switch item {
+            case .message(let m, let showAuthor): message = m; self.showAuthor = showAuthor
+            case .pending(let p, let startsRun): pending = p; showAuthor = startsRun
+            default: return nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func bubbleRow(_ d: BootstrapDTO, _ c: ConversationDTO, _ b: BubbleItem, _ k: ChatRowKey) -> some View {
+        let sent = b.message, p = b.pending
+        let mine = p != nil || sent?.authorId == d.me.id || k.ownAlias
+        let showAuthor = b.showAuthor
+        let live = sent.map { $0.deletedAt == nil } ?? true
+        let bubble: MessageBubble = {
+            guard let m = sent else {
+                return MessageBubble(text: p?.body ?? "", time: "", mine: true, author: nil, status: p?.status == .failed ? .failed : .sending, italic: false,
+                                     forwardedLabel: k.forwarded, attachments: p?.attachments ?? [], mentions: p?.mentions ?? [])
+            }
             let author = Naming.person(d, m.authorId)
-            let bubble = MessageBubble(
+            return MessageBubble(
                 text: m.deletedAt != nil ? L("chat.deleted") : MessageCopy.body(m.visibleBody, attachments: m.attachments),
                 leading: mine || !ChatGrouping.showsAvatars(c.kind) ? .none
-                    : showAuthor ? .person(name: author?.name ?? "?", photo: author?.avatarUrl, id: m.authorId, agent: author?.kind == "agent") : .spacer,
-                authorColor: PersonColor.text(m.authorId),
+                    : !showAuthor ? .spacer
+                    : m.anon.map { .alias($0) } ?? .person(name: author?.name ?? "?", photo: author?.avatarUrl, id: m.authorId, agent: author?.kind == "agent"),
+                authorColor: m.authorInk,
                 time: L10n.clock(m.createdAt) + (m.editedAt != nil && m.deletedAt == nil ? " " + L("msg.edited") : ""),
                 mine: mine,
-                author: mine || !showAuthor ? nil : Naming.authorLine(d, m.authorId),
-                authorId: mine ? nil : m.authorId,
+                // Lo mío en anónimo sí dice con qué nombre salió: es lo que ven los demás.
+                author: (mine && !k.ownAlias) || !showAuthor ? nil : Naming.authorLine(d, m),
+                role: (mine && !k.ownAlias) || !showAuthor ? nil : k.ownAlias ? "\(L("anon.you")) · \(L("am.tag"))" : m.anon != nil ? L("am.tag") : MemberTags.shown(d, c, author),
+                authorId: mine || m.isAnonymous ? nil : m.authorId,
+                companyId: mine || m.isAnonymous ? nil : d.organization(id: author?.orgId ?? "")?.id,
                 status: nil, italic: m.deletedAt != nil,
-                quote: m.replyTo == nil ? nil : (quoted.map { q in (Naming.person(d, q.authorId)?.name ?? "", q.deletedAt != nil ? L("chat.deleted") : excerpt(MailText.quoteText(kind: q.kind, body: q.body))) } ?? ("", L("reply.quoteMissing"))),
-                forwardedLabel: m.forwarded.map { forwardedLabel(d, $0, mine: mine, authorName: author?.name) },
-                merged: m.mergedKind == "side" ? L("side.fromSidechat")
-                    : m.mergedFrom.map { id in store.meta(id).map { L("lin.resultOf", ["name": Naming.title(d, $0)]) } ?? L("lin.resultHidden") },
-                pinned: store.pins[conversationId]?.contains(m.id) == true,
+                quote: m.replyTo == nil ? nil : (k.quoted.map { q in (Naming.author(d, q) ?? "", q.deletedAt != nil ? L("chat.deleted") : excerpt(MailText.quoteText(kind: q.kind, body: q.body))) } ?? ("", L("reply.quoteMissing"))),
+                onQuote: m.deletedAt != nil ? nil : m.replyTo.map { target in { openQuoted(target) } },
+                forwardedLabel: k.forwarded,
+                merged: k.merged,
+                pinned: k.pinned,
                 linkify: m.deletedAt == nil && m.kind == "text",
                 linkPreview: m.deletedAt == nil && !MessageCopy.body(m.visibleBody, attachments: m.attachments).isEmpty ? m.linkPreview : nil,
                 attachments: m.deletedAt == nil ? m.attachments : [],
                 messageId: m.id, conversationId: conversationId,
                 mentions: m.deletedAt == nil ? m.mentions + RefText.tokens(m.refs) : [],
-                highlight: search.active && search.matchIds.contains(m.id) ? search.query : nil,
+                highlight: k.search,
                 mentionsMe: m.deletedAt == nil && MentionText.mentionsMe(m.mentions, me: d.me.id, authorId: m.authorId),
-                sideAnchor: activeAnchor == m.id,
-                topic: embedded || m.deletedAt != nil ? nil : m.topicId.flatMap { id in store.topics[conversationId]?.first { $0.id == id } },
+                sideAnchor: k.anchor,
+                topic: k.topic,
                 topicBy: TopicRules.byLine(m, me: d.me.id) { Naming.person(d, $0)?.name }
             )
-            Group {
-                if m.viewOnce && m.deletedAt == nil {
-                    // Una sola vista: burbuja cerrada, sin menú (no se copia, reenvía, fija ni convierte en tarea).
-                    ViewOnceBubble(message: m, mine: mine, time: L10n.clock(m.createdAt))
-                        .padding(.leading, !mine && ChatGrouping.showsAvatars(c.kind) ? 40 : 0)
-                } else if m.deletedAt == nil {
-                    // Pulsación larga como en iPhone: vista previa de la burbuja + barra rápida de reacciones + menú.
-                    bubble.contextMenu {
+        }()
+        let failed = p?.status == .failed
+        Group {
+            if let m = sent, m.viewOnce && m.deletedAt == nil {
+                // Una sola vista: burbuja cerrada, sin menú (no se copia, reenvía, fija ni convierte en tarea).
+                ViewOnceBubble(message: m, mine: mine, time: L10n.clock(m.createdAt))
+                    .padding(.leading, !mine && ChatGrouping.showsAvatars(c.kind) ? 40 : 0)
+            } else if live {
+                // Pulsación larga como en iPhone: vista previa de la burbuja + barra rápida de reacciones + menú.
+                bubble.contextMenu {
+                    if let m = sent {
                         if c.canPost && !m.isSystem {
                             QuickReactionBar(mineEmojis: Set(m.reactions.filter { $0.userIds.contains(d.me.id) }.map(\.emoji)),
                                              actions: Reactions.actionsEnabled(d), onPick: { react(m, $0) }, onMore: { sheet = .react(m) })
                         }
-                        messageMenu(d, c, m)
-                    } preview: {
-                        // La vista previa vive en otro contenedor y NO hereda el entorno: sin `.environment(store)` las
-                        // burbujas con fotos, archivos o voz (AttachmentImage, VoiceNoteView leen AppStore) cerraban la app
-                        // al mantenerlas presionadas (EXC_BREAKPOINT en EnvironmentValues.subscript.getter).
-                        bubble.frame(width: 340).padding(.vertical, 10).padding(.horizontal, 6).background(Theme.background)
-                            .environment(store)
+                        messageMenu(d, c, m, isPinned: k.pinned)
+                    } else if let p, failed {
+                        Button(L("chat.retry")) { store.retry(p.clientMessageId) }
+                        Button(L("chat.discard"), role: .destructive) { store.discard(p.clientMessageId) }
                     }
-                } else { bubble }
-            }
-            .padding(.top, showAuthor ? 6 : 0)
-            // «Seleccionar» (gg): círculo a la izquierda y tocar marca o desmarca el mensaje.
-            .padding(.leading, gg.selecting ? 30 : 0)
-            .overlay(alignment: .leading) { if gg.selecting { GgSelectCircle(on: gg.selected.contains(m.id)).padding(.leading, 2) } }
-            .overlay {
-                if gg.selecting {
-                    Color.clear.contentShape(Rectangle()).onTapGesture { toggleSelected(m.id) }
-                        .accessibilityElement()
-                        .accessibilityLabel(excerpt(m.body, 80))
-                        .accessibilityAddTraits(gg.selected.contains(m.id) ? [.isButton, .isSelected] : .isButton)
-                        .accessibilityIdentifier("gg.select.\(m.id)")
+                } preview: {
+                    // La vista previa vive en otro contenedor y NO hereda el entorno: sin `.environment(store)` las
+                    // burbujas con fotos, archivos o voz (AttachmentImage, VoiceNoteView leen AppStore) cerraban la app
+                    // al mantenerlas presionadas (EXC_BREAKPOINT en EnvironmentValues.subscript.getter).
+                    bubble.frame(width: 340).padding(.vertical, 10).padding(.horizontal, 6).background(Theme.background)
+                        .environment(store)
                 }
+            } else { bubble }
+        }
+        .padding(.top, showAuthor ? 6 : 0)
+        // «Seleccionar» (gg): círculo a la izquierda y tocar marca o desmarca el mensaje.
+        .padding(.leading, k.selecting && sent != nil ? 30 : 0)
+        .overlay(alignment: .leading) { if k.selecting && sent != nil { GgSelectCircle(on: k.selected).padding(.leading, 2) } }
+        .overlay {
+            if k.selecting, let m = sent {
+                Color.clear.contentShape(Rectangle()).onTapGesture { toggleSelected(m.id) }
+                    .accessibilityElement()
+                    .accessibilityLabel(excerpt(m.body, 80))
+                    .accessibilityAddTraits(k.selected ? [.isButton, .isSelected] : .isButton)
+                    .accessibilityIdentifier("gg.select.\(m.id)")
             }
-            .background(RoundedRectangle(cornerRadius: 12).fill(Theme.orange.opacity(highlighted == m.id ? 0.18 : gg.selected.contains(m.id) && gg.selecting ? 0.1 : 0)))
-            // Deslizar la burbuja a la derecha = responder con cita (1.7.1, como WhatsApp). El sidechat queda en el menú.
-            .modifier(SwipeToReply(enabled: canReply(c, m) && !gg.selecting) { startReply(m) })
-            .accessibilityIdentifier("msg.\(m.id)")
+        }
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.orange.opacity(k.highlighted ? 0.18 : k.selected ? 0.1 : 0)))
+        // Deslizar la burbuja a la derecha = responder con cita (1.7.1, como WhatsApp). El sidechat queda en el menú.
+        .modifier(SwipeToReply(enabled: sent.map { canReply(c, $0) } == true && !k.selecting) { if let m = sent { startReply(m) } })
+        // Un envío fallido se reintenta tocándolo (solo entonces el gesto está activo).
+        .gesture(TapGesture().onEnded { if let p, failed { store.retry(p.clientMessageId) } }, including: failed ? .all : .subviews)
+        .accessibilityActions {
+            if let p {
+                Button(L("chat.retry")) { store.retry(p.clientMessageId) }
+                Button(L("chat.discard")) { store.discard(p.clientMessageId) }
+            }
+        }
+        .accessibilityIdentifier(sent.map { "msg.\($0.id)" } ?? "pending.\(p?.clientMessageId ?? "")")
+        if let m = sent {
             if m.deletedAt == nil && !m.reactions.isEmpty {
                 ReactionChips(d: d, message: m, mine: mine, canReact: c.canPost, onToggle: { react(m, $0) }, onMore: { sheet = .react(m) })
                     .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
@@ -1345,23 +2010,19 @@ struct ConversationView: View {
                     .padding(.trailing, mine ? 4 : 48)
                     .padding(.top, -1)
             }
-            if !embedded {
-                let threads = store.data.map { ChatThreads.of($0, conversationId, messageId: m.id).filter { !Naming.isSide($0) } } ?? []
-                if !threads.isEmpty {
-                    ThreadChip(threads: threads) { sidePanel = $0 }
-                        .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
-                        .padding(.horizontal, mine ? 4 : 40)
-                }
-            }
-            let sides = store.sides(of: m.id)
-            if !sides.isEmpty {
-                SideChip(sides: sides) { sidePanel = $0 }
+            if !k.threads.isEmpty {
+                ThreadChip(threads: k.threads) { sidePanel = $0 }
                     .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
                     .padding(.horizontal, mine ? 4 : 40)
             }
-            if let f = m.forwarded, f.messageId != nil, let fromId = f.fromConversationId, store.meta(fromId) != nil {
+            if !k.sides.isEmpty {
+                SideChip(sides: k.sides) { sidePanel = $0 }
+                    .frame(maxWidth: .infinity, alignment: mine ? .trailing : .leading)
+                    .padding(.horizontal, mine ? 4 : 40)
+            }
+            if k.origin, let f = m.forwarded, let fromId = f.fromConversationId {
                 Button {
-                    if let seq = f.messageSeq { store.jumpTo[fromId] = seq }
+                    if let seq = f.messageSeq { store.jumpTo[fromId] = .init(seq: seq) }
                     store.navigate(to: .conversation(fromId))
                 } label: {
                     Label(L("preply.open"), systemImage: "arrow.up.forward").font(.caption2.weight(.semibold))
@@ -1371,20 +2032,6 @@ struct ConversationView: View {
                 .padding(.horizontal, mine ? 4 : 40)
                 .accessibilityIdentifier("msg.privateOrigin.\(m.id)")
             }
-        case .pending(let p):
-            MessageBubble(text: p.body, time: "", mine: true, author: nil, status: p.status == .failed ? .failed : .sending, italic: false,
-                          forwardedLabel: p.forwarded.map { forwardedLabel(d, $0) }, attachments: p.attachments ?? [], mentions: p.mentions ?? [])
-                .padding(.top, 4)
-                .onTapGesture { if p.status == .failed { store.retry(p.clientMessageId) } }
-                .contextMenu {
-                    if p.status == .failed {
-                        Button(L("chat.retry")) { store.retry(p.clientMessageId) }
-                        Button(L("chat.discard"), role: .destructive) { store.discard(p.clientMessageId) }
-                    }
-                }
-                .accessibilityAction(named: Text(L("chat.retry"))) { store.retry(p.clientMessageId) }
-                .accessibilityAction(named: Text(L("chat.discard"))) { store.discard(p.clientMessageId) }
-                .accessibilityIdentifier("pending.\(p.clientMessageId)")
         }
     }
 
@@ -1419,7 +2066,13 @@ struct ConversationView: View {
     @ViewBuilder
     private func systemCard(_ d: BootstrapDTO, _ c: ConversationDTO, _ m: MessageDTO) -> some View {
         // Tanda 1.7: «Es hoy», completada, vencida y comentarios también van como la tarjeta de su evento o tarea.
-        if let gp = GG.actions(m) {
+        if let w = WelcomeCards.company(m) {
+            // CH102: llegó la primera persona de otra empresa (docs/VIRALIDAD-EMPRESAS.md).
+            CompanyWelcomeCard(message: m, payload: w, canPost: c.canPost)
+        } else if let g = WelcomeCards.group(m) {
+            // CH102: el grupo recién creado con otra empresa.
+            GroupWelcomeCard(message: m, payload: g)
+        } else if let gp = GG.actions(m) {
             // gg como chat (docs/GG-CHAT.md): lo que gg dejó listo; solo quien lo pidió confirma.
             GgActionsRow(message: m, payload: gp)
         } else if let mk = MailChatKind.parse(m.systemPayload) {
@@ -1453,9 +2106,8 @@ struct ConversationView: View {
 
     /// Menú de un mensaje (mismas acciones y orden que messageMenu de la web).
     @ViewBuilder
-    private func messageMenu(_ d: BootstrapDTO, _ c: ConversationDTO, _ m: MessageDTO) -> some View {
+    private func messageMenu(_ d: BootstrapDTO, _ c: ConversationDTO, _ m: MessageDTO, isPinned: Bool) -> some View {
         let mine = m.authorId == d.me.id
-        let isPinned = store.pins[conversationId]?.contains(m.id) == true
         // Asuntos y reuniones también en directos y multi (SPEC-v4 E); derivar sigue siendo de espacios.
         let canWork = c.canPost
         let myWsRole = d.workspaces.first { $0.id == c.workspaceId }?.myRole
@@ -1472,7 +2124,8 @@ struct ConversationView: View {
         if c.canPost {
             Button { startReply(m) } label: { Label(L("menu.reply"), systemImage: "arrowshape.turn.up.left") }
         }
-        if !mine && c.kind != .direct {
+        // Con un alias no hay a quién escribirle por aparte.
+        if !mine && c.kind != .direct && !m.isAnonymous {
             Button {
                 act { try await store.startPrivateReply(to: m) }
             } label: {
@@ -1502,7 +2155,17 @@ struct ConversationView: View {
             Button { MessageCopy.write(MessageCopy.body(m.visibleBody, attachments: m.attachments), store: store) } label: { Label(L("copy.message"), systemImage: "doc.on.doc") }
                 .disabled(MessageCopy.body(m.visibleBody, attachments: m.attachments).isEmpty)
         }
-        Button { UIPasteboard.general.string = "\(conversationLink(conversationId))?m=\(m.seq)"; store.show(L("toast.linkCopied")) } label: {
+        // Mantener presionada una foto abre este menú (el de la burbuja tapa el de la foto): «Copiar imagen» va aquí.
+        if !m.viewOnce, m.deletedAt == nil {
+            let images = m.attachments.filter(\.isImage)
+            ForEach(images, id: \.id) { a in
+                Button { Task { await ImageClipboard.copy(a, store: store) } } label: {
+                    Label(images.count > 1 ? "\(L("copy.image")) · \(a.name)" : L("copy.image"), systemImage: "photo.on.rectangle")
+                }
+                .accessibilityIdentifier("menu.copyImage.\(a.id)")
+            }
+        }
+        Button { UIPasteboard.general.string = conversationLink(conversationId, seq: m.seq); store.show(L("toast.linkCopied")) } label: {
             Label(L("menu.copyLink"), systemImage: "link")
         }
         Divider()
@@ -1530,8 +2193,8 @@ struct ConversationView: View {
         Menu {
             Button { sheet = .forward(m) } label: { Label(L("fwd.tiecoms"), systemImage: "bubble.left.and.bubble.right") }
             Divider()
-            let author = Naming.person(d, m.authorId)?.name ?? ""
-            let link = "\(conversationLink(conversationId))?m=\(m.seq)"
+            let author = Naming.author(d, m) ?? ""
+            let link = conversationLink(conversationId, seq: m.seq)
             let plain = "\(author): \(m.body)\n\n— \(Naming.title(d, c)) · chaggu\n\(link)"
             Button(L("fwd.whatsapp")) {
                 if let u = URL(string: "https://wa.me/?text=\(plain.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")") { openURL(u) }
@@ -1546,12 +2209,15 @@ struct ConversationView: View {
                 if let u = URL(string: "mailto:?subject=\(subject)&body=\(plain.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "")") { openURL(u) }
             }
         } label: { Label(L("menu.forward"), systemImage: "arrowshape.turn.up.right") }
-        if !mine {
+        if !mine && !store.isOwnAlias(m) {
             Divider()
             Button { sheet = .report(m) } label: { Label(L("safety.reportMessage"), systemImage: "flag") }
                 .accessibilityIdentifier("safety.reportMessage")
-            Button(role: .destructive) { blockUserId = m.authorId } label: { Label(L("safety.block"), systemImage: "person.slash") }
-                .accessibilityIdentifier("safety.block")
+            // La cuenta de los alias es una sola: bloquearla escondería lo de todos (el servidor tampoco lo acepta).
+            if !m.isAnonymous {
+                Button(role: .destructive) { blockUserId = m.authorId } label: { Label(L("safety.block"), systemImage: "person.slash") }
+                    .accessibilityIdentifier("safety.block")
+            }
         }
         if mine {
             Divider()
@@ -1572,17 +2238,35 @@ struct ConversationView: View {
         }
     }
 
+    /// El compositor en su propia sección (CH035): es la única vista que lee `draft`, el cursor y los adjuntos en
+    /// preparación, así que escribir ya no vuelve a evaluar la pantalla ni la lista de mensajes.
+    private func composerSection(_ d: BootstrapDTO, _ c: ConversationDTO) -> some View {
+        ChatSection {
+            composer(d, c)
+                .onChange(of: draft) { _, v in if v.isEmpty && gg.draftActive { gg.draftActive = false }; saveComposerDraft() }
+                .onChange(of: staged) { _, _ in saveComposerDraft() }
+                .onChange(of: stagedGifs) { _, _ in saveComposerDraft() }
+                .onChange(of: pendingVoice?.durationMs) { _, _ in saveComposerDraft() }
+        }
+    }
+
     @ViewBuilder
     private func composer(_ d: BootstrapDTO, _ c: ConversationDTO) -> some View {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         VStack(spacing: 0) {
+            if c.anonAllowed && editing == nil {
+                Label(L("cm.anonPhone"), systemImage: "theatermasks")
+                    .font(.caption).foregroundStyle(Theme.textSecondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 14).padding(.top, 6)
+                    .accessibilityIdentifier("composer.anonPhone")
+            }
             if let pr = store.privateReplies[conversationId] {
                 ContextBar(icon: "lock.bubble", title: L("preply.bar", ["name": pr.author ?? ""]),
                            detail: "«\(excerpt(pr.excerpt, 100))»", cancelLabel: L("preply.cancel")) { store.privateReplies[conversationId] = nil }
                     .accessibilityIdentifier("composer.privateReplyBar")
             }
             if let r = replyTo {
-                ContextBar(icon: "arrowshape.turn.up.left", title: L("reply.to", ["name": Naming.person(d, r.authorId)?.name ?? ""]),
+                ContextBar(icon: "arrowshape.turn.up.left", title: L("reply.to", ["name": Naming.author(d, r) ?? ""]),
                            detail: excerpt(MailText.quoteText(kind: r.kind, body: r.body), 100), cancelLabel: L("reply.cancel")) { replyTo = nil }
                     .accessibilityIdentifier("composer.replyBar")
             }
@@ -1633,15 +2317,18 @@ struct ConversationView: View {
                 }.padding(.horizontal, 12)
             }
             if gg.draftActive { GgDraftBar { gg.draftActive = false } }
-            if let b = gg.bubbles, !b.isEmpty {
-                GgReplyBubbles(drafts: b, onPick: { putGgDraft($0.text); gg.bubbles = nil }, onClose: { gg.bubbles = nil })
-            } else if !embedded && !gg.draftActive && editing == nil && !commenting && store.ggSide.available != false && !ggPillHidden
+            if gg.reply.open && editing == nil && !commenting {
+                GgReplyPanel(state: gg.reply, now: ggReplyTarget(d), compact: composerFocused,
+                             onPick: { putGgDraft($0.text); gg.reply.open = false },
+                             onLoad: { loadGgReply(tone: $0) }, onConsent: allowGgReply,
+                             onClose: { withAnimation(.easeOut(duration: 0.18)) { gg.reply.open = false } })
+            } else if !embedded && !search.active && !gg.draftActive && editing == nil && !commenting && store.ggSide.available != false && !ggPillHidden
                         // En el propio chat con gg la píldora sobra: ya se le está hablando a gg.
                         && !(c.kind == .direct && c.memberIds.contains(GG.id)) {
                 // 1.7.13: la entrada a gg de este chat (salió de la cabecera). Ocupa su propia fila del compositor:
                 // empuja los mensajes hacia arriba en vez de taparlos, y el aviso de descanso va debajo, aparte.
-                GgAskPill(source: ggSource, loading: gg.loadingBubbles, onOpen: { gg.open = true },
-                          onHide: hideGgPill)
+                GgAskPill(source: ggSource, onOpen: { gg.open = true }, onHide: hideGgPill,
+                          onReply: store.ggSide.available == true && ggReplyTarget(d) != nil ? openGgReply : nil)
             }
             if showQuickReplies(d, c) {
                 SideQuickReplies(onSend: { store.send(conversationId, body: $0) }, onAskOther: { addingToSide = true })
@@ -1649,8 +2336,8 @@ struct ConversationView: View {
             if let issueId = c.sideIssueId { SideIssueStrip(sideId: c.id, issueId: issueId) }
             ScheduledStrip(conversationId: conversationId) { showScheduled = true }
             SleepNoticeBar(conversation: c, typing: !trimmed.isEmpty && editing == nil, onSchedule: scheduleDraft)
-            StagedAttachments(staged: $staged, progress: uploadProgress)
-            StagedGifs(items: $stagedGifs).disabled(uploading)
+            StagedAttachments(staged: bind.staged, progress: uploadProgress)
+            StagedGifs(items: bind.stagedGifs).disabled(uploading)
             if let v = failedVoice {
                 // La nota no se subió: queda aquí para reintentar o descartar.
                 HStack(spacing: 10) {
@@ -1673,7 +2360,7 @@ struct ConversationView: View {
                 } else {
                 // «＋»: fotos, archivos y, aparte, evento o asunto del chat.
                 if editing == nil && !commenting {
-                    AttachButton(staged: $staged, otherStagedCount: stagedGifs.count, onEvent: embedded ? nil : { sheet = .newEvent(nil) },
+                    AttachButton(staged: bind.staged, otherStagedCount: stagedGifs.count, onEvent: embedded ? nil : { sheet = .newEvent(nil) },
                                  onIssue: embedded || !canOpenIssues ? nil : { sheet = .newIssue(nil) },
                                  onMeeting: embedded ? nil : { now in sheet = .meeting(now: now) },
                                  // Correo en el chat (docs/CORREO.md): ＋ › Correo con este chat como destino; WhatsApp va a su pantalla.
@@ -1684,15 +2371,15 @@ struct ConversationView: View {
                                  },
                                  onGifs: { pickingGifs = true },
                                  // ✨ 3 respuestas de gg sobre la caja si el último mensaje es de la otra persona (solo al pedirlas).
-                                 onReplyIdeas: trimmed.isEmpty && !gg.loadingBubbles && store.ggSide.available == true && lastIsFromOther(d) ? { loadReplyBubbles() } : nil,
+                                 onReplyIdeas: !gg.reply.open && editing == nil && !commenting && store.ggSide.available == true && ggReplyTarget(d) != nil ? openGgReply : nil,
                                  formatting: composerFormatting) { store.show($0) }
                         .disabled(uploading)
                 }
-                if editing == nil && !commenting && !embedded { ViewOnceToggle(on: $viewOnceNext) }
+                if editing == nil && !commenting && !embedded { ViewOnceToggle(on: bind.viewOnceNext) }
                 // 1.7.13: la ✨ de «Ideas de respuesta» ya no sale sola en la barra (era redundante con la píldora gg);
                 // vive en el menú del «＋».
                 // UITextView: tokens resaltados, cursor real y retroceso que borra el token entero.
-                ComposerTextView(text: $draft, mentions: $draftMentions, cursor: $draftCursor, focused: $composerFocused,
+                ComposerTextView(text: bind.draft, mentions: bind.draftMentions, cursor: bind.draftCursor, focused: bind.composerFocused,
                                  placeholder: composerPlaceholder(d, c), accessibilityLabel: L("chat.composerLabel"),
                                  onChange: { new in if !new.isEmpty && editing == nil { store.userIsTyping(conversationId) } },
                                  onPasteAttachments: editing == nil && !commenting && !recorder.isActive && !uploading ? { stagePasted($0) } : nil,
@@ -1704,7 +2391,7 @@ struct ConversationView: View {
                         }
                     }
                     .background(RoundedRectangle(cornerRadius: 20).fill(Theme.background))
-                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.textSecondary.opacity(0.25)))
+                    .overlay(RoundedRectangle(cornerRadius: 20).stroke(Theme.textSecondary.opacity(0.25)).allowsHitTesting(false))
                 }
                 // Compositor vacío: micrófono (mantener pulsado para grabar). Con texto o adjuntos: enviar.
                 if editing == nil && !commenting && trimmed.isEmpty && staged.isEmpty && stagedGifs.isEmpty && !uploading && pendingVoice == nil && failedVoice == nil && recorder.state != .locked {
@@ -1733,9 +2420,9 @@ struct ConversationView: View {
             .padding(.horizontal, 12).padding(.vertical, 8)
         }
         .background(Theme.surface.ignoresSafeArea(edges: .bottom))
-        .sheet(isPresented: $pickingSchedule) { PickWhenSheet(onPick: scheduleDraft) }
-        .sheet(isPresented: $showScheduled) { ScheduledSheet(conversationId: conversationId) }
-        .sheet(isPresented: $pickingGifs) {
+        .sheet(isPresented: bind.pickingSchedule) { PickWhenSheet(onPick: scheduleDraft) }
+        .sheet(isPresented: bind.showScheduled) { ScheduledSheet(conversationId: conversationId) }
+        .sheet(isPresented: bind.pickingGifs) {
             GifMemePicker(onGif: { item in
                 guard staged.count + stagedGifs.count < AttachmentRules.maxPerMessage else { store.show(L("att.max", ["n": AttachmentRules.maxPerMessage])); return }
                 if !stagedGifs.contains(where: { $0.id == item.id }) { stagedGifs.append(item) }
@@ -1763,6 +2450,7 @@ struct ConversationView: View {
         // El texto tal cual (como al enviar): los offsets de las menciones se cuentan sobre él.
         let body = draft
         guard !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if store.needsNameConsent(conversationId) { return store.withName(conversationId) { scheduleDraft(at) } }
         let ms = draftMentions, reply = replyTo?.id
         draft = ""; draftMentions = []; replyTo = nil
         Task {
@@ -1792,9 +2480,13 @@ struct ConversationView: View {
             do {
                 let a = try await store.api.uploadVoiceNote(conversationId, data: voice.data, durationMs: voice.durationMs, waveform: voice.waveform, aiConsent: aiConsent)
                 guard session == store.sessionStamp, !Task.isCancelled else { return }
-                store.send(conversationId, body: "", replyTo: voice.replyTo, attachments: [a], topicId: voice.topicId, viewOnce: voice.viewOnce)
-                pendingVoice = nil; failedVoice = nil; saveComposerDraft()
-                replyTo = nil
+                // Con «no», la nota queda guardada para enviarla o descartarla.
+                pendingVoice = nil; failedVoice = voice
+                store.withName(conversationId, {
+                    store.send(conversationId, body: "", replyTo: voice.replyTo, attachments: [a], topicId: voice.topicId, viewOnce: voice.viewOnce)
+                    failedVoice = nil; saveComposerDraft()
+                    replyTo = nil
+                }, no: { saveComposerDraft() })
             } catch {
                 guard session == store.sessionStamp else { return }
                 pendingVoice = nil; failedVoice = voice; saveComposerDraft()
@@ -1808,7 +2500,7 @@ struct ConversationView: View {
     private var ggSource: String { GgSource.conversation(conversationId) }
 
     private func ggQuote(_ d: BootstrapDTO, _ m: MessageDTO) -> GgQuote {
-        GgQuote(id: m.id, author: Naming.person(d, m.authorId)?.name ?? "", text: excerpt(m.body, 200))
+        GgQuote(id: m.id, author: Naming.author(d, m) ?? "", text: excerpt(m.body, 200))
     }
 
     private func toggleSelected(_ id: String) {
@@ -1821,23 +2513,61 @@ struct ConversationView: View {
         return last.authorId != d.me.id
     }
 
-    /// Elegir no es enviar: el texto cae en el compositor como «Borrador de gg».
+    /// Elegir no es enviar: el texto cae en el compositor como «Borrador de gg». Si había algo escrito, se puede recuperar.
     private func putGgDraft(_ text: String) {
+        let before = (text: draft, mentions: draftMentions, fromGg: gg.draftActive), wasEditing = editing != nil
         editing = nil
         draft = text
         draftMentions = []
         draftCursor = (text as NSString).length
         gg.draftActive = true
         composerFocused = true
+        guard !wasEditing, before.text != text, !before.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        store.show(L("ggs.replaced"), undo: {
+            draft = before.text; draftMentions = before.mentions; draftCursor = (before.text as NSString).length
+            gg.draftActive = before.fromGg
+        })
     }
 
-    private func loadReplyBubbles() {
-        gg.loadingBubbles = true
+    /// A quién se le respondería: el mensaje al que ya estoy respondiendo o el último, si es de otra persona.
+    private func ggReplyTarget(_ d: BootstrapDTO) -> GgReplyState.Target? {
+        let chosen = replyTo.flatMap { $0.authorId != d.me.id && !$0.isSystem ? $0 : nil }
+        guard let m = chosen ?? store.conversations[conversationId]?.messages.last(where: { !$0.isSystem && $0.deletedAt == nil }), m.authorId != d.me.id else { return nil }
+        return GgReplyState.Target(id: m.id, author: Naming.author(d, m) ?? "", text: L10n.messagePreview(m), chosen: chosen != nil)
+    }
+
+    private func openGgReply() {
+        guard let d = store.data else { return }
+        withAnimation(.easeOut(duration: 0.18)) { gg.reply.open = true }
+        if gg.reply.stale(for: ggReplyTarget(d)) { loadGgReply() }
+    }
+
+    private func loadGgReply(tone: String? = nil) {
+        guard let d = store.data else { return }
+        let to = ggReplyTarget(d) ?? gg.reply.to, session = store.sessionStamp
+        gg.reply.turn += 1
+        let turn = gg.reply.turn
+        gg.reply.to = to; gg.reply.tone = tone; gg.reply.busy = true; gg.reply.error = nil; gg.reply.needConsent = false
         Task {
-            defer { gg.loadingBubbles = false }
-            do { gg.bubbles = try await store.ggSideReplyForMe(ggSource, record: false) }
-            catch let e as ApiRequestError where e.needsAIConsent { gg.open = true }
-            catch { store.show(L("ggs.error")) }
+            var drafts: [GgDraft]?, failure: Error?
+            do {
+                let quotes = to.map { $0.chosen ? [GgQuote(id: $0.id, author: $0.author, text: $0.text)] : [] } ?? []
+                drafts = try await store.ggSideReplyForMe(ggSource, tone: tone, quotes: quotes, record: false)
+            } catch { failure = error }
+            // Una respuesta vieja (otro mensaje, otro tono, otra cuenta) no pisa lo que se ve.
+            guard turn == gg.reply.turn, session == store.sessionStamp else { return }
+            gg.reply.busy = false
+            if let drafts { gg.reply.drafts = drafts; Haptics.tap() } else if let e = failure as? ApiRequestError, e.needsAIConsent { gg.reply.needConsent = true; composerFocused = false }
+            else if let failure { gg.reply.error = L10n.errorText(failure) }
+        }
+    }
+
+    /// «Permitir» en el mismo panel: guarda el permiso y sigue con lo que se había pedido.
+    private func allowGgReply() {
+        gg.reply.needConsent = false; gg.reply.busy = true
+        Task {
+            do { try await store.ggSideGrantConsent(); loadGgReply(tone: gg.reply.tone) }
+            catch { gg.reply.busy = false; gg.reply.error = L10n.errorText(error) }
         }
     }
 
@@ -1859,6 +2589,14 @@ struct ConversationView: View {
             draft = saved.text; draftMentions = saved.mentions; staged = saved.files; stagedGifs = saved.gifs
             if let v = saved.voice { pendingVoice = PendingVoiceSend(data: v.data, durationMs: v.durationMs, waveform: v.waveform, replyTo: v.replyTo, topicId: v.topicId, viewOnce: v.viewOnce, aiConsent: v.aiConsent) }
         }
+    }
+    /// «Me interesa» en lo que ofrece una empresa: el chat se abre con el texto escrito y sin enviarlo. Espera al borrador
+    /// guardado para no reemplazarlo: va después de lo que ya hubiera.
+    private func putPrefill() {
+        guard !embedded, draftFileURL != nil, editing == nil, let text = store.takePrefill(conversationId, after: draft) else { return }
+        draft = text
+        draftCursor = (text as NSString).length
+        composerFocused = true
     }
     private func saveComposerDraft(immediate: Bool = false) {
         guard !embedded, editing == nil, !commenting, let url = draftFileURL else { return }
@@ -1883,7 +2621,10 @@ struct ConversationView: View {
         let body = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard draft.utf16.count <= LongMessageRules.maxUTF16 else { store.show(L("long.toFileHint")); return }
         guard !body.isEmpty || !staged.isEmpty || !stagedGifs.isEmpty, !uploading else { return }
+        gg.reply.open = false
         guard staged.count + stagedGifs.count <= AttachmentRules.maxPerMessage else { store.show(L("att.max", ["n": AttachmentRules.maxPerMessage])); return }
+        // Antes de vaciar la caja o subir nada: donde se puede escribir en anónimo, primero digo que va con mi nombre.
+        if editing == nil, store.needsNameConsent(conversationId) { return store.withName(conversationId) { submit() } }
         if let ce = commentingEvent {
             guard !body.isEmpty else { return }
             commentingEvent = nil
@@ -1958,11 +2699,14 @@ struct ConversationView: View {
                     }
                 }
                 guard store.sessionStamp == session else { return }
-                guard store.send(conversationId, body: GifMediaRules.body(text, attributions: attributions), replyTo: reply, attachments: done, mentions: ms, topicId: topic, viewOnce: vo) != nil else { viewOnceNext = vo; return }
-                staged = []; stagedGifs = []; uploadedFiles = [:]; uploadedGifs = [:]
-                draftMentions = []
-                draft = ""
-                replyTo = nil
+                // Si mientras subían se volvió a necesitar el sí (se salió de la app), se pregunta; con «no», todo sigue en la caja.
+                store.withName(conversationId, {
+                    guard store.send(conversationId, body: GifMediaRules.body(text, attributions: attributions), replyTo: reply, attachments: done, mentions: ms, topicId: topic, viewOnce: vo) != nil else { viewOnceNext = vo; return }
+                    staged = []; stagedGifs = []; uploadedFiles = [:]; uploadedGifs = [:]
+                    draftMentions = []
+                    draft = ""
+                    replyTo = nil
+                }, no: { viewOnceNext = vo })
             }
             return
         }
@@ -2067,23 +2811,35 @@ struct EventCard: View {
     }
 }
 
+extension VerticalAlignment {
+    /// Donde empieza la burbuja, debajo del nombre: ahí se alinea la foto de quien escribe.
+    private enum BubbleTop: AlignmentID { static func defaultValue(in d: ViewDimensions) -> CGFloat { d[.top] } }
+    static let bubbleTop = VerticalAlignment(BubbleTop.self)
+}
+
 struct MessageBubble: View {
     /// Emojis solos (1 a 3): 40 pt que escalan con Dynamic Type y con el tamaño del texto de la app.
     @ScaledMetric(relativeTo: .body) private var jumboSize: CGFloat = 40
     enum Status { case sending, failed }
     /// Columna del avatar a la izquierda de las burbujas ajenas (grupos, chats grupales, laterales).
-    enum Leading { case none, spacer, person(name: String, photo: String?, id: String, agent: Bool) }
+    enum Leading { case none, spacer, person(name: String, photo: String?, id: String, agent: Bool), alias(AnonAliasDTO) }
     var text: String
     var leading: Leading = .none
     var authorColor: Color? = nil
     var time: String
     var mine: Bool
     var author: (name: String, org: String?)?
+    /// Lo que hace en el grupo (`MemberTags.shown`): va junto al nombre, después de su institución.
+    var role: String? = nil
     /// Id del autor: tocar su nombre o su foto abre su ficha («Enviar mensaje»), como tocar una mención.
     var authorId: String? = nil
+    /// Su empresa: tocar su nombre abre el perfil de ella.
+    var companyId: String? = nil
     var status: Status?
     var italic: Bool
     var quote: (author: String, text: String)? = nil
+    /// Tocar la cita lleva al mensaje citado (CH035). nil = sin gesto.
+    var onQuote: (() -> Void)? = nil
     var forwardedLabel: String? = nil
     var merged: String? = nil
     var pinned = false
@@ -2102,7 +2858,9 @@ struct MessageBubble: View {
     /// Tema del mensaje (etiqueta junto a la hora) y «tema puesto por X» si no fue el autor.
     var topic: TopicDTO? = nil
     var topicBy: String? = nil
-    @Environment(\.openURL) private var openURL
+    /// Enlaces y menciones: la referencia estable del chat (CH035), no `openURL` del entorno (ver `ChatLinkOpener`).
+    @Environment(\.chatOpenURL) private var chatOpenURL
+    private func openURL(_ url: URL) { if let chatOpenURL { chatOpenURL.open(url) } else { UIApplication.shared.open(url) } }
     /// Mensaje muy largo (1.7.1): plegado a `LongText.collapsedLines` con «Ver más».
     @State private var expanded = false
     @State private var reading = false
@@ -2111,31 +2869,31 @@ struct MessageBubble: View {
 
     var body: some View {
         let _ = PerfCounters.bump("chat.bubble.body")
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .bubbleTop, spacing: 8) {
             if mine { Spacer(minLength: 48) }
             switch leading {
             case .none: EmptyView()
             case .spacer: Color.clear.frame(width: 28, height: 1)
             case .person(let name, let photo, let id, let agent):
                 Avatar(name: name, org: nil, isAgent: agent, size: 28, photo: photo, fill: PersonColor.fill(id))
-                    .padding(.top, author != nil ? 16 : 0)
+                    .alignmentGuide(.bubbleTop) { $0[.top] + (author != nil ? 3 : 0) }
                     .contentShape(Rectangle())
                     .onTapGesture { openPerson(id) }
                     .accessibilityAddTraits(.isButton)
                     .accessibilityLabel(name)
                     .accessibilityIdentifier("msg.authorPhoto.\(id)")
+            // Un alias no es una persona: su cara no abre ficha, directo ni llamada.
+            case .alias(let alias):
+                AliasFace(alias: alias, size: 28).alignmentGuide(.bubbleTop) { $0[.top] + (author != nil ? 3 : 0) }
             }
             VStack(alignment: mine ? .trailing : .leading, spacing: 3) {
                 if let author {
-                    HStack(spacing: 4) {
-                        Text(author.name).font(.caption.weight(.semibold)).foregroundStyle(authorColor ?? Theme.textPrimary)
-                        if let org = author.org { Text("· \(org)").font(.caption).foregroundStyle(Theme.textSecondary) }
+                    AuthorHeader(name: author.name, org: author.org, role: role, color: authorColor ?? Theme.textPrimary, authorId: authorId, companyId: companyId) {
+                        if let companyId, let u = URL(string: "chaggu-company://\(companyId)") { openURL(u) } else if let authorId { openPerson(authorId) }
                     }
-                    .lineLimit(1)
                     .padding(.horizontal, 4)
                     .contentShape(Rectangle())
                     .onTapGesture { if let authorId { openPerson(authorId) } }
-                    .accessibilityIdentifier("msg.author.\(authorId ?? "")")
                 }
                 VStack(alignment: .leading, spacing: 6) {
                     if let forwardedLabel {
@@ -2151,6 +2909,10 @@ struct MessageBubble: View {
                         .foregroundStyle(mine ? Color.white.opacity(0.92) : Theme.textSecondary)
                         .padding(.leading, 8)
                         .overlay(alignment: .leading) { Rectangle().fill(mine ? Color.white.opacity(0.7) : Theme.orange).frame(width: 3) }
+                        .contentShape(Rectangle())
+                        .gesture(TapGesture().onEnded { onQuote?() }, including: onQuote != nil ? .all : .subviews)
+                        .accessibilityIdentifier("msg.quote.\(messageId ?? "")")
+                        .accessibilityAddTraits(onQuote != nil ? .isButton : [])
                     }
                     if let merged {
                         Label(merged, systemImage: "arrow.uturn.backward").font(.caption.weight(.semibold))
@@ -2219,6 +2981,7 @@ struct MessageBubble: View {
                     }
                 }
                 .anchorPreference(key: SideAnchorKey.self, value: .bounds) { sideAnchor ? ["anchor": $0] : [:] }
+                .alignmentGuide(.bubbleTop) { $0[.top] }
                 HStack(spacing: 4) {
                     if pinned { Image(systemName: "pin.fill").foregroundStyle(Theme.accentText) }
                     switch status {
@@ -2241,8 +3004,12 @@ struct MessageBubble: View {
         .accessibilityActions {
             // Con VoiceOver la burbuja es un solo elemento: los enlaces se abren como acciones.
             if linkify {
-                ForEach(Array(Linkify.links(in: text).prefix(3).enumerated()), id: \.offset) { _, l in
-                    Button(L("link.open", ["host": l.url.host ?? l.url.absoluteString])) { openURL(l.url) }
+                ForEach(Array(Linkify.messageLinks(in: text, mentions: mentions).enumerated()), id: \.offset) { _, l in
+                    if let contact = MessageContact.from(l.url) {
+                        Button(L("contact.actions", ["value": contact.value])) { openURL(l.url) }
+                    } else {
+                        Button(L("link.open", ["host": l.url.host ?? l.url.absoluteString])) { openURL(l.url) }
+                    }
                 }
             }
         }
@@ -2250,6 +3017,8 @@ struct MessageBubble: View {
 
     /// La ficha de la persona (la abre el chat que maneja `chaggu-mention://`, igual que al tocar una mención).
     private func openPerson(_ id: String) {
+        // Detrás de un alias no hay ficha que abrir. Un mensaje guardado por una versión anterior llega sin `anon`.
+        guard id != AnonAliasDTO.userId else { return }
         if let u = URL(string: "chaggu-mention://\(id)") { openURL(u) }
     }
 
@@ -2264,7 +3033,7 @@ struct MessageBubble: View {
 
     private var a11yLabel: String {
         var parts: [String] = []
-        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, author.org].compactMap { $0 }.joined(separator: ", ")) }
+        if mine { parts.append(L("a11y.you")) } else if let author { parts.append([author.name, author.org, role].compactMap { $0 }.joined(separator: ", ")) }
         if let forwardedLabel { parts.append(forwardedLabel) }
         if let quote { parts.append(L("reply.to", ["name": quote.author]) + ": " + quote.text) }
         if let merged { parts.append(merged) }
@@ -2341,9 +3110,41 @@ enum LongText {
     }
 }
 
+/// Apertura de un chat (CH035): las cargas que no hacen falta para pintarlo esperan a que acabe la transición.
+enum ChatOpenRule {
+    static let settle: TimeInterval = 0.45
+}
+
 enum ChatStackRule {
     /// `-TCLazyAbove <n>` (pruebas) fuerza la pila perezosa con menos filas.
     static let lazyAbove: Int = UserDefaults.standard.object(forKey: "TCLazyAbove") != nil ? UserDefaults.standard.integer(forKey: "TCLazyAbove") : 200
+    /// Un chat abierto con pila normal solo pasa a la perezosa al superar `lazyAbove * hardFactor` filas (CH035).
+    static let hardFactor = 4
+}
+
+/// Dice cuánto mide la barra de abajo del chat, para que el aviso con «Deshacer» salga encima (AppStore.chatBar).
+private struct LiftsToast: ViewModifier {
+    @Environment(AppStore.self) private var store
+    let id: String
+    func body(content: Content) -> some View {
+        content
+            .background(GeometryReader { g in
+                Color.clear
+                    .onAppear { store.chatBar = .init(id: id, height: g.size.height) }
+                    .onChange(of: g.size.height) { _, h in store.chatBar = .init(id: id, height: h) }
+            })
+            .onDisappear { if store.chatBar?.id == id { store.chatBar = nil } }
+    }
+}
+
+/// Avisa si el dedo (o su impulso) está moviendo la lista. En iOS 17 no hay cómo saberlo.
+private struct ChatScrollPhase: ViewModifier {
+    let onChange: (Bool) -> Void
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollPhaseChange { _, phase in onChange(phase == .tracking || phase == .interacting || phase == .decelerating) }
+        } else { content }
+    }
 }
 
 struct ChatStack<Content: View>: View {
@@ -2451,7 +3252,6 @@ struct GgChatState {
     var reminder: GgPrefill?
     /// El texto del compositor lo puso gg (se edita y se envía a mano).
     var draftActive = false
-    /// Las 3 burbujitas de respuesta (solo tras tocar ✨).
-    var bubbles: [GgDraft]?
-    var loadingBubbles = false
+    /// «Responder por mí» encima de la caja (solo tras tocarlo).
+    var reply = GgReplyState()
 }

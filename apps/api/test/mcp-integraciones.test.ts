@@ -211,6 +211,77 @@ describe('datos completos', () => {
   });
 });
 
+describe('lectura directa de WhatsApp por teléfono', () => {
+  const phone = '+57 300 111 0001';
+  let t: string;
+  beforeAll(async () => {
+    t = await mkToken(danny, { name: 'Lectura directa', scopes: ['whatsapp:read'], waAccountIds: [biz.id] });
+  });
+  const read = (args: object) => tool(t, 'read_whatsapp', args);
+
+  it('devuelve las mismas páginas por ID o etiqueta de cuenta y conserva los mensajes sin leer', async () => {
+    const unread = async () => (await pool.query('SELECT unread FROM wa_chats WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT])).rows[0].unread;
+    const setUnread = (n: number) => pool.query('UPDATE wa_chats SET unread = $3 WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT, n]);
+    const previous = await unread();
+    await setUnread(3);
+    try {
+      const chat = `${biz.id}|${BIZ_CLIENT}`;
+      const byChat = (await read({ chat, limit: 1 })).structuredContent;
+      const first = (await read({ phone, account: biz.id, limit: 1 })).structuredContent;
+      expect(first).toEqual(byChat);
+      expect(first.hasMore).toBe(true);
+      const next = (await read({ phone, account: 'Xertify', limit: 1, cursor: first.nextCursor })).structuredContent;
+      expect(next).toEqual((await read({ chat, limit: 1, cursor: byChat.nextCursor })).structuredContent);
+      expect(next.messages[0].id).not.toBe(first.messages[0].id);
+      expect(await unread()).toBe(3);
+    } finally {
+      await setUnread(previous);
+    }
+  });
+
+  it('no revela cuentas ajenas o no autorizadas ni crea chats para números desconocidos', async () => {
+    const chats = async () => (await pool.query(
+      'SELECT account_id, jid FROM wa_chats WHERE account_id = ANY($1) ORDER BY account_id, jid',
+      [[biz.id, personal.id, evaBiz.id]])).rows;
+    const before = await chats();
+    for (const args of [
+      { account: evaBiz.id, phone: '573005550000' },
+      { account: personal.id, phone: '573009990000' },
+      { account: personal.id, phone },
+      { account: biz.id, phone: '573100001236' },
+    ]) {
+      expect(await read(args)).toMatchObject({ isError: true, structuredContent: { error: { code: 'not_found' } } });
+    }
+    expect(await chats()).toEqual(before);
+  });
+
+  it('distingue privacidad pendiente de un contacto inexistente', async () => {
+    await pool.query('UPDATE wa_accounts SET privacy_synced_at = NULL WHERE id = $1', [biz.id]);
+    try {
+      expect(await read({ phone, account: biz.id })).toMatchObject({
+        isError: true, structuredContent: { error: { code: 'privacy_syncing' } },
+      });
+    } finally {
+      await pool.query('UPDATE wa_accounts SET privacy_synced_at = now() WHERE id = $1', [biz.id]);
+    }
+  });
+
+  it('rechaza chat y phone juntos y pide cuenta si dos cuentas autorizadas tienen el mismo contacto', async () => {
+    const both = await mkToken(danny, { name: 'Lectura en dos cuentas', scopes: ['whatsapp:read'], waAccountIds: [biz.id, personal.id] });
+    const badRequest = { isError: true, structuredContent: { error: { code: 'bad_request' } } };
+    expect(await read({ chat: 'Coopcentral', phone })).toMatchObject(badRequest);
+    await pool.query('INSERT INTO wa_chats (account_id, jid, is_group) VALUES ($1, $2, false)', [personal.id, BIZ_CLIENT]);
+    try {
+      expect(await tool(both, 'read_whatsapp', { phone })).toMatchObject(badRequest);
+      expect((await tool(both, 'read_whatsapp', { phone, account: personal.id })).structuredContent.messages).toEqual([]);
+      // Para el token de una sola cuenta el contacto sigue siendo inequívoco.
+      expect((await read({ phone })).structuredContent.chat.chat).toBe(`${biz.id}|${BIZ_CLIENT}`);
+    } finally {
+      await pool.query('DELETE FROM wa_chats WHERE account_id = $1 AND jid = $2', [personal.id, BIZ_CLIENT]);
+    }
+  });
+});
+
 describe('enviar mejor', () => {
   it('send_whatsapp a un número nuevo con idempotency_key envía una sola vez', async () => {
     const t = await mkToken(danny, { name: 'ChatGPT ferreterías', waAccountIds: [personal.id] });

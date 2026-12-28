@@ -184,9 +184,36 @@ function historyPage(c: any, q: { since?: string; before?: string; kinds?: strin
     beforeId: null, kinds: requestedKinds ?? [], opposite: (since !== null ? before : since) as string | null };
 }
 
+type WaDestination = { chat?: string; phone?: string; account?: string };
+
+/** Resolve only contacts already shared for reading. Never call the send path that creates new chats. */
+async function readTarget(ctx: McpCtx, a: WaDestination) {
+  if (!!a.chat === !!a.phone) throw badRequest('Indica exactamente uno de chat o phone');
+  const selector = a.account;
+  const accountMatches = (id: string, label: string) => !selector || id === selector || label.toLowerCase() === selector.toLowerCase();
+  const explicitId = a.chat?.includes('|') ? a.chat.split('|')[0] : undefined;
+  if (selector || explicitId || a.phone) {
+    const accounts = (await allowedAccounts(ctx)).filter(x => accountMatches(x.id, x.label) && (!explicitId || x.id === explicitId));
+    if (selector && accounts.length > 1) throw badRequest('Indica el identificador exacto de la cuenta de WhatsApp');
+    if (accounts.length === 1 && accounts[0]!.status === 'connected' && !accounts[0]!.privacy_ready) {
+      throw waError('privacy_syncing', 'WhatsApp está sincronizando la privacidad de esta cuenta. Reintenta la lectura cuando privacyReady sea true.', 409);
+    }
+  }
+  if (a.phone) {
+    const rows = await contactsByPhone(ctx, normPhone(a.phone), pool);
+    const matches = rows.filter(r => accountMatches(r.account_id, r.account_label));
+    if (matches.length > 1) throw badRequest('Ese teléfono aparece en varias cuentas. Indica account.');
+    if (!matches.length) throw notFound('Chat');
+    return matches[0];
+  }
+  const chat = await findChat(ctx, a.chat!);
+  if (!accountMatches(chat.account_id, chat.account_label)) throw notFound('Chat');
+  return chat;
+}
+
 /** Authorized PN/LID history, de-duplicated before filtering/pagination. */
-export async function readChat(ctx: McpCtx, ref: string, q: { limit: number; since?: string; before?: string; cursor?: string; kinds?: string[] }) {
-  const c = await findChat(ctx, ref);
+export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: { limit: number; since?: string; before?: string; cursor?: string; kinds?: string[] }) {
+  const c = await readTarget(ctx, typeof ref === 'string' ? { chat: ref } : ref);
   if (q.cursor !== undefined) {
     const cursor = parseBoundary(q.cursor);
     if (!cursor || typeof cursor === 'string' || q.since !== undefined || q.before !== undefined) {
@@ -240,14 +267,20 @@ export async function readChat(ctx: McpCtx, ref: string, q: { limit: number; sin
 }
 
 /** One authorized logical contact per account, even if WhatsApp uses several LIDs. */
-export async function findByPhone(ctx: McpCtx, raw: string, db: Db = pool) {
-  const d = normPhone(raw), pn = `${d}@s.whatsapp.net`;
+async function contactsByPhone(ctx: McpCtx, digits: string, db: Db) {
+  const pn = `${digits}@s.whatsapp.net`;
   // Acota antes de agregar los mensajes y alias de todos los contactos de la cuenta.
   const byPhone = `AND (c.jid=$3 OR EXISTS (SELECT 1 FROM wa_jid_alias j WHERE j.account_id=c.account_id AND j.lid=c.jid AND j.pn=$3))`;
   const { rows } = await db.query(`WITH ${logicalChatsCte(byPhone)}
     SELECT c.*, (SELECT k.push_name FROM wa_contacts k WHERE k.account_id = c.account_id AND k.jid = $3) AS push_name
     FROM logical_chats c WHERE NOT c.is_group AND c.logical_jid = $3
     ORDER BY c.last_message_at DESC NULLS LAST, c.account_id`, [ctx.userId, ctx.waAccountIds, pn]);
+  return rows;
+}
+
+export async function findByPhone(ctx: McpCtx, raw: string, db: Db = pool) {
+  const d = normPhone(raw);
+  const rows = await contactsByPhone(ctx, d, db);
   return { phone: `+${d}`, chats: rows.map((r) => ({ ...mapChat(r, false), pushName: r.push_name ?? null })) };
 }
 
@@ -317,7 +350,6 @@ function checkSendAccount(account: { id: string; label: string; send_enabled: bo
   if (!account.privacy_ready) throw new ApiError(409, 'privacy_syncing', 'WhatsApp está sincronizando la privacidad de esta cuenta. No se encoló el mensaje. Reintenta con los mismos datos y la misma idempotency_key.', { accountId: account.id });
 }
 
-type WaDestination = { chat?: string; phone?: string; account?: string };
 export async function target(ctx: McpCtx, a: WaDestination, db: Db = pool, direct = false) {
   const accounts = await allowedAccounts(ctx, db);
   const usable = accounts.filter((x) => !a.account || x.id === a.account || x.label.toLowerCase() === a.account.toLowerCase());

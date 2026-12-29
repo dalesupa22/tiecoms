@@ -65,8 +65,9 @@ describe('WhatsApp provider contact proof', () => {
     const sock=socket(await decodeBinaryNode(encodeBinaryNode(answer)));
     expect(await verifyProviderPair(sock,pn,lid,alive,undefined,'directory')).toBe('confirmed');
     const q=sock.executeUSyncQuery.mock.calls[0]![0];
-    expect(q.protocols.map(p=>p.getQueryElement())).toEqual([{tag:'contact',attrs:{addressing_mode:'lid'}}]);
-    expect(q.users).toEqual([{phone:'+12025550123@c.us'}]);
+    expect(q.protocols.map(p=>p.getQueryElement())).toEqual([{tag:'contact',attrs:{}}]);
+    expect(q.users).toEqual([{phone:'+12025550123'}]);
+    expect(q.protocols[0]!.getUserElement(q.users[0]!)).toEqual({tag:'contact',attrs:{},content:'+12025550123'});
     for(const bad of [
       {...row,attrs:{jid:lid}},{...row,attrs:{jid:pn}},
       {...row,attrs:{jid:lid,pn_jid:'12025550124@s.whatsapp.net'}},

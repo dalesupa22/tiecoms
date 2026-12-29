@@ -1,0 +1,33 @@
+diff --git a/node_modules/baileys/lib/Socket/chats.js b/node_modules/baileys/lib/Socket/chats.js
+index 9dda217..6603364 100644
+--- a/node_modules/baileys/lib/Socket/chats.js
++++ b/node_modules/baileys/lib/Socket/chats.js
+@@ -787,12 +787,24 @@ export const makeChatsSocket = (config) => {
+         }
+     };
+     const resyncAppState = ev.createBufferedFunction(async (collections, isInitialSync) => {
++        // Chaggu privacy receipt: only a fully committed collection returns a state.
++        // A valid empty collection has a state too. Interrupted or failed syncs return undefined.
+         const connection = appStateConnection;
+-        for (const name of new Set(collections)) {
++        const requested = [...new Set(collections)];
++        const completedCollections = [];
++        const failedCollections = [];
++        for (const name of requested) {
+             if (!isAppStateConnectionActive(connection))
+-                return;
+-            await appStatePatchMutex.mutex(name, () => syncAppStateCollection(name, isInitialSync, connection));
+-        }
++                break;
++            const state = await appStatePatchMutex.mutex(name, () => syncAppStateCollection(name, isInitialSync, connection));
++            if (state)
++                completedCollections.push(name);
++            else
++                failedCollections.push(name);
++        }
++        if (!isAppStateConnectionActive(connection))
++            return { completedCollections: [], failedCollections: requested };
++        return { completedCollections, failedCollections };
+     });
+     /**
+      * fetch the profile picture of a user/group

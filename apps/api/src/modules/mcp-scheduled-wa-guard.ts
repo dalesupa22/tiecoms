@@ -1,8 +1,10 @@
 import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
+import { directQueueRef, verifiedDestination } from './mcp-wa-verified-direct.ts';
 import { pool } from '../db.ts';
 import { conflict, forbidden } from '../errors.ts';
 
-type ClaimedTarget = { accountId: string; jid: string; leaseOwner: string };
+type ClaimedTarget = { accountId: string; jid: string; leaseOwner: string; body?: string };
+type VerifiedDestination = Awaited<ReturnType<typeof verifiedDestination>>;
 
 /** Final read immediately before Baileys. Do not await any other operation between this guard and sendMessage. */
 export async function assertScheduledWaSend(outboxId: string, target?: ClaimedTarget) {
@@ -24,7 +26,7 @@ export async function assertScheduledWaSend(outboxId: string, target?: ClaimedTa
     JOIN wa_chats c ON c.account_id=a.id AND c.jid=o.jid
     LEFT JOIN mcp_whatsapp_schedules s ON s.id=o.mcp_schedule_id
     LEFT JOIN mcp_tokens t ON t.id=s.mcp_token_id AND t.user_id=u.id
-    WHERE o.id=$1`, [outboxId, target?.leaseOwner ?? null, target?.accountId ?? null, target?.jid ?? null])).rows[0];
+    WHERE o.id=$1 AND left(o.jid,7)<>'direct_'`, [outboxId, target?.leaseOwner ?? null, target?.accountId ?? null, target?.jid ?? null])).rows[0];
   if (!r || r.outbox_status !== 'sending') throw conflict('El envío ya no está disponible');
   if (r.mcp_schedule_id && r.schedule_status !== 'sending') throw conflict('La programación ya no está disponible');
   if (!r.authorized) throw forbidden('La autorización fue revocada o el destino ya no está disponible');
@@ -32,20 +34,33 @@ export async function assertScheduledWaSend(outboxId: string, target?: ClaimedTa
 
 /** No automatic retry: even an exception can mean WhatsApp accepted the message before a connection failed. */
 export async function deliverScheduledWaOutbox<T extends { key?: { id?: string | null } } | undefined>(
-  outboxId: string, sendProvider: () => Promise<T>, afterSent?: (sent: T) => Promise<void>,
+  outboxId: string, sendProvider: (destination?: VerifiedDestination) => Promise<T>,
+  afterSent?: (sent: T, destination?: VerifiedDestination) => Promise<void>,
   target?: ClaimedTarget,
 ): Promise<T> {
   let sent: T;
+  let destination: VerifiedDestination | undefined;
+  const scoped = target && directQueueRef.test(target.jid);
   try {
-    await assertScheduledWaSend(outboxId, target);
-    sent = await sendProvider();
+    if (scoped) {
+      if (typeof target.body !== 'string' || !target.body.trim()) throw conflict('El envío ya no está disponible');
+      destination = await verifiedDestination(outboxId, { ...target, body: target.body });
+      sent = await sendProvider(destination);
+    } else {
+      await assertScheduledWaSend(outboxId, target);
+      sent = await sendProvider();
+    }
     if (!sent?.key?.id?.trim()) throw new Error('WhatsApp no confirmó el identificador del mensaje. Revisa en WhatsApp antes de reintentar.');
     await pool.query("UPDATE wa_outbox SET status='sent',sent_at=now(),body='',wa_message_id=$2,error=NULL WHERE id=$1", [outboxId, sent.key.id]);
   } catch (e: any) {
-    await pool.query("UPDATE wa_outbox SET status='failed',error=$2,body='' WHERE id=$1 AND status='sending'", [outboxId, String(e?.message ?? e).slice(0, 300)]);
+    const reason = scoped ? 'No se confirmó la respuesta. Revisa WhatsApp antes de reintentar.' : String(e?.message ?? e).slice(0, 300);
+    await pool.query("UPDATE wa_outbox SET status='failed',error=$2,body='' WHERE id=$1 AND status='sending'", [outboxId, reason]);
     throw e;
   }
   // Provider receipt is already durable. History/download/webhook bookkeeping must never relabel it as failed.
-  try { await afterSent?.(sent); } catch { console.error('[wa] envío confirmado, falló el registro local', outboxId); }
+  try {
+    if (destination) await afterSent?.(sent, destination);
+    else await afterSent?.(sent);
+  } catch { console.error('[wa] envío confirmado, falló el registro local', outboxId); }
   return sent;
 }

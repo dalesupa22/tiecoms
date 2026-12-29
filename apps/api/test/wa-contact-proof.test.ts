@@ -125,6 +125,35 @@ describe('WhatsApp provider contact proof', () => {
     }
   });
 
+  it('queries a single PN in background and tolerates only an empty, unannotated side list', async () => {
+    const side = {tag:'side_list',attrs:{}};
+    const row = list(user([identity]));
+    const query = (answer:BinaryNode) => verifyProviderPair(socket(answer),pn,lid,alive,undefined,'lid');
+    const sock=socket(iq(row,side));
+    expect(await verifyProviderPair(sock,pn,lid,alive,undefined,'lid')).toBe('confirmed');
+    expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
+    const sent=sock.executeUSyncQuery.mock.calls[0]![0];
+    expect(sent.context).toBe('background');
+    expect(sent.protocols.map(p=>p.name)).toEqual(['lid']);
+    expect(sent.users).toEqual([{id:pn}]);
+    expect(await query(iq(row,{...side,content:[]}))).toBe('confirmed');
+    expect(await query(iq(row,{...side,content:[user([other])]}))).toBe('unavailable');
+    expect(await query(iq(row,{...side,attrs:{jid:pn}}))).toBe('unavailable');
+    expect(await query(iq(row,side,side))).toBe('unavailable');
+    expect(await query(iq(list({tag:'user',attrs:{jid:lid,pn_jid:pn}})))).toBe('confirmed');
+    expect(await query(iq(list({tag:'user',attrs:{jid:lid}})))).toBe('unavailable');
+  });
+
+  it('rejects incomplete pages and exposes only fixed diagnostics',async()=>{
+    const notice=vi.fn();
+    for(const attrs of [{index:'1',last:'true'},{index:'0',last:'false'}]){
+      const data=single(identity);
+      if(Array.isArray(data.content)) data.content[0]!.attrs=attrs;
+      expect(await verifyProviderPair(socket(data),pn,lid,alive,notice,'lid')).toBe('unavailable');
+    }
+    expect(notice.mock.calls.flat()).toEqual(['morePages','invalidEnvelope','morePages','invalidEnvelope']);
+  });
+
   it('never infers a phone from a LID echo, and accepts only an explicit inverse pair', async () => {
     const echo=iq(list(user([contact,identity],lid)));
     const inverse=(val:string)=>iq(list(user([{tag:'lid',attrs:{val}}],lid)));

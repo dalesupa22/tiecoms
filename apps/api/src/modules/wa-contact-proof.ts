@@ -7,7 +7,9 @@ type Proof = 'confirmed' | 'unavailable' | 'mismatch';
 type Attempt = Proof | 'missing-lid' | 'unsupported';
 
 export type ProofIssue = 'invalidCandidate' | 'invalidEnvelope' | 'incomplete' | 'noIdentity' | 'providerFailure' | 'unsupported' | 'ambiguous'
-  | 'missingPhone' | 'contactNotConfirmed' | 'protocolError' | 'unexpectedFields' | 'rowCount' | 'backoff';
+  | 'missingPhone' | 'contactNotConfirmed' | 'protocolError' | 'unexpectedFields' | 'rowCount' | 'backoff'
+  | 'invalidIq' | 'iqChildren' | 'syncChildren' | 'extraList' | 'morePages' | 'missingJid' | 'aliasAttributes'
+  | 'noUserData' | 'idOnly' | 'wrongSync' | 'notParsed' | 'unknownProtocol' | 'badEcho' | 'nestedIdentity';
 type Notice = (reason: ProofIssue) => void;
 
 function clean(node: BinaryNode): boolean {
@@ -20,8 +22,8 @@ function clean(node: BinaryNode): boolean {
 
 // Baileys drops rows without JIDs, ignores side_list and collapses duplicate protocol fields.
 function responseUser(iq: BinaryNode | undefined, contact: boolean, notice?: Notice): BinaryNode | undefined {
-  if (iq?.tag !== 'iq' || iq.attrs.type !== 'result' ||
-      !Array.isArray(iq.content) || iq.content.length !== 1) return;
+  if (iq?.tag !== 'iq' || iq.attrs.type !== 'result') { notice?.('invalidIq'); return; }
+  if (!Array.isArray(iq.content) || iq.content.length !== 1) { notice?.('iqChildren'); return; }
   if (!clean(iq)) {
     const limited = (n:BinaryNode):boolean => n.attrs?.code === '429' || n.attrs?.backoff !== undefined ||
       (Array.isArray(n.content) && n.content.some(limited));
@@ -29,22 +31,40 @@ function responseUser(iq: BinaryNode | undefined, contact: boolean, notice?: Not
     return;
   }
   const sync = iq.content[0];
-  if (sync?.tag !== 'usync' || !Array.isArray(sync.content) ||
-      sync.attrs.last === 'false' || sync.content.some(n => n.tag !== 'list' && n.tag !== 'result')) return;
+  if (sync?.tag !== 'usync' || !Array.isArray(sync.content)) { notice?.('wrongSync'); return; }
+  if ((sync.attrs.last!==undefined && sync.attrs.last!=='true' && sync.attrs.last!=='1') ||
+      (sync.attrs.index!==undefined && sync.attrs.index!=='0')) { notice?.('morePages'); return; }
+  for (const node of sync.content) {
+    if(node.tag==='result' || node.tag==='list') continue;
+    // Some servers include an explicit empty side_list. Never discard a second result.
+    if(node.tag==='side_list' && !Object.keys(node.attrs).length &&
+        (node.content===undefined || node.content.length===0)) continue;
+    notice?.(node.tag==='side_list'?'extraList':'syncChildren');
+    return;
+  }
   const list = sync.content.find(n => n.tag === 'list');
   if (!Array.isArray(list?.content) || list.content.length !== 1) { notice?.('rowCount'); return; }
   const user = list.content[0];
-  if (user?.tag !== 'user' || !Array.isArray(user.content) || !user.attrs.jid ||
-      user.attrs.lid !== undefined || user.attrs.pn !== undefined || user.attrs.lid_jid !== undefined) return;
+  if (user?.tag !== 'user' || !user.attrs.jid) { notice?.('missingJid'); return; }
+  if (user.attrs.lid !== undefined || user.attrs.pn !== undefined || user.attrs.lid_jid !== undefined) {
+    notice?.('aliasAttributes'); return;
+  }
+  if (!Array.isArray(user.content)) {
+    if(!contact && user.content===undefined) return user;
+    notice?.('noUserData'); return;
+  }
   const digits = (user.attrs.pn_jid ?? user.attrs.jid).split('@')[0];
   const ok = user.content.every(n => {
-    if (n.tag !== 'lid' && !(contact && n.tag === 'contact')) return false;
-    if (n.attrs.jid !== undefined || n.attrs.pn_jid !== undefined || n.attrs.lid !== undefined) return false;
+    if (n.tag !== 'lid' && !(contact && n.tag === 'contact')) { notice?.('unknownProtocol'); return false; }
+    if (n.attrs.jid !== undefined || n.attrs.pn_jid !== undefined || n.attrs.lid !== undefined) {
+      notice?.('nestedIdentity'); return false;
+    }
     if (n.content === undefined || n.content.length === 0) return true;
     if (n.tag !== 'contact' || Array.isArray(n.content)) return false;
     // The contact protocol can echo the submitted phone. The SDK otherwise ignores it.
     const echo = typeof n.content === 'string' ? n.content : Buffer.from(n.content).toString('utf8');
-    return echo === digits || echo === '+' + digits;
+    if(echo === digits || echo === '+' + digits) return true;
+    notice?.('badEcho'); return false;
   });
   if (!ok) { notice?.('unexpectedFields'); return; }
   return user;
@@ -81,6 +101,7 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, contact: b
 
   try {
     const result = await sock.executeUSyncQuery(query);
+    if (!calls) return unavailable('notParsed');
     if (calls !== 1 || !parsed || result !== parsed || parsed.list.length !== 1 ||
         parsed.sideList.length) return unavailable(!parsed ? 'invalidEnvelope' : 'ambiguous');
     const row = parsed.list[0];
@@ -100,7 +121,7 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, contact: b
     if (!phoneJid.test(row.id)) return unavailable('incomplete');
     if (row.id !== pn) return 'mismatch';
     if (contact && row.contact !== true) return unavailable('contactNotConfirmed');
-    if (contact && !Object.hasOwn(row, 'lid')) { notice?.('noIdentity'); return 'missing-lid'; }
+    if (!Object.hasOwn(row, 'lid')) { notice?.(contact?'noIdentity':'idOnly'); return 'missing-lid'; }
     if (typeof row.lid !== 'string' || !lidJid.test(row.lid)) return unavailable('noIdentity');
     return row.lid === expectedLid ? 'confirmed' : 'mismatch';
   } catch (err) {
@@ -123,12 +144,13 @@ export async function verifyProviderContact(sock: Socket, pn: string, expectedLi
 /** Only the caller can authorize the candidate and apply a confirmed exclusion. */
 export async function verifyProviderPair(
   sock: Socket, pn: string, expectedLid: string, alive: () => boolean, notice?: Notice,
+  method:'contact'|'lid'='contact',
 ): Promise<Proof> {
   const deadline = performance.now() + 15_000;
   if (!alive()) return 'unavailable';
-  const first = await attempt(sock, pn, expectedLid, true, notice);
+  const first = await attempt(sock, pn, expectedLid, method==='contact', notice);
   if (first !== 'missing-lid' && first !== 'unsupported') return alive() ? first : 'unavailable';
   if (!alive() || performance.now() >= deadline) return 'unavailable';
-  const second = await attempt(sock, pn, expectedLid, false, notice);
+  const second = await attempt(sock, pn, expectedLid, method!=='contact', notice);
   return alive() ? outcome(second) : 'unavailable';
 }

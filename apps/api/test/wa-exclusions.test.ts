@@ -61,11 +61,11 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   let db:typeof import('../src/db.ts'),recover:typeof import('../src/modules/wa-exclusions.ts').recoverExclusions;
   let dir:string,path:string;
   const reply=vi.fn(async(query:USyncQuery)=>{
-    const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone);
+    const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone || p.pn===query.users[0]?.id);
     if(!pair) throw new Error('unexpected lookup');
     return query.parseUSyncQueryResult({tag:'iq',attrs:{type:'result'},content:[
       {tag:'usync',attrs:{},content:[{tag:'list',attrs:{},content:[{tag:'user',attrs:{jid:pair.pn},
-        content:[{tag:'contact',attrs:{type:'in'}},{tag:'lid',attrs:{val:pair.lid}}]}]}]}]});
+        content:[...(query.users[0]?.phone?[{tag:'contact',attrs:{type:'in'}}]:[]),{tag:'lid',attrs:{val:pair.lid}}]}]}]}]});
   });
   const invoke=()=>recover({accountId,userId,owner,path,sock:{executeUSyncQuery:reply},alive:()=>true});
   beforeAll(async()=>{
@@ -140,6 +140,7 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
     expect(await scoped()).toBeNull();
     expect(await invoke()).toBeNull();
     expect(reply).toHaveBeenCalledTimes(2);
+    expect(reply.mock.calls.map(([query])=>query.users[0]?.id)).toEqual([a.pn,b.pn]);
     const check=await db.pool.query(`SELECT wa_account_visible($1) AS ok,wa_chat_visible($1,$2) AS ordinary,
       (SELECT count(*) FROM wa_chats WHERE account_id=$1 AND wa_locked AND NOT wa_chat_visible($1,jid)) AS excluded,
       (SELECT count(DISTINCT chat_jid) FROM wa_messages WHERE account_id=$1) AS untouched,

@@ -113,7 +113,7 @@ export async function recoverExclusions(input:{
     check:async(pn,lid,live)=>{
       await checkScope();
       if(!live() || issues.backoff) return 'unavailable';
-      return verifyProviderPair(sock,pn,lid,live,issue=>{issues[issue]=(issues[issue]??0)+1;});
+      return verifyProviderPair(sock,pn,lid,live,issue=>{issues[issue]=(issues[issue]??0)+1;},input.scoped?'lid':'contact');
     },
     allOrNothing:input.scoped,
     persist:async pairs=>{await eligible(pairs,true);}

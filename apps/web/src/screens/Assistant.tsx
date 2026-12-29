@@ -424,8 +424,8 @@ export async function saveToSelf(m: { body: string; conversationId: string; crea
 function toastError(e: unknown) { toastMsg(errorText(e)); }
 function toastMsg(text: string, action?: { label: string; run: () => void }) { toast(text, action); }
 
-/** Permiso para usar IA con gg, guardado en tu cuenta (sirve para su chat y para @gg). */
-export function GgConsentBanner() {
+/** Permiso para usar IA con gg, guardado en tu cuenta (sirve para su chat, para @gg y para los borradores de correo). `text`: qué se manda aquí. */
+export function GgConsentBanner({ text }: { text?: string } = {}) {
   const consent = useClient((s) => s.data?.me.aiConsent === true);
   const [busy, setBusy] = useState(false);
   if (consent) return null;
@@ -436,7 +436,7 @@ export function GgConsentBanner() {
   return (
     <div className="gg-consent">
       <img src={asset('/gg-mark.svg')} alt="" width={28} height={28} />
-      <span className="grow small">{t('gg.consentText')}</span>
+      <span className="grow small">{text ?? t('gg.consentText')}</span>
       <button type="button" className="btn small primary" disabled={busy} onClick={() => void allow()}>{t('gg.consentAllow')}</button>
     </div>
   );

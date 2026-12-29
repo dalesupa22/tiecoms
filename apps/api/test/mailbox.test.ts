@@ -194,6 +194,9 @@ describe('correo en el chat (API + proveedor falso)', () => {
   });
 
   it('gg redacta; solo el dueño responde', async () => {
+    // Sin su permiso, el correo no sale hacia la IA.
+    expect(await post(`/mail/shared/${emailId}/draft`, ana.token, {})).toMatchObject({ status: 403, json: { error: { code: 'ai_consent_required' } } });
+    await post('/assistant/consent', ana.token, { on: true });
     const d = await post(`/mail/shared/${emailId}/draft`, ana.token, {});
     expect(d.json.body).toContain('Jorge');
     expect((await post(`/mail/shared/${emailId}/draft`, beto.token, {})).status).toBe(403);

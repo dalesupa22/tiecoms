@@ -22,6 +22,7 @@ import { getObject } from '../storage.ts';
 import { ByteLru } from '../lru.ts';
 import { appendEvent, appendMessage } from './messages.ts';
 import { bumpCommentNotice } from './chat-notices.ts';
+import { requireConsent } from './gg-side.ts';
 import { createIssue, updateIssue } from './issues.ts';
 import { CLOSED, canUse, channelsOf, connectError } from './channel-access.ts';
 
@@ -1281,6 +1282,7 @@ export async function draftReply(userId: string, id: string, lang: 'es' | 'en' =
   if (e.shared_by !== userId) throw forbidden('Solo quien trajo el correo puede responderlo');
   const key = process.env.DEEPSEEK_API_KEY;
   if (!key) throw new ApiError(503, 'assistant_unavailable', 'gg no está disponible en este momento');
+  await requireConsent(userId); // el texto del correo sale hacia DeepSeek: lo autoriza la persona, como en el resto de gg
   const { rows: cs } = await pool.query(
     `SELECT u.name, x.body FROM shared_email_comments x JOIN users u ON u.id = x.author_id WHERE x.email_id = $1 ORDER BY x.created_at LIMIT 60`, [id]);
   const me = (await pool.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';

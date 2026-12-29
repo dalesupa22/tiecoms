@@ -18,6 +18,7 @@ import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../mee
 import { OAUTH_FROM, leaveTo, useOauthReturn } from '../oauth-return.ts';
 import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
+import { GgConsentBanner } from './Assistant.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
 import { byThread, canMail, changed, loadBook, type MailRow } from '../canales.ts';
 import { openWaDialog } from '../wa-privacy-ui.tsx';
@@ -968,7 +969,11 @@ function ReplyBox({ email, onSent }: { email: SharedMailDTO; onSent: () => void 
   const files = useMemo(() => (conv?.messages ?? []).flatMap((m) => (m.attachments ?? []).filter((a) => a.kind !== 'voice').map((a) => ({ ...a, by: m.authorId }))).slice(-12).reverse(), [conv?.messages]);
   const ccList = cc.split(/[,;\s]+/).map((x) => x.trim()).filter(Boolean);
   const badCc = ccList.some((x) => !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(x));
+  // El correo solo sale hacia la IA con el permiso de la persona; al darlo, sigue solo.
+  const allowed = useClient((s) => s.data?.me.aiConsent === true), [asks, setAsks] = useState(false);
+  useEffect(() => { if (allowed && asks) { setAsks(false); void gg(); } }, [allowed]);
   const gg = async () => {
+    if (!allowed) return setAsks(true);
     setBusy('draft');
     try { const r = await client.draftMailReply(email.id); setBody(r.body); } catch (e) { toast(errorText(e)); } finally { setBusy(null); }
   };
@@ -999,6 +1004,7 @@ function ReplyBox({ email, onSent }: { email: SharedMailDTO; onSent: () => void 
         <button className="btn small" disabled={!!busy} onClick={() => void gg()}>{busy === 'draft' ? t('mail.ggWorking') : `✨ ${t('mail.gg')}`}</button>
         <span className="small muted">{email.commentCount ? t('mail.ggHint', { n: email.commentCount }) : t('mail.ggHintNone')}</span>
       </div>
+      {asks && <GgConsentBanner text={t('mail.ggConsent')} />}
       {!!files.length && (
         <details className="mail-attach-pick">
           <summary className="small">📎 {picked.length ? t('mail.attachN', { n: picked.length }) : t('mail.attachFromChat')}</summary>

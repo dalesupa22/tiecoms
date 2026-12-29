@@ -128,7 +128,17 @@ export async function recoverExclusions(input:{
       if(!live() || issues.backoff) return 'unavailable';
       if(mapping?.get(lid)==='confirmed') return 'confirmed';
       const method=input.mapping?'devices':input.scoped?'lid':'contact';
-      return verifyProviderPair(sock,pn,lid,live,issue=>{issues[issue]=(issues[issue]??0)+1;},method);
+      const notice=(issue:ProofIssue)=>{issues[issue]=(issues[issue]??0)+1;};
+      let missing=false;
+      const result=await verifyProviderPair(sock,pn,lid,live,issue=>{
+        if(issue==='idOnly' || issue==='emptyList' || issue==='missingPhone') missing=true;
+        notice(issue);
+      },method);
+      // Only an empty roster response or a single incomplete identity permits
+      // an independent contact lookup. Never retry mismatches or errors.
+      if(method!=='devices' || !missing || result!=='unavailable' || issues.backoff || !live()) return result;
+      await checkScope();
+      return verifyProviderPair(sock,pn,lid,live,notice,'directory');
     },
     allOrNothing:input.scoped,
     persist:async pairs=>{await eligible(pairs,true);}

@@ -1,4 +1,4 @@
-import { USyncQuery, type BinaryNode } from 'baileys';
+import { USyncQuery, decodeBinaryNode, encodeBinaryNode, S_WHATSAPP_NET, type BinaryNode } from 'baileys';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { verifyProviderContact, verifyProviderPair } from '../src/modules/wa-contact-proof.ts';
 
@@ -55,6 +55,29 @@ describe('WhatsApp provider contact proof', () => {
       expect(await verifyProviderPair(sock, pn, expected, alive)).toBe('unavailable');
     }
     expect(sock.executeUSyncQuery).not.toHaveBeenCalled();
+  });
+
+  it('requires the actual PN and LID from the directory, never just a phone echo', async()=>{
+    const echoed = {...contact,content:Buffer.from('+12025550123@c.us')};
+    const row={tag:'user',attrs:{jid:lid,pn_jid:pn},content:[echoed]};
+    const answer=iq({tag:'result',attrs:{},content:[{tag:'contact',attrs:{}}]},list(row));
+    answer.attrs.from=S_WHATSAPP_NET;
+    const sock=socket(await decodeBinaryNode(encodeBinaryNode(answer)));
+    expect(await verifyProviderPair(sock,pn,lid,alive,undefined,'directory')).toBe('confirmed');
+    const q=sock.executeUSyncQuery.mock.calls[0]![0];
+    expect(q.protocols.map(p=>p.getQueryElement())).toEqual([{tag:'contact',attrs:{addressing_mode:'lid'}}]);
+    expect(q.users).toEqual([{phone:'+12025550123@c.us'}]);
+    for(const bad of [
+      {...row,attrs:{jid:lid}},{...row,attrs:{jid:pn}},
+      {...row,attrs:{jid:lid,pn_jid:'12025550124@s.whatsapp.net'}},
+      {...row,content:[{...contact,content:'+12025550124@c.us'}]},
+      {...row,content:[{...contact,content:'+12025550123@other'}]},
+      {...row,content:[echoed,other]}, {...row,content:[{tag:'contact',attrs:{type:'out'}}]},
+    ]) {
+      const failed=socket(iq(list(bad)),answer);
+      expect(await verifyProviderPair(failed,pn,lid,alive,undefined,'directory')).not.toBe('confirmed');
+      expect(failed.executeUSyncQuery).toHaveBeenCalledOnce();
+    }
   });
 
   it('rejects a different provider phone or LID without querying alternatives', async () => {
@@ -213,6 +236,16 @@ describe('WhatsApp provider contact proof', () => {
       expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
       return result;
     };
+
+    it('accepts the SDK server JID after binary decoding and rejects user and unrelated origins',async()=>{
+      for(const from of [S_WHATSAPP_NET,'s.whatsapp.net',pn,lid,'@unrelated.test','s.whatsapp.net.invalid']){
+        const answer=single(data,identity);
+        answer.attrs.from=from;
+        if(Array.isArray(answer.content)) answer.content[0]!.attrs={context:'message',mode:'query',index:'0',last:'true'};
+        const wire=await decodeBinaryNode(encodeBinaryNode(answer));
+        expect(await run(wire)).toBe(from===S_WHATSAPP_NET || from==='s.whatsapp.net'?'confirmed':'unavailable');
+      }
+    });
 
     it('sends only one devices v2 and LID query for the exact PN without a contact or session lookup', async () => {
       const metadata: BinaryNode = { tag: 'result', attrs: {}, content: [

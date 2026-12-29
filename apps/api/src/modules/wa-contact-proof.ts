@@ -1,16 +1,17 @@
-import { USyncQuery, USyncUser, type BinaryNode } from 'baileys';
+import { S_WHATSAPP_NET, USyncQuery, USyncUser, type BinaryNode } from 'baileys';
 
 const phoneJid = /^[1-9]\d{6,14}@s\.whatsapp\.net$/;
 const lidJid = /^[1-9]\d{0,19}@lid$/;
 type Socket = { executeUSyncQuery: Function };
-type Method = 'contact' | 'lid' | 'devices';
+type Method = 'contact' | 'lid' | 'devices' | 'directory';
 type Proof = 'confirmed' | 'unavailable' | 'mismatch';
 type Attempt = Proof | 'missing-lid' | 'unsupported';
 
 export type ProofIssue = 'invalidCandidate' | 'invalidEnvelope' | 'incomplete' | 'noIdentity' | 'providerFailure' | 'unsupported' | 'ambiguous'
   | 'missingPhone' | 'contactNotConfirmed' | 'protocolError' | 'unexpectedFields' | 'rowCount' | 'backoff'
   | 'invalidIq' | 'iqChildren' | 'syncChildren' | 'extraList' | 'morePages' | 'missingJid' | 'aliasAttributes'
-  | 'noUserData' | 'idOnly' | 'wrongSync' | 'notParsed' | 'unknownProtocol' | 'badEcho' | 'nestedIdentity';
+  | 'noUserData' | 'idOnly' | 'wrongSync' | 'notParsed' | 'unknownProtocol' | 'badEcho' | 'nestedIdentity'
+  | 'wrongOrigin' | 'wrongMode' | 'wrongContext' | 'emptyList' | 'invalidRoster' | 'missingSync';
 type Notice = (reason: ProofIssue) => void;
 
 function limited(node: BinaryNode): boolean {
@@ -48,24 +49,30 @@ function validDevices(node: BinaryNode): boolean {
 
 // Baileys drops rows without JIDs, ignores side_list and collapses duplicate protocol fields.
 function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notice): BinaryNode | undefined {
-  const contact = method === 'contact', devices = method === 'devices';
+  const contact = method === 'contact' || method === 'directory', devices = method === 'devices';
   if (iq && limited(iq)) { notice?.('backoff'); return; }
   if (iq?.tag !== 'iq' || iq.attrs.type !== 'result') { notice?.('invalidIq'); return; }
   if (!Array.isArray(iq.content) || iq.content.length !== 1) { notice?.('iqChildren'); return; }
   if (!clean(iq, devices)) { notice?.('protocolError'); return; }
   const sync = iq.content[0];
-  if (sync?.tag !== 'usync' || !Array.isArray(sync.content)) { notice?.('wrongSync'); return; }
-  if (devices && (!noIdentity(iq) || !noIdentity(sync) ||
-      (iq.attrs.from !== undefined && iq.attrs.from !== 's.whatsapp.net') ||
-      (sync.attrs.context !== undefined && sync.attrs.context !== 'message') ||
-      (sync.attrs.mode !== undefined && sync.attrs.mode !== 'query'))) { notice?.('wrongSync'); return; }
+  if (sync?.tag !== 'usync' || !Array.isArray(sync.content)) { notice?.('missingSync'); return; }
+  // The binary codec represents a server JID with an empty local part as
+  // @s.whatsapp.net. A literal hostname also occurs in protocol replies.
+  if (iq.attrs.from !== undefined && iq.attrs.from !== S_WHATSAPP_NET && iq.attrs.from !== 's.whatsapp.net') {
+    notice?.('wrongOrigin'); return;
+  }
+  if (!noIdentity(iq) || !noIdentity(sync)) { notice?.('wrongSync'); return; }
+  if (sync.attrs.context !== undefined && sync.attrs.context !== (devices?'message':contact?'interactive':'background')) {
+    notice?.('wrongContext'); return;
+  }
+  if (sync.attrs.mode !== undefined && sync.attrs.mode !== 'query') { notice?.('wrongMode'); return; }
   if ((sync.attrs.last!==undefined && sync.attrs.last!=='true' && sync.attrs.last!=='1') ||
       (sync.attrs.index!==undefined && sync.attrs.index!=='0')) { notice?.('morePages'); return; }
   for (const node of sync.content) {
-    if (devices && !noIdentity(node)) { notice?.('nestedIdentity'); return; }
-    if (devices && node.tag === 'result' && node.content !== undefined &&
+    if (!noIdentity(node)) { notice?.('nestedIdentity'); return; }
+    if ((devices || method==='directory') && node.tag === 'result' && node.content !== undefined &&
         (!Array.isArray(node.content) || node.content.some(n =>
-          !noIdentity(n) || (n.tag !== 'devices' && n.tag !== 'lid') ||
+          !noIdentity(n) || (devices ? n.tag !== 'devices' && n.tag !== 'lid' : n.tag !== 'contact') ||
           (n.content !== undefined && n.content.length > 0)))) {
       notice?.('unexpectedFields'); return;
     }
@@ -77,11 +84,15 @@ function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notic
     return;
   }
   const list = sync.content.find(n => n.tag === 'list');
+  if (devices && list && !Object.keys(list.attrs).length &&
+      (list.content===undefined || Array.isArray(list.content) && !list.content.length)) {
+    notice?.('emptyList'); return;
+  }
   if (!Array.isArray(list?.content) || list.content.length !== 1) { notice?.('rowCount'); return; }
   const user = list.content[0];
   if (user?.tag !== 'user' || !user.attrs.jid) { notice?.('missingJid'); return; }
   if (user.attrs.lid !== undefined || user.attrs.pn !== undefined || user.attrs.lid_jid !== undefined ||
-      (devices && user.attrs.val !== undefined)) {
+      user.attrs.val !== undefined) {
     notice?.('aliasAttributes'); return;
   }
   if (!Array.isArray(user.content)) {
@@ -91,7 +102,11 @@ function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notic
   if (devices && !user.content.some(n => n.tag === 'devices')) { notice?.('incomplete'); return; }
   const digits = (user.attrs.pn_jid ?? user.attrs.jid).split('@')[0];
   const ok = user.content.every(n => {
-    if (devices && n.tag === 'devices') return validDevices(n);
+    if (devices && n.tag === 'devices') {
+      if(validDevices(n)) return true;
+      notice?.('invalidRoster'); return false;
+    }
+    if(method==='directory' && (n.tag!=='contact' || !noIdentity(n))) return false;
     if (n.tag !== 'lid' && !(contact && n.tag === 'contact')) { notice?.('unknownProtocol'); return false; }
     if (n.attrs.jid !== undefined || n.attrs.pn_jid !== undefined || n.attrs.lid !== undefined ||
         n.attrs.lid_jid !== undefined || n.attrs.pn !== undefined) {
@@ -101,7 +116,8 @@ function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notic
     if (n.tag !== 'contact' || Array.isArray(n.content)) return false;
     // The contact protocol can echo the submitted phone. The SDK otherwise ignores it.
     const echo = typeof n.content === 'string' ? n.content : Buffer.from(n.content).toString('utf8');
-    if(echo === digits || echo === '+' + digits) return true;
+    const phone=echo.endsWith('@c.us')?echo.slice(0,-5):echo;
+    if(phone === digits || phone === '+' + digits) return true;
     notice?.('badEcho'); return false;
   });
   if (!ok) { notice?.('unexpectedFields'); return; }
@@ -113,7 +129,7 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, method: Me
   if (typeof pn !== 'string' || !phoneJid.test(pn) ||
       typeof expectedLid !== 'string' || !lidJid.test(expectedLid)) return unavailable('invalidCandidate');
 
-  const contact = method === 'contact';
+  const contact = method === 'contact' || method === 'directory';
   const query = new USyncQuery().withContext(contact ? 'interactive' : method === 'devices' ? 'message' : 'background');
   if (method === 'devices') query.withDeviceProtocol();
   if (contact) {
@@ -121,8 +137,9 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, method: Me
     // Same request as withContactProtocol('lid') in newer Baileys. Scope to this lookup.
     query.protocols[0]!.getQueryElement = () => ({ tag: 'contact', attrs: { addressing_mode: 'lid' } });
   }
-  query.withLIDProtocol().withUser(contact
-    ? new USyncUser().withPhone('+' + pn.slice(0, pn.indexOf('@')))
+  if (method !== 'directory') query.withLIDProtocol();
+  query.withUser(contact
+    ? new USyncUser().withPhone('+' + pn.slice(0, pn.indexOf('@')) + (method==='directory'?'@c.us':''))
     : new USyncUser().withId(pn));
 
   const parse = query.parseUSyncQueryResult.bind(query);
@@ -149,7 +166,7 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, method: Me
         parsed.sideList.length) return unavailable(!parsed ? 'invalidEnvelope' : 'ambiguous');
     const row = parsed.list[0];
     if (!row || typeof row.id !== 'string') return unavailable('incomplete');
-    if (method === 'devices' && (row.id !== rawId || row.lid !== rawLid)) return 'mismatch';
+    if (row.id !== rawId || row.lid !== rawLid) return 'mismatch';
     if (providerPhone !== undefined && !phoneJid.test(providerPhone)) return unavailable('incomplete');
     if (providerPhone !== undefined && providerPhone !== pn) return 'mismatch';
     if (lidJid.test(row.id)) {
@@ -194,7 +211,7 @@ export async function verifyProviderPair(
   if (!alive()) return 'unavailable';
   const first = await attempt(sock, pn, expectedLid, method, notice);
   // Only inspect the raw USync reply. No session refresh, cache update, message or fallback.
-  if (method === 'devices') return alive() && performance.now() < deadline ? outcome(first) : 'unavailable';
+  if (method === 'devices' || method==='directory') return alive() && performance.now() < deadline ? outcome(first) : 'unavailable';
   if (first !== 'missing-lid' && first !== 'unsupported') return alive() ? first : 'unavailable';
   if (!alive() || performance.now() >= deadline) return 'unavailable';
   const second = await attempt(sock, pn, expectedLid, method === 'contact' ? 'lid' : 'contact', notice);

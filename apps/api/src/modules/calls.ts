@@ -15,7 +15,7 @@ import {
   StartMeetingTranscriptionCommand, StopMeetingTranscriptionCommand,
 } from '@aws-sdk/client-chime-sdk-meetings';
 import type { RoomDTO, ActiveCallDTO, CallDTO, CallHistoryItemDTO, CallJoinDTO, CallKind, CallLinkDTO, CallTranscriptDTO, CallTranscriptSegmentDTO, GuestCallPreviewDTO, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
-import { LEGACY_DEVICE_KEY, callUserId, guestExternalId } from '@tiecoms/contracts';
+import { LEGACY_DEVICE_KEY, SYNC_MIC_PREFIX, callUserId, guestExternalId } from '@tiecoms/contracts';
 import type { z } from 'zod';
 import type { CallTranscriptInput } from '@tiecoms/contracts';
 import { conversationAccess, lockAccount, sinceEntered } from '../access.ts';
@@ -32,6 +32,13 @@ import { sttConfigured, transcribeChunk } from './call-stt.ts';
 
 /** CALLS_STT=chime vuelve a Amazon Transcribe dentro de Chime; por defecto, Groq Whisper por pedazos. */
 const chimeStt = () => process.env.CALLS_STT === 'chime';
+// Una app anterior podía incorporar voz silenciada en un fragmento con voz anterior al corte.
+// El prefijo señala una capacidad de la versión, nunca identidad ni autorización.
+export const requireSyncedMic = () => !chimeStt() && (process.env.CALLS_STT_PROVIDER === 'cloudflare' || process.env.CALLS_REQUIRE_SYNCED_MIC === 'true');
+const needsWeb = () => new ApiError(409, 'call_update_required', 'Para transcribir, todos deben entrar desde app.chaggu.com con la página actualizada.');
+export function checkAudioVersion(segId: string) {
+  if (requireSyncedMic() && !segId.startsWith(SYNC_MIC_PREFIX)) throw needsWeb();
+}
 
 const sys = (k: string, p: Record<string, unknown> = {}) => JSON.stringify({ k, ...p });
 /** Sin latido en este tiempo, la persona salió de la llamada. */
@@ -226,6 +233,7 @@ async function callDTO(db: Db, id: string, viewerId?: string): Promise<CallDTO> 
     id: r.id, conversationId: r.conversation_id, kind: r.kind, startedBy: r.started_by,
     startedAt: new Date(r.started_at).toISOString(), endedAt: r.ended_at ? new Date(r.ended_at).toISOString() : null,
     activeUserIds: r.active, transcribing: r.transcribing, hasTranscript: r.has_transcript,
+    ...(!chimeStt() && process.env.CALLS_STT_PROVIDER === 'cloudflare' ? { transcriptionProvider: 'cloudflare' as const } : {}),
     ...(r.invited?.length ? { invitedUserIds: r.invited } : {}), names: r.names ?? {},
     ...(r.rings?.length ? { invited: r.rings } : {}),
     ...(r.ringing?.length ? { ringingUserIds: r.ringing } : {}),
@@ -426,6 +434,13 @@ async function joinCall(userId: string, callId: string, created: boolean, device
        ON CONFLICT (call_id, user_id, device_key) DO UPDATE SET attendee_id = $3, platform = $5, label = $6, joined_at = now(), last_seen_at = now(), left_at = NULL`,
       [callId, userId, attendee.AttendeeId, device.key, platform, label],
     );
+    // Nunca activar la captura de un cliente anterior, tampoco cuando entra después.
+    // holdChat serializa esta entrada con setTranscription y publish anuncia el corte.
+    if (requireSyncedMic() && !device.key.startsWith(SYNC_MIC_PREFIX)) {
+      const stopped = await c.query('UPDATE calls SET transcribing = false, transcription_stopped_at = now() WHERE id = $1 AND transcribing', [callId]);
+      if (stopped.rowCount) await callNote(c, callId, { conversationId: row.conversation_id, authorId: userId, kind: 'system',
+        body: sys('call.transcription.off', { name: 'Chaggu', callId, reason: 'call_update_required' }) });
+    }
     // Mis otros dispositivos dejan de sonar (ignoran el aviso si deviceKey es el suyo).
     await enqueueOutbox(c, 'account.event', { userIds: [userId], event: { type: 'call.answered', callId, conversationId: row.conversation_id, deviceKey: device.key, platform, label } });
     if (created) {
@@ -784,7 +799,7 @@ async function guestState(db: Db, callId: string): Promise<GuestCallStateDTO> {
   const names: Record<string, string> = {};
   for (const id of call.activeUserIds) if (call.names?.[id]) names[id] = call.names[id]!;
   for (const g of guests) names[guestExternalId(g.id)] = g.name;
-  return { callId, kind: call.kind, active: !call.endedAt, transcribing: call.transcribing, activeUserIds: call.activeUserIds, guests, names, startedAt: call.startedAt };
+  return { callId, kind: call.kind, active: !call.endedAt, transcribing: call.transcribing, transcriptionProvider: call.transcriptionProvider, activeUserIds: call.activeUserIds, guests, names, startedAt: call.startedAt };
 }
 
 const linkRevoked = () => new ApiError(410, 'link_revoked', 'Este enlace ya no sirve. Pide uno nuevo.');
@@ -879,6 +894,14 @@ export async function setTranscription(userId: string, callId: string, on: boole
   }
   const dto = await tx(async (c) => {
     await holdChat(c, callId);
+    if (requireSyncedMic()) {
+      const active = await c.query('SELECT transcribing, ended_at FROM calls WHERE id = $1 FOR UPDATE', [callId]);
+      if (!active.rows[0] || active.rows[0].ended_at) throw new ApiError(409, 'call_ended', 'La llamada ya terminó');
+      const devices = (await c.query('SELECT user_id, device_key FROM call_participants WHERE call_id = $1 AND left_at IS NULL', [callId])).rows;
+      if (!devices.some(d => d.user_id === userId)) throw new ApiError(409, 'not_in_call', 'Entra a la llamada para cambiar la transcripción');
+      if (on && devices.some(d => !d.device_key.startsWith(SYNC_MIC_PREFIX))) throw needsWeb();
+      if (active.rows[0].transcribing === on) return callDTO(c, callId);
+    }
     await c.query(`UPDATE calls SET transcribing = $2, ai_summary = ai_summary OR $3, transcription_stopped_at = CASE WHEN $2 THEN NULL ELSE now() END WHERE id = $1`, [callId, on, on && aiSummary]);
     const name = (await c.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
     // Queda en el chat quién la prendió o la apagó: todos saben que se está transcribiendo.
@@ -961,9 +984,10 @@ async function activeParticipantIds(callId: string) {
 export async function addAudio(userId: string, callId: string, input: AudioPiece) {
   requireEnabled();
   const call = await callFor(pool, userId, callId, 'post');
-  const inCall = await pool.query('SELECT 1 FROM call_participants WHERE call_id = $1 AND user_id = $2 AND left_at IS NULL', [callId, userId]);
+  const inCall = await pool.query(`SELECT 1 FROM call_participants WHERE call_id = $1 AND user_id = $2
+    AND (left_at IS NULL OR (left_at > now() - interval '60 seconds' AND $3))`, [callId, userId, !!call.ended_at || requireSyncedMic()]);
   const late = call.ended_at ? Date.now() - new Date(call.ended_at).getTime() < 60_000 : false;
-  if (!inCall.rowCount && !late) throw new ApiError(409, 'not_in_call', 'No estás en esa llamada');
+  if (!inCall.rowCount) throw new ApiError(409, 'not_in_call', 'No estás en esa llamada');
   const me = (await pool.query('SELECT name FROM users WHERE id = $1', [userId])).rows[0]?.name ?? '';
   return transcribePiece(call, { eventUserId: userId, speakerUserId: userId, name: me, reportedBy: userId }, input, late);
 }
@@ -991,7 +1015,12 @@ interface AudioSpeaker { eventUserId: string; speakerUserId: string | null; name
 async function transcribePiece(call: any, who: AudioSpeaker, input: AudioPiece, late: boolean) {
   const callId: string = call.id;
   const justStopped = call.transcription_stopped_at && Date.now() - new Date(call.transcription_stopped_at).getTime() < 60_000;
-  if (!call.transcribing && !late && !justStopped) throw badRequest('La transcripción está apagada');
+  if (!call.transcribing && !justStopped && (requireSyncedMic() || !late)) throw badRequest('La transcripción está apagada');
+  // El invitado conoce los cambios al latir. No entregar al proveedor un bloque que
+  // abarque voz posterior al apagado o que provenga de una llamada sin transcripción.
+  if (requireSyncedMic() && !call.transcribing && who.speakerUserId === null && !call.ended_at) {
+    throw badRequest('La transcripción está apagada');
+  }
   if (!/^[A-Za-z0-9_-]{6,64}$/.test(input.segId)) throw badRequest('segId inválido');
   if (!/^audio\/(webm|ogg|mp4|m4a|x-m4a|aac|mpeg|wav)/.test(input.type)) throw badRequest('Formato de audio no soportado');
   if (!input.body.length || input.body.length > MAX_CALL_AUDIO_BYTES) throw badRequest('Pedazo de audio vacío o muy grande');
@@ -1000,12 +1029,12 @@ async function transcribePiece(call: any, who: AudioSpeaker, input: AudioPiece, 
   const userId = who.eventUserId;
   const people = await activeParticipantIds(callId);
   await tx((c) => enqueueOutbox(c, 'account.event', { userIds: people, event: { type: 'call.processing', callId, userId, segId: input.segId } }));
-  // Pista de ortografía: nombres de la gente en la llamada (también los invitados) y del chat.
-  const names = (await pool.query(
+  // Con el proveedor nuevo no enviar listas de personas ni el título de la conversación.
+  const names = requireSyncedMic() ? '' : (await pool.query(
     `SELECT string_agg(DISTINCT n, ', ') AS n FROM (SELECT u.name AS n FROM call_participants p JOIN users u ON u.id = p.user_id WHERE p.call_id = $1
        UNION SELECT q.name FROM call_guests q WHERE q.call_id = $1) x`, [callId],
   )).rows[0]?.n ?? '';
-  const title = (await pool.query('SELECT name FROM conversations WHERE id = $1', [call.conversation_id])).rows[0]?.name ?? '';
+  const title = requireSyncedMic() ? '' : (await pool.query('SELECT name FROM conversations WHERE id = $1', [call.conversation_id])).rows[0]?.name ?? '';
   let result;
   try {
     result = await transcribeChunk(input.body, input.type, [process.env.CALLS_STT_VOCAB ?? 'Xertify, chaggu', names, title].filter(Boolean).join('. '));
@@ -1028,9 +1057,11 @@ async function transcribePiece(call: any, who: AudioSpeaker, input: AudioPiece, 
   await tx(async (c) => {
     await enqueueOutbox(c, 'account.event', { userIds: people, event: { type: 'call.transcript', callId, segId: input.segId, userId, segments: saved } });
     // Llegó después de colgar y la llamada aún no tenía el mensaje «Ver transcripción».
-    if (saved.length && call.ended_at) {
-      const cur = await c.query('SELECT transcript_message_id, started_by FROM calls WHERE id = $1 FOR UPDATE', [callId]);
-      if (!cur.rows[0].transcript_message_id) {
+    if (saved.length) {
+      // El proveedor pudo contestar después de colgar, aunque el audio llegó antes.
+      await holdChat(c, callId);
+      const cur = await c.query('SELECT transcript_message_id, started_by, ended_at FROM calls WHERE id = $1 FOR UPDATE', [callId]);
+      if (cur.rows[0].ended_at && !cur.rows[0].transcript_message_id) {
         const m = await callNote(c, callId, { conversationId: call.conversation_id, authorId: cur.rows[0].started_by, kind: 'system', body: sys('call.transcript', { callId }) });
         await c.query('UPDATE calls SET transcript_message_id = $2 WHERE id = $1', [callId, m?.id ?? null]);
         if (call.ai_summary) await c.query("INSERT INTO jobs (kind, payload, max_attempts, dedupe_key) VALUES ('call.summary', $1, 3, $2) ON CONFLICT (dedupe_key) DO NOTHING", [JSON.stringify({ callId }), `call-summary:${callId}`]);

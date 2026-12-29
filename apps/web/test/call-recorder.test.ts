@@ -157,7 +157,7 @@ describe('micrófono de la transcripción', () => {
     await advance(0);
     const pieces = posts.mock.calls.filter(([path]) => path === '/api/v1/call-guests/g/audio');
     expect(await Promise.all(pieces.map(([, init]) => (init.body as Blob).text()))).toEqual(['usb/hola', 'usb/adiós']);
-    expect(pieces[1]?.[1].headers).toMatchObject({ 'x-guest-secret': 'clave-de-prueba' });
+    expect(pieces[1]?.[1].headers).toMatchObject({ 'x-guest-secret': 'clave-de-prueba', 'x-seg-id': expect.stringMatching(/^mic2-/) });
     expect(sent).not.toHaveBeenCalled();
     expect(recording.size).toBe(0);
   });

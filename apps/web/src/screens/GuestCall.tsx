@@ -104,8 +104,9 @@ function GuestInCall({ onLeave }: { onLeave: () => void }) {
       <header className="row guest-call-head">
         <img src={asset('/chaggu-logo.svg')} alt="chaggu" height={26} />
         <span className="grow" />
-        <span className="small">{v.phase === 'connecting' ? t('call.connecting') : `👥 ${people.length}${v.call.transcribing ? ` · ⏺ ${t('call.transcribingAll')}` : ''}`}</span>
+        <span className="small">{v.phase === 'connecting' ? t('call.connecting') : `👥 ${people.length}${v.call.transcribing ? ` · ⏺ ${t(v.call.transcriptionProvider === 'cloudflare' ? 'call.cloudflareActive' : 'call.transcribingAll')}` : ''}`}</span>
       </header>
+      {v.call.transcribing && v.transcriptionError && <div className="small" role="alert">{t('call.transcriptionError')}</div>}
       {v.sharing && <SharingBar />}
       <main className={`guest-call-stage ${v.screens.length ? 'has-screen' : ''}`}>
         {v.screens.map((x) => <ScreenTile key={x.tileId} tileId={x.tileId} label={x.userId ? nameOf(x.userId) : ''} />)}

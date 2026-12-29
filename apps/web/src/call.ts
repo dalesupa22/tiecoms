@@ -7,7 +7,7 @@
  */
 import { calling } from './leaving.ts';
 import type { AccountEvent, CallDTO, CallJoinDTO, CallKind, CallTranscriptSegmentInput, GuestCallStateDTO, GuestJoinDTO } from '@tiecoms/contracts';
-import { callUserId } from '@tiecoms/contracts';
+import { callUserId, SYNC_MIC_PREFIX } from '@tiecoms/contracts';
 import { apiUrl, client } from './app-client.ts';
 
 export interface CallTile { tileId: number; local: boolean; userId: string | null; active: boolean }
@@ -27,6 +27,7 @@ export interface CallView {
   audioOutput: string;
   audioInput: string;
   error: string | null;
+  transcriptionError?: boolean;
   /** Estoy compartiendo mi pantalla. */
   sharing: boolean;
   /** Pantallas que comparten los demás (recuadros de contenido de Chime; la mía no se muestra). */
@@ -141,7 +142,7 @@ async function publicPost<T>(path: string, body: unknown): Promise<T> {
 function guestCall(g: GuestCallStateDTO, prev?: CallDTO): CallDTO {
   return {
     id: g.callId, conversationId: '', kind: g.kind, startedBy: '', startedAt: g.startedAt ?? prev?.startedAt ?? new Date().toISOString(),
-    endedAt: g.active ? null : new Date().toISOString(), activeUserIds: g.activeUserIds, transcribing: g.transcribing,
+    endedAt: g.active ? null : new Date().toISOString(), activeUserIds: g.activeUserIds, transcribing: g.transcribing, transcriptionProvider: g.transcriptionProvider,
     hasTranscript: false, names: g.names, guests: g.guests,
   };
 }
@@ -150,7 +151,7 @@ function guestCall(g: GuestCallStateDTO, prev?: CallDTO): CallDTO {
 export async function joinAsGuest(token: string, name: string, camera: boolean) {
   if (view && view.phase !== 'ended') return;
   await askDevices(camera);
-  const j = await publicPost<GuestJoinDTO>(`/call-links/${encodeURIComponent(token)}/join`, { name });
+  const j = await publicPost<GuestJoinDTO>(`/call-links/${encodeURIComponent(token)}/join`, { name, syncedMic: true });
   guest = { id: j.guestId, secret: j.secret };
   await connect({ call: guestCall(j.call), meeting: j.meeting, attendee: j.attendee } as CallJoinDTO, camera);
 }
@@ -159,7 +160,7 @@ export async function joinAsGuest(token: string, name: string, camera: boolean) 
 export async function joinRoomAsGuest(code: string, name: string, camera: boolean) {
   if (view && view.phase !== 'ended') return;
   await askDevices(camera);
-  const j = await publicPost<GuestJoinDTO>(`/rooms/${encodeURIComponent(code)}/join`, { name });
+  const j = await publicPost<GuestJoinDTO>(`/rooms/${encodeURIComponent(code)}/join`, { name, syncedMic: true });
   guest = { id: j.guestId, secret: j.secret };
   await connect({ call: guestCall(j.call), meeting: j.meeting, attendee: j.attendee } as CallJoinDTO, camera);
 }
@@ -258,7 +259,7 @@ async function connect(j: CallJoinDTO, camera: boolean) {
     av.start();
     if (camera) await startCamera();
     // Los invitados laten más seguido: así también se enteran de quién entra y sale (no tienen socket).
-    beat = setInterval(beatOnce, guest ? 15_000 : 30_000);
+    beat = setInterval(beatOnce, guest ? 4_000 : 30_000);
     addEventListener('pagehide', onPageHide);
   } catch (e: any) {
     console.error('[call] no se pudo conectar', e);
@@ -430,6 +431,7 @@ function startRecorder(stream: MediaStream) {
   void (async () => {
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
     ac = new AudioContext();
+    if (ac.state === 'suspended') await ac.resume();
     const an = ac.createAnalyser();
     an.fftSize = 1024;
     ac.createMediaStreamSource(stream).connect(an);
@@ -462,7 +464,9 @@ function startRecorder(stream: MediaStream) {
       });
       if (voiced >= MIN_VOICE_MS && chunks.length) void uploadChunk(callId, new Blob(chunks, { type: (mime || 'audio/webm').split(';')[0] }), t0 - startedAt, Date.now() - t0, g);
     }
-  })().catch(() => { /* Un fallo de MediaRecorder no debe interrumpir la llamada. */ })
+  })().catch(() => {
+    if (rec === capture && view?.call.id === callId) patch({ transcriptionError: true });
+  })
     .finally(() => {
       // Solo Chime puede detener las pistas compartidas con la llamada.
       void ac?.close().catch(() => {});
@@ -471,13 +475,20 @@ function startRecorder(stream: MediaStream) {
 }
 
 async function uploadChunk(callId: string, blob: Blob, offsetMs: number, durationMs: number, g: { id: string; secret: string } | null = null) {
-  const segId = `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+  const segId = `${SYNC_MIC_PREFIX}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
   const meta = { segId, offsetMs: Math.max(0, offsetMs), durationMs };
   for (let attempt = 0; attempt < 2; attempt++) {
-    try { await (g ? guestAudio(g, blob, meta) : client.sendCallAudio(callId, blob, meta)); return; }
+    try {
+      await (g ? guestAudio(g, blob, meta) : client.sendCallAudio(callId, blob, meta));
+      if (view?.call.id === callId && view.transcriptionError) patch({ transcriptionError: false });
+      return;
+    }
     catch (e: any) {
       // Sin red o Groq caído: un reintento con el mismo segId (el servidor no duplica). Apagada o fuera: nada.
-      if (e?.status && e.status < 500) return;
+      if ((e?.status && e.status < 500) || attempt === 1) {
+        if (view?.call.id === callId && view.call.transcribing) patch({ transcriptionError: true });
+        return;
+      }
       await new Promise((r) => setTimeout(r, 2000));
     }
   }

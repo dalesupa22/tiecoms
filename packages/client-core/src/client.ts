@@ -1,6 +1,6 @@
 import { io, type Socket } from 'socket.io-client';
 import {
-  CONTRACT_VERSION, SOCKET_EVENTS, MAX_ATTACHMENT_BYTES, MAX_LARGE_FILE_BYTES,
+  CONTRACT_VERSION, SYNC_MIC_PREFIX, SOCKET_EVENTS, MAX_ATTACHMENT_BYTES, MAX_LARGE_FILE_BYTES,
   type AccountEvent, type AgentDTO, type AuthResult, type BootstrapDTO, type ConversationDTO, type ConversationEvent, type DeviceInfo,
   type AttachmentDTO, type MentionDTO, type MentionItemDTO, type CalendarEventDTO, type EventsPage, type ForwardedInfo, type InvitationPreviewDTO, type IssueDTO, type IssueVisibility, type IssueFieldValue, type TaskColumnDTO, type TicketIntakeDTO, type MeetingConnectionDTO, type MeetingDTO, type MeetingProvider, type IssueEventDTO, type MessageDTO, type OrgInvitationCreatedDTO, type OrgInvitationPreviewDTO, type PendingInvitationDTO, type Platform, type ReminderDTO, type Rsvp, type ScheduledMessageDTO, type SleepDTO,
   type CreateGroupRequest, type CreateGroupResultDTO, type InvitationCreatedDTO, type OversightDTO,
@@ -1271,10 +1271,12 @@ export class TieComsClient {
     if (cur !== undefined && JSON.stringify(cur) === JSON.stringify(value)) return;
     this.set({ calls: { ...this.state.calls, [call.conversationId]: value } });
   }
-  /** Mi dispositivo en las llamadas (1.7.1): los primeros 8 caracteres del id de dispositivo. */
-  async callDeviceKey() { return (await this.device()).deviceId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8) || 'web'; }
-  /** callDeviceKey ya calculado (síncrono, para la interfaz). '' si aún no se conoce. */
-  get deviceKey() { return this.deviceId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8); }
+  /** El prefijo distingue los clientes que comparten la pista silenciable de la llamada. */
+  async callDeviceKey() { await this.device(); return this.deviceKey || 'web'; }
+  get deviceKey() {
+    const suffix = this.deviceId.replace(/[^A-Za-z0-9_-]/g, '').slice(0, 8);
+    return suffix && typeof MediaRecorder !== 'undefined' && typeof AudioContext !== 'undefined' ? SYNC_MIC_PREFIX + suffix : suffix;
+  }
   /** Llamadas sin terminar de mis conversaciones (y a las que me agregaron), con título. */
   async loadActiveCalls(): Promise<ActiveCallDTO[]> {
     const r = await this.sharedGet<{ calls: ActiveCallDTO[] }>('/calls/active', 3000);

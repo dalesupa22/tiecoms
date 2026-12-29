@@ -146,6 +146,8 @@ export type CallKind = z.infer<typeof CallKind>;
  */
 export const CallDeviceKey = z.string().regex(/^[A-Za-z0-9_-]{1,16}$/);
 export const LEGACY_DEVICE_KEY = 'legacy';
+/** Capacidad de cortar la captura al silenciar la pista de la llamada. No sustituye la autenticación. */
+export const SYNC_MIC_PREFIX = 'mic2-';
 /** La persona de un externalUserId de Chime ("{userId}#{deviceKey}" o solo "{userId}"). */
 export const callUserId = (externalUserId: string) => externalUserId.split('#')[0]!;
 /** POST /conversations/:id/call: empieza la llamada o entra a la que ya está en curso. */
@@ -167,6 +169,7 @@ export interface CallDTO {
   activeUserIds: string[];
   /** La transcripción está prendida (todos lo ven en la llamada). */
   transcribing: boolean;
+  transcriptionProvider?: 'cloudflare';
   /** Hay transcripción guardada para leer. */
   hasTranscript: boolean;
   /** Personas agregadas a la llamada que no están en el chat. */
@@ -202,10 +205,10 @@ export const isGuestExternalId = (id: string | null | undefined) => !!id && id.s
 export interface CallLinkDTO { url: string; token: string }
 /** GET /api/v1/call-links/:token (público): qué llamada es, antes de pedir el nombre. */
 export interface GuestCallPreviewDTO { title: string | null; hostName: string; orgName: string | null; kind: CallKind; active: boolean }
-export const GuestJoinInput = z.object({ name: z.string().trim().min(1).max(60) });
+export const GuestJoinInput = z.object({ name: z.string().trim().min(1).max(60), syncedMic: z.boolean().optional() });
 /** Lo que ve el invitado de la llamada (sin ids de la conversación ni del resto de chaggu). */
 export interface GuestCallStateDTO {
-  callId: string; kind: CallKind; active: boolean; transcribing: boolean;
+  callId: string; kind: CallKind; active: boolean; transcribing: boolean; transcriptionProvider?: 'cloudflare';
   /** Personas con cuenta que están dentro (ids solo para asociar los recuadros de video). */
   activeUserIds: string[];
   guests: CallGuestDTO[];

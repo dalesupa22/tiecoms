@@ -91,9 +91,13 @@ Pedido de Danny: la opción más barata. Groq cobra ≈ US$0.04 por hora de audi
   5. Envía `call.transcript {callId, userId, segId, segments[]}`.
 - **Variables:** `GROQ_API_KEY` (se sube con `tiecoms/.secrets/push-groq-env.sh`), `GROQ_STT_MODEL` y `GROQ_STT_URL`. En pruebas, `CALLS_STT_PROVIDER=fake`.
 
-### Proveedor opcional Cloudflare Workers AI
+### CH143 · Transcripción en la web con Cloudflare Workers AI
 
-Configurar `CALLS_STT_PROVIDER=cloudflare`, `CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_AI_API_TOKEN` con permisos Workers AI para la cuenta. La clave se debe mantener en el gestor de secretos del entorno, nunca en Git. El backend usa `@cf/openai/whisper-large-v3-turbo` con audio base64 y procesa las marcas de tiempo de los segmentos. El proveedor predeterminado continúa siendo Groq. Cloudflare aplica cuota gratuita y límites de la cuenta; confirmar su facturación, capacidad y funcionamiento real antes de activarlo en producción. Las pruebas simuladas no acreditan la integración real. Cambiar el proveedor no corrige el tratamiento de audio tras silenciar en los clientes.
+En el panel de una llamada, pulsa 📝 y **Empezar a transcribir**. Todos los participantes reciben un aviso. La opción de resumen con DeepSeek queda desmarcada por defecto. Al finalizar, se consulta el texto desde **Llamadas**. Chaggu procesa los fragmentos en memoria y guarda el texto con la persona y el tiempo de cada intervención. No crea una grabación de audio para reproducir.
+
+La web toma la entrada elegida en Chime y corta la captura al silenciar o sustituir el micrófono. Al reanudar, empieza un fragmento nuevo. Los dispositivos con captura sincronizada usan el prefijo `mic2-` en `deviceKey` y `x-seg-id`. Los invitados web envían `syncedMic` al entrar. En esta versión, para transcribir se debe entrar por la web actualizada. Si se incorpora una aplicación anterior con cuenta, Chaggu detiene la transcripción y mantiene la llamada. Un invitado nativo por enlace no envía su voz a la transcripción. Las comprobaciones de versión son adicionales a los permisos de participación.
+
+Solo la API recibe `CALLS_STT_PROVIDER=cloudflare` y `CALLS_CLOUDFLARE_FILE`. Este último apunta a un archivo JSON de solo lectura con los campos `account` y `token` de Workers AI. Sin ruta, se admiten `CLOUDFLARE_ACCOUNT_ID` y `CLOUDFLARE_AI_API_TOKEN`. Si falla el archivo configurado, se rechaza la operación. Las credenciales se mantienen fuera de Git, imágenes y registros. Se envía a `@cf/openai/whisper-large-v3-turbo` el audio de cada fragmento en base64 y un vocabulario fijo. Se omiten la lista de participantes y el título del chat.
 
 ## Agregar personas a la llamada
 

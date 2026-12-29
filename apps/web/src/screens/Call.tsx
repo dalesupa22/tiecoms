@@ -349,10 +349,11 @@ function CallPanel({ v, d, compact, nameOf, pip, chat }: { v: CallView; d: Clien
   const pending = (v.call.invited ?? []).filter((x) => !x.joined && !v.call.activeUserIds.includes(x.userId));
   const toggleTranscript = () => {
     if (v.call.transcribing) { void setTranscription(false).catch(fail); return; }
-    openDialog((close) => <TranscriptConsent onClose={close} onConfirm={(ai) => { close(); void setTranscription(true, ai).catch(fail); }} />);
+    openDialog((close) => <TranscriptConsent cloudflare={v.call.transcriptionProvider === 'cloudflare'} onClose={close} onConfirm={(ai) => { close(); void setTranscription(true, ai).catch(fail); }} />);
   };
   return <>
-    {v.call.transcribing && <div className="call-rec" role="status">⏺ {t('call.transcribingAll')}</div>}
+    {v.call.transcribing && <div className="call-rec" role="status">⏺ {t(v.call.transcriptionProvider === 'cloudflare' ? 'call.cloudflareActive' : 'call.transcribingAll')}</div>}
+    {v.call.transcribing && v.transcriptionError && <div className="small" role="alert">{t('call.transcriptionError')}</div>}
     {v.sharing && <SharingBar />}
     {!compact && <>
       {v.screens.map((x) => <ScreenTile key={x.tileId} tileId={x.tileId} label={x.userId ? nameOf(x.userId) : ''} />)}
@@ -686,11 +687,11 @@ function AddToCallDialog({ call, onClose }: { call: CallDTO; onClose: () => void
 }
 
 /** Antes de prender la transcripción: todos en la llamada lo verán, y opcionalmente el resumen con IA. */
-function TranscriptConsent({ onClose, onConfirm }: { onClose: () => void; onConfirm: (aiSummary: boolean) => void }) {
+function TranscriptConsent({ onClose, onConfirm, cloudflare }: { cloudflare: boolean; onClose: () => void; onConfirm: (aiSummary: boolean) => void }) {
   const [ai, setAi] = useState(false);
   return (
     <Modal title={t('call.transcriptOn')} onClose={onClose}>
-      <p>{t('call.consentBody')}</p>
+      <p>{t(cloudflare ? 'call.consentCloudflare' : 'call.consentBody')}</p>
       <label className="check"><input type="checkbox" checked={ai} onChange={(e) => setAi(e.target.checked)} /> {t('call.consentAi')}</label>
       <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 12 }}>
         <button className="btn ghost" onClick={onClose}>{t('common.cancel')}</button>

@@ -117,6 +117,18 @@ declare module 'fastify' {
   interface FastifyRequest { userId: string; sessionId: string }
 }
 
+// Rechazar versiones sin corte de audio antes de leer el cuerpo binario.
+async function checkAudioCapture(req: FastifyRequest) {
+  calls.checkAudioVersion(String(req.headers['x-seg-id'] ?? ''));
+}
+function guestName(req: FastifyRequest) {
+  const guest = GuestJoinInput.parse(req.body);
+  // El invitado de iOS/Android no usa el grabador, solo recibe el aviso.
+  const mobile = ['android', 'ios'].includes(String(req.headers['x-tiecoms-client']));
+  if (calls.requireSyncedMic() && !mobile && !guest.syncedMic) throw new ApiError(409, 'call_update_required', 'Actualiza esta página y vuelve a entrar a la llamada.');
+  return guest.name;
+}
+
 export async function buildHttp() {
   const app = Fastify({
     trustProxy: config.trustProxy,
@@ -889,7 +901,7 @@ export async function buildHttp() {
     });
     priv.post<{ Params: { id: string } }>('/api/v1/calls/:id/transcript', { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } }, async (req) =>
       calls.addSegments(req.userId, z.uuid().parse(req.params.id), CallTranscriptInput.parse(req.body)));
-    priv.post<{ Params: { id: string } }>('/api/v1/calls/:id/audio', { bodyLimit: calls.MAX_CALL_AUDIO_BYTES, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+    priv.post<{ Params: { id: string } }>('/api/v1/calls/:id/audio', { onRequest: checkAudioCapture, bodyLimit: calls.MAX_CALL_AUDIO_BYTES, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
       if (!Buffer.isBuffer(req.body)) throw new ApiError(415, 'bad_request', 'Sube el audio como application/octet-stream');
       return calls.addAudio(req.userId, z.uuid().parse(req.params.id), {
         body: req.body, type: String(req.headers['x-file-type'] ?? ''), segId: String(req.headers['x-seg-id'] ?? ''),
@@ -1234,17 +1246,17 @@ export async function buildHttp() {
   app.get<{ Params: { token: string } }>('/api/v1/call-links/:token', guestLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return calls.previewLink(req.params.token); });
   app.post<{ Params: { token: string } }>('/api/v1/call-links/:token/join', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
-    return calls.guestJoin(req.params.token, GuestJoinInput.parse(req.body).name);
+    return calls.guestJoin(req.params.token, guestName(req));
   });
   app.get<{ Params: { code: string } }>('/api/v1/rooms/:code', guestLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return calls.roomPreview(req.params.code); });
   app.post<{ Params: { code: string } }>('/api/v1/rooms/:code/join', { config: { rateLimit: { max: 6, timeWindow: '1 minute' } } }, async (req, reply) => {
     reply.header('cache-control', 'no-store');
-    return calls.roomGuestJoin(req.params.code, GuestJoinInput.parse(req.body).name);
+    return calls.roomGuestJoin(req.params.code, guestName(req));
   });
   app.post<{ Params: { id: string } }>('/api/v1/call-guests/:id/heartbeat', { config: { rateLimit: { max: 240, timeWindow: '1 minute' } } }, async (req) =>
     calls.guestHeartbeat(z.uuid().parse(req.params.id), GuestSecretInput.parse(req.body).secret));
   // Pedazos del micrófono del invitado para la transcripción (como /calls/:id/audio); el secreto va en x-guest-secret.
-  app.post<{ Params: { id: string } }>('/api/v1/call-guests/:id/audio', { bodyLimit: calls.MAX_CALL_AUDIO_BYTES, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
+  app.post<{ Params: { id: string } }>('/api/v1/call-guests/:id/audio', { onRequest: checkAudioCapture, bodyLimit: calls.MAX_CALL_AUDIO_BYTES, config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req) => {
     if (!Buffer.isBuffer(req.body)) throw new ApiError(415, 'bad_request', 'Sube el audio como application/octet-stream');
     return calls.guestAddAudio(z.uuid().parse(req.params.id), GuestSecretInput.parse({ secret: req.headers['x-guest-secret'] }).secret, {
       body: req.body, type: String(req.headers['x-file-type'] ?? ''), segId: String(req.headers['x-seg-id'] ?? ''),

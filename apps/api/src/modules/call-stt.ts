@@ -6,6 +6,21 @@
  * devuelve un texto fijo sin red.
  */
 
+import { readFileSync } from 'node:fs';
+
+// Producción monta un archivo privado solo en la API. Si está presente y no se
+// puede leer, fallar sin cambiar a otro proveedor ni imprimir la configuración.
+function cloudflareConfig() {
+  let account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  let token = process.env.CLOUDFLARE_AI_API_TOKEN;
+  if (process.env.CALLS_CLOUDFLARE_FILE) {
+    try { ({ account, token } = JSON.parse(readFileSync(process.env.CALLS_CLOUDFLARE_FILE, 'utf8'))); }
+    catch { return null; }
+  }
+  return typeof account === 'string' && /^[a-f0-9]{32}$/i.test(account) && typeof token === 'string' && /^[-a-zA-Z0-9_.]+$/.test(token)
+    ? { account, token } : null;
+}
+
 export interface SttSegment { start: number; end: number; text: string }
 export interface SttResult { language: string | null; segments: SttSegment[] }
 
@@ -41,7 +56,7 @@ export function fixNames(text: string): string {
 export const sttConfigured = () => {
   const provider = process.env.CALLS_STT_PROVIDER || 'groq';
   if (provider === 'fake') return true;
-  if (provider === 'cloudflare') return !!process.env.CLOUDFLARE_AI_API_TOKEN && /^[a-f0-9]{32}$/i.test(process.env.CLOUDFLARE_ACCOUNT_ID ?? '');
+  if (provider === 'cloudflare') return !!cloudflareConfig();
   return provider === 'groq' && !!process.env.GROQ_API_KEY;
 };
 
@@ -53,10 +68,11 @@ export async function transcribeChunk(audio: Buffer, contentType: string, prompt
     return { language: 'es', segments: m ? [{ start: 0, end: 2, text: m[1]!.trim() }] : [] };
   }
   if (process.env.CALLS_STT_PROVIDER === 'cloudflare') {
-    if (!sttConfigured()) throw new Error('cloudflare_stt_not_configured');
-    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${process.env.CLOUDFLARE_ACCOUNT_ID}/ai/run/@cf/openai/whisper-large-v3-turbo`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${process.env.CLOUDFLARE_AI_API_TOKEN}`, 'content-type': 'application/json' },
+    const cf = cloudflareConfig();
+    if (!cf) throw new Error('cloudflare_stt_not_configured');
+    const res = await fetch(`https://api.cloudflare.com/client/v4/accounts/${cf.account}/ai/run/@cf/openai/whisper-large-v3-turbo`, {
+      method: 'POST', redirect: 'error',
+      headers: { authorization: `Bearer ${cf.token}`, 'content-type': 'application/json' },
       body: JSON.stringify({ audio: audio.toString('base64'), task: 'transcribe', ...(prompt ? { initial_prompt: prompt.slice(0, 800) } : {}) }),
       signal: AbortSignal.timeout(30_000),
     });

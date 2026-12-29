@@ -50,3 +50,15 @@ describe('Cloudflare Workers AI transcripción', () => {
     expect(sttConfigured()).toBe(true);
   });
 });
+
+it('si falta el archivo privado, no usa claves ambientales de otra cuenta ni cambia de proveedor', async () => {
+  vi.stubEnv('CALLS_STT_PROVIDER', 'cloudflare');
+  vi.stubEnv('CLOUDFLARE_ACCOUNT_ID', 'b'.repeat(32));
+  vi.stubEnv('CLOUDFLARE_AI_API_TOKEN', 'ambient');
+  vi.stubEnv('CALLS_CLOUDFLARE_FILE', '/missing/ch143-config');
+  const fetchMock = vi.fn();
+  vi.stubGlobal('fetch', fetchMock);
+  expect(sttConfigured()).toBe(false);
+  await expect(transcribeChunk(Buffer.from('audio'), 'audio/webm', '')).rejects.toThrow('cloudflare_stt_not_configured');
+  expect(fetchMock).not.toHaveBeenCalled();
+});

@@ -1,3 +1,5 @@
+import { groupCard, groupGrant, groupMessageId, groupRef, groupText, grantParams, limitedGroupsSql } from './mcp-wa-group-read.ts';
+export { groupReadAccount } from './mcp-wa-group-read.ts';
 import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 /**
  * WhatsApp por el conector MCP (docs/MCP.md, docs/PLAN-MCP-INTEGRACIONES-SEMILLERO.md).
@@ -97,11 +99,23 @@ const decCursor = (raw: string) => {
 };
 
 /** One contact per account; unrelated accounts and groups remain separate. */
-export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: boolean; since?: string; groups?: boolean; limit: number; cursor?: string; includePreview?: boolean }) {
+export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: boolean; since?: string; groups?: boolean; limit: number; cursor?: string; includePreview?: boolean }, includeLimitedGroups = false) {
   const cur = q.cursor ? decCursor(q.cursor) : null;
+  const grant = includeLimitedGroups && q.groups !== false ? await groupGrant(ctx) : null;
+  // Apply sorting, filters and pagination once across the two disjoint sets.
+  // There is no join to contacts, group authors or preview text for the limited view.
+  const source = grant ? `, ${limitedGroupsSql(11)}, page_source AS (
+    SELECT account_id,jid,name,names,account_label,unread,last_message_at,is_group,participants,pn,
+      account_kind,account_status,send_enabled,integrations_shared,alias_count,last_preview,last_from_me,last_kind,false AS limited
+      FROM logical_chats
+    UNION ALL
+    SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,true,NULL,NULL,
+      'personal','connected',false,false,1,NULL,NULL,NULL,true
+      FROM limited_groups
+  )` : '';
   const { rows } = await pool.query(
-    `WITH ${logicalChatsCte()}
-      SELECT c.*, to_char(c.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM logical_chats c
+    `WITH ${logicalChatsCte()}${source}
+      SELECT c.*, to_char(c.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM ${grant ? 'page_source' : 'logical_chats'} c
       WHERE ($3::text IS NULL OR EXISTS (SELECT 1 FROM unnest(c.names) n WHERE n ILIKE '%' || $3 || '%') OR c.pn LIKE '%' || $3 || '%')
         AND (NOT $4 OR c.unread > 0) AND ($5::timestamptz IS NULL OR c.last_message_at >= $5) AND ($6::boolean IS NULL OR c.is_group = $6)
         AND ($8::text IS NULL OR CASE WHEN $9::uuid IS NULL
@@ -109,12 +123,12 @@ export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: b
           ELSE (COALESCE(c.last_message_at, '-infinity'), c.jid, c.account_id) < (COALESCE($7::timestamptz, '-infinity'), $8, $9::uuid) END)
       ORDER BY c.last_message_at DESC NULLS LAST, c.jid DESC, c.account_id DESC LIMIT $10`,
     [ctx.userId, ctx.waAccountIds, q.query?.trim() || null, !!q.unreadOnly, q.since ?? null, q.groups ?? null,
-      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1],
+      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(grant ? grantParams(grant) : [])],
   );
   const more = rows.length > q.limit;
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
-  return { chats: page.map((r) => mapChat(r, !!q.includePreview)), hasMore: more,
+  return { chats: page.map((r) => r.limited ? groupCard(r) : mapChat(r, !!q.includePreview)), hasMore: more,
     ...(more && last ? { nextCursor: encCursor(last.cursor_at, last.jid, last.account_id) } : {}) };
 }
 
@@ -212,9 +226,9 @@ async function readTarget(ctx: McpCtx, a: WaDestination) {
   return chat;
 }
 
-/** Authorized PN/LID history, de-duplicated before filtering/pagination. */
-export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: { limit: number; since?: string; before?: string; cursor?: string; kinds?: string[] }) {
-  const c = await readTarget(ctx, typeof ref === 'string' ? { chat: ref } : ref);
+type ReadOptions = { limit: number; since?: string; before?: string; cursor?: string; kinds?: string[] };
+
+function pageFor(c: { account_id: string; logical_jid: string }, q: ReadOptions) {
   if (q.cursor !== undefined) {
     const cursor = parseBoundary(q.cursor);
     if (!cursor || typeof cursor === 'string' || q.since !== undefined || q.before !== undefined) {
@@ -222,7 +236,63 @@ export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: { li
     }
     q = { ...q, [cursor.direction]: q.cursor };
   }
-  const pageState = historyPage(c, q);
+  return historyPage(c, q);
+}
+
+function historyCursors(c: { account_id: string; logical_jid: string }, pageState: ReturnType<typeof historyPage>,
+  ordered: { id: string; cursor_at: string }[], more: boolean) {
+  const edge = pageState.ascending ? ordered.at(-1) : ordered[0];
+  const next = edge ? encodeHistoryCursor({ v: 1, account: c.account_id, contact: c.logical_jid, direction: pageState.ascending ? 'since' : 'before',
+    at: edge.cursor_at, id: edge.id, kinds: pageState.kinds as HistoryCursorValue['kinds'], opposite: pageState.opposite }) : null;
+  // Keep ISO outputs for clients whose cached schemas still require date-time inputs.
+  const cursors: { nextSince?: string; nextBefore?: string; nextCursor?: string } = more && next && edge
+    ? { nextCursor: next, ...(pageState.ascending ? { nextSince: edge.cursor_at } : { nextBefore: edge.cursor_at }) } : {};
+  return cursors;
+}
+
+/** Only read_whatsapp understands the opaque references from list_whatsapp_chats. */
+export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: ReadOptions) {
+  if (!ref.chat || !groupRef.test(ref.chat)) return readChat(ctx, ref, q);
+  if (ref.phone) throw badRequest('Indica exactamente uno de chat o phone');
+  const grant = await groupGrant(ctx);
+  if (!grant || !ref.chat.startsWith(grant.accountId + '|')) throw notFound('Chat');
+  const c = { account_id: grant.accountId, logical_jid: ref.chat.split('|')[1]! };
+  const state = pageFor(c, q);
+  const order = state.ascending ? 'ASC' : 'DESC';
+  // Reauthorize on every page, in the statement that reads the messages.
+  // An empty group yields one null message. Revocation yields no group at all.
+  const { rows } = await pool.query(
+    `WITH ${limitedGroupsSql(1)}
+     SELECT g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
+       to_char(h.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
+     FROM limited_groups g LEFT JOIN LATERAL (
+       SELECT ${groupMessageId} AS id,m.sent_at,m.kind,m.from_me,CASE WHEN m.kind='text' THEN m.body END AS body
+       FROM wa_messages m WHERE m.account_id=g.account_id AND m.chat_jid=g.raw_group
+         AND ($7::timestamptz IS NULL OR CASE WHEN $8::text IS NULL THEN m.sent_at>$7 ELSE (m.sent_at,${groupMessageId})>($7::timestamptz,$8) END)
+         AND ($9::timestamptz IS NULL OR CASE WHEN $10::text IS NULL THEN m.sent_at<$9 ELSE (m.sent_at,${groupMessageId})<($9::timestamptz,$10) END)
+         AND ($11::text[] IS NULL OR m.kind=ANY($11))
+       ORDER BY m.sent_at ${order}, id ${order} LIMIT $12
+     ) h ON true
+     WHERE g.jid=$6 AND ($13::text IS NULL OR g.account_id::text=$13 OR lower(g.account_label)=lower($13))
+     ORDER BY h.sent_at ${order},h.id ${order}`,
+    [...grantParams(grant), c.logical_jid, state.sinceAt, state.sinceId, state.beforeAt, state.beforeId,
+      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null],
+  );
+  if (!rows[0]) throw notFound('Chat');
+  const more = rows.length > q.limit;
+  const page = rows[0].id ? rows.slice(0, q.limit) : [];
+  const ordered = state.ascending ? page : page.reverse();
+  const messages = ordered.map(m => ({
+    id: m.id, at: new Date(m.sent_at).toISOString(), fromMe: m.from_me, kind: m.kind,
+    text: m.kind === 'text' ? groupText(m.body) : '[contenido multimedia omitido]',
+  }));
+  return { chat: groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
+}
+
+/** Authorized PN/LID history, de-duplicated before filtering/pagination. */
+export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: ReadOptions) {
+  const c = await readTarget(ctx, typeof ref === 'string' ? { chat: ref } : ref);
+  const pageState = pageFor(c, q);
   const order = pageState.ascending ? 'ASC' : 'DESC';
   const { rows } = await pool.query(
     `WITH ${logicalChatsCte('AND c.account_id = $3::uuid AND (CASE WHEN c.is_group THEN c.jid ELSE COALESCE(ct.pn, c.jid) END) = $4')}, unique_messages AS (
@@ -258,13 +328,7 @@ export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: { li
       ...(m.kind === 'audio' && (m.media_info?.kind === 'voice' || t) ? { transcript: transcribed ? t!.text : null, transcriptStatus: t?.status ?? (m.media_info ? 'pending' : 'unavailable'), ...(t?.summary ? { summary: t.summary } : {}) } : {}),
     };
   });
-  const edge = pageState.ascending ? ordered.at(-1) : ordered[0];
-  const next = edge ? encodeHistoryCursor({ v: 1, account: c.account_id, contact: c.logical_jid, direction: pageState.ascending ? 'since' : 'before',
-    at: edge.cursor_at, id: edge.id, kinds: pageState.kinds as HistoryCursorValue['kinds'], opposite: pageState.opposite }) : null;
-  // Keep ISO outputs for clients whose cached schemas still require date-time inputs.
-  const cursors: { nextSince?: string; nextBefore?: string; nextCursor?: string } = more && next
-    ? { nextCursor: next, ...(pageState.ascending ? { nextSince: edge.cursor_at } : { nextBefore: edge.cursor_at }) } : {};
-  return { chat: mapChat(c, false), messages, hasMore: more, ...cursors };
+  return { chat: mapChat(c, false), messages, hasMore: more, ...historyCursors(c, pageState, ordered, more) };
 }
 
 /** One authorized logical contact per account, even if WhatsApp uses several LIDs. */

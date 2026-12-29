@@ -86,6 +86,12 @@ Pruebas: `apps/api/test/mcp-attachments.test.ts` (DM autorizado, PNG/PDF, asocia
 3. **Chat suelto:** `wa_chats.integrations_shared` («🤖 Compartir con integraciones» en el panel del chat), aunque el número esté apagado.
 Siempre aplican además el dueño de la cuenta y los chats bloqueados de WhatsApp (`wa-privacy.ts`). La app de la persona no cambia.
 
+### Lectura limitada de grupos
+
+Si `list_whatsapp_numbers` devuelve `groupReadOnly: true` y `privacyReady: false`, usa `list_whatsapp_chats` con `groups: true` y pasa el valor `chat` devuelto a `read_whatsapp`. En este modo, la referencia es opaca. Solo se puede leer texto de los grupos autorizados. Los mensajes multimedia muestran un indicador. No se incluye vista previa, lista de participantes, datos de autor, adjuntos ni transcripciones. Tampoco se habilitan chats directos, respuestas, borradores, búsquedas en mensajes, webhooks ni otras herramientas.
+
+La API requiere una autorización explícita asociada a un usuario, un token, una cuenta personal y un conjunto fijo de grupos ya compartidos. `MCP_WA_GROUP_READ_FILE` apunta a un archivo privado montado en solo lectura. Sin ese archivo, la excepción está desactivada. Cada página comprueba el permiso vigente de la línea, la sesión, la sincronización y los dos identificadores protegidos pendientes. Un cambio en esos identificadores invalida la excepción. Ocultar o bloquear un grupo lo retira de la consulta. La comprobación de privacidad habitual sigue vigente para todas las demás rutas.
+
 ### Historial de un contacto con direcciones PN/LID
 
 WhatsApp puede guardar parte de un contacto bajo su número (`@s.whatsapp.net`) y parte bajo uno o varios identificadores `@lid`. `read_whatsapp` reúne el historial del mismo contacto **dentro de una sola cuenta**, usando únicamente los aliases que cumplen individualmente las reglas de integración y Chat Lock. Compartir un alias no comparte sus demás direcciones ni habilita toda la cuenta.

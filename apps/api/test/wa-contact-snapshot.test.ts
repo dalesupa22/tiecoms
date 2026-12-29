@@ -19,6 +19,34 @@ async function synthetic(){
 }
 
 describe('single-use contacts lookup',()=>{
+  it('matches only the LID mapping from a verified regular snapshot and respects removals',async()=>{
+    const base:WAPatchCreate={type:'regular',operation:proto.SyncdMutation.SyncdOperation.SET,apiVersion:2,
+      index:['pnForLidChat',pair.lid],syncAction:{pnForLidChatAction:{pnJid:pair.pn}}};
+    const {patch,state}=await encodeSyncdPatch(base,id,newLTHashState(),getKey);
+    const snapshot:proto.ISyncdSnapshot={records:[patch.mutations![0]!.record!],keyId:patch.keyId,
+      version:{version:state.version},mac:patch.snapshotMac};
+    const reply={hasMorePatches:false,patches:[] as proto.ISyncdPatch[],snapshot};
+    const proof=()=>matchVerifiedContactState(reply,[pair,second],getKey,1,live,{},'regular');
+    expect(await proof()).toEqual(new Map([[pair.lid,'confirmed'],[second.lid,'unavailable']]));
+    await expect(matchVerifiedContactState(reply,[pair],getKey,1,live,{},'critical_unblock_low'))
+      .rejects.toThrow('Incomplete contact sync');
+    const change=await encodeSyncdPatch({...base,operation:proto.SyncdMutation.SyncdOperation.REMOVE,
+      syncAction:{pnForLidChatAction:{}}},id,state,getKey);
+    reply.patches.push({...change.patch,version:{version:3}});
+    expect(await proof()).toBeNull();
+    reply.patches[0]!.version={version:2};
+    expect((await proof())?.get(pair.lid)).toBe('unavailable');
+  });
+
+  it('requests only regular metadata under the scoped mapping check',async()=>{
+    const query=vi.fn(async()=>({tag:'iq',attrs:{type:'error'}}));
+    const sock={query,authState:{keys:{get:async()=>({})}}} as unknown as WASocket;
+    expect(await contactSnapshotProof(sock,[pair,second],live,'regular')).toBeNull();
+    expect(query).toHaveBeenCalledOnce();
+    const data=JSON.stringify(query.mock.calls);
+    expect(data).toContain('"name":"regular"');
+    for(const value of ['message',pair.lid,pair.pn,second.lid,second.pn,'critical_unblock_low']) expect(data).not.toContain(value);
+  });
   it('requires a complete verified snapshot and checks the minimum version',async()=>{
     const {reply}=await synthetic();
     const proof=await matchVerifiedContactState(reply,[pair,second],getKey,1,live,{});

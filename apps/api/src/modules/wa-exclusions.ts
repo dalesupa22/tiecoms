@@ -30,11 +30,12 @@ export async function recoverExclusions(input:{
   path:string; accountId:string; userId:string; owner:string;
   sock:Parameters<typeof verifyProviderPair>[0]; alive:()=>boolean;
   contacts?:Parameters<typeof contactSnapshotProof>[0];
+  mapping?:Parameters<typeof contactSnapshotProof>[0];
   scoped?:boolean;
 }) {
   const {path,accountId,userId,owner,sock,alive}=input;
   if(!owner || !alive()) return null;
-  if(input.contacts && input.scoped) return null;
+  if(input.contacts && input.scoped || input.mapping && (!input.scoped || !Object.is(input.mapping,sock))) return null;
   const purpose=input.contacts ? 'contacts' : input.scoped ? 'verify' : null;
   const read=()=>purpose ? readScopedGrant(path,purpose) : readAliasCandidates(path);
   if(!purpose) {
@@ -107,16 +108,43 @@ export async function recoverExclusions(input:{
     if(unresolved.size!==candidate.pairs.length || claimed.has('verify:'+accountId)) return null;
     claimed.add('verify:'+accountId);
   }
+  // pnForLidChat belongs to regular, not the address book. A partial snapshot
+  // is never evidence. Reject a conflict before making any directory query.
+  let mapping:Awaited<ReturnType<typeof contactSnapshotProof>>=null;
+  if(input.mapping) {
+    await checkScope();
+    mapping=await contactSnapshotProof(input.mapping,candidate.pairs,active,'regular');
+    if(!active()) return null;
+    if(mapping) {
+      const mismatch=candidate.pairs.filter(pair=>mapping?.get(pair.lid)==='mismatch').length;
+      if(mismatch) return {checked:candidate.pairs.length,confirmed:0,unavailable:0,mismatch};
+    }
+  }
   const issues:Partial<Record<ProofIssue,number>>={};
   const result=await verifyLockedAliasCandidates({
     candidate,accountId,userId,unresolved,alive:active,
     check:async(pn,lid,live)=>{
       await checkScope();
       if(!live() || issues.backoff) return 'unavailable';
-      return verifyProviderPair(sock,pn,lid,live,issue=>{issues[issue]=(issues[issue]??0)+1;},input.scoped?'lid':'contact');
+      if(mapping?.get(lid)==='confirmed') return 'confirmed';
+      // Ask the directory for the exact pair before relying on device metadata.
+      const method=input.mapping?'directory':input.scoped?'lid':'contact';
+      const notice=(issue:ProofIssue)=>{issues[issue]=(issues[issue]??0)+1;};
+      let missing=false;
+      const result=await verifyProviderPair(sock,pn,lid,live,issue=>{
+        if(issue==='noIdentity' || issue==='missingPhone' || issue==='unsupported') missing=true;
+        notice(issue);
+      },method);
+      // A positive contact result without both identifiers or an unsupported
+      // protocol can use one independent proof. Never retry a negative result.
+      if(method!=='directory' || !missing || result!=='unavailable' || issues.backoff || !live()) return result;
+      await checkScope();
+      return verifyProviderPair(sock,pn,lid,live,notice,'devices');
     },
     allOrNothing:input.scoped,
     persist:async pairs=>{await eligible(pairs,true);}
   });
-  return Object.keys(issues).length ? {...result,issues} : result;
+  const metadata=input.mapping ? {snapshotVerified:mapping!==null,
+    snapshotMatches:candidate.pairs.filter(pair=>mapping?.get(pair.lid)==='confirmed').length} : {};
+  return Object.keys(issues).length ? {...result,...metadata,issues} : {...result,...metadata};
 }

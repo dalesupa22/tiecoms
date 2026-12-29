@@ -12,6 +12,18 @@ const byLid = (pair = a, index = pair.lid) =>
 const inverse = (pair = a) => action(['pn_for_lid_chat', pair.lid], { pnForLidChatAction: { pnJid: pair.pn } });
 
 describe('verified contact exclusion matching', () => {
+  it('separates regular LID mappings from unrelated actions and rejects contradictions', () => {
+    const mapping=(pair=a,key='pnForLidChat')=>action([key,pair.lid],{pnForLidChatAction:{pnJid:pair.pn}});
+    const unrelated={index:['label_jid',a.lid],get syncAction(){throw new Error('unrelated record');}};
+    const items=[unrelated,mapping(),mapping(b,'pnForLid'),mapping(c)];
+    expect(matchContactExclusions([a,b],items,'regular')).toEqual(new Map([[a.lid,'confirmed'],[b.lid,'confirmed']]));
+    expect(matchContactExclusions([a,b],items,'critical_unblock_low')).toEqual(new Map([[a.lid,'unavailable'],[b.lid,'unavailable']]));
+    expect(matchContactExclusions([a],[direct(),inverse()],'regular').get(a.lid)).toBe('unavailable');
+    const conflict=mapping({...a,pn:b.pn});
+    for(const records of [[...items,conflict],[conflict,...items]]) {
+      expect(matchContactExclusions([a,b],records,'regular')).toEqual(new Map([[a.lid,'mismatch'],[b.lid,'mismatch']]));
+    }
+  });
   it('matches either explicit direction, permits coherent duplicates and retains candidates only', () => {
     function* mutations() {
       yield direct(a, null);

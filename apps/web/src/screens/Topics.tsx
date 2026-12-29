@@ -1,6 +1,5 @@
-import { scrollWithin } from '../scroll-within.ts';
 import './TopicActive.css';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { TOPIC_COLORS, TOPIC_LIMIT, type ConversationDTO, type MessageDTO, type TopicColor, type TopicDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { askYes } from '../asking.tsx';
@@ -10,11 +9,12 @@ import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { Modal, personById } from '../ui.tsx';
 import { NamedHere } from './AnonMode.tsx';
 import { TOPIC_ALL, orderTopicsForDock } from '../topic-order.ts';
+import { Icon } from '../icons.tsx';
 
 /**
  * Temas del chat (docs/TEMAS.md): banderitas arriba del chat, con scroll horizontal.
- * Tocar una filtra el chat y lo que escribas sale con ese tema; «Todo» quita el filtro y muestra lo que no tiene tema
- * más lo no leído de los temas. El número de cada banderita es lo que tiene sin leer.
+ * Tocar una filtra el chat y lo que escribas sale con ese tema. «Todo» es el chat entero, y «General» es el tema de lo que no se
+ * puso en ninguno: los dos van siempre con su nombre. El número de cada banderita es lo que tiene sin leer.
  * Mantener presionada (o clic derecho) abre renombrar, color, archivar y quitar. Sin límite práctico (TOPIC_LIMIT es un tope técnico).
  */
 const ICONS = ['🌐', '🌱', '💰', '📣', '📈', '🤝', '🎯', '🧾', '⚙️', '📦', '🎓', '⚖️'];
@@ -102,14 +102,14 @@ export function topicMenu(m: MessageDTO, list: TopicDTO[]): MenuItem | null {
     const prev = m.topicId ?? null;
     void client.setMessageTopic(m, topicId).then(() => {
       const name = list.find((x) => x.id === topicId)?.name;
-      toast(name ? t('topic.tagged', { name }) : t('topic.untagged'), { label: t('issue.undo'), run: () => void client.setMessageTopic(m, prev).catch(() => {}) }, 4500);
+      toast(t('topic.tagged', { name: name ?? t('topic.general') }), { label: t('issue.undo'), run: () => void client.setMessageTopic(m, prev).catch(() => {}) }, 4500);
     }).catch((e) => toast(errorText(e)));
   };
   return {
     label: t('topic.set'), icon: '🏷',
     items: [
+      { label: `💬 ${t('topic.general')}${act.some((x) => x.id === m.topicId) ? '' : '  ✓'}`, onSelect: () => set(null) },
       ...act.map((x) => ({ label: `${x.icon} ${x.name}${m.topicId === x.id ? '  ✓' : ''}`, onSelect: () => set(x.id) })),
-      ...(m.topicId ? [{ divider: true }, { label: t('topic.none'), icon: '⌫', onSelect: () => set(null) }] : []),
     ],
   };
 }
@@ -185,9 +185,18 @@ function ArchivedDialog({ list, onClose }: { list: TopicDTO[]; onClose: () => vo
 
 export { TOPIC_ALL };
 
+/**
+ * «＋ Tema»: siempre al final de la fila y a la vista, como la pestaña nueva de un navegador. También en un chat con otros canales que
+ * todavía no tiene temas: ahí solo estaba dentro de ⋯ y no se encontraba (28-dic-2026).
+ */
+export const AddTopic = ({ conv, list, onAdd }: { conv: ConversationDTO; list: TopicDTO[]; onAdd: (id: string) => void }) => (
+  <button type="button" className="topic-add" title={t('topic.newTitle')} aria-label={t('topic.newTitle')} onClick={() => newTopicDialog(conv.id, list, (tp) => onAdd(tp.id))}><Icon name="plus" size={14} /><span>{t('topic.add')}</span></button>
+);
+/** «Archivados» va después de los temas y se mide igual que ellos. */
+const OLD = 'old';
 export function TopicDock({ conv, list, filter, onFilter, counts, unread = {} }: {
   conv: ConversationDTO; list: TopicDTO[]; filter: string | null; onFilter: (id: string | null) => void; counts: Record<string, number>;
-  /** Sin leer por tema; '' = sin tema (va en «Todo»). */
+  /** Sin leer por tema; '' = sin tema (va en «General»). */
   unread?: Record<string, number>;
 }) {
   const d = useClient((s) => s.data)!;
@@ -195,7 +204,13 @@ export function TopicDock({ conv, list, filter, onFilter, counts, unread = {} }:
   // En la fila van primero los que tienen algo sin leer para mí (en ese mismo orden) y luego el resto (topic-order.ts).
   const act = activeTopics(list);
   const saved = orderTopicsForDock(act, {});
-  const shown = orderTopicsForDock(act, unread);
+  // El tema en el que estás siempre se ve. Si se abrió por tener algo sin leer, no se va de su puesto al leerlo; y si no cabe en la fila
+  // (angosta, o escogido en «+N»), pasa de primero mientras sigas en él.
+  const at = useRef({ filter, hot: false, first: false });
+  if (at.current.filter !== filter) at.current = { filter, hot: false, first: false };
+  if (filter && unread[filter]) at.current.hot = true;
+  const byPlace = orderTopicsForDock(act, unread, at.current.hot ? filter : null), here = at.current.first ? byPlace.find((x) => x.id === filter) : undefined;
+  const shown = here ? [here, ...byPlace.filter((x) => x !== here)] : byPlace;
   const [dragging, setDragging] = useState<string | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const dropOn = (targetId: string) => {
@@ -225,36 +240,70 @@ export function TopicDock({ conv, list, filter, onFilter, counts, unread = {} }:
       void client.deleteTopic(x).then(() => toast(t('topic.removed', { name: x.name }))).catch((e) => toast(errorText(e)));
     } },
   ];
-  // La banderita elegida siempre queda a la vista (en el teléfono la fila es más ancha que la pantalla).
   const dock = useRef<HTMLDivElement>(null);
-  useEffect(() => { scrollWithin(dock.current, dock.current?.querySelector<HTMLElement>('.topic-flag.is-on') ?? null, 'horizontal', 'center', 'smooth'); }, [filter, act.length]);
+  const unseen = useUnseen(dock, [...shown.map((x) => `${x.name}${unread[x.id] ? 1 : ''}`), archived.length].join('|')), more = unseen.filter((id) => id !== OLD);
+  const cut = (id: string) => (!dragging && unseen.includes(id) ? 'is-cut' : '');
+  const [, moved] = useState(0), hides = !!filter && unseen.includes(filter);
+  useLayoutEffect(() => { if (hides && !at.current.first) { at.current.first = true; dock.current?.scrollTo({ left: 0 }); moved((n) => n + 1); } }, [hides]);
   if (!act.length && !archived.length && !canEdit) return null;
+  const add = () => newTopicDialog(conv.id, list, (tp) => onFilter(tp.id)), seeOld = () => openDialog((close) => <ArchivedDialog list={list} onClose={close} />);
+  // Los que no caben en la fila no quedan escondidos: están todos, con lo que falta por leer, a un toque.
+  const seeAll = (el: HTMLElement) => { const r = el.getBoundingClientRect(), hint = (id: string | null, key: string, what?: string) => (filter === id ? '✓' : unread[key] ? t('topic.unreadN', { n: unread[key]! }) : what); openMenuAt(r.right - 230, r.bottom + 6, [
+    { label: t('topic.all'), face: <Icon name="layers" size={16} />, hint: hint(TOPIC_ALL, TOPIC_ALL, t('topic.allShort')), onSelect: () => onFilter(TOPIC_ALL) }, { label: t('topic.general'), face: '💬', hint: hint(null, '', t('topic.generalShort')), onSelect: () => onFilter(null) },
+    ...shown.map((x) => ({ label: x.name, face: x.icon, hint: hint(x.id, x.id), onSelect: () => onFilter(x.id) })), { divider: true },
+    ...(canEdit ? [{ label: t('topic.newTitle'), icon: '＋', onSelect: add }] : []), ...(archived.length ? [{ label: t('topic.archivedN', { n: archived.length }), icon: '🗄', onSelect: seeOld }] : [])]); };
   return (
-    <div ref={dock} className="topic-dock" role="tablist" aria-label={t('topic.bar')}>
-      {/* Sin temas activos, «General» y «Todo» son lo mismo: una sola banderita. */}
-      {/* «General» y «Todo» compactas: solo el ícono; el nombre sale cuando están elegidas (o en el título). */}
-      <button role="tab" aria-selected={!filter} aria-label={act.length ? t('topic.general') : t('topic.all')} className={`topic-flag c-plain is-compact ${!filter ? 'is-on' : ''}`} onClick={() => onFilter(null)}
-        title={act.length ? `${t('topic.general')} · ${t('topic.generalHint')}` : undefined}>💬{!filter || !act.length ? <span className="topic-flag-text"> {act.length ? t('topic.general') : t('topic.all')}</span> : null}{unread[''] && act.length > 0 ? <span className="topic-unread" aria-label={t('topic.unreadN', { n: unread['']! })}>{unread['']}</span> : null}</button>
-      {act.length > 0 && (
-        <button role="tab" aria-selected={filter === TOPIC_ALL} aria-label={t('topic.all')} className={`topic-flag c-plain is-compact ${filter === TOPIC_ALL ? 'is-on' : ''}`} onClick={() => onFilter(filter === TOPIC_ALL ? null : TOPIC_ALL)}
-          title={`${t('topic.all')} · ${t('topic.allHint')}`}>☰{filter === TOPIC_ALL ? <span className="topic-flag-text"> {t('topic.all')}</span> : null}</button>
-      )}
-      {shown.map((x) => (
-        <button key={x.id} role="tab" aria-selected={filter === x.id} className={`topic-flag c-${x.color} ${filter === x.id ? 'is-on' : ''} ${dragging === x.id ? 'is-dragging' : ''} ${over === x.id && dragging !== x.id ? 'is-drop' : ''}`}
-          draggable={canEdit} onDragStart={(e) => { setDragging(x.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', x.name); }}
-          onDragOver={(e) => { if (!dragging) return; e.preventDefault(); if (over !== x.id) setOver(x.id); }} onDragLeave={() => setOver((o) => (o === x.id ? null : o))}
-          onDrop={(e) => { e.preventDefault(); dropOn(x.id); }} onDragEnd={() => { setDragging(null); setOver(null); }}
-          title={[personById(d, x.createdBy)?.name, canEdit ? t('topic.dragHint') : null].filter(Boolean).join(' · ')}
-          onClick={() => onFilter(filter === x.id ? null : x.id)} {...(canEdit ? menuProps(() => flagMenu(x)) : {})}>
-          {x.icon} {x.name}{unread[x.id] ? <span className="topic-unread" aria-label={t('topic.unreadN', { n: unread[x.id]! })}>{unread[x.id]}</span> : null}
+    <div className="topic-tabs" role="tablist" aria-label={t('topic.bar')}>
+        {/* «Todo» no es un tema sino el chat entero: va primero y con otra forma. «General» es un tema más, el de lo que no se puso en
+            otro. Con solo el ícono no se sabía qué eran: siempre llevan su nombre, y no se corren con los demás. Sin temas activos son lo
+            mismo, y queda uno. */}
+        {act.length > 0 && <button role="tab" aria-selected={filter === TOPIC_ALL} className={`topic-view ${filter === TOPIC_ALL ? 'is-on' : ''}`} title={t('topic.allHint')} onClick={() => onFilter(TOPIC_ALL)}>{t('topic.all')}</button>}
+        <button role="tab" aria-selected={!filter} className={`topic-flag c-plain ${!filter ? 'is-on' : ''} ${act.length > 0 && unread[''] ? 'has-new' : ''}`} title={act.length ? t('topic.generalHint') : undefined} onClick={() => onFilter(null)}>
+          <span className="topic-face">💬</span>{t(act.length ? 'topic.general' : 'topic.all')}{act.length > 0 && unread[''] ? <span className="topic-unread" aria-label={t('topic.unreadN', { n: unread['']! })}>{unread['']}</span> : null}
         </button>
-      ))}
-      {canEdit && (
-        <button className="topic-flag c-plain is-new" onClick={() => newTopicDialog(conv.id, list, (tp) => onFilter(tp.id))}>
-          ＋ {t('topic.new')}
-        </button>
-      )}
-      {archived.length > 0 && <button className="topic-flag c-gray" onClick={() => openDialog((close) => <ArchivedDialog list={list} onClose={close} />)}>🗄 {t('topic.archivedN', { n: archived.length })}</button>}
+      <div ref={dock} className="topic-dock" role="presentation">
+        {shown.map((x) => (
+          <button key={x.id} data-topic={x.id} role="tab" aria-selected={filter === x.id} className={`topic-flag c-${x.color} ${filter === x.id ? 'is-on' : ''} ${unread[x.id] ? 'has-new' : ''} ${dragging === x.id ? 'is-dragging' : ''} ${over === x.id && dragging !== x.id ? 'is-drop' : ''} ${cut(x.id)}`}
+            draggable={canEdit} onDragStart={(e) => { setDragging(x.id); e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', x.name); }}
+            onDragOver={(e) => { if (!dragging) return; e.preventDefault(); if (over !== x.id) setOver(x.id); }} onDragLeave={() => setOver((o) => (o === x.id ? null : o))}
+            onDrop={(e) => { e.preventDefault(); dropOn(x.id); }} onDragEnd={() => { setDragging(null); setOver(null); }}
+            title={[personById(d, x.createdBy)?.name, canEdit ? t('topic.dragHint') : null].filter(Boolean).join(' · ')}
+            // Tocarla otra vez vuelve a «General»; el segundo toque de un doble clic no cuenta: parecía que no pasaba nada.
+            onClick={(e) => { if (e.detail < 2) onFilter(filter === x.id ? null : x.id); }} {...(canEdit ? menuProps(() => flagMenu(x)) : {})}>
+            <span className="topic-face">{x.icon}</span><span className="topic-name">{x.name}</span>{unread[x.id] ? <span className="topic-unread" aria-label={t('topic.unreadN', { n: unread[x.id]! })}>{unread[x.id]}</span> : null}
+          </button>
+        ))}
+        {archived.length > 0 && <button data-topic={OLD} className={`topic-flag c-gray ${cut(OLD)}`} onClick={seeOld}>🗄 {t('topic.archivedN', { n: archived.length })}</button>}
+      </div>
+      {unseen.length > 0 && <button type="button" className="topic-more" aria-haspopup="menu" aria-label={t('topic.seeAll')} title={t('topic.seeAll')} onClick={(e) => seeAll(e.currentTarget)}>{more.length ? <><span className="is-long">{t('topic.moreN', { n: more.length })}<Icon name="down" size={13} /></span><span className="is-short">+{more.length}</span></> : <Icon name="more" size={16} />}{more.some((id) => unread[id]) && <i className="topic-more-dot" />}</button>}
+      {canEdit && <AddTopic conv={conv} list={list} onAdd={onFilter} />}
     </div>
   );
+}
+
+/** Un tema sin nada que mostrar: si es que todavía no se ha buscado bien, lo dice, y en «General» explica qué queda ahí. */
+export function TopicEmpty({ name, general, looking, onLookBack, onSeeAll }: { name: string; general: boolean; looking: boolean; onLookBack?: () => void; onSeeAll: () => void }) {
+  if (looking) return <div className="topic-empty" role="status">{t('topic.looking')}</div>;
+  return (
+    <div className="topic-empty">
+      {onLookBack ? t('topic.noneLately', { name }) : general ? t('topic.generalEmpty') : t('topic.empty', { name })}
+      {(onLookBack || general) && <div className="row topic-empty-do">
+        {onLookBack && <button type="button" className="btn small" onClick={onLookBack}>{t('topic.lookBack')}</button>}
+        <button type="button" className="btn small ghost" onClick={onSeeAll}>{t('topic.seeWhole')}</button>
+      </div>}
+    </div>
+  );
+}
+/** Lo que no se alcanza a ver completo en la fila, tema o botón: cambia con el ancho, con los temas y al correrla. */
+function useUnseen(box: RefObject<HTMLDivElement | null>, key: string): readonly string[] {
+  const [ids, setIds] = useState<readonly string[]>([]);
+  useLayoutEffect(() => {
+    const el = box.current; if (!el) return;
+    const look = () => { const r = el.getBoundingClientRect(), out = ([...el.children] as HTMLElement[]).filter((x) => { const b = x.getBoundingClientRect(); return b.right > r.right + 1 || b.left < r.left - 1; }).map((x) => x.dataset.topic!); setIds((had) => (had.join() === out.join() ? had : out)); };
+    look(); el.addEventListener('scroll', look, { passive: true });
+    // También cada tema: su ancho cambia cuando carga la letra o sube su número.
+    const ro = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(look); ro?.observe(el); for (const x of el.children) ro?.observe(x);
+    return () => { el.removeEventListener('scroll', look); ro?.disconnect(); };
+  }, [key]);
+  return ids;
 }

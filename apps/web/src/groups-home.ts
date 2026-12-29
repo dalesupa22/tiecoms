@@ -1,5 +1,5 @@
 import type { AnonRoomDTO, BootstrapDTO, CommunityInfoDTO, ConversationDTO, OrganizationDTO, PersonDTO, WorkspaceDTO } from '@tiecoms/contracts';
-import type { Company } from './companies.ts';
+import { companiesIn, type Company } from './companies.ts';
 import { compareConversations, pendingOf } from './home-order.ts';
 import { isPending, type InboxRow } from './inbox.ts';
 import { keyOf, type GroupCard } from './places.ts';
@@ -126,6 +126,19 @@ export function companyBox(d: BootstrapDTO, home: GroupsHome, key: string): Comp
   if (box?.co) return box as CompanyBox;
   const org = d.organizations.find((o) => `org:${o.id}` === key);
   return org ? { key, kind: org.myRole ? 'own' : 'company', co: { key, name: org.name, org, pending: false, people: 0 }, ws: null, guest: false, rows: [], also: [], people: peopleByOrg(d).get(org.id) ?? NONE } : null;
+}
+
+/**
+ * Todos los chats de una relación, también los que comparte con otras empresas: ahí se habla lo mismo. Uno de varias personas que no
+ * cuelga de ningún espacio sale en DMs, no entre los grupos, pero también es con ellos.
+ */
+export function chatsOf(d: BootstrapDTO, box: GroupBox): ConversationDTO[] {
+  const loose = d.conversations.filter((c) => {
+    if (c.kind === 'direct' || (c.workspaceId && c.deriveKind !== 'side')) return false;
+    const others = companiesIn(d, c).filter((x) => !x.org?.myRole);
+    return box.kind === 'own' ? !others.length : box.co ? others.some((x) => x.key === box.key) : others.length > 1;
+  });
+  return [...new Set([...[...box.rows, ...box.also].map((r) => r.c), ...loose])];
 }
 
 /** Con cuántas empresas tengo algo, y con cuántas personas que entraron a su nombre: tienen su tarjeta, pero no son una empresa. */

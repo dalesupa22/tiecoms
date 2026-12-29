@@ -18,3 +18,10 @@
 .mail-browser.is-pane .mail-row { flex-wrap: wrap; gap: 4px; padding: 0 12px 8px 0; }
 .mail-browser.is-pane .mail-row-main { flex-basis: 100%; padding-bottom: 4px; }
 .mail-browser.is-pane .mail-pick { position: static; transform: none; box-shadow: none; opacity: 1; margin-left: 54px; }
+/* La conversación llena la ventana o el panel, con la caja de responder siempre abajo. */
+.modal.mail-open:has(.ch-pane) { max-width: 680px; height: min(86vh, 780px); }
+.mail-reader:has(> .ch-pane) { flex: 1; min-height: 0; max-width: 760px; }
+.mail-reader > .ch-pane { flex: 1; }
+.ch-view { align-self: flex-start; flex: none; } .ch-view button { padding-inline: 13px; white-space: nowrap; }
+.mail-many { display: inline-block; margin-left: 6px; padding: 0 6px; border-radius: 99px; background: rgb(var(--ink-rgb) / .08); color: var(--ink-2); font: 600 11px/17px var(--sans); vertical-align: 1px; font-variant-numeric: tabular-nums; }
+@media (max-width: 720px) { .modal.mail-open { gap: 10px; } .modal.mail-open h3 { font-size: 22px; line-height: 1.2; } .modal.mail-open:has(.ch-pane) { height: 92dvh; } }

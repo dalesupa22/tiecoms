@@ -1,6 +1,6 @@
 import { CalendarSlotsInput,CalendarConfirmInput,calendarSlots,confirmCalendar } from './modules/gg-calendar.ts';
 import { readWaMedia,retryWaMedia } from './modules/wa-media.ts';
-import { AvailabilityInput, MailPinInput, PersonalPreferencesPatchInput, TaskInboxSeenInput } from '@tiecoms/contracts';
+import { AvailabilityInput, MAX_MAIL_FILES_BYTES, MailPinInput, PersonalPreferencesPatchInput, TaskInboxSeenInput } from '@tiecoms/contracts';
 import Fastify, { type FastifyReply, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import cors from '@fastify/cors';
@@ -14,10 +14,9 @@ import {
   SideConversationInput, PushTokenInput, ReactInput, LinksQuery, SavedLinksQuery, LinkStateInput, ReactionActionsInput, CreateAgentInput,
   SignPdfInput, MAX_SIGNATURE_BYTES, SigningHistoryQuery,
   CreateIntegrationInput, IncomingWebhookInput, IntegrationCommentInput, IntegrationCreateIssueInput, IntegrationUpdateIssueInput, WebhookTaskInput, TaskColumnsInput, TicketIntakeInput,
-  ChatSearchQuery, GlobalSearchQuery, EventCommentInput, MailProvider, MailListQuery, ShareMailInput, MailReplyInput, MailTaskInput, ShareWaInput, ForwardSharedInput,
+  ChatSearchQuery, GlobalSearchQuery, EventCommentInput, AroundInput, LeftInput, OwedDoneInput, WaOrgInput, WaTalkLinkInput, ContactAddressInput, ContactAddressPatch, MailProvider, MailListQuery, MailNewInput, MailThreadLinkInput, MailThreadReplyInput, ShareMailInput, MailReplyInput, MailTaskInput, ShareWaInput, ForwardSharedInput,
   GgSideQuery, GgSideSourceInput, GgSideAskInput, GgSideReplyInput, GgSideSuggestInput, GgSidePendingQuery,
-  SetAdminInput, SetMemberTagInput, UpdateIntegrationInput, StartCallInput, CallDeviceInput, SoundsInput, CallTranscriptionInput, CallTranscriptInput, CallHistoryQuery, CallShareInput, CallInviteInput, GuestJoinInput, GuestSecretInput, CreateRoomInput, BookingCreateInput, BookingRescheduleInput, BookingPageInput, BookingPagePatch, SignupConfirmInput, ReorderTopicsInput,
-} from '@tiecoms/contracts';
+  SetAdminInput, SetMemberTagInput, UpdateIntegrationInput, StartCallInput, CallDeviceInput, SoundsInput, CallTranscriptionInput, CallTranscriptInput, CallHistoryQuery, CallShareInput, CallInviteInput, GuestJoinInput, GuestSecretInput, CreateRoomInput, BookingCreateInput, BookingRescheduleInput, BookingPageInput, BookingPagePatch, SignupConfirmInput, ReorderTopicsInput, TeamsLinkInput, TeamsOwnerInput, TeamsSendInput } from '@tiecoms/contracts';
 import { config } from './config.ts';
 import { pool } from './db.ts';
 import { ApiError, notFound, unauthorized } from './errors.ts';
@@ -61,6 +60,13 @@ import * as attachments from './modules/attachments.ts';
 import * as fileLinks from './modules/file-links.ts';
 import * as ggActions from './modules/gg-actions.ts';
 import * as mailPins from './modules/mail-pins.ts';
+import * as mailThreads from './modules/mail-threads.ts';
+import * as contactBook from './modules/contact-book.ts';
+import { listLeft, setLeft } from './modules/left.ts';
+import * as people from './modules/people-said.ts';
+import * as waPeople from './modules/wa-people.ts';
+import * as teams from './modules/teams.ts';
+import * as teamsPeople from './modules/teams-people.ts';
 import { registerGifMediaRoute, registerGifRoutes } from './modules/gifs.ts';
 import * as storageUsage from './modules/storage-usage.ts';
 import * as voice from './modules/voice.ts';
@@ -256,6 +262,11 @@ export async function buildHttp() {
     if (mailbox.isMailState(req.query.state)) {
       reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
       return reply.redirect(await mailbox.finishConnect(req.query, MailProvider.parse(req.params.provider)), 302);
+    }
+    // Conectar Teams, también: state `teams_`.
+    if (teams.isTeamsState(req.query.state) && req.params.provider === 'microsoft') {
+      reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
+      return reply.redirect(await teams.finishConnect(req.query), 302);
     }
     if (meetings.isMeetingState(req.query.state)) {
       reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
@@ -904,7 +915,49 @@ export async function buildHttp() {
       const b = MeetingConnectInput.parse(req.body ?? {});
       return mailbox.startConnect(req.userId, MailProvider.parse(req.params.provider), { platform: b.platform, redirectScheme: b.redirectScheme, proofChallenge: b.proofChallenge });
     });
-    priv.delete<{ Params: { provider: string } }>('/api/v1/mail/connections/:provider', async (req) => mailbox.disconnect(req.userId, MailProvider.parse(req.params.provider)));
+    priv.delete<{ Params: { provider: string } }>('/api/v1/mail/connections/:provider', async (req) => mailbox.disconnect(req.userId, MailProvider.parse(req.params.provider), z.uuid().optional().parse((req.query as any)?.account)));
+    const sendMailFile = (req: { query: unknown }, reply: FastifyReply, f: { bytes: Buffer; name: string; contentType: string }) => {
+      const ascii = f.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
+      const disp = /^(image\/(png|jpeg|gif|webp)|application\/pdf)$/.test(f.contentType) && (req.query as any)?.download !== '1' ? 'inline' : 'attachment';
+      return reply.header('content-type', f.contentType).header('cache-control', 'no-store').header('x-content-type-options', 'nosniff')
+        .header('content-security-policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
+        .header('content-disposition', `${disp}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.name)}`).send(f.bytes);
+    };
+    // Hilos como chat (CH140): lo hablado por correo con una persona o un grupo, en vivo y solo para quien mira.
+    const threadLimit = { config: { rateLimit: { max: 120, timeWindow: '1 minute' } } };
+    const pageOf = (q: unknown) => z.string().max(8000).optional().parse((q as any)?.page), mailId = z.string().min(1).max(500);
+    priv.get('/api/v1/mail/contacts', async (req, reply) => { reply.header('cache-control', 'no-store'); return mailThreads.book(req.userId); });
+    priv.post('/api/v1/mail/contacts', mailLimit, async (req, reply) => reply.status(201).send(await contactBook.saveContact(req.userId, ContactAddressInput.parse(req.body))));
+    priv.patch<{ Params: { id: string } }>('/api/v1/mail/contacts/:id', async (req) => contactBook.editContact(req.userId, z.uuid().parse(req.params.id), ContactAddressPatch.parse(req.body).label));
+    priv.delete<{ Params: { id: string } }>('/api/v1/mail/contacts/:id', async (req) => contactBook.removeContact(req.userId, z.uuid().parse(req.params.id)));
+    // La gente de una relación, por correo. Es POST porque la lista de personas no cabe en la dirección, y guarda a quién reconoció.
+    priv.post('/api/v1/mail/with/many', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailThreads.around(req.userId, AroundInput.parse(req.body)); });
+    priv.post<{ Params: { id: string } }>('/api/v1/mail/with/person/:id/suggest', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailThreads.suggest(req.userId, z.uuid().parse(req.params.id)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/mail/with/person/:id', threadLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailThreads.withPerson(req.userId, z.uuid().parse(req.params.id), pageOf(req.query)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/mail/with/chat/:id', threadLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailThreads.withChat(req.userId, z.uuid().parse(req.params.id), pageOf(req.query)); });
+    priv.put<{ Params: { id: string } }>('/api/v1/mail/with/chat/:id/link', mailLimit, async (req) => mailThreads.setLink(req.userId, z.uuid().parse(req.params.id), MailThreadLinkInput.parse(req.body)));
+    priv.get<{ Params: { provider: string; id: string } }>('/api/v1/mail/threads/:provider/:id', threadLimit, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return mailThreads.getThread(req.userId, MailProvider.parse(req.params.provider), mailId.parse(req.params.id), (req.query as any)?.fresh === '1');
+    });
+    priv.get<{ Params: { provider: string; id: string; n: string } }>('/api/v1/mail/messages/:provider/:id/files/:n', mailLimit, async (req, reply) =>
+      sendMailFile(req, reply, await mailThreads.threadFile(req.userId, MailProvider.parse(req.params.provider), mailId.parse(req.params.id), z.coerce.number().int().min(0).max(200).parse(req.params.n))));
+    // Enviar un correo: con archivos llega como formulario y sin ellos, como JSON (mailbox.ts › letterOf). Los archivos no se guardan.
+    void priv.register(async (out) => {
+      const bodyLimit = MAX_MAIL_FILES_BYTES + 1024 * 1024, limit = { bodyLimit, config: { rateLimit: { max: 20, timeWindow: '1 minute' } } };
+      out.addContentTypeParser('multipart/form-data', { parseAs: 'buffer', bodyLimit }, (_req, body, done) => done(null, body));
+      out.post<{ Params: { provider: string; id: string } }>('/api/v1/mail/threads/:provider/:id/reply', limit, async (req, reply) => {
+        reply.header('cache-control', 'no-store');
+        const { mail, files } = await mailbox.letterOf(req.body, req.headers['content-type']);
+        return mailThreads.replyThread(req.userId, MailProvider.parse(req.params.provider), mailId.parse(req.params.id), MailThreadReplyInput.parse(mail), files);
+      });
+      out.post('/api/v1/mail/send', limit, async (req, reply) => {
+        reply.header('cache-control', 'no-store');
+        const { mail, files } = await mailbox.letterOf(req.body, req.headers['content-type']), x = MailNewInput.parse(mail);
+        const { threadId } = await mailbox.sendNew(req.userId, x.provider, { ...mailbox.addressed(x, mailbox.withNames(await contactBook.namesOf(req.userId, [...x.to, ...x.cc, ...x.bcc]), x.names)), subject: x.subject, body: x.body, files }, { id: x.account });
+        return { ok: true, ...(threadId ? { threadId } : {}) };
+      });
+    });
     priv.get('/api/v1/mail/unread', mailLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailbox.unreadCount(req.userId); });
     priv.get('/api/v1/mail/messages', mailLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return mailbox.listMail(req.userId, MailListQuery.parse(req.query), (req.query as any)?.fresh === '1'); });
     priv.get<{ Params: { provider: string; id: string } }>('/api/v1/mail/messages/:provider/:id', mailLimit, async (req, reply) => {
@@ -928,12 +981,7 @@ export async function buildHttp() {
     priv.post<{ Params: { id: string } }>('/api/v1/mail/shared/:id/comments', async (req, reply) =>
       reply.status(201).send(await mailbox.comment(req.userId, z.uuid().parse(req.params.id), EventCommentInput.parse(req.body).body)));
     priv.get<{ Params: { id: string; att: string } }>('/api/v1/mail/shared/:id/attachments/:att', mailLimit, async (req, reply) => {
-      const f = await mailbox.fetchAttachment(req.userId, z.uuid().parse(req.params.id), z.string().min(1).max(2000).parse(req.params.att));
-      const ascii = f.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
-      const disp = /^(image\/(png|jpeg|gif|webp)|application\/pdf)$/.test(f.contentType) && (req.query as any)?.download !== '1' ? 'inline' : 'attachment';
-      return reply.header('content-type', f.contentType).header('cache-control', 'no-store').header('x-content-type-options', 'nosniff')
-        .header('content-security-policy', "default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; sandbox")
-        .header('content-disposition', `${disp}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(f.name)}`).send(f.bytes);
+      return sendMailFile(req, reply, await mailbox.fetchAttachment(req.userId, z.uuid().parse(req.params.id), z.string().min(1).max(2000).parse(req.params.att)));
     });
     priv.post<{ Params: { id: string } }>('/api/v1/mail/shared/:id/draft', { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } }, async (req) =>
       mailbox.draftReply(req.userId, z.uuid().parse(req.params.id), (req.body as any)?.lang === 'en' ? 'en' : 'es'));
@@ -942,6 +990,44 @@ export async function buildHttp() {
     priv.delete<{ Params: { id: string } }>('/api/v1/mail/shared/:id/reply', async (req) => mailbox.cancelReply(req.userId, z.uuid().parse(req.params.id)));
     priv.post<{ Params: { id: string } }>('/api/v1/mail/shared/:id/task', async (req, reply) => reply.status(201).send(await mailbox.createTask(req.userId, z.uuid().parse(req.params.id), MailTaskInput.parse(req.body))));
     priv.post<{ Params: { id: string } }>('/api/v1/mail/shared/:id/forward', mailLimit, async (req, reply) => reply.status(201).send(await mailbox.forwardShared(req.userId, z.uuid().parse(req.params.id), ForwardSharedInput.parse(req.body))));
+    // WhatsApp de una persona, un grupo o una relación (CH140): solo mis cuentas, y mirar no marca nada como leído.
+    const waLimit = { config: { rateLimit: { max: 180, timeWindow: '1 minute' } } };
+    // La gente de una relación (docs/GRUPOS.md › Su gente): lo último que dijo cada quien en chaggu. Correo y WhatsApp van aparte.
+    priv.post('/api/v1/people/said', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => { reply.header('cache-control', 'no-store'); return people.said(req.userId, AroundInput.parse(req.body)); });
+    priv.post('/api/v1/people/done', waLimit, async (req) => people.done(req.userId, OwedDoneInput.parse(req.body)));
+    // Quien ya no trabaja en su empresa, marcado por mí y solo para mí (docs/GRUPOS.md › Quien ya no está).
+    priv.get('/api/v1/people/left', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return listLeft(req.userId); });
+    priv.post('/api/v1/people/left', waLimit, async (req) => setLeft(req.userId, LeftInput.parse(req.body)));
+    priv.get('/api/v1/whatsapp/with', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.book(req.userId); });
+    priv.get('/api/v1/whatsapp/with/contacts', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.contacts(req.userId, z.string().trim().min(2).max(80).parse((req.query as any)?.q)); });
+    priv.post('/api/v1/whatsapp/with/many', { config: { rateLimit: { max: 60, timeWindow: '1 minute' } } }, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.around(req.userId, AroundInput.parse(req.body)); });
+    priv.put('/api/v1/whatsapp/with/org', waLimit, async (req) => waPeople.setOrg(req.userId, WaOrgInput.parse(req.body)));
+    priv.get<{ Params: { id: string } }>('/api/v1/whatsapp/with/person/:id', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.withPerson(req.userId, z.uuid().parse(req.params.id)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/whatsapp/with/person/:id/suggest', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.suggest(req.userId, z.uuid().parse(req.params.id)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/whatsapp/with/chat/:id', waLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return waPeople.withChat(req.userId, z.uuid().parse(req.params.id)); });
+    priv.put<{ Params: { id: string } }>('/api/v1/whatsapp/with/chat/:id/link', waLimit, async (req) => waPeople.setLink(req.userId, z.uuid().parse(req.params.id), WaTalkLinkInput.parse(req.body)));
+    // Microsoft Teams (docs/TEAMS.md): chats y mensajes en vivo, con la cuenta de trabajo de cada quien. No se guardan.
+    const teamsLimit = { config: { rateLimit: { max: 90, timeWindow: '1 minute' } } }, fewTeams = { config: { rateLimit: { max: 10, timeWindow: '1 minute' } } };
+    priv.get('/api/v1/teams/connection', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teams.connection(req.userId); });
+    priv.delete('/api/v1/teams/connection', fewTeams, async (req) => teams.disconnect(req.userId));
+    priv.post('/api/v1/teams/connect', fewTeams, async (req, reply) => { reply.header('cache-control', 'no-store'); return teams.startConnect(req.userId, MeetingConnectInput.parse(req.body ?? {})); });
+    priv.post('/api/v1/teams/connect/confirm', fewTeams, async (req, reply) => { reply.header('cache-control', 'no-store'); return teams.confirmConnect(req.userId, MeetingConfirmInput.parse(req.body)); });
+    priv.get('/api/v1/teams/with', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.book(req.userId); });
+    priv.get('/api/v1/teams/with/chats', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.chats(req.userId, z.string().trim().max(80).default('').parse((req.query as any)?.q)); });
+    priv.post('/api/v1/teams/with/many', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.around(req.userId, AroundInput.parse(req.body)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/teams/with/person/:id', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.withPerson(req.userId, z.uuid().parse(req.params.id)); });
+    priv.get<{ Params: { id: string } }>('/api/v1/teams/with/person/:id/suggest', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.suggest(req.userId, z.uuid().parse(req.params.id)); });
+    priv.put<{ Params: { id: string } }>('/api/v1/teams/with/person/:id/account', teamsLimit, async (req) => teamsPeople.setOwner(req.userId, z.uuid().parse(req.params.id), TeamsOwnerInput.parse(req.body)));
+    priv.get<{ Params: { id: string } }>('/api/v1/teams/with/chat/:id', teamsLimit, async (req, reply) => { reply.header('cache-control', 'no-store'); return teamsPeople.withChat(req.userId, z.uuid().parse(req.params.id)); });
+    priv.put<{ Params: { id: string } }>('/api/v1/teams/with/chat/:id/link', teamsLimit, async (req) => teamsPeople.setLink(req.userId, z.uuid().parse(req.params.id), TeamsLinkInput.parse(req.body)));
+    priv.get<{ Params: { chatId: string } }>('/api/v1/teams/chats/:chatId/messages', teamsLimit, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return teamsPeople.messages(req.userId, req.params.chatId, z.iso.datetime({ offset: true }).optional().parse((req.query as any)?.before));
+    });
+    priv.post<{ Params: { chatId: string } }>('/api/v1/teams/chats/:chatId/messages', { config: { rateLimit: { max: 30, timeWindow: '1 minute' } } }, async (req, reply) => {
+      reply.header('cache-control', 'no-store');
+      return reply.status(201).send(await teamsPeople.send(req.userId, req.params.chatId, TeamsSendInput.parse(req.body).text));
+    });
     priv.post('/api/v1/whatsapp/share', mailLimit, async (req, reply) => reply.status(201).send(await mailbox.shareWhatsApp(req.userId, ShareWaInput.parse(req.body))));
     priv.get('/api/v1/notes', async (req) => notes.listNotes(req.userId));
     priv.post('/api/v1/notes', async (req) => notes.saveNote(req.userId, NoteInput.parse(req.body)));

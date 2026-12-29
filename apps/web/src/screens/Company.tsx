@@ -6,15 +6,16 @@ import { client, useClient } from '../app-client.ts';
 import { briefCompany, companiesIn, shortCompany } from '../companies.ts';
 import { CommunityFace, CompanyLogo } from '../companies-ui.tsx';
 import { prefill } from '../drafts.ts';
-import { companyBox, groupsIn, groupsWithCompany, homeOf, type CompanyBox } from '../groups-home.ts';
+import { chatsOf, companyBox, groupsIn, groupsWithCompany, homeOf, type CompanyBox } from '../groups-home.ts';
 import { useIssuesOpen } from '../groups-state.ts';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import type { InboxRow } from '../inbox.ts';
-import { newEvent } from '../later.tsx';
+import { FirmChannels, newEvent } from '../later.tsx';
+import { sinceLeft } from '../left-ui.tsx';
 import { toast } from '../menu.tsx';
 import { isGuestIn } from '../quick-search.ts';
-import { navigate } from '../router.ts';
+import { navigate, peoplePath } from '../router.ts';
 import { GAPS, gapsOf, paperDays, paperOld, PAPER_FRESH_DAYS, sellerOf, sizeText } from '../showcase.ts';
 import { Banner, Gallery, LongText, Offers, Sites, openOffer } from '../showcase-ui.tsx';
 import { splitAvailable } from '../split.ts';
@@ -22,7 +23,8 @@ import { Avatar, Modal, conversationTitle, orgById } from '../ui.tsx';
 import { useInbox } from '../use-inbox.ts';
 import { communityPath } from './CommunityBits.tsx';
 import { allShared, canCreate, canInvite, invite, line, newGroup, readItems, type RowKit } from './GroupsHome.tsx';
-import { Actions, CommonMeetings, CommonTasks, Line, Section, Some, first, goDirect, newTask, openPerson, under, withDirect } from './Info.tsx';
+import { Actions, CommonMeetings, CommonTasks, Line, Section, Some, first, goDirect, newTask, openPerson, under } from './Info.tsx';
+import { withDirect } from '../direct.ts';
 import { useRowData } from './InboxList.tsx';
 import '../company.css';
 
@@ -40,11 +42,13 @@ function CompanyInfo({ id, from, onClose }: { id: string; from?: string; onClose
   useEffect(() => { if (orgId) client.loadCompany(orgId).catch(() => {}); }, [orgId]);
   if (!box || !parts) return <p className="info-none">{t('co.gone')}</p>;
 
+  // Los chats de varias personas que no son un grupo salen en DMs, pero también son con ella: si no, diría que no hay nada.
+  const theirs = box.kind === 'own' ? null : new Set(chatsOf(d, box).map((c) => c.id)), listed = new Set([...box.rows, ...box.also].map((r) => r.id)), apart = theirs ? rows.filter((r) => r.place === 'dms' && !r.wa && theirs.has(r.id) && !listed.has(r.id)) : [];
   const name = shortCompany(box.co.name), own = box.kind === 'own', n = groupsIn(box), chat = from && d.conversations.find((c) => c.id === from);
   const admin = own && (org?.myRole === 'owner' || org?.myRole === 'admin'), read = readItems(box);
   const mine = orgById(d, parts.inside[0]?.c.internalOrgId ?? d.me.primaryOrgId)?.name ?? t('co.myTeam');
   // De la mía también hago parte: si no, diría una persona menos de las que ven los demás.
-  const me = own ? d.people.find((x) => x.id === d.me.id) : undefined, folks = me ? [me, ...box.people] : box.people;
+  const me = own ? d.people.find((x) => x.id === d.me.id) : undefined, staff = [...box.people].sort((a, b) => Number(!!a.left) - Number(!!b.left)), folks = me ? [me, ...staff] : staff;
   const kit: RowKit = { dir: d, groups, day, issues, issuesOpen: open, onIssues: toggle, activeConv: null, roomy: !splitAvailable() };
   const list = (title: string, some: InboxRow[], extra: { hint?: string; lock?: boolean } = {}) => some.length > 0 && (
     <Section title={title} n={some.length} action={extra.lock ? <span className="cp-hint"><Icon name="lock" size={12} />{extra.hint}</span> : undefined}>
@@ -52,7 +56,7 @@ function CompanyInfo({ id, from, onClose }: { id: string; from?: string; onClose
     </Section>
   );
   // Agendar o dejar una tarea se hace en un grupo con ella; si son varios, se escoge, y si no hay, en el chat con alguien de allá.
-  const places = [...parts.groups, ...parts.also].map((r) => r.c).filter((c) => c.canPost && !isGuestIn(d, c)), someone = own ? undefined : box.people[0];
+  const places = [...parts.groups, ...parts.also, ...apart].map((r) => r.c).filter((c) => c.canPost && !isGuestIn(d, c)), someone = own || staff[0]?.left ? undefined : staff[0];
   // Quién más está en ese grupo: lo que se agende o se deje ahí también lo ve.
   const besides = (c: ConversationDTO) => { const all = companiesIn(d, c).filter((x) => x.key !== box.key); return all.length ? `+ ${all.length > 1 ? tn(all.length, 'cm.company', 'cm.companies') : briefCompany(all[0]!.name)}` : undefined; };
   const inside = (el: HTMLElement, then: (conversationId: string) => void, where: 'co.where' | 'sw.askWhere' = 'co.where') => {
@@ -71,7 +75,8 @@ function CompanyInfo({ id, from, onClose }: { id: string; from?: string; onClose
   const seeOffer = (o: OrgOfferDTO) => openOffer(o, { name: box.co.name, color, ...(own ? {} : { ask: ask(o), ...(places.length || someone ? { schedule: (el: HTMLElement) => inside(el, (conversationId) => newEvent({ conversationId })) } : {}) }) });
   const facts = [p?.industry, p?.city, p?.size && sizeText(p.size, locale()), p?.founded && t('co.since', { year: p.founded })].filter((x): x is string => !!x), papers = p?.documents ?? [], photos = p?.gallery ?? [], contacts = p?.contacts ?? [];
   const parts2: { key: string; label: string; show: boolean }[] = [
-    { key: 'offers', label: t('sw.offers'), show: !!p?.offers.length }, { key: 'groups', label: t('nav.groups'), show: n > 0 }, { key: 'photos', label: t('sw.photos'), show: photos.length > 0 },
+    { key: 'channels', label: t('pp.channels'), show: !own },
+    { key: 'offers', label: t('sw.offers'), show: !!p?.offers.length }, { key: 'groups', label: t('nav.groups'), show: n + apart.length > 0 }, { key: 'photos', label: t('sw.photos'), show: photos.length > 0 },
     { key: 'people', label: t('cm.people'), show: folks.length > 0 || contacts.length > 0 }, { key: 'agenda', label: t('info.meetings'), show: true }, { key: 'papers', label: t('sw.papers'), show: papers.length > 0 },
   ];
   const jump = (key: string) => body.current?.querySelector(`[data-part="${key}"]`)?.scrollIntoView({ behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start' });
@@ -90,21 +95,24 @@ function CompanyInfo({ id, from, onClose }: { id: string; from?: string; onClose
       {chat && <section className="info-sec"><div className="info-box"><Line icon="thread" tone="accent" label={t('co.openChat', { name: conversationTitle(d, chat) })} onClick={() => { onClose(); navigate(`/c/${chat.id}`); }} /></div></section>}
       {box.co.pending && <p className="cp-wait">{t('co.waitingHow', { name })}</p>}
       <Actions items={[
+        !own && { icon: 'people', label: t('pp.their'), main: !box.co.pending, onClick: () => { onClose(); navigate(peoplePath(box.key)); } },
         canInvite(box) && { icon: 'person', label: t('gh.invite'), main: box.co.pending, onClick: () => invite(box) },
-        canCreate(box) && { icon: 'plus', label: t('gh.group'), main: !box.co.pending, onClick: () => newGroup(box) },
+        canCreate(box) && { icon: 'plus', label: t('gh.group'), main: own, onClick: () => newGroup(box) },
         (places.length > 0 || !!someone) && { icon: 'calendar', label: t('info.meeting'), onClick: (el) => inside(el, (conversationId) => newEvent({ conversationId })) },
         (places.length > 0 || !!someone) && { icon: 'task', label: t('issue.drawerTitle'), onClick: (el) => inside(el, (conversationId) => newTask(conversationId)) },
         admin && { icon: 'sliders', label: t('co.manage'), onClick: () => { onClose(); navigate(`/empresa/${orgId}`); } },
       ]} />
       {admin && p && <Progress p={p} onPick={edit} />}
       {parts2.filter((x) => x.show).length > 3 && <nav className="cp-jump" aria-label={t('sw.jump')}>{parts2.filter((x) => x.show).map((x) => <button key={x.key} type="button" onClick={() => jump(x.key)}>{x.label}</button>)}</nav>}
+      {!own && <Part id="channels"><FirmChannels id={box.key} onClose={onClose} /></Part>}
       {p?.description && <Section title={t('co.aboutIt', { name })}><div className="cp-about"><LongText text={p.description} /></div></Section>}
       {!!p?.offers.length && <Part id="offers"><Section title={t(own ? 'sw.gap.offers' : 'sw.offers')} n={p.offers.length > 4 ? p.offers.length : undefined}><Offers list={p.offers} color={color} onOpen={seeOffer} /></Section></Part>}
       <Part id="groups">
       {n > 0 && read.length > 0 && <button type="button" className="btn ghost small cp-read" onClick={(e) => (read.length > 1 ? under(e.currentTarget, read) : read[0]!.onSelect?.())}><Icon name="checks" size={16} />{read.at(-1)!.label}</button>}
       {list(t('nav.groups'), parts.groups)}
-      {!n && <p className="cp-none">{t(own ? 'gh.noneOwn' : 'gh.none', { name })}</p>}
+      {!n && !apart.length && <p className="cp-none">{t(own ? 'gh.noneOwn' : 'gh.none', { name })}</p>}
       {list(t(allShared(parts.also, groups) ? 'gh.alsoWith' : 'gh.alsoIn'), parts.also)}
+      {list(t('co.apart'), apart)}
       {list(t('co.onlyMine', { org: shortCompany(mine) }), parts.inside, { lock: true, hint: t('gh.unseen', { name }) })}
       </Part>
       {photos.length > 0 && <Part id="photos"><Section title={t('sw.photos')}><div className="cp-photos"><Gallery photos={photos} /></div></Section></Part>}
@@ -112,7 +120,7 @@ function CompanyInfo({ id, from, onClose }: { id: string; from?: string; onClose
       {contacts.length > 0 && <Section title={t('sw.contacts')}>{contacts.map((c) => <Contact key={c.userId} d={d} c={c} own={own} onClose={onClose} />)}</Section>}
       {folks.length > 0 && <Section title={t('cm.people')} n={folks.length}><Some list={folks} n={5}>{(x) => <Someone key={x.id} p={x} me={x === me} onClose={onClose} />}</Some></Section>}
       </Part>
-      <Part id="agenda"><Together d={d} box={box} name={name} groups={[...parts.groups, ...(own ? parts.also : [])]} inside={parts.inside} /></Part>
+      <Part id="agenda"><Together d={d} box={box} name={name} groups={[...parts.groups, ...(own ? parts.also : apart)]} inside={parts.inside} /></Part>
       <Communities d={d} box={box} onClose={onClose} />
       {papers.length > 0 && <Part id="papers"><Papers orgId={orgId!} list={papers} own={own} admin={admin} /></Part>}
     </div>
@@ -172,7 +180,7 @@ function Papers({ orgId, list, own, admin }: { orgId: string; list: OrgDocumentD
 export const paperAge = (days: number | null) => (days === null ? '' : days === 0 ? t('sw.paperToday') : days === 1 ? t('sw.paperDay') : days < 60 ? t('sw.paperDays', { n: days }) : days < 366 ? t('sw.paperMonths', { n: Math.round(days / 30.4) }) : t('sw.paperYears'));
 
 function Someone({ p, me, onClose }: { p: PersonDTO; me: boolean; onClose: () => void }) {
-  const about = [p.title, p.area].filter(Boolean).join(' · ') || (p.guest ? t('common.guest') : ''), write = t('co.write', { name: first(p.name) });
+  const about = p.left ? sinceLeft({ who: { personId: p.id }, name: p.name, firm: null, left: p.left }) : [p.title, p.area].filter(Boolean).join(' · ') || (p.guest ? t('common.guest') : ''), write = t('co.write', { name: first(p.name) });
   return (
     <div className="member-row">
       <button type="button" className="info-line-main" onClick={() => openPerson(p)}>

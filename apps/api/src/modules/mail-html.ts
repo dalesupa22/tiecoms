@@ -38,11 +38,26 @@ export function htmlToText(html: string): string {
 }
 
 export const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
+const WORD = String.raw`=\?[\w-]{2,30}(?:\*[\w-]{1,20})?\?[bq]\?[^?\s]*\?=`, WORDS = new RegExp(`${WORD}(?:\\s+${WORD})*`, 'gi');
+/** RFC 2047: un nombre o un asunto con tildes que viene codificado («=?UTF-8?B?…?=»). Una letra puede venir partida entre dos pedazos. */
+export function decodeWords(v: string): string {
+  if (!v.includes('=?')) return v;
+  return v.replace(WORDS, (run) => {
+    try {
+      const all: { charset: string; bytes: Buffer[] }[] = [];
+      for (const [, cs, , enc, x] of run.matchAll(/=\?([\w-]+)(\*[\w-]+)?\?([bq])\?([^?\s]*)\?=/gi)) {
+        const charset = cs!.toLowerCase(), bytes = enc!.toLowerCase() === 'b' ? Buffer.from(x!, 'base64') : Buffer.from(x!.replace(/_/g, ' ').replace(/=([0-9a-f]{2})/gi, (_, h: string) => String.fromCharCode(parseInt(h, 16))), 'latin1');
+        if (all.at(-1)?.charset === charset) all.at(-1)!.bytes.push(bytes); else all.push({ charset, bytes: [bytes] });
+      }
+      return all.map((p) => new TextDecoder(p.charset).decode(Buffer.concat(p.bytes))).join('');
+    } catch { return run; } // un juego de letras que no conocemos: se deja como vino
+  });
+}
 /** «Jorge Ramírez <jorge@x.co>» → { name, email }. */
 export function parseAddress(raw: string | null | undefined): MailAddressDTO | null {
   if (!raw) return null;
   const m = flat(raw).match(/^"?([^"<]*?)"? ?<([^>]+)>$/);
-  if (m) return { name: m[1]!.trim() || null, email: m[2]!.trim().toLowerCase() };
+  if (m) return { name: flat(decodeWords(m[1]!)) || null, email: m[2]!.trim().toLowerCase() };
   const e = raw.trim().toLowerCase();
   return e.includes('@') ? { name: null, email: e } : null;
 }

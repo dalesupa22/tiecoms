@@ -2,6 +2,7 @@ import { appLink, publicOrigin } from '../app-links.ts';
 import { AppearanceSettings } from './Appearance.tsx';
 import { MCP_SCOPES, McpPermsPicker, permsPayload, todaySummary, useWaAccounts, type McpPermsValue } from './McpPerms.tsx';
 import { ProviderIcon } from './Mail.tsx';
+import { TeamsIcon } from '../mail-bits.tsx';
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { ConversationDTO, StorageUsageDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
@@ -250,7 +251,7 @@ function InviteColleague({ orgId, orgName }: { orgId: string; orgName: string })
 
 export function SettingsScreen() {
   const d = useClient((s) => s.data)!;
-  const mailOn = d?.features?.mail === true;
+  const mailOn = d?.features?.mail === true, teamsOn = d?.features?.teams === true;
   useLang();
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof client.sessions>> | null>(null);
   const load = () => client.sessions().then(setSessions).catch(() => {});
@@ -335,6 +336,16 @@ export function SettingsScreen() {
         <span className="grow"><b>{t('wa.connect').replace('＋ ', '')}</b><span className="small muted" style={{ display: 'block' }}>{t('settings.whatsappHint')}</span></span>
         <span className="muted">›</span>
       </button>
+      {teamsOn && (
+        <>
+          <div className="eyebrow" style={{ marginBottom: 10 }}>Microsoft Teams</div>
+          <button className="card conv-card" style={{ marginBottom: 24 }} onClick={() => navigate('/teams')}>
+            <TeamsIcon size={24} />
+            <span className="grow"><b>{t('teams.yours')}</b><span className="small muted" style={{ display: 'block' }}>{t('teams.how')}</span></span>
+            <span className="muted">›</span>
+          </button>
+        </>
+      )}
       <div className="eyebrow" style={{ marginBottom: 10 }}>{t('meet.settingsTitle')}</div>
       <div style={{ marginBottom: 24 }}><MeetingsSettings /></div>
       <div className="eyebrow" style={{ marginBottom: 10 }}>{t('notif.title')}</div>

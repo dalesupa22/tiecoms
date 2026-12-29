@@ -19,6 +19,7 @@ import { Modal } from '../ui.tsx';
 import { collapsePane, rememberMeta, useActiveKey, useMetas, useWide } from '../split.ts';
 import { openInGrid, setDrag } from '../grid-actions.ts';
 import { ConnectCards, MailBrowser, MailHtml, MailMeta, ProviderIcon, ShareStep, WaIcon, WaShareDialog, kb, liveHtmlOf, previewOf, useMailConnections } from './Mail.tsx';
+import { MailOrThread } from './Canales.tsx';
 import { setWaSend } from './WhatsApp.tsx';
 import { IssuesBody, NewIssueDialog } from './Issues.tsx';
 import { GgButton, GgSidePanel, ReplyForMe, SelectionBar, SuggestDialog, waSource, type GgHost, type Quote } from './GgSide.tsx';
@@ -116,11 +117,13 @@ function MailView({ paneKey, provider, id, preserveWorkspace }: { preserveWorksp
       {error && <div className="error">{error}</div>}
       {!m && !error && <div className="hint">{t('common.loading')}</div>}
       {m && <h4 className="pane-subject">{m.subject || t('mail.noSubject')}</h4>}
+      {m && <MailOrThread calm r={m.threadId ? { provider, id: m.threadId } : null}>
       {m && <MailMeta from={m.from} to={m.to} cc={m.cc} date={m.date} provider={provider} />}
       {m && (html && !asText ? <MailHtml html={html} /> : <div className="mail-body" aria-busy={html === undefined}>{m.body || t('mail.noBody')}</div>)}
       {m && html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
       {!!m?.attachments.length && <div className="att-chips">{m.attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name} · {kb(a.size)}</span>)}</div>}
       {m && <MailReply provider={provider} id={id} m={m} />}
+      </MailOrThread>}
       {m && (
         <div className="grid-carry" draggable title={t('grid.carryMailHint')}
           onDragStart={(e) => setDrag(e, 'mail', { provider, id, subject: m.subject, from: m.from ? m.from.name || m.from.email : '' }, m.subject)}>

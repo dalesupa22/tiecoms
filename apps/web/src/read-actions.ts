@@ -1,5 +1,6 @@
 import type { WaChatDTO } from '@tiecoms/contracts';
 import { client } from './app-client.ts';
+import { toChaggu } from './canales-base.ts';
 import { errorText, t, tn } from './i18n.ts';
 import { isPending, nextUnread, type InboxRow } from './inbox.ts';
 import { navigate } from './router.ts';
@@ -63,13 +64,27 @@ export function markAllRead(rows: readonly InboxRow[], at: HTMLElement) {
   ]);
 }
 
+/** Los chats que están en pantalla: cada uno sabe ir a lo que le falta por leer, sin contar el tema que se ve si es `past`. Dice si había a dónde. */
+const showing = new Map<string, (past: boolean) => boolean>();
+export function onUnread(id: string, go: (past: boolean) => boolean) {
+  showing.set(id, go);
+  return () => { if (showing.get(id) === go) showing.delete(id); };
+}
+
 let opened: string | null = null;
 /** ¿Este chat se abrió desde la lista (o con «Siguiente») porque tenía algo por leer? */
 export const openedToRead = (id: string) => opened === id;
-/** Abre lo que la fila muestra: el chat, el hilo con lo pendiente o el de WhatsApp. */
+/**
+ * Abre lo que la fila muestra: el chat, el hilo con lo pendiente o el de WhatsApp. Un chat abre en lo de chaggu, aunque se haya
+ * dejado en Correo. Si ya estaba en pantalla, tocarlo lleva al tema donde está lo que falta por leer: antes no pasaba nada.
+ */
 export function openRow(r: InboxRow, replace = false) {
   opened = isPending(r) ? r.lead.id : null;
-  if (!r.wa) { navigate(`/c/${r.lead.id}`, replace); return; }
+  if (!r.wa) {
+    const go = isPending(r) ? showing.get(r.lead.id) : undefined;
+    toChaggu(r.lead.id); navigate(`/c/${r.lead.id}`, replace); go?.(false);
+    return;
+  }
   if (!client.isWaChatVisible(r.wa.accountId, r.wa.jid)) return;
   client.markWaInboxRead(r.wa.accountId, r.wa.jid);
   navigate(waChatPath(r.wa), replace);
@@ -81,6 +96,8 @@ const passed = new Map<string, string | null>();
 export const nextFor = (rows: readonly InboxRow[], current: string | null) => nextUnread(rows, current, passed);
 
 export function goNextUnread(current: string | null) {
+  // Primero lo que falte en los otros temas de este mismo chat; después, el chat siguiente.
+  if (current && showing.get(current)?.(true)) return;
   const { rows } = inboxNow();
   const here = rows.find((r) => r.id === current || r.kids.some((k) => k.id === current));
   if (here) passed.set(here.id, here.sum.lastMessageAt);

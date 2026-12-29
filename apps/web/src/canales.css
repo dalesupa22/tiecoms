@@ -1,0 +1,228 @@
+/* Canales (CH140): neutro, con el color solo en el ícono de cada canal. */
+/* Un chat sin nada por chaggu: lo que hay por correo, encima de la caja. */
+.ch-empty { display: flex; flex-direction: column; align-items: center; gap: 10px; width: min(100%, 560px); margin: auto auto 10px; padding: 18px 0 6px; } @media (min-width: 861px) { .ch-empty { width: min(100% - 124px, 560px); } } .ch-empty > p { margin: 0; color: var(--muted); font-size: 13.5px; text-align: center; } .ch-empty > .ch-threads, .ch-empty > .ch-note { width: 100%; }
+.ch-empty-more { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; }
+
+.ch-msgs { display: flex; flex-direction: column; overflow-y: auto; }
+.ch-msg { display: grid; grid-template-columns: 30px minmax(0, 1fr); gap: 8px; margin-top: 10px; }
+.ch-msg.is-cont { margin-top: 2px; }
+.ch-main { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.ch-face { align-self: end; }
+.ch-who { padding: 0 0 2px 12px; font: 650 12px/1.4 var(--sans); }
+/* Su foto y su nombre llevan a su ficha. */
+.ch-face > button { display: block; padding: 0; border: 0; border-radius: 99px; background: none; cursor: pointer; } .ch-face > button:hover { filter: brightness(.94); }
+.ch-who .ch-alone { display: inline-flex; align-items: center; gap: 4px; margin-left: 7px; padding: 0 7px; border-radius: 99px; background: rgb(var(--ink-rgb) / .06); color: var(--ink-2); font-size: 11px; line-height: 1.55; } .ch-alone svg { flex: none; }
+.ch-row { display: flex; align-items: center; gap: 4px; max-width: min(100%, 620px); }
+.ch-bubble { min-width: 0; padding: 8px 13px 7px; border-radius: 18px 18px 18px 6px; background: var(--card); box-shadow: 0 0 0 1px var(--line); font-size: 14.5px; line-height: 1.48; color: var(--ink); }
+.ch-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ch-text p { margin: 0; } .ch-text p + p { margin-top: 7px; }
+.ch-text .link-btn { margin-top: 4px; font-size: 13px; }
+.ch-time { display: flex; align-items: center; justify-content: flex-end; gap: 4px; margin-top: 2px; font-size: 10.5px; line-height: 1.3; color: var(--muted); font-variant-numeric: tabular-nums; }
+.ch-msg.is-right { grid-template-columns: minmax(0, 1fr) 30px; }
+.ch-msg.is-right .ch-face { grid-column: 2; grid-row: 1; }
+.ch-msg.is-right .ch-main { grid-column: 1; grid-row: 1; align-items: flex-end; }
+.ch-msg.is-right .ch-row { flex-direction: row-reverse; }
+.ch-msg.is-right .ch-who { padding: 0 12px 2px 0; }
+.ch-msg.is-right .ch-bubble { border-radius: 18px 18px 6px 18px; background: rgb(var(--ink-rgb) / .065); box-shadow: none; }
+.ch-msg.is-mine { grid-template-columns: minmax(0, 1fr); }
+.ch-msg.is-mine .ch-face { display: none; }
+.ch-msg.is-mine .ch-bubble { background: var(--ink); color: var(--paper); }
+.ch-msg.is-mine :is(.ch-time, .link-btn) { color: inherit; opacity: .72; }
+.ch-file { display: flex; align-items: center; gap: 7px; margin: 6px -3px 2px; padding: 7px 10px; border-radius: 11px; background: rgb(var(--ink-rgb) / .055); font: 600 12.5px/1.3 var(--sans); }
+.ch-msg.is-mine .ch-file { background: rgb(var(--paper-rgb) / .16); }
+.ch-more { width: 28px; height: 28px; border-radius: 99px; color: var(--muted); }
+@media (hover: hover) { .ch-more { opacity: 0; } .ch-msg:is(:hover, :focus-within) .ch-more { opacity: 1; } }
+/* Cómo va lo que mando, y por dónde salió. */
+.ch-under { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 1px 6px; max-width: min(100%, 520px); margin: 4px 6px 0 0; color: var(--muted); font: 500 12px/1.4 var(--sans); text-align: right; } .ch-under svg { flex: none; } .ch-under .link-btn { font-size: 12px; color: var(--ink-2); text-decoration: underline; text-underline-offset: 2px; } .ch-under.is-bad, .ch-under.is-bad .link-btn { color: var(--danger); } .ch-under.is-bad .link-btn { font-weight: 650; }
+.ch-msg.is-sending .ch-bubble { opacity: .6; } .ch-msg .ch-bubble { transition: opacity .2s; } .ch-msg.is-mine.is-failed .ch-bubble { background: color-mix(in srgb, var(--danger) 11%, var(--card)); color: var(--ink); box-shadow: 0 0 0 1px color-mix(in srgb, var(--danger) 45%, transparent); }
+.ch-time .topic-tag { margin-right: 5px; padding: 0 7px; font-size: 10.5px; line-height: 1.6; }
+.ch-bcc { margin-top: 4px; font-size: 12px; line-height: 1.4; opacity: .75; } .ch-bcc svg { vertical-align: -1px; }
+.ch-pic { display: block; width: 100%; padding: 0; border: 0; border-radius: 12px; overflow: hidden; background: none; cursor: pointer; } .ch-pic img { display: block; width: 100%; max-height: 300px; object-fit: cover; }
+.ch-reacts { display: flex; gap: 4px; margin: -5px 10px 0; z-index: 1; }
+.ch-reacts span { padding: 2px 8px; border-radius: 99px; background: var(--pop); box-shadow: 0 0 0 1px var(--line); font-size: 13px; } .ch-reacts small { color: var(--muted); }
+.ch-sys { align-self: center; max-width: 92%; margin: 12px 0 0; font-size: 12px; color: var(--muted); text-align: center; overflow-wrap: anywhere; } .ch-sys + .ch-sys { margin-top: 3px; }
+.ch-hop { align-self: center; display: inline-flex; align-items: center; gap: 6px; max-width: min(92%, 420px); margin: 14px 0 2px; padding: 4px 11px; border: 0; border-radius: 99px; background: none; box-shadow: 0 0 0 1px var(--line); color: var(--ink-2); font: 600 11.5px/1.4 var(--sans); cursor: pointer; }
+.ch-hop:hover { background: rgb(var(--ink-rgb) / .05); } .ch-hop svg { flex: none; }
+
+/* En «Todo», los correos son renglones entre lo que se conversa. */
+.ch-run { flex: none; align-self: center; width: min(100%, 560px); margin: 14px 0 6px; } .ch-run .ch-thread { padding: 9px 13px; }
+.ch-run-more { display: block; width: 100%; padding: 7px 13px; border: 0; border-bottom: 1px solid var(--line); background: none; color: var(--ink-2); font: 600 12px/1.4 var(--sans); text-align: center; cursor: pointer; } .ch-run-more:hover { background: rgb(var(--ink-rgb) / .045); }
+.ch-state { flex: none; color: var(--muted); font: 600 11.5px/1.5 var(--sans); white-space: nowrap; } .ch-state.is-failed { color: var(--danger); }
+.ch-threads { border-radius: 16px; background: var(--card); box-shadow: 0 0 0 1px var(--line); overflow: hidden; }
+.ch-thread { display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.ch-thread + .ch-thread { border-top: 1px solid var(--line); } .ch-thread:hover { background: rgb(var(--ink-rgb) / .045); }
+.ch-thread > .grow { display: flex; flex-direction: column; min-width: 0; } .ch-thread .muted { font-size: 13px; }
+.ch-l1, .ch-l2 { display: flex; align-items: baseline; gap: 7px; min-width: 0; } .ch-l2 { align-items: center; min-height: 20px; } .ch-l2 > .muted { flex: 1; min-width: 0; }
+.ch-l1 b { flex: 0 1 auto; min-width: 0; font-weight: 600; font-variant-numeric: tabular-nums; } .ch-tag { color: var(--ink-2); font-weight: 550; }
+.ch-l1 .ch-at, .ch-l2 .ch-at { flex: none; margin-left: auto; color: var(--muted); font-size: 11.5px; font-variant-numeric: tabular-nums; }
+
+.ch-way { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0 6px 6px; } :not(.ch-composer) > .ch-way { margin-inline: 18px; } .ch-way > .ch-route { margin: 0; }
+/* Con lo que falta contestar y por dónde sale ya encima de la caja, un renglón más sobra. */
+.ch-own .gg-compose-row { display: none; }
+/* El botón de la derecha no se recorta por culpa de los destinatarios: esos ceden primero. */
+.ch-way-side { display: flex; flex: none; min-width: 0; max-width: 60%; margin-left: auto; } .ch-way-side .ch-go { min-width: 0; } .ch-way-side .ch-go > span { overflow: hidden; text-overflow: ellipsis; } .ch-way > .ch-route { flex: 0 9 auto; min-width: 0; }
+.ch-go { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 3px 12px 3px 9px; border: 0; border-radius: 99px; background: var(--pop); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font: 600 12px/1.4 var(--sans); white-space: nowrap; cursor: pointer; } .ch-go:hover { background: color-mix(in srgb, var(--ink) 6%, var(--pop)); } .ch-go svg { flex: none; }
+.ch-go.is-chaggu { background: var(--ink); box-shadow: none; color: var(--paper); } .ch-go.is-chaggu:hover { background: color-mix(in srgb, var(--ink) 86%, var(--paper)); }
+/* Lo que falta contestar, encima de la caja: la misma forma que «Respondiendo a…». */
+/* gg va en este renglón, a la derecha: se le deja su lugar. En un celular angosto, «Sale por» sobra: el logo ya lo dice. */
+@media (max-width: 860px) { .conv-bottom .ch-way { min-height: 40px; margin-bottom: 3px; padding-right: 46px; } }
+/* En escritorio la burbuja de gg queda a la altura de lo que falta contestar, justo sobre su ✓: sube lo que mide esa franja. */
+@media (min-width: 861px) { .shell:has(.conv-bottom > .ch-ask) > .ai-bubble.in-conv { bottom: calc(166px + var(--lift, 0px) + var(--safe-b)); } }
+@media (max-width: 460px) { .ch-way .ch-by { display: none; } }
+/* Con poco espacio en la conversación (también en escritorio), «+ 4 en copia» queda en «+ 4» y se recorta el nombre: a cuántos más les llega se ve siempre. */
+.ch-route .ch-rest { flex: none; } .ch-few { display: none; } @container (max-width: 600px) { .ch-rest .ch-by { display: none; } .ch-few { display: inline; } }
+.ch-ask { display: flex; align-items: center; gap: 8px; margin: 0 18px 6px; padding: 3px 7px 3px 12px; border-radius: 16px; background: color-mix(in srgb, var(--card) 92%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); box-shadow: 0 0 0 1px var(--line); }
+.ch-ask::before { content: ''; flex: none; align-self: stretch; width: 3px; margin: 6px 0; border-radius: 3px; background: var(--accent); }
+.ch-ask-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 5px 2px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; } .ch-ask-main > svg { flex: none; } .ch-ask-main > .grow { display: flex; flex-direction: column; min-width: 0; }
+.ch-ask-top { display: flex; align-items: center; gap: 7px; min-width: 0; } .ch-ask-top small { flex: 0 1 auto; color: var(--muted); font-size: 11.5px; white-space: nowrap; } .ch-ask-top b { flex: 0 1 auto; min-width: 0; font-weight: 650; } .ch-ask-text { color: var(--ink-2); }
+.ch-ask-more { flex: none; font-size: 12px; }
+/* Angosto, la raya ya dice que falta: el nombre y la hora van primero. */
+@container (max-width: 460px) { .ch-ask .ch-owed { display: none; } }
+.ch-route { display: flex; align-items: center; gap: 6px; max-width: 100%; margin: 0 6px 5px; padding: 4px 10px; border: 0; border-radius: 99px; background: var(--pop); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font: 500 12px/1.4 var(--sans); cursor: pointer; }
+.ch-route:disabled { cursor: default; } .ch-route svg { flex: none; } .ch-route b { flex: 0 1 auto; min-width: 40px; font-weight: 650; } .ch-route span { flex: 0 2 auto; min-width: 0; color: var(--muted); }
+.ch-composer { display: block; } .ch-composer .composer-box { display: block; padding: 5px; } .ch-composer textarea { flex: 1; min-width: 0; resize: none; border: 0; background: none; color: var(--ink); font: 400 15px/20px var(--sans); outline: 0; }
+.ch-in { display: flex; align-items: flex-end; gap: 2px; } .ch-in > textarea:first-child { padding-left: 10px; }
+.ch-composer.is-over .composer-box, .ch-letter.is-over { outline: 2px dashed var(--accent); outline-offset: 3px; }
+.ch-composer .ch-tray { margin: 2px 6px 4px; padding: 4px 0 2px; } .ch-tray .att-draft.file { background: rgb(var(--ink-rgb) / .055); border-color: transparent; }
+.ch-short { display: none; } @media (max-width: 460px) { .ch-long { display: none; } .ch-short { display: inline; } .ch-way-side:has(.ch-short) { flex: none; } }
+/* A quién le llega: las personas como fichas. */
+.ch-ccs { flex: none; padding: 5px 9px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 600 12px/1.4 var(--sans); cursor: pointer; } .ch-ccs:hover { background: rgb(var(--ink-rgb) / .06); color: var(--ink); }
+/* Los mensajes pasan por debajo de este renglón: con el fondo a la vista, las letras se montaban. */
+.ch-way .ch-ccs { background: color-mix(in srgb, var(--pop) 78%, transparent); -webkit-backdrop-filter: blur(10px); backdrop-filter: blur(10px); } .ch-way .ch-ccs:hover { background: color-mix(in srgb, var(--ink) 6%, var(--pop)); }
+.ch-rows { margin: 0 8px 4px; } .ch-rows > .ch-addr:last-child { border-bottom: 1px solid var(--line); }
+.ch-addr { position: relative; display: flex; align-items: flex-start; gap: 8px; min-height: 42px; padding: 5px 0; border-bottom: 1px solid var(--line); cursor: text; } .ch-rows > .ch-addr { min-height: 38px; padding: 3px 0; }
+.ch-addr-l { flex: none; width: 38px; padding-top: 7px; color: var(--muted); font: 500 13.5px/1.3 var(--sans); }
+.ch-addr-in { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 5px; flex: 1; min-width: 0; max-height: 132px; overflow-y: auto; } .ch-addr input { flex: 1 1 120px; min-width: 0; height: 32px; padding: 0 2px; border: 0; background: none; color: var(--ink); font: 400 14.5px/1.3 var(--sans); outline: 0; } .ch-person ~ input:placeholder-shown { flex-basis: 28px; } .ch-addr input:focus-visible { outline: 0; } .ch-addr:focus-within { border-bottom-color: var(--ink-2); } .ch-addr input::placeholder { color: var(--muted); } .ch-addr.is-bad input { color: var(--danger); }
+/* Uno muy largo le deja al lado el lugar para seguir escribiendo: no abre otro renglón vacío. */
+.ch-person { display: inline-flex; align-items: center; max-width: calc(100% - 34px); min-height: 30px; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); font: 600 13px/1.3 var(--sans); }
+.ch-person-n { display: inline-flex; align-items: baseline; gap: 6px; min-width: 0; padding: 5px 0 5px 11px; border: 0; background: none; color: var(--ink); font: inherit; } button.ch-person-n { cursor: pointer; } .ch-person-n > span { flex: 0 1 auto; } .ch-person-n small { flex: 0 3 auto; color: var(--muted); font-size: 12px; font-weight: 450; } .ch-person-n svg { align-self: center; flex: none; color: var(--muted); }
+.ch-person-x { flex: none; width: 28px; height: 30px; border: 0; background: none; color: var(--muted); font-size: 16px; line-height: 1; cursor: pointer; } .ch-person-x:hover { color: var(--ink); }
+.ch-addr-more { flex: none; display: flex; gap: 10px; padding-top: 7px; } .ch-addr-more .link-btn { color: var(--ink-2); font-size: 13.5px; text-decoration: none; } .ch-addr-more .link-btn:hover { color: var(--ink); text-decoration: underline; text-underline-offset: 2px; }
+.ch-addr-list { position: absolute; z-index: 5; top: calc(100% - 2px); left: 38px; right: 0; max-width: 420px; max-height: 260px; overflow-y: auto; padding: 5px; border-radius: 16px; background: var(--pop); box-shadow: 0 0 0 1px var(--line), 0 14px 40px rgb(0 0 0 / .18); } .conv-bottom .ch-addr-list, .ch-pane .ch-addr-list { top: auto; bottom: calc(100% - 2px); }
+.ch-addr-list .ch-opt { width: 100%; min-height: 42px; margin: 0; } .ch-addr-list .ch-opt.is-at { background: rgb(var(--ink-rgb) / .07); } .ch-person.is-gone .ch-person-n, .ch-opt.is-gone b { color: var(--muted); }
+button.ch-new { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 48px; padding: 5px 16px; color: var(--muted); font: 400 15px/20px var(--sans); text-align: left; cursor: pointer; } .ch-composer button.ch-new.composer-box { display: flex; padding: 5px 16px; } button.ch-new svg { flex: none; color: var(--ink-2); } button.ch-new:hover { color: var(--ink); }
+
+.ch-card { margin-top: 8px; container-type: inline-size; }
+@container (max-width: 340px) { .ch-card .ch-msg { grid-template-columns: minmax(0, 1fr); } .ch-card .ch-face { display: none; } .ch-card .ch-msg.is-right .ch-main { grid-column: 1; } }
+.ch-card-more { display: block; margin: 8px auto 0; font-size: 12.5px; }
+.ch-card .ch-bubble { background: var(--paper); box-shadow: none; } .ch-card .ch-msg.is-right .ch-bubble { background: rgb(var(--ink-rgb) / .065); }
+
+.ch-original { max-width: 680px; } .ch-original pre { max-height: 60vh; overflow: auto; margin: 8px 0 0; padding: 14px; border-radius: 12px; background: var(--paper-2); white-space: pre-wrap; overflow-wrap: anywhere; font: 400 13px/1.5 var(--sans); }
+.ch-share { display: flex; flex-direction: column; gap: 12px; } .ch-share .hint { display: flex; align-items: center; gap: 6px; margin: 0; }
+.ch-seg { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; padding: 3px; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); }
+.ch-seg button { min-height: 32px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 600 13px/1.3 var(--sans); cursor: pointer; } .ch-seg .is-on { background: var(--pop); color: var(--ink); box-shadow: 0 1px 3px rgb(0 0 0 / .14); }
+.ch-check { display: flex; align-items: center; gap: 8px; font-size: 14px; }
+
+.info-line > small { flex: none; font-size: 11.5px; }
+.ch-maybe { display: flex; align-items: center; gap: 8px; padding: 10px 10px 10px 16px; border-top: 1px solid var(--line); background: rgb(var(--ink-rgb) / .03); font-size: 13.5px; }
+.ch-maybe > .grow { display: flex; flex-direction: column; min-width: 0; margin-left: 4px; } .ch-maybe > svg { flex: none; } .ch-loose { color: var(--ink-2); font-weight: 600; }
+
+/* La burbuja flotante de gg vive abajo a la derecha: lo mío no queda debajo. */
+@media (min-width: 861px) { .conv-main > .msgs-wrap > .msgs.ch-msgs { padding-right: 68px; } }
+
+button.ch-file { width: calc(100% + 6px); border: 0; } :is(button, a).ch-file { color: inherit; text-align: left; text-decoration: none; cursor: pointer; } :is(button, a).ch-file:hover { background: rgb(var(--ink-rgb) / .1); }
+.ch-text a { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.ch-older { align-self: center; margin: 10px 0 2px; }
+/* Teams no avisa al momento: el chat dice hasta cuándo está al día. */
+.ch-upto { margin-top: 14px; } .ch-upto .link-btn { color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 2px; } .ch-upto .link-btn:hover { color: var(--ink); }
+.ch-dot { flex: none; width: 9px; height: 9px; border-radius: 99px; background: var(--accent); }
+.ch-note { display: flex; align-items: center; gap: 8px; margin: 6px 0; padding: 9px 13px; border-radius: 13px; background: rgb(var(--ink-rgb) / .045); font-size: 13px; line-height: 1.4; } .ch-note .link-btn { flex: none; }
+.info-box .ch-note { margin: 8px; } .ch-thread.is-new b::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: 6px; border-radius: 50%; background: var(--ink); vertical-align: 1px; }
+.info-box > * + :is(.ch-thread, .ch-reach, .ch-due), .info-box > :is(.ch-thread, .ch-reach, .ch-due, [role=group]) + .info-line, .info-box > [role=group] > * + :is(.ch-thread, .ch-reach, .ch-due), .info-box > * + [role=group] > :is(.ch-thread, .ch-reach, .ch-due):first-child { border-top: 1px solid var(--line); }
+.ch-missing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 10px 14px 12px; border-top: 1px solid var(--line); }
+.ch-route.is-still { cursor: default; width: fit-content; }
+.mail-connect .conv-card { flex-wrap: wrap; } .mail-other { flex-basis: 100%; text-align: left; }
+.mail-accounts { flex-basis: 100%; display: flex; flex-direction: column; gap: 4px; margin: 0; padding: 0; list-style: none; } .mail-accounts li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13.5px; }
+.mail-account-pick { width: auto; max-width: 240px; min-height: 32px; padding-block: 4px; }
+
+/* ---------- WhatsApp y a quién le toca ---------- */
+.ch-owed { flex: none; padding: 1px 7px; border-radius: 99px; background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent-ink); font: 650 11px/1.5 var(--sans); white-space: nowrap; }
+.ch-count { flex: none; min-width: 19px; padding: 1px 6px; border-radius: 99px; background: var(--ink); color: var(--paper); font: 650 11px/1.5 var(--sans); text-align: center; font-variant-numeric: tabular-nums; }
+.ch-who span { font-weight: 500; color: var(--muted); }
+.ch-bubble > .att-wrap { min-width: min(290px, 58vw); max-width: none; margin: 0 -5px 4px; } .ch-bubble .att-tile, .ch-bubble .att-tile img { max-height: 300px; } .ch-bubble > .ch-text + .att-wrap { margin-top: 8px; } .ch-bubble .att-file-btn { color: var(--ink); }
+.ch-stop { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 14px; border-radius: 16px; background: var(--card); box-shadow: 0 0 0 1px var(--line); font-size: 13.5px; } .ch-stop > .grow { flex: 1 1 220px; }
+
+/* Un hilo, para que se lea de una: quiénes, archivos y a quién le toca. */
+.ch-brief { display: flex; flex-direction: column; gap: 5px; margin: 2px 0 4px; padding: 11px 14px; border-radius: 16px; background: rgb(var(--ink-rgb) / .035); font-size: 13px; line-height: 1.45; }
+.ch-side { display: grid; grid-template-columns: minmax(70px, 128px) minmax(0, 1fr); gap: 10px; color: var(--ink-2); } .ch-side b { color: var(--ink); font-weight: 650; } .ch-side small { color: var(--muted); font-size: 11.5px; } .ch-firm { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; min-width: 0; } .ch-firm b { max-width: 100%; }
+.ch-name { padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; cursor: pointer; } .ch-name:hover { text-decoration: underline; text-underline-offset: 2px; } .ch-name:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 4px; } .ch-who .ch-name { color: inherit; }
+/* Cuántos están en el hilo: con sus caras o, si no hay espacio, solo cuántos son. */
+.ch-crowd { display: inline-flex; align-items: center; gap: 7px; flex: none; min-height: 28px; padding: 2px 10px 2px 4px; border: 0; border-radius: 99px; background: none; box-shadow: 0 0 0 1px var(--line); color: var(--ink-2); font: 600 12.5px/1.3 var(--sans); font-variant-numeric: tabular-nums; cursor: pointer; } .ch-crowd:hover { background: rgb(var(--ink-rgb) / .05); color: var(--ink); } .ch-crowd:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.ch-faces { display: flex; } .ch-faces > * { box-shadow: 0 0 0 1.5px var(--card); } .ch-faces > * + * { margin-left: -7px; } .ch-crowd > svg { display: none; }
+@container (max-width: 640px) { .ch-spot > .ch-crowd { gap: 5px; padding-inline: 9px; } .ch-spot > .ch-crowd > .ch-faces { display: none; } .ch-spot > .ch-crowd > svg { display: block; } }
+.ch-view-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+/* Quiénes están: qué hace cada quien y qué ha hecho en el hilo. */
+.ch-people .info-line { align-items: flex-start; padding-block: 10px; } .ch-people .info-line > svg:last-child { align-self: center; } .ch-people .info-line > .grow { min-height: 38px; justify-content: center; }
+.ch-one { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 14px; line-height: 1.35; } .ch-one b { min-width: 0; font-weight: 600; } .ch-one svg { display: block; flex: none; }
+.ch-moved { color: var(--amber-ink); font-size: 12.5px; line-height: 1.4; overflow-wrap: anywhere; } .ch-group-ico.is-big { width: 38px; height: 38px; }
+.ch-brief-talk { flex-direction: row; align-items: center; gap: 8px; color: var(--muted); } .ch-brief-talk > svg { flex: none; }
+.ch-brief-files { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 3px; } .ch-brief .ch-file { width: auto; max-width: 240px; margin: 0; padding: 5px 10px; background: var(--card); box-shadow: 0 0 0 1px var(--line); }
+.ch-turn { align-self: center; margin: 14px 0 4px; padding: 5px 13px; border-radius: 99px; background: rgb(var(--ink-rgb) / .05); color: var(--ink-2); font-size: 12.5px; text-align: center; }
+.ch-turn .link-btn { margin-left: 4px; color: inherit; text-decoration: underline; text-underline-offset: 2px; } .ch-turn.is-you { background: color-mix(in srgb, var(--accent) 12%, transparent); color: var(--accent-ink); font-weight: 600; }
+.ch-turn-head { margin: 16px 4px 7px; font: 650 12.5px/1.3 var(--sans); color: var(--ink-2); } .ch-turn-head:first-child { margin-top: 4px; } .ch-turn-head span { margin-left: 6px; font-weight: 500; color: var(--muted); }
+
+/* Un hilo suelto (Correo y la gente de una relación). */
+.ch-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; } .ch-pane > .ch-msgs { flex: 1; min-height: 120px; padding: 4px 2px 10px; }
+.ch-pane .ch-composer { padding: 8px 0 0; background: none; }
+
+/* ---------- En las fichas ---------- */
+.ch-reach { display: flex; align-items: center; min-height: 56px; }
+.ch-reach-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 9px 12px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
+.ch-reach-main:focus-visible, .ch-due-main:focus-visible, .ch-thread:focus-visible { outline: 2px solid var(--ink); outline-offset: -3px; border-radius: 14px; }
+.ch-reach:hover, .ch-due:hover { background: rgb(var(--ink-rgb) / .045); }
+.ch-reach-main > svg { flex: none; margin: 0 3px; } .ch-reach-main > .grow { display: flex; flex-direction: column; min-width: 0; } .ch-reach .muted { font-size: 13px; }
+.ch-reach > .member-more { flex: none; margin-right: 6px; opacity: 1; } .ch-reach-main + .member-more { margin-left: -6px; }
+.ch-group-ico { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); color: var(--ink-2); }
+.ch-due { display: flex; align-items: center; } .ch-due > .ch-tick { margin: 0 12px 0 2px; }
+.ch-due-main { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; padding: 10px 6px 10px 14px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; } .ch-due-main > svg { flex: none; } .ch-due-main > .grow { min-width: 0; }
+.ch-tick { flex: none; display: grid; place-items: center; width: 30px; height: 30px; padding: 0; border: 0; border-radius: 99px; background: none; box-shadow: inset 0 0 0 1.5px var(--line-strong); color: var(--muted); cursor: pointer; } .ch-tick:hover { background: var(--ink); box-shadow: none; color: var(--paper); } .ch-tick:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.ch-due-top { display: flex; align-items: baseline; gap: 6px; min-width: 0; color: var(--muted); font-size: 12.5px; } .ch-due-top b { flex: none; color: var(--ink); font-weight: 650; } .ch-due-top small { flex: none; margin-left: auto; font-size: 11.5px; }
+.ch-due-text { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; line-height: 1.4; }
+.ch-note.is-connect { padding: 10px 12px; } .ch-note > svg { flex: none; }
+.ch-pickable { max-height: min(46vh, 380px); overflow-y: auto; } .ch-pickable .ch-reach + .ch-reach, .ch-pickable .info-line + .info-line { border-top: 1px solid var(--line); }
+
+/* Agregar un número o un correo: la casilla vive en la ficha y abajo sale, ya completo, lo que se va a guardar. */
+.ch-add { display: flex; flex-direction: column; } .info-box > * + .ch-add { border-top: 1px solid var(--line); }
+.ch-add-box { display: flex; align-items: center; gap: 11px; margin: 8px 8px 0; padding: 0 12px 0 10px; border-radius: 12px; background: rgb(var(--ink-rgb) / .05); box-shadow: inset 0 0 0 1px var(--line); cursor: text; } .ch-add-box > svg { flex: none; color: var(--ink-2); }
+.ch-add-box:focus-within { background: var(--card); box-shadow: inset 0 0 0 1.5px var(--ink); } .ch-add-box input { flex: 1; min-width: 0; height: 42px; padding: 0; border: 0; background: none; color: var(--ink); font: 400 15px/1.3 var(--sans); outline: 0; } .ch-add-box input::placeholder { color: var(--muted); }
+.ch-opt { display: flex; align-items: center; gap: 10px; width: calc(100% - 16px); min-height: 48px; margin: 4px 8px 0; padding: 6px 6px 6px 12px; border: 0; border-radius: 12px; background: none; color: var(--ink); font: inherit; font-size: 14px; text-align: left; cursor: pointer; } .ch-opt:hover, .ch-opt[type=submit], .iv-ways > .ch-opt:first-of-type { background: rgb(var(--ink-rgb) / .045); }
+.ch-opt > .grow { display: flex; flex-direction: column; min-width: 0; } .ch-opt b { font-weight: 650; font-variant-numeric: tabular-nums; } .ch-opt small { color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; } .ch-opt .btn { flex: none; } .ch-opt:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.ch-add-say { margin: 0; padding: 7px 14px 10px; color: var(--muted); font-size: 12px; line-height: 1.4; } .ch-add-say svg { vertical-align: -1.5px; } .ch-add-say.is-bad { color: var(--danger); font-size: 13px; }
+/* En una ventana, sin tarjeta alrededor: va de lado a lado. */
+:not(.info-box) > .ch-add > .ch-add-box, :not(.info-box) > .ch-add > .ch-opt, .iv .ch-opt { margin-inline: 0; } :not(.info-box) > .ch-add > .ch-opt, .iv .ch-opt { width: 100%; }
+
+/* Un correo nuevo: renglones limpios, sin casillas, y abajo lo que se puede hacer. */
+.modal.ch-compose { max-width: 620px; gap: 6px; } .ch-letter { display: flex; flex-direction: column; border-radius: 14px; } .ch-letter fieldset { display: flex; flex-direction: column; min-inline-size: 0; margin: 0; padding: 0; border: 0; } .ch-letter fieldset:disabled { opacity: .6; }
+.ch-line { width: 100%; padding: 11px 0; border: 0; border-bottom: 1px solid var(--line); border-radius: 0; background: none; color: var(--ink); font: 400 15px/1.5 var(--sans); outline: 0; } .ch-letter .ch-line:focus-visible { outline: 0; } input.ch-line:focus-visible { border-bottom-color: var(--ink-2); } input.ch-line { font-weight: 600; } input.ch-line::placeholder { font-weight: 400; } .ch-line::placeholder { color: var(--muted); }
+textarea.ch-line { min-height: 170px; max-height: 46vh; border-bottom: 0; resize: none; field-sizing: content; }
+.ch-letter .error { margin: 0 0 8px; } .ch-letter .ch-tray { padding: 4px 1px 10px; }
+.ch-letter-bar { display: flex; align-items: center; gap: 4px; padding-top: 10px; } .ch-letter-bar .btn.primary { display: inline-flex; align-items: center; gap: 7px; flex: none; margin-right: 4px; } .ch-letter-bar .icon-btn { flex: none; border-radius: 99px; color: var(--ink-2); }
+.ch-from { min-width: 0; max-width: 210px; height: 34px; padding: 0 4px; border: 0; background: none; color: var(--ink-2); font: 500 12.5px/1.3 var(--sans); text-overflow: ellipsis; }
+@media (max-width: 480px) { .ch-from { max-width: 120px; } .modal.ch-compose .ch-line, .modal.ch-compose .ch-addr input { font-size: 16px; } }
+
+/* Así le llega: lo mismo que va a ver la otra persona. */
+.modal.ch-look { max-width: 520px; gap: 12px; } .ch-look > .modal-head > h3 { font-size: 24px; line-height: 1.2; overflow-wrap: anywhere; }
+.ch-paper { padding: 16px 18px; border-radius: 18px; background: var(--card); box-shadow: 0 0 0 1px var(--line); font-size: 14px; line-height: 1.55; color: var(--ink); }
+.ch-paper-top { display: flex; align-items: center; gap: 9px; margin-bottom: 9px; font-size: 16px; line-height: 1.35; } .ch-paper-top svg { flex: none; } .ch-paper-top b { min-width: 0; font-weight: 650; overflow-wrap: anywhere; }
+.ch-paper dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 10px; margin: 0 0 12px; padding-bottom: 12px; border-bottom: 1px solid var(--line); font-size: 13px; } .ch-paper dt { color: var(--muted); } .ch-paper dd { margin: 0; overflow-wrap: anywhere; }
+.ch-paper-text { max-height: 38vh; overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; } .ch-paper .ch-tray { margin-top: 12px; padding: 0; flex-wrap: wrap; } .ch-paper-end { margin: 12px 0 0; padding-top: 10px; border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; }
+.ch-phone { border-radius: 18px; overflow: hidden; box-shadow: 0 0 0 1px var(--line); background: rgb(var(--ink-rgb) / .035); } .ch-phone-top { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); background: var(--card); font-size: 14px; } .ch-phone-top > .grow { display: flex; flex-direction: column; min-width: 0; } .ch-phone-top b { font-weight: 650; } .ch-phone-top small { color: var(--muted); }
+.ch-phone-in { max-height: 44vh; overflow-y: auto; padding: 18px 14px 20px; } .ch-phone-msg { width: fit-content; max-width: 86%; padding: 7px 11px 6px; border-radius: 4px 14px 14px 14px; background: var(--card); box-shadow: 0 1px 1px rgb(0 0 0 / .1), 0 0 0 1px var(--line); font-size: 14.5px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; } .ch-phone-msg time { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; text-align: right; }
+.ch-secret { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.45; } .ch-secret svg { vertical-align: -2px; }
+/* Entre los que reciben la respuesta hay alguien que ya no trabaja ahí. */
+.ch-gone-too.is-bad { color: var(--danger); } .ch-gone-too { margin: 0 14px 6px; font-size: 12.5px; line-height: 1.4; color: var(--muted); }
+/* Un correo que no llegó: se dice en una línea y al tocarla sale el aviso completo. */
+button.ch-sys.is-note { max-width: min(92%, 520px); border: 0; background: none; font: inherit; font-size: 12px; cursor: pointer; } button.ch-sys.is-note:hover { color: var(--ink-2); }
+button.ch-sys.is-failed { align-self: center; border: 0; background: none; font: inherit; font-size: 12.5px; cursor: pointer; } button.ch-sys.is-failed:hover { text-decoration: underline; text-underline-offset: 3px; }
+.ch-dead { margin: 6px 0 0; font-size: 12.5px; line-height: 1.4; color: var(--danger); } .ch-dead.is-gone { color: var(--muted); }
+
+/* Invitar a alguien que no está en chaggu (InviteOne.tsx). */
+.iv-into { display: flex; align-items: center; gap: 12px; padding: 12px 14px; border-radius: 16px; background: rgb(var(--ink-rgb) / .05); } .iv-into > .grow { display: flex; flex-direction: column; gap: 2px; min-width: 0; font-size: 14px; line-height: 1.4; } .iv-into b { font-weight: 650; } .iv-into small { color: var(--muted); font-size: 12.5px; }
+.iv-into label { display: flex; align-items: center; gap: 10px; } .iv-into label > span { flex: none; font-weight: 650; } .iv-into select { flex: 1; min-width: 0; }
+.iv-ways { display: flex; flex-direction: column; } .iv-ways .ch-opt { min-height: 56px; margin-top: 0; } .iv-ways .ch-opt + .ch-opt { margin-top: 4px; } .iv-ico { flex: none; display: grid; place-items: center; width: 28px; color: var(--ink-2); }
+
+/* Conectar Teams (Teams.tsx). */
+.teams-page > :is(p, .ch-note) { max-width: 560px; } .teams-page > .hint { display: flex; align-items: flex-start; gap: 7px; margin-top: 18px; line-height: 18px; } .teams-page > .hint svg { flex: none; margin-top: 2px; }
+.teams-who { display: flex; flex-direction: column; min-width: 0; } .teams-page .conv-card:hover { background: var(--card); } .teams-admin { margin-top: 12px; padding: 13px 15px; }
+.teams-there { max-width: 560px; margin-top: 24px; } .teams-there h2 { margin: 0 0 10px; font: 650 14px/1.3 var(--sans); color: var(--ink-2); } .teams-there > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; }
+.teams-there button { display: flex; align-items: center; gap: 11px; min-width: 0; min-height: 52px; padding: 8px 12px; border: 0; border-radius: 16px; background: var(--card); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font: 600 14px/1.35 var(--sans); text-align: left; cursor: pointer; } .teams-there .ch-group-ico { width: 34px; height: 34px; } .teams-there button:hover { background: color-mix(in srgb, var(--ink) 5%, var(--card)); }

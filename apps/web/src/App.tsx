@@ -11,7 +11,7 @@ import { asset, navigate, parse, usePath } from './router.ts';
 import { ConversationArea, GridScreen } from './screens/Split.tsx';
 import { DragTray } from './screens/Tray.tsx';
 import { useGridSide } from './split.ts';
-import { AgendaScreen, AgentsScreen, AlertsScreen, AnnouncementsAdmin, AuthScreen, CommunityScreen, CompanyAdminScreen, ConfirmSignupScreen, FilesScreen, InboxScreen, InviteScreen, IssuesScreen, MailScreen, McpAuthorizeScreen, NotesScreen, PasswordScreen, PeopleScreen, PersonalChatsScreen, SettingsScreen, ShareScreen, SpacesScreen, SsoReturnScreen, WaChatScreen, WhatsAppScreen, WorkspaceScreen, SavedScreen } from './later.tsx';
+import { AgendaScreen, AgentsScreen, AlertsScreen, AnnouncementsAdmin, AuthScreen, CommunityScreen, CompanyAdminScreen, ConfirmSignupScreen, FilesScreen, InboxScreen, InviteScreen, IssuesScreen, MailScreen, McpAuthorizeScreen, NotesScreen, PasswordScreen, PeopleAround, PeopleScreen, PersonalChatsScreen, SettingsScreen, ShareScreen, SpacesScreen, SsoReturnScreen, TeamsScreen, WaChatScreen, WhatsAppScreen, WorkspaceScreen, SavedScreen } from './later.tsx';
 import { TodayScreen } from './screens/Today.tsx';
 import { Shell } from './screens/Shell.tsx';
 import { TrazoScreen } from './screens/Lineage.tsx';
@@ -112,9 +112,11 @@ export function App() {
       {route.name === 'scheduled' && <ScheduledScreen />}
       {route.name === 'calls' && <CallsScreen />}
       {route.name === 'mail' && <MailScreen />}
+      {route.name === 'teams' && <TeamsScreen />}
       {route.name === 'signed' && <Suspense fallback={<div className="page"><div className="hint">{t('common.loading')}</div></div>}><SignedScreen /></Suspense>}
       {route.name === 'groups' && <GroupsScreen />}
       {route.name === 'dms' && <DmsScreen />}
+      {route.name === 'around' && <PeopleAround key={route.id} id={route.id} />}
       {route.name === 'oversight' && <OversightScreen key={route.id} orgId={route.id} />}
       {route.name === 'readonly' && <ReadOnlyConversationScreen key={route.id} id={route.id} />}
       {route.name === 'settings' && <SettingsScreen />}

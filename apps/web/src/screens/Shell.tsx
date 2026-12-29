@@ -20,6 +20,7 @@ import { Rail, useSideMode, setSideMode } from './Rail.tsx';
 import { NotifyAsk, OsAlertsBlocked } from '../bubbles.tsx';
 import { Contain, Failed } from '../contain.tsx';
 import type { PaneFrame } from './Panes.tsx';
+import { warmBooks } from '../canales-base.ts';
 import { InboxPane, WaListPane, warmUp } from '../later.tsx';
 import { useSleepTzSync } from './Sleep.tsx';
 import { SidebarResize } from './SidebarResize.tsx';
@@ -168,7 +169,7 @@ function ConnBar() {
 export function Shell({ route, children }: { route: Route; children: ReactNode }) {
   useSleepTzSync();
   // Con la lista y el chat ya en pantalla, lo demás se va trayendo en los ratos libres.
-  useEffect(warmUp, []);
+  useEffect(warmUp, []); useEffect(warmBooks, []);
   // ⌘K / Ctrl+K: mensaje nuevo desde cualquier pantalla.
   useEffect(() => {
     const k = (e: KeyboardEvent) => {

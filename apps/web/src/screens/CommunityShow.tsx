@@ -15,7 +15,8 @@ import { openOffer, photoSrc } from '../showcase-ui.tsx';
 import { Modal, orgById } from '../ui.tsx';
 import { useUnsaved } from '../unsaved.ts';
 import { Waiting, fail } from './CommunityUi.tsx';
-import { first, withDirect } from './Info.tsx';
+import { withDirect } from '../direct.ts';
+import { first } from './Info.tsx';
 import { CoverField, GalleryField, OffersField, SiteField, SiteImport, showLack, type Brought } from './ShowForm.tsx';
 
 /** Con qué se presenta una comunidad y las empresas que la hacen (CH125 · docs/GRUPOS.md). */

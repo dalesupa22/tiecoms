@@ -1,6 +1,20 @@
 import type { ReactNode } from 'react';
 import type { MailProvider } from '@tiecoms/contracts';
-import { t } from './i18n.ts';
+import { client } from './app-client.ts';
+import { errorText, t } from './i18n.ts';
+import { toast } from './menu.tsx';
+import { asset } from './router.ts';
+
+/** Un archivo que se baja del buzón al abrirlo: las imágenes y los PDF se ven en otra pestaña; lo demás se descarga. */
+export async function openRemoteFile(path: string, name: string, type: string) {
+  const w = /^(image\/(?!svg)|application\/pdf)/.test(type) ? window.open('', '_blank') : null;
+  try {
+    const url = URL.createObjectURL(await client.fetchBlob(path));
+    if (w) w.location.href = url;
+    else { const l = document.createElement('a'); l.href = url; l.download = name; l.click(); }
+    setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  } catch (e) { w?.close(); toast(errorText(e)); }
+}
 
 /** Lo de Correo que la lista y el chat necesitan desde el arranque; el resto (Mail.tsx) se descarga aparte. */
 export function ProviderIcon({ provider, size = 18 }: { provider: MailProvider; size?: number }) {
@@ -22,9 +36,15 @@ export function ProviderIcon({ provider, size = 18 }: { provider: MailProvider; 
     </svg>
   );
 }
+/** El de chaggu, junto a los de los otros canales. */
+export const ChagguIcon = ({ size = 18 }: { size?: number }) => <img src={asset('/icon.svg')} width={size} height={size} alt="chaggu" className="chaggu-ico" draggable={false} />;
 export const WaIcon = ({ size = 18 }: { size?: number }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" aria-label="WhatsApp" role="img"><circle cx="12" cy="12" r="11" fill="#25d366" />
     <path fill="#fff" d="M16.9 14.3c-.3-.1-1.6-.8-1.8-.9-.3-.1-.4-.1-.6.1l-.8 1c-.2.2-.3.2-.6.1a6.6 6.6 0 0 1-3.3-2.9c-.3-.4.3-.4.7-1.3.1-.2 0-.3 0-.5l-.8-2c-.2-.5-.4-.4-.6-.4h-.5a1 1 0 0 0-.7.3 3 3 0 0 0-.9 2.2c0 1.3.9 2.5 1.1 2.7.1.2 1.8 2.8 4.4 3.9 1.7.7 2.3.8 3.1.6.5-.1 1.6-.6 1.8-1.3.2-.6.2-1.1.2-1.3-.1 0-.2-.1-.5-.2z" /></svg>
+);
+
+export const TeamsIcon = ({ size = 18 }: { size?: number }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" aria-label="Teams" role="img"><rect x="1" y="1" width="22" height="22" rx="6.5" fill="#5b5fc7" /><path fill="#fff" d="M7 7h10v2.4h-3.7V17.6h-2.6V9.4H7z" /></svg>
 );
 
 /** Aviso agrupado de comentarios: una línea corta que lleva a la tarjeta, sin repetirla. */

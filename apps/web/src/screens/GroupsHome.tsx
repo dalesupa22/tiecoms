@@ -13,7 +13,7 @@ import { InviteDialog, openCompany } from '../later.tsx';
 import { menuProps, type MenuItem } from '../menu.tsx';
 import { groupCards, type GroupCard } from '../places.ts';
 import { markRowsRead } from '../read-actions.ts';
-import { navigate, usePath } from '../router.ts';
+import { navigate, peoplePath, usePath } from '../router.ts';
 import { inboxNow, setInboxFilter, useInbox, useInboxFilter, type HomeTab } from '../use-inbox.ts';
 import { communityPath, communityTreeMenu } from './CommunityBits.tsx';
 import { openCreateGroup } from './Groups.tsx';
@@ -54,10 +54,13 @@ export function readItems(b: GroupBox): MenuItem[] {
 function boxMenu(b: GroupBox): MenuItem[] {
   const read = readItems(b);
   if (b.kind === 'community') return communityTreeMenu(b.ws!, read);
-  if (b.kind === 'shared') return read;
+  // Con quién hablo ahí, por dónde y a quién le falta respuesta (Gente.tsx).
+  const people: MenuItem = { label: t('pp.open'), icon: '👥', onSelect: () => navigate(peoplePath(b.key)) };
+  if (b.kind === 'shared') return [people, { divider: true }, ...read];
   const name = shortCompany(nameOf(b)), solo = atMyName(b), admin = b.kind === 'own' && !solo && ['owner', 'admin'].includes(b.co!.org!.myRole ?? '');
   return [
     ...(solo ? [] : [{ label: t('co.view', { name }), icon: '→', onSelect: () => openCompany(b.key) }]),
+    ...(b.kind === 'company' ? [people] : []),
     ...(canCreate(b) ? [{ label: b.kind === 'own' ? t('groups.new') : t('groups.newWith', { name }), icon: '#', onSelect: () => newGroup(b) }] : []),
     ...(canInvite(b) ? [{ label: t('groups.inviteCompany', { name }), icon: '＋', onSelect: () => invite(b) }] : []),
     ...(admin ? [{ label: t('gh.manage'), icon: '⚙', onSelect: () => navigate(`/empresa/${b.co!.org!.id}`) }] : []),
@@ -141,6 +144,7 @@ const BoxCard = memo(function BoxCard({ card, kit, folded, alsoOpen, unreadOnly 
           : <button type="button" className="gbox-go" title={kind === 'community' ? t('cm.open') : t('co.view', { name })} onClick={() => (kind === 'community' ? navigate(communityPath(ws!.id)) : openCompany(box.key))}>{head}</button>}</h2>
         {co?.pending && canInvite(box) && <button type="button" className="btn small gbox-invite" onClick={() => invite(box)}>{t('gh.invite')}</button>}
         <Count chats n={news.n} at={news.at} />
+        {(kind === 'shared' || (kind === 'company' && !solo)) && <button type="button" className="gbox-fold gbox-people" aria-label={`${t('pp.open')}: ${name}`} title={t('pp.open')} onClick={() => navigate(peoplePath(box.key))}><Icon name="people" size={17} /></button>}
         {foldable && <button type="button" className="gbox-fold" {...(kind === 'shared' || solo ? { tabIndex: -1, 'aria-hidden': true } : { 'aria-expanded': !shut, 'aria-controls': shut ? undefined : `${id}r`, 'aria-label': foldText })} title={foldText} onClick={flip}><Icon name="down" size={17} /></button>}
       </header>
       {!shut && (

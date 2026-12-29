@@ -153,7 +153,7 @@ const MessageRow = memo(function MessageRow({ d, setup, api, m, cont, pending, s
               by={m.topicBy && m.topicBy !== m.authorId ? t('topic.by', { name: m.topicBy === d.me.id ? t('common.youShort') : personById(d, m.topicBy)?.name.split(' ')[0] ?? '' }) : null} />}
           </div>
         )}
-        {cont && !embedded && topicStart && !m.deletedAt && <div className="msg-meta is-topic-only"><TopicTag topic={topic} /></div>}
+        {cont && topic && !embedded && topicStart && !m.deletedAt && <div className="msg-meta is-topic-only"><TopicTag topic={topic} /></div>}
         {m.replyTo && (
           <button className="msg-quote" onClick={() => quoted && api.jump(quoted.seq)}>
             {quoted ? <><b>{authorOf(d, quoted)?.name}</b> {quoted.deletedAt ? t('chat.deleted') : excerpt(cardQuote(quoted) ?? oneLinePoll(quoted.displayBody ?? quoted.body), 120)}</> : t('reply.quoteMissing')}

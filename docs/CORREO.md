@@ -66,6 +66,50 @@ Mensajes de sistema nuevos: `mail.shared`, `mail.comments`, `mail.replied`, `mai
 - Las imágenes pasan por `/api/v1/mail/img/<url>.<firma HMAC>`: la app solo carga imágenes propias (CSP `img-src 'self'`) y así el remitente no ve la IP de quien lee. Máx. 3 MB, solo PNG/JPEG/WebP/GIF, con la misma protección SSRF de las vistas previas.
 - Sin HTML (o en el texto), las direcciones de las imágenes («header-logo [http://…png]») se quitan y los enlaces quedan como «dominio ↗» (web/src/mail-text.ts).
 
+## Hilos como chat (28-dic-2026)
+
+Lo hablado por correo con una persona, un grupo o una empresa se ve como un chat: en la ficha, en la gente de la relación (docs/GRUPOS.md › Su gente) y en el chat, con las pestañas Todo, chaggu, Correo, WhatsApp y Teams (docs/TEAMS.md). Cada pestaña solo sale si quien mira conectó esa cuenta y hay algo que mostrar. Si el chat tiene temas, los canales se recogen en un solo botón (`ChannelBar.tsx`).
+
+- **Es privado.** Los hilos se leen en vivo del buzón de quien mira y no se guardan. Los demás solo ven lo que esa persona lleve al chat.
+- **Libreta privada** (`contact_addresses`): qué correos son de quién. La escribe cada persona, o confirma una sugerencia que salió de su propio buzón. chaggu nunca revela el correo de otra persona. Cada quien puede tener varias direcciones, de trabajo o personales. De quien no está en chaggu también se guardan: van con la dirección por la que se le conoce (`outside`), y pasan a su perfil cuando entra a chaggu.
+- **Agregar un correo o un número** es una sola caja (`AddField` en `CanalesFicha.tsx`, reglas en `add-contact.ts`): se escribe como sea y chaggu reconoce qué es. Completa el indicativo con los países de la persona y los míos (`phoneGuesses` en `contracts/people.ts`), dice si faltan números y, si hay varias opciones, pregunta de qué país es. Al guardar se puede deshacer. Una misma dirección no puede quedar en dos personas.
+- **Hilos de un grupo:** salen los que coinciden con las direcciones guardadas de sus miembros. También se puede poner un hilo a mano o quitar uno (`mail_thread_links`), y eso solo cambia lo que ve quien lo hizo. Donde se permite el anonimato no se busca por miembros.
+- **Responder:** antes de enviar se muestra a quiénes les llega, uno por renglón. Si los destinatarios cambiaron, la API responde `recipients_changed` y no envía.
+- **Para, Cc y Cco:** se escribe un nombre y salen las personas conocidas (mi libreta y los hilos que ya vi; `correo-nuevo.ts`), o se pega una lista de direcciones como se copie. Nadie queda en dos renglones. Si se cambia a quiénes les llega una respuesta, se guarda la diferencia: quien entre al hilo mientras tanto también la recibe. **La copia oculta solo la ve quien la mandó**, y no va en la tarjeta si después se lleva el hilo a un chat.
+- **Adjuntos:** con el clip, arrastrando o pegando. Hasta 20 archivos y 25 MB por correo (`MAX_MAIL_FILES`). No se guardan en chaggu: salen directo por el buzón de la persona.
+- **«Ver cómo llega»** muestra el correo como lo verá quien lo recibe, antes o después de enviarlo: quién lo manda, a quiénes, el asunto y los adjuntos.
+- **Quien ya no trabaja ahí** (docs/GRUPOS.md) no entra en un correo al grupo; al escribir sale de último y en gris, y si se pone a mano, chaggu avisa.
+- **Llevar el hilo entero:** se guarda una copia de los mensajes de ese momento (`shared_emails.thread`). Lo que llegue después no se comparte. En vivo la tarjeta viaja sin texto y cada cliente lo pide.
+- **Texto citado y firmas:** los corta `packages/contracts/src/mail-chat.ts`, con los avisos legales, el «Enviado desde mi iPhone» y el del antivirus. «Cordial saludo,» al empezar es un saludo, no la despedida; la posdata se queda; lo escrito debajo de un hilo muy largo no se pierde. Un aviso legal se reconoce por varias de sus señas juntas: quien escribe «este mensaje es confidencial, no lo reenvíes» sí se lee. El original siempre se puede abrir.
+- **Una persona con dos direcciones** (`personKey` en `mail-chat.ts`): se reconoce por las letras de su nombre y apellido, que casi siempre son las de su correo. Es un parecido, no una prueba: por eso el hilo siempre lo dice donde pasa («Rosa Vela aparece con otro correo: …»). En un hilo de facturas, un dominio parecido puede ser un engaño.
+- **El título** va sin los «Re:» y «Fwd:». La respuesta sale con el asunto del último correo, y la vista previa muestra ese mismo (`reply.subject`).
+- **«Todo»** junta los canales por fecha. **Cada hilo de correo es un solo renglón**, con lo último, cuántos van y si falta responder: al tocarlo se abre la conversación. Un hilo de veinte correos no puede tapar lo que se habla. Lo de chaggu queda leído cuando pasa por la pantalla, igual que en su pestaña. Los avisos (una llamada, alguien que entró) salen en un renglón.
+- **Se escribe siempre por chaggu** (`routeOf` en `canales.ts`), sin importar por dónde escribió la otra persona. En «Todo», lo que falta contestar sale encima de la caja con el botón «Responder por WhatsApp» o «Responder por correo»; ese envío va por ahí y la caja vuelve a chaggu. Las pestañas Correo y WhatsApp envían por su canal y tienen a mano «Escribir en chaggu», que lleva la cita. Contestar en chaggu quita lo pendiente de los otros canales. A quien le cerraron la cuenta no se le ofrece chaggu, porque ya no lee ahí. Un chat se abre siempre en la pestaña chaggu, también si se dejó en Correo (`toChaggu` en `canales-base.ts`).
+- **Abrir un chat no carga los otros canales.** Se piden solo los mensajes de chaggu, igual que antes. Lo de correo, WhatsApp y Teams se trae al tocar su pestaña o al abrir la ficha. Con la app ya quieta se pide una vez la libreta (con quién hay algo en cada canal, sin mensajes), que es lo que decide qué pestañas salen. Las pantallas de los otros canales van en archivos aparte y no pesan al arrancar. `arranque.test.ts` cuida que siga así.
+- **El resumen de cada renglón** va sin despedida ni firma (`cleanSnippet` en `people.ts`): una firma larga no puede hacer ver un «gracias» como algo por responder.
+- **La pantalla Correo** pone un renglón por conversación (`byThread` en `canales.ts`): lo último que llegó, cuántos correos son y quiénes escribieron. Al abrir uno se ve la conversación completa, y «Correo original» muestra el correo como llegó. Lo que la persona escoja se recuerda en ese equipo. Un correo suelto se abre como siempre. Para escoger cuál llevar a un chat, la lista sigue mostrando los correos uno por uno.
+- **Rebotes:** si el servidor de correo avisa que una dirección ya no existe, la conversación lo dice en un renglón, la caja de escribir lo advierte y la respuesta nunca va al robot. La lista de una relación trae esas direcciones en `bounced`. Un buzón lleno o una demora no cuentan.
+- **Un correo nuevo** sale desde la ficha de la persona o la pestaña Correo del chat (`POST /send`). Queda a la vista de inmediato (`justSent` en `canales.ts`), porque el buzón tarda en mostrarlo. Gmail devuelve el hilo (`threadId`) y se puede seguir ahí mismo. Outlook no dice cuál fue: se muestra lo enviado hasta que aparece en la búsqueda, y la conversación abierta pasa sola al hilo de verdad.
+- **El mismo hilo en dos cuentas** sale una sola vez (`onceEach` en `mail-threads.ts`): igual asunto y un correo que está en las dos (mismo remitente, mismo texto y no más de dos minutos de diferencia). Dos facturas distintas con el mismo asunto no se juntan. Se deja el que va más adelante o el de la cuenta a la que iba dirigido, y desde ahí se responde. Si se quitó de un chat, no vuelve por la otra cuenta.
+- **Varias cuentas** del mismo proveedor: los `id` y `threadId` de las cuentas que no son la primera van envueltos. Un cliente que no manda `account` usa la más antigua.
+
+### Quiénes están
+
+En un hilo se puede tocar a todas las personas: el nombre y la foto de cada mensaje, los de la lista de arriba y los avisos («Ana sumó a Luz», «Rosa aparece con otro correo»). También en WhatsApp, por el número (docs/WHATSAPP.md › Con quién hablo).
+
+- **La lista** (`Quienes.tsx`) se abre con las caras que van junto al asunto. Va por empresa (`sidesOf` en `canales.ts`), aunque tenga dominio en dos países («Andina .co .pe»), y cada quien sale una sola vez. De cada persona dice su cargo, cuántas veces ha escrito, si solo va en copia, quién la sumó y cuándo, y si lo que se conteste ya no le llega (`partOf`). Mi lado va al final. No se le pide nada más al correo: sale del hilo que ya se leyó.
+- **«Quiénes lo recibieron»** está en el menú de cada mensaje: De, Para, En copia y En copia oculta. La copia oculta solo sale en los correos que mandé yo.
+- **Su ficha:** quien está en chaggu abre la suya de siempre. Para los demás se arma en el momento (`Newcomer` y `Outsider` en `Gente.tsx`) y no se guarda nada: qué ha hecho en ese correo, sus direcciones, lo que hay hablado y «Más gente de…», con quienes trabaja. «Toda su gente» abre `/gente/at:<dominio>` (docs/GRUPOS.md › Su gente).
+- **El cargo y el teléfono** se leen de la firma (`signatureOf` en `mail-chat.ts`), del hilo que se abrió, y no se guardan. Un celular se agrega con un toque y se puede deshacer; un fijo solo se copia. Si la firma es una imagen, no hay nada que leer. El cargo que alguien tiene en chaggu vale más.
+- **El buzón de una empresa** (`isDesk`: facturacion@, «Mesa de Ayuda») se nombra completo y no se invita a chaggu.
+- **Lo automático no es gente:** un no-reply (`isRobot`) va aparte y no se toca. En la gente de una empresa, sus sistemas y la publicidad que Gmail aparta se recogen en «Automáticos y publicidad» (`auto`). Outlook no marca la publicidad. Lo de alguien que está en la libreta nunca va ahí.
+- **Cambió de dominio:** la lista y la ficha lo dicen, con la fecha y el correo nuevo, y piden confirmarlo por otro lado antes de darle datos o pagar.
+- **A quién no se puede tocar:** a mí, a un robot, a quien escribió en anónimo y a nadie en la tarjeta que ve todo el chat, porque la ficha sale de mi correo.
+
+Rutas (`/api/v1/mail`): `GET|POST /contacts`, `PATCH|DELETE /contacts/:id`, `GET /with/person/:id`, `GET /with/person/:id/suggest`, `GET /with/chat/:id`, `PUT /with/chat/:id/link`, `GET /threads/:provider/:id`, `POST /threads/:provider/:id/reply`, `GET /messages/:provider/:id/files/:n`, `POST /send` (un correo nuevo), `POST /with/many` (el correo de una relación entera). `DELETE /connections/:provider?account=` desconecta una sola cuenta.
+
+**Al desplegar:** la migración 144 cambia la llave primaria de `mail_connections`. Una API vieja no puede conectar cuentas después de aplicarla; hay que cambiar la API enseguida.
+
 ## Rendimiento y almacenamiento
 
 - **Gmail:** una página cuesta 2 peticiones, la lista y un lote (`POST /batch/gmail/v1`) con la metadata de los 50 correos, con `fields=`. Si el lote falla, se piden de a 10 en paralelo. Antes eran 51.
@@ -80,7 +124,7 @@ Mensajes de sistema nuevos: `mail.shared`, `mail.comments`, `mail.replied`, `mai
 node apps/api/test/fake-mail.mjs 59397
 ```
 
-Es un Gmail y un Outlook **falsos**: pasar con ellos no demuestra que OAuth ni los permisos reales funcionen. En `apps/api/.env` van `MAIL_ENABLED=true`, `MAIL_GOOGLE_*`, `MAIL_MS_*` y `DEEPSEEK_URL` apuntando al falso. La base es el esquema aislado `correo` de `tiecoms_test`. Las pruebas están en `apps/api/test/mailbox.test.ts`.
+Es un Gmail y un Outlook **falsos**: pasar con ellos no demuestra que OAuth ni los permisos reales funcionen. En `apps/api/.env` van `MAIL_ENABLED=true`, `MAIL_GOOGLE_*`, `MAIL_MS_*` y `DEEPSEEK_URL` apuntando al falso. La base es el esquema aislado `correo` de `tiecoms_test`. Las pruebas están en `apps/api/test/mailbox.test.ts` y `mail-threads.test.ts`. Con `FAKE_MAIL_LAG=45000` lo enviado por Outlook tarda 45 s en aparecer en las búsquedas, como pasa de verdad.
 
 ## Pendiente
 

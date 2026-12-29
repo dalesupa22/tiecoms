@@ -14,7 +14,7 @@ export interface QuickResults { companies: Company[]; people: PersonDTO[]; group
 export const fold = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 const byName = (a: PersonDTO, b: PersonDTO) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' });
 const orgOf = (d: BootstrapDTO, id: string | null | undefined): OrganizationDTO | null => d.organizations.find((o) => o.id === id) ?? null;
-const personOf = (d: BootstrapDTO, id: string | null | undefined) => d.people.find((p) => p.id === id) ?? null;
+const personOf = (d: BootstrapDTO, id: string | null | undefined) => (d.people.find((p) => p.id === id) ?? d.former?.find((p) => p.id === id)) ?? null;
 const wsOf = (d: BootstrapDTO, c: ConversationDTO) => d.workspaces.find((w) => w.id === c.workspaceId) ?? null;
 
 /** «Tú» (notas para ti): directo cuyos miembros son solo yo. */

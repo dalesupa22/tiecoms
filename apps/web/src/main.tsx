@@ -13,6 +13,16 @@ import './chat.css';
 import './inbox.css';
 import './glass.css';
 
+// En desarrollo, la pestaña que abrió el arnés (harness.html) sigue en él al recargar, en la pantalla donde iba.
+if (import.meta.env.DEV) {
+  const search = sessionStorage.getItem('chaggu:harness');
+  if (search !== null) {
+    const q = new URLSearchParams(search); q.set('to', location.pathname + location.search);
+    location.replace(`/harness.html?${q}`);
+    await new Promise(() => {}); // Se está yendo: que no alcance a pintar la app sin servidor.
+  }
+}
+
 // La web en esta misma URL sigue disponible si el navegador bloquea el protocolo,
 // la persona cancela el aviso o no tiene escritorio. No repetir al navegar dentro de la app.
 if (platform === 'web' && window.top === window && !matchMedia('(display-mode: standalone)').matches) {

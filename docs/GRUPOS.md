@@ -74,6 +74,31 @@ Tocar una empresa abre su **perfil**, una ficha como la de las personas (`openCo
 - **Lo que se ve de ella** (`GET /organizations/:id/profile`, `company-profile.ts`): solo si ya sale en el arranque (mi empresa, las de mis espacios y las de la gente de mi directorio). De las demás, 404. Lo escribe quien la administra en «Administrar empresa».
 - **Quien está a su nombre no es una empresa** (`OrganizationDTO.personId`, ver [REGISTRO.md](REGISTRO.md)): entró invitado con un correo personal, o su empresa ya existe y no lo han sumado. No sale con logo ni perfil de empresa en ninguna parte; tocarla abre la ficha de esa persona.
 
+#### Su gente (28-dic-2026)
+
+`/gente/<empresa>` junta en una sola lista a todos los de una relación, aunque unos escriban por chaggu, otros por correo y otros por WhatsApp. Se abre desde la ficha de la empresa, desde su caja en Grupos › Por empresa y desde la ficha de un grupo (`/gente/chat:<id>`, solo la gente de ese grupo). La arma `gather` en `apps/web/src/gente.ts`, en el equipo de quien mira.
+
+- **Quién sale:** la gente de chaggu de esa empresa, la de los chats donde está conmigo (también los que no son un grupo y quedan en DMs, `chatsOf`), quien escribe desde el dominio de su correo y los contactos de WhatsApp puestos en esa empresa. Arriba se cuenta la gente de la empresa y, aparte, cuántos hay de otras en los mismos chats.
+- **«¿También son de…?»** pregunta por contactos y grupos de WhatsApp guardados con el nombre de la empresa. «No» hace que no se vuelva a preguntar. «Sumar a alguien» busca entre mis contactos. Todo eso lo ve solo quien lo hizo (docs/WHATSAPP.md › Con quién hablo).
+- **Una tarjeta por persona.** Se une por lo que dice la libreta privada. Sin eso, solo si el nombre coincide con una sola persona; con dos posibles no se adivina. Un correo que llegó sin nombre se une por sus letras: rosa.vela@… es Rosa Vela.
+- **Una empresa que no está en chaggu** también tiene esta página, por el dominio de su correo: `/gente/at:<dominio>`, o varios separados por coma si tiene uno por país. Si alguno es de una empresa que ya está en chaggu, sale la de ella. Se abre con «Toda su gente», desde un correo o desde la ficha de alguien (docs/CORREO.md › Quiénes están).
+- **Automáticos y publicidad:** lo que mandan sus sistemas va al final, plegado. No cuenta como gente ni espera respuesta.
+- **Te están esperando:** quien pidió algo y no ha tenido respuesta en los últimos 30 días. Un «gracias» no cuenta. Sale lo que pidió, no lo último que dijo. «Ya está» lo quita solo para quien lo toca (`owed_done`); si la persona vuelve a escribir algo, sale otra vez.
+- **Lo privado de un compañero no entra:** de la gente de mi propia empresa solo cuenta lo que piden en los grupos de esa relación.
+- **Solo estuvieron en copia:** van aparte, para no llenar la lista.
+- **Por invitar:** quienes no están en chaggu y han escrito, y a quienes no se ha invitado. «Invitar» (`InviteOne.tsx`) pregunta a qué grupo entra y por dónde le llega: el correo lo envía chaggu, WhatsApp se abre con el mensaje escrito, o se copia el enlace. Cada enlace sirve una sola vez. Cómo entra lo dice su correo o su empresa (`kindFor` en `add-invite.ts`): como gente de mi empresa, solo quien es de ella. «Un solo enlace para N personas» sirve para pegarlo en un grupo.
+- **La ficha de quien no está en chaggu** muestra sus WhatsApp y correos, y ahí se le agregan más, igual que a los demás (docs/CORREO.md › Hilos como chat).
+
+##### Quien ya no trabaja ahí
+
+Sale en gris y al final de su empresa, con todo lo que se habló. Deja de contar en «Te están esperando» por lo que haya pedido antes de irse.
+
+- **Lo dice su empresa:** si un administrador cerró su cuenta (`suspended_at`), la persona viaja en `BootstrapDTO.former`, sin teléfono. Las apps anteriores no leen esa lista. En su chat se avisa que ya no lee ahí.
+- **Lo digo yo:** «Ya no trabaja en…» queda en `people_left`, y solo lo ve quien lo marcó.
+- **Señales:** un correo que rebota, un «ya no trabajo aquí» o que otra persona lo cuente solo hacen que chaggu pregunte en «¿Siguen ahí?». Nadie queda marcado solo.
+
+Rutas: `POST /people/said`, `POST /people/done`, `GET|POST /people/left`.
+
 #### La vitrina: con qué se presenta
 
 Una empresa y una comunidad se presentan igual. El código es uno solo (`packages/contracts/src/showcase.ts`, `apps/api/src/modules/showcase.ts`, migración 141; en la web `showcase-ui.tsx`, `screens/ShowForm.tsx` y `screens/PhotoCrop.tsx`).

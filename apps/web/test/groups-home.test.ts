@@ -168,6 +168,13 @@ describe('el perfil de una empresa', () => {
     expect([home.companyBox(e, h, 'org:nadie'), home.companyBox(e, h, 'pending:otra'), home.companyBox(e, h, 'community:red'), home.companyBox(e, h, home.SHARED)]).toEqual([null, null, null, null]);
     expect(home.companyBox(data([]), build(data([])), 'pending:nestlé')).toMatchObject({ co: { name: 'Nestlé', pending: true }, people: [] });
   });
+  it('lo que se habla con una empresa también está en los chats que no cuelgan de ningún espacio, o que salieron de un grupo', () => {
+    const loose = (id: string, members: string[], extra: Partial<ConversationDTO> = {}) => chat(id, null as unknown as string, members, { kind: 'multi', ...extra });
+    const d = data([chat('Finanzas', 'rel', ['danny', 'james']), loose('Contratos', ['danny', 'james', 'vale']), loose('Equipo', ['danny', 'ana']), loose('Varias', ['danny', 'james', 'camila']), chat('Aparte', 'rel', ['danny', 'vale'], { deriveKind: 'side' }), loose('Directo', ['danny', 'james'], { kind: 'direct' })]);
+    const h = build(d), of = (key: string) => home.chatsOf(d, home.companyBox(d, h, key)!).map((c) => c.id).join(', ');
+    expect([of('org:andes'), of('org:ros'), of('org:x')]).toEqual(['Finanzas, Contratos, Varias, Aparte', 'Varias', 'Equipo']);
+    expect(home.chatsOf(d, { key: home.SHARED, kind: 'shared', co: null, ws: null, guest: false, rows: [], also: [], people: [] }).map((c) => c.id)).toEqual(['Varias']);
+  });
   it('donde solo soy invitado no se crean grupos ni se invita', () => {
     const g = data([chat('Entrega', 'ajeno', ['danny', 'moni'])], { workspaces: [space('casa', ['x'], { isOrgHome: true }), space('ajeno', ['kig', 'andes'], { myRole: 'guest' })] });
     expect(build(g).by.get('org:kig')).toMatchObject({ guest: true, kind: 'company' });

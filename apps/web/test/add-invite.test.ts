@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BootstrapDTO, ConversationDTO, PersonDTO, WorkspaceDTO } from '@tiecoms/contracts';
-import { addCandidates, cachedLink, filterPeople, fold, inviteCall, inviteOptions, isEmail, linkKey, pendingForGroup, rememberLink } from '../src/add-invite.ts';
+import { addCandidates, cachedLink, filterPeople, fold, groupsWith, inviteCall, inviteGroups, inviteOptions, isEmail, kindFor, linkKey, pendingForGroup, rememberLink } from '../src/add-invite.ts';
 
 // «Agregar al grupo» con invitar (docs/GRUPOS.md, 28-sep-2026).
 const person = (id: string, name: string, orgId: string | null, extra: Partial<PersonDTO> = {}): PersonDTO =>
@@ -114,6 +114,38 @@ describe('Agregar al grupo', () => {
       { scope: 'organizations', id: 'xertify', items: [inv('c', '2026-09-28', ['g'])] },
     ]);
     expect(r.map((x) => [x.id, x.scope])).toEqual([['c', 'organizations'], ['a', 'workspaces']]);
+  });
+});
+
+describe('invitar a alguien que ya escribe por otro lado (CH140)', () => {
+  const chats = [conv('viejo', 'rel', { lastMessageAt: '2026-09-01' }), conv('nuevo', 'rel', { lastMessageAt: '2026-09-20' }), conv('gen', 'rel', { name: 'General', lastMessageAt: '2026-08-01' }), conv('hilo', 'rel', { deriveKind: 'side' }), conv('ajeno', 'guestws'), conv('casa', 'home'), conv('interno', 'rel', { kind: 'internal', internalOrgId: 'xertify' })];
+  const here = { ...d, conversations: chats, organizations: d.organizations.map((o) => (o.id === 'uniandes' ? { ...o, mailDomain: 'uniandes.edu.co' } : o)) } as BootstrapDTO;
+  it('entra a «General» o al que más se mueve; nunca a un hilo ni a un grupo donde no puedo invitar', () => {
+    expect(inviteGroups(here, chats.map((c) => c.id)).map((c) => c.id)).toEqual(['gen', 'nuevo', 'viejo', 'casa']);
+    expect(inviteGroups(here, ['ajeno', 'hilo'])).toEqual([]);
+    expect(groupsWith(here, 'uniandes')).toEqual(['viejo', 'nuevo', 'gen', 'hilo', 'interno']);
+    expect(groupsWith(here, null)).toEqual([]);
+  });
+  it('como gente de mi empresa, solo quien se sepa que lo es: ni a un grupo interno ni a mi casa entra alguien de fuera', () => {
+    const at = (id: string, who: { email?: string; orgId?: string }) => kindFor(here, chats.find((c) => c.id === id)!, who)?.key ?? null;
+    for (const who of [{}, { orgId: 'uniandes' }, { email: 'eva@uniandes.edu.co' }, { email: 'eva@gmail.com' }, { email: 'eva@desconocida.com' }]) {
+      expect(at('interno', who)).toBeNull();
+      expect(at('casa', who)).toBe('guest');
+      expect(inviteGroups(here, ['interno'], who)).toEqual([]);
+    }
+    expect(at('interno', { orgId: 'xertify' })).toBe('mine');
+    expect(at('casa', { orgId: 'xertify' })).toBe('mine');
+    expect(inviteGroups(here, ['interno'], { orgId: 'xertify' }).map((c) => c.id)).toEqual(['interno']);
+  });
+  it('su correo dice cómo entra; sin correo, la empresa de la que se sabe que es o la otra del grupo', () => {
+    const of = (who: { email?: string; orgId?: string }) => kindFor(here, chats[0]!, who)?.key;
+    expect(of({ email: 'eva@uniandes.edu.co' })).toBe('org:uniandes');
+    expect(of({ email: 'eva@gmail.com', orgId: 'uniandes' })).toBe('guest');
+    expect(of({ orgId: 'xertify' })).toBe('mine');
+    expect(of({})).toBe('org:uniandes');
+  });
+  it('el enlace para una persona sirve una sola vez', () => {
+    expect(inviteCall(kindFor(here, chats[0]!, {})!, 'rel', 'gen', 'now', 'es', { once: true }).body).toEqual({ role: 'member', conversationIds: ['gen'], history: 'now', lang: 'es', expiresInDays: 14 });
   });
 });
 

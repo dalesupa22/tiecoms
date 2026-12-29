@@ -8,13 +8,13 @@ import type { z } from 'zod';
 import type {
   MailAddressDTO, MailAttachmentInfoDTO, MailConnectionDTO, MailListDTO, MailListItemDTO, MailListQuery, MailMessageDTO, MailProvider,
   ForwardSharedInput, MailReplyInput, MailTaskInput, MessageDTO, ShareMailInput, ShareWaInput, SharedMailCommentDTO, SharedMailDTO,
-  AttachmentDTO, WaSharedItemDTO,
+  AttachmentDTO, MailThreadItemDTO, SharedThreadItemDTO, WaSharedItemDTO,
 } from '@tiecoms/contracts';
-import { WA_SHARE_MAX_FILES } from '@tiecoms/contracts';
+import { MAX_MAIL_FILES, MAX_MAIL_FILES_BYTES, WA_SHARE_MAX_FILES, emailDomain, isMailer, isPersonalDomain, mailToChat, mainDomain, reSubject, withoutQuote } from '@tiecoms/contracts';
 import { conversationAccess, ifAllowed } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
-import { flat, htmlToText, parseAddress, safeHtml } from './mail-html.ts';
+import { decodeWords, flat, htmlToText, parseAddress, safeHtml } from './mail-html.ts';
 export { htmlToText, parseAddress };
 import { safeGet, sniffImage } from './link-preview.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
@@ -39,7 +39,7 @@ const PAGE = 50;
 const MAX_BODY = 50_000;
 /** Lo que se guarda del correo compartido: solo el texto nuevo (sin historial citado ni firma), hasta 20 000 caracteres. */
 const MAX_STORED = 20_000;
-const MAX_ATTACHMENT = 25 * 1024 * 1024;
+const MAX_ATTACHMENT = MAX_MAIL_FILES_BYTES;
 const sha = (s: string) => createHash('sha256').update(s).digest();
 const s256 = (v: string) => createHash('sha256').update(v).digest('base64url');
 const token = (n = 32) => randomBytes(n).toString('base64url');
@@ -65,22 +65,10 @@ async function cached<T>(lru: ByteLru<{ body: Buffer }>, key: string, load: () =
 }
 
 // ---------- Limpieza del cuerpo ----------
-/** Encabezados de respuesta citada («El jue, … escribió:», «On … wrote:», «-----Mensaje original-----», bloque «De: … Enviado:» de Outlook). */
-const QUOTE_HEAD = [
-  /^\s*(El|On|Le|Am|Il)\s.{4,200}(escribió|wrote|a écrit|schrieb|ha scritto)\s*:\s*$/im,
-  /^\s*-{2,}\s*(Mensaje original|Original Message|Forwarded message|Mensaje reenviado)\s*-{2,}/im,
-  /^\s*_{10,}\s*$/m,
-  /^\s*(De|From)\s*:.+\n\s*(Enviado|Sent|Fecha|Date)\s*:/im,
-];
-/** Deja solo lo nuevo del correo: corta el historial citado y la firma. Si cortar lo deja casi vacío, no corta. */
+/** Deja solo lo nuevo del correo: corta el historial citado y la firma (mail-chat.ts). Si cortar lo deja casi vacío, no corta. */
 export function cleanBody(text: string): { text: string; trimmed: boolean } {
-  let t = text.replace(/\r\n?/g, '\n');
-  let cut = t.length;
-  for (const re of QUOTE_HEAD) { const m = re.exec(t); if (m && m.index < cut) cut = m.index; }
-  // Bloque final de líneas «> …».
-  const q = /(\n>.*)+\s*$/.exec(t); if (q && q.index < cut) cut = q.index;
-  const sig = /\n-- ?\n/.exec(t); if (sig && sig.index < cut) cut = sig.index;
-  let out = t.slice(0, cut).trim();
+  const t = text.replace(/\r\n?/g, '\n');
+  let out = withoutQuote(t);
   if (out.replace(/\s/g, '').length < 3) out = t.trim();
   const trimmed = out.length < t.trim().length;
   if (out.length > MAX_STORED) return { text: `${out.slice(0, MAX_STORED - 1)}…`, trimmed: true };
@@ -115,16 +103,33 @@ export function parseAddressList(raw: string | null | undefined): MailAddressDTO
   return out.map(parseAddress).filter((x): x is MailAddressDTO => !!x);
 }
 const fmtAddress = (a: MailAddressDTO) => (a.name ? `${encodeHeader(a.name)} <${a.email}>` : a.email);
-function encodeHeader(v: string) {
-  // RFC 2047 para nombres y asuntos con tildes.
-  return /^[\x20-\x7e]*$/.test(v) ? (/[",<>@]/.test(v) ? `"${v.replace(/"/g, '')}"` : v) : `=?UTF-8?B?${Buffer.from(v, 'utf8').toString('base64')}?=`;
+/** RFC 2047 para lo que lleva tildes: palabras de máximo 75 letras, sin partir ninguna letra. */
+function encodeWords(v: string) {
+  if (/^[\x20-\x7e]*$/.test(v)) return v;
+  const words: string[] = []; let part = '';
+  for (const ch of v) { if (Buffer.byteLength(part + ch) > 45) { words.push(part); part = ''; } part += ch; }
+  return [...words, part].map((w) => `=?UTF-8?B?${Buffer.from(w, 'utf8').toString('base64')}?=`).join('\r\n ');
 }
-const reSubject = (s: string) => (/^\s*(re|rv|aw)\s*:/i.test(s) ? s : `Re: ${s}`);
+/** El nombre de alguien: con comas o comillas va entre comillas. En un asunto no, porque ahí se verían. */
+const encodeHeader = (v: string) => (/^[\x20-\x7e]*$/.test(v) && /[",<>@;:()[\]\\]/.test(v) ? `"${v.replace(/["\\]/g, '')}"` : encodeWords(v));
 
 // ---------- Proveedores ----------
 interface Tokens { access: string; refresh: string | null; expiresIn: number; email: string | null; scope: string }
-interface Full extends MailMessageDTO { internetId: string | null; references: string | null; html?: string | null }
-interface ReplyOut { to: MailAddressDTO[]; cc: MailAddressDTO[]; subject: string; body: string; files: { name: string; contentType: string; bytes: Buffer }[] }
+export interface Full extends MailMessageDTO { internetId: string | null; references: string | null; html?: string | null }
+export interface OutFile { name: string; contentType: string; bytes: Buffer }
+interface ReplyOut { to: MailAddressDTO[]; cc: MailAddressDTO[]; bcc?: MailAddressDTO[]; subject: string; body: string; files: OutFile[] }
+/** A quién se busca: cada persona con sus direcciones. together: el hilo es de un grupo y deben aparecer al menos dos. */
+export interface Who { people: string[][]; together: boolean }
+/** Un hilo en resumen. count = null: el proveedor no dice cuántos correos tiene sin abrirlo. */
+export interface ThreadHead {
+  id: string; subject: string; count: number | null; people: MailAddressDTO[]; last: MailListItemDTO; unread: boolean;
+  /** Lo último que escribió cada quien. */
+  says: { email: string; at: string; snippet: string }[];
+  /** Publicidad, según el buzón, y nadie de aquí ha escrito en él. Solo lo dice Gmail. */
+  promo?: boolean;
+}
+const THREAD_PAGE = 20;
+export const THREAD_MAX = 100;
 interface Provider {
   label: 'Gmail' | 'Outlook';
   configured(): boolean;
@@ -136,15 +141,21 @@ interface Provider {
   get(at: string, id: string): Promise<Full>;
   attachment(at: string, messageId: string, attachmentId: string): Promise<{ bytes: Buffer }>;
   reply(at: string, original: { externalId: string; threadId: string | null; internetId: string | null; references: string | null }, out: ReplyOut): Promise<void>;
-  /** Un correo nuevo (no una respuesta). Lo usa gg, siempre después de que la persona lo confirma (gg-actions.ts). */
-  send(at: string, out: ReplyOut): Promise<void>;
+  /** Un correo nuevo (no una respuesta). Lo usa gg, siempre después de que la persona lo confirma (gg-actions.ts). threadId: en qué hilo quedó. */
+  send(at: string, out: ReplyOut): Promise<{ threadId: string | null }>;
+  /** Hilos donde aparece alguna de estas direcciones, o juntas de a dos (`pairs`), del más reciente al más antiguo. */
+  threads(at: string, who: Who, page: string | null): Promise<{ threads: ThreadHead[]; next: string | null }>;
+  /** El resumen de estos hilos (los que se pusieron a mano). Uno que ya no exista no vuelve. */
+  heads(at: string, ids: string[]): Promise<ThreadHead[]>;
+  /** Un hilo completo, sin borradores ni lo que está en la papelera; hasta THREAD_MAX correos, los más recientes. */
+  thread(at: string, id: string): Promise<{ mails: Full[]; cut: boolean }>;
   /** El HTML del correo, si lo tiene (Gmail ya lo trae en get). */
   html?(at: string, id: string): Promise<string | null>;
   /** Sin leer en Recibidos › Principal (Gmail) o Prioritarios (Outlook), hasta UNREAD_CAP. Una sola petición barata. */
   unread(at: string): Promise<number>;
 }
 const UNREAD_CAP = 100;
-class ProviderError extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }
+export class ProviderError extends Error { constructor(public status: number, public code: string, message: string) { super(message); } }
 
 async function form(url: string, body: Record<string, string>) {
   const res = await request(url, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(body) });
@@ -152,8 +163,8 @@ async function form(url: string, body: Record<string, string>) {
   if (!res.ok) throw new ProviderError(res.status, json?.error ?? 'token_failed', json?.error_description ?? `HTTP ${res.status}`);
   return json;
 }
-async function api(at: string, url: string, init: RequestInit = {}): Promise<any> {
-  const res = await request(url, { ...init, headers: { authorization: `Bearer ${at}`, ...(init.headers ?? {}) } });
+async function api(at: string, url: string, init: RequestInit = {}, ms?: number): Promise<any> {
+  const res = await request(url, { ...init, headers: { authorization: `Bearer ${at}`, ...(init.headers ?? {}) } }, ms);
   if (res.status === 202 || res.status === 204) return {};
   const j: any = await res.json().catch(() => ({}));
   if (!res.ok) throw new ProviderError(res.status, j?.error?.code ?? j?.error?.status ?? 'provider_failed', `El proveedor respondió HTTP ${res.status}`);
@@ -197,9 +208,12 @@ export function gmailQuery(q: z.infer<typeof MailListQuery>): string {
 type GPart = { mimeType?: string; filename?: string; headers?: { name: string; value: string }[]; body?: { data?: string; attachmentId?: string; size?: number }; parts?: GPart[]; partId?: string };
 const gHeader = (p: GPart | undefined, n: string) => p?.headers?.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value ?? null;
 const b64u = (s: string) => Buffer.from(s.replace(/-/g, '+').replace(/_/g, '/'), 'base64');
-function gWalk(p: GPart, acc: { plain: string[]; html: string[]; files: MailAttachmentInfoDTO[] }) {
+/** Los logos de una firma vienen como imágenes pegadas en el texto: las pequeñas no son un adjunto. Una captura pegada sí se muestra. */
+const LOGO = 30 * 1024;
+const isContent = (f: MailAttachmentInfoDTO) => !f.inline || (f.size >= LOGO && /^image\//.test(f.contentType));
+function gWalk(p: GPart, acc: { plain: string[]; html: string[]; files: (MailAttachmentInfoDTO & { cid?: string })[] }) {
   if (p.filename && p.body?.attachmentId) {
-    acc.files.push({ id: p.body.attachmentId, name: p.filename, size: p.body.size ?? 0, contentType: p.mimeType ?? 'application/octet-stream' });
+    acc.files.push({ id: p.body.attachmentId, name: p.filename, size: p.body.size ?? 0, contentType: p.mimeType ?? 'application/octet-stream', cid: gHeader(p, 'Content-ID')?.replace(/^\s*<|>\s*$/g, '') });
   } else if (p.mimeType === 'text/plain' && p.body?.data) acc.plain.push(b64u(p.body.data).toString('utf8'));
   else if (p.mimeType === 'text/html' && p.body?.data) acc.html.push(b64u(p.body.data).toString('utf8'));
   for (const c of p.parts ?? []) gWalk(c, acc);
@@ -208,7 +222,7 @@ function gItem(m: any): MailListItemDTO {
   const labels: string[] = m.labelIds ?? [];
   return {
     provider: 'google', id: m.id, threadId: m.threadId ?? null, from: parseAddress(gHeader(m.payload, 'From')), to: parseAddressList(gHeader(m.payload, 'To')),
-    subject: gHeader(m.payload, 'Subject') ?? '', snippet: htmlToText(m.snippet ?? ''), date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : iso(gHeader(m.payload, 'Date')),
+    subject: decodeWords(gHeader(m.payload, 'Subject') ?? ''), snippet: htmlToText(m.snippet ?? ''), date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : iso(gHeader(m.payload, 'Date')),
     unread: labels.includes('UNREAD'), hasAttachments: m.payload?.mimeType === 'multipart/mixed' || !!m.payload?.parts?.some((p: GPart) => p.filename),
     box: labels.includes('SENT') && !labels.includes('INBOX') ? 'sent' : 'inbox',
   };
@@ -245,22 +259,87 @@ async function inBatches<T, R>(list: T[], n: number, fn: (x: T) => Promise<R>): 
   await Promise.all(Array.from({ length: Math.min(n, list.length) }, async () => { while (i < list.length) { const k = i++; out[k] = await fn(list[k]!); } }));
   return out;
 }
+/** Las direcciones de un correo, sin repetir. */
+const everyone = (mails: { from: MailAddressDTO | null; to: MailAddressDTO[]; cc?: MailAddressDTO[] }[]) => {
+  const by = new Map<string, MailAddressDTO>();
+  for (const m of mails) for (const p of [m.from, ...m.to, ...(m.cc ?? [])]) if (p && (!by.has(p.email) || (!by.get(p.email)!.name && p.name))) by.set(p.email, p);
+  return [...by.values()];
+};
+const saysOf = (items: MailListItemDTO[]): ThreadHead['says'] => [...new Map(items.flatMap((m) => (m.from && m.date ? [[m.from.email, { email: m.from.email, at: m.date, snippet: m.snippet }] as const] : []))).values()];
+/** De a dos personas (en un grupo) mientras la consulta quepa; con más gente se pide ancho y se filtra al volver. */
+const MAX_PAIRED = 6;
+/** Arma la consulta de «alguna de estas personas» o «dos de estas personas» con la sintaxis de cada proveedor. */
+export function whoQuery(who: Who, one: (email: string) => string, or: (x: string[]) => string, and: (a: string, b: string) => string): string {
+  const each = who.people.map((list) => or(list.map(one)));
+  if (!who.together || each.length > MAX_PAIRED) return or(each);
+  return or(each.flatMap((a, i) => each.slice(i + 1).map((b) => and(a, b))));
+}
+const gOr = (x: string[]) => (x.length === 1 ? x[0]! : `{${x.join(' ')}}`);
+export const gmailWho = (who: Who) => `${whoQuery(who, (e) => `{from:${quoteQ(e)} to:${quoteQ(e)} cc:${quoteQ(e)}}`, gOr, (a, b) => `(${a} ${b})`)} -in:drafts -in:chats`;
+const kOr = (x: string[]) => (x.length === 1 ? x[0]! : `(${x.join(' OR ')})`);
+export const graphWho = (who: Who) => whoQuery(who, (e) => `participants:${e.replace(/["'\s()]/g, '')}`, kOr, (a, b) => `(${a} AND ${b})`);
+const G_GONE = ['DRAFT', 'TRASH', 'SPAM'];
+const G_HEAD = `format=metadata&${['From', 'To', 'Cc', 'Subject', 'Date'].map((h) => `metadataHeaders=${h}`).join('&')}&fields=${encodeURIComponent('id,messages(id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers,parts(filename)))')}`;
+const gHeadUrl = (id: string) => `/users/me/threads/${encodeURIComponent(id)}?${G_HEAD}`;
+function gHead(t: any): ThreadHead | null {
+  const live = (t?.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l)));
+  if (!live.length) return null;
+  const items = live.map((m: any) => ({ ...gItem(m), cc: parseAddressList(gHeader(m.payload, 'Cc')) }));
+  return { id: t.id, subject: items[0].subject, count: live.length, people: everyone(items), last: items.at(-1), unread: items.some((i: MailListItemDTO) => i.unread), says: saysOf(items),
+    ...(live.every((m: any) => (m.labelIds ?? []).includes('CATEGORY_PROMOTIONS')) ? { promo: true } : {}) };
+}
+/** Un hilo que ya no está (404) no vuelve; cualquier otra falla sí se cuenta: no se muestra una lista a medias como si fuera todo. */
+async function gHeads(at: string, ids: string[]): Promise<ThreadHead[]> {
+  let got: any[];
+  try { got = await gmailBatch(at, ids.map((id) => `/gmail/v1${gHeadUrl(id)}`)); } catch (e) { if (e instanceof ProviderError && e.status === 401) throw e; got = ids.map(() => null); }
+  const miss = ids.map((id, k) => ({ id, k })).filter((x) => !got[x.k]);
+  await inBatches(miss, 5, async ({ id, k }) => { got[k] = await api(at, `${gApi()}${gHeadUrl(id)}`).catch((e) => { if (e instanceof ProviderError && e.status === 404) return null; throw e; }); });
+  return got.map(gHead).filter((x): x is ThreadHead => !!x);
+}
+/** A quién le mandé copia oculta: solo lo trae la copia que queda en mis enviados. */
+const hidden = (bcc: MailAddressDTO[]) => (bcc.length ? { bcc } : {});
+function gFull(m: any): Full {
+  const acc = { plain: [] as string[], html: [] as string[], files: [] as (MailAttachmentInfoDTO & { cid?: string })[] };
+  if (m.payload) gWalk(m.payload, acc);
+  // Pegada en el texto: el HTML la llama por su Content-ID.
+  const html = acc.html.join('\n'), files = acc.files.map(({ cid, ...f }): MailAttachmentInfoDTO => (cid && (html.includes(`cid:${cid}`) || html.includes(`cid:${encodeURIComponent(cid)}`)) ? { ...f, inline: true } : f)).filter(isContent);
+  const body = acc.plain.length ? acc.plain.join('\n\n').trim() : htmlToText(html);
+  return {
+    ...gItem(m), hasAttachments: files.length > 0, cc: parseAddressList(gHeader(m.payload, 'Cc')), ...hidden(parseAddressList(gHeader(m.payload, 'Bcc'))), body: clip(body, MAX_BODY), attachments: files, html: html || null,
+    internetId: gHeader(m.payload, 'Message-ID') ?? gHeader(m.payload, 'Message-Id'), references: gHeader(m.payload, 'References'),
+  };
+}
 function mime(out: ReplyOut, headers: Record<string, string | null>): string {
   const b = `chaggu_${token(12)}`;
   const head = Object.entries({
-    To: out.to.map(fmtAddress).join(', '), ...(out.cc.length ? { Cc: out.cc.map(fmtAddress).join(', ') } : {}),
-    Subject: encodeHeader(out.subject), 'MIME-Version': '1.0', ...headers,
+    To: out.to.map(fmtAddress).join(', '), ...(out.cc.length ? { Cc: out.cc.map(fmtAddress).join(', ') } : {}), ...(out.bcc?.length ? { Bcc: out.bcc.map(fmtAddress).join(', ') } : {}),
+    Subject: encodeWords(out.subject), 'MIME-Version': '1.0', ...headers,
   }).filter(([, v]) => v).map(([k, v]) => `${k}: ${v}`);
   const text = Buffer.from(out.body, 'utf8').toString('base64').replace(/.{76}/g, '$&\r\n');
   if (!out.files.length) return [...head, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', text].join('\r\n');
   const parts = [`--${b}`, 'Content-Type: text/plain; charset="UTF-8"', 'Content-Transfer-Encoding: base64', '', text];
   for (const f of out.files) {
-    const name = encodeHeader(f.name);
+    const name = encodeWords(f.name.replace(/["\\]/g, "'"));
     parts.push(`--${b}`, `Content-Type: ${f.contentType}; name="${name}"`, `Content-Disposition: attachment; filename="${name}"`, 'Content-Transfer-Encoding: base64', '',
       f.bytes.toString('base64').replace(/.{76}/g, '$&\r\n'));
   }
   parts.push(`--${b}--`);
   return [...head, `Content-Type: multipart/mixed; boundary="${b}"`, '', ...parts].join('\r\n');
+}
+
+const UPLOAD_MS = 180_000, JSON_POST = { method: 'POST', headers: { 'content-type': 'application/json' } };
+const gUpload = () => { const u = new URL(gApi()); return `${u.origin}/upload${u.pathname}`; };
+/** Lo que pasa de unos 5 MB no cabe en una petición normal de Gmail: va por su puerta de subidas. El Bcc lo entrega Gmail, y nadie más lo ve. */
+async function gSend(at: string, raw: string, threadId: string | null): Promise<{ threadId: string | null }> {
+  const meta = threadId ? { threadId } : {}, bytes = Buffer.from(raw, 'utf8');
+  let j: any;
+  if (bytes.length <= 5 * 1024 * 1024) j = await api(at, `${gApi()}/users/me/messages/send`, { ...JSON_POST, body: JSON.stringify({ raw: bytes.toString('base64url'), ...meta }) });
+  else {
+    const b = `chaggu_up_${randomBytes(12).toString('hex')}`;
+    const body = Buffer.concat([Buffer.from(`--${b}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(meta)}\r\n--${b}\r\nContent-Type: message/rfc822\r\n\r\n`), bytes, Buffer.from(`\r\n--${b}--\r\n`)]);
+    j = await api(at, `${gUpload()}/users/me/messages/send?uploadType=multipart`, { method: 'POST', headers: { 'content-type': `multipart/related; boundary=${b}` }, body }, UPLOAD_MS);
+  }
+  return { threadId: typeof j?.threadId === 'string' ? j.threadId : null };
 }
 
 /** Prioritarios u Otros en Outlook (solo en Recibidos). */
@@ -300,16 +379,51 @@ function msItem(m: any, box: 'inbox' | 'sent'): MailListItemDTO {
     snippet: flat(m.bodyPreview ?? ''), date: m.receivedDateTime ?? m.sentDateTime ?? null, unread: m.isRead === false, hasAttachments: !!m.hasAttachments, box,
   };
 }
+const MS_ITEM = 'id,conversationId,subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,parentFolderId,internetMessageId';
+/** La papelera del buzón: lo que está ahí no se muestra. Si no se puede saber cuál es, no se esconde nada. */
+const msTrash = (at: string): Promise<string | null> => api(at, `${msApi()}/me/mailFolders/deleteditems?$select=id`).then((f) => f.id ?? null, (e) => { if (e instanceof ProviderError && e.status === 401) throw e; return null; });
+const msLive = (list: any[], trash: string | null) => list.filter((m) => !m.isDraft && !(trash && m.parentFolderId === trash));
+const msBody = (m: any) => { const raw = m.body?.content ?? ''; return m.body?.contentType === 'html' || /<(p|div|br|html|body|table|span)\b/i.test(raw) ? htmlToText(raw) : String(raw).trim(); };
+const msFiles = (list: any[]): MailAttachmentInfoDTO[] => list.filter((a: any) => a['@odata.type'] !== '#microsoft.graph.itemAttachment')
+  .map((a: any): MailAttachmentInfoDTO => ({ id: a.id, name: a.name ?? 'adjunto', size: Number(a.size ?? 0), contentType: a.contentType ?? 'application/octet-stream', ...(a.isInline ? { inline: true as const } : {}) })).filter(isContent);
+const byConversation = (id: string) => `conversationId eq '${id.replace(/'/g, "''")}'`;
+function msHead(id: string, list: any[], count: number | null): ThreadHead {
+  const items = list.map((m) => ({ ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients) })).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
+  return { id, subject: items[0]!.subject, count, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), says: saysOf(items) };
+}
 const msRecip = (a: MailAddressDTO) => ({ emailAddress: { address: a.email, ...(a.name ? { name: a.name } : {}) } });
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+/** Lo que Graph recibe dentro de una petición. Un archivo más grande se sube por partes, de menos de 4 MB cada una. */
+const MS_INLINE = 3 * 1024 * 1024, MS_PART = 3 * 1024 * 1024;
+const msFile = (f: OutFile) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: f.name, contentType: f.contentType, contentBytes: f.bytes.toString('base64') });
+const msSmall = (files: OutFile[]) => files.reduce((n, f) => n + f.bytes.length, 0) <= MS_INLINE;
+const msPeople = (out: ReplyOut) => ({ toRecipients: out.to.map(msRecip), ccRecipients: out.cc.map(msRecip), bccRecipients: (out.bcc ?? []).map(msRecip) });
+async function msAttach(at: string, id: string, f: OutFile) {
+  const url = `${msApi()}/me/messages/${encodeURIComponent(id)}/attachments`;
+  if (f.bytes.length < MS_INLINE) { await api(at, url, { ...JSON_POST, body: JSON.stringify(msFile(f)) }, UPLOAD_MS); return; }
+  const { uploadUrl } = await api(at, `${url}/createUploadSession`, { ...JSON_POST, body: JSON.stringify({ AttachmentItem: { attachmentType: 'file', name: f.name, size: f.bytes.length, contentType: f.contentType } }) });
+  for (let from = 0; from < f.bytes.length; from += MS_PART) {
+    const part = f.bytes.subarray(from, from + MS_PART);
+    // La dirección ya trae su permiso: con el token, Microsoft la rechaza.
+    const r = await request(uploadUrl, { method: 'PUT', headers: { 'content-type': 'application/octet-stream', 'content-range': `bytes ${from}-${from + part.length - 1}/${f.bytes.length}` }, body: part }, UPLOAD_MS);
+    if (!r.ok) throw new ProviderError(r.status, 'upload_failed', `Outlook respondió HTTP ${r.status}`);
+  }
+}
+/** Un borrador que sale enseguida: es la manera de adjuntar algo pesado y de saber en qué hilo quedó. Si algo falla, no queda guardado. */
+async function msDraft(at: string, make: () => Promise<any>, files: OutFile[]): Promise<{ threadId: string | null }> {
+  const d = await make(), one = `${msApi()}/me/messages/${encodeURIComponent(d.id)}`;
+  try { for (const f of files) await msAttach(at, d.id, f); await api(at, `${one}/send`, { method: 'POST' }); }
+  catch (e) { await api(at, one, { method: 'DELETE' }).catch(() => {}); throw e; }
+  return { threadId: typeof d.conversationId === 'string' ? d.conversationId : null };
+}
 
-const PROVIDERS: Record<MailProvider, Provider> = {
+export const PROVIDERS: Record<MailProvider, Provider> = {
   google: {
     label: 'Gmail',
     configured: () => !!(config.google.clientId && config.google.clientSecret),
     authorize: (state, verifier) => `${base('MAIL_GOOGLE_AUTH', 'https://accounts.google.com/o/oauth2/v2/auth')}?${new URLSearchParams({
       client_id: config.google.clientId, redirect_uri: ssoRedirect('google'), response_type: 'code', scope: GOOGLE_MAIL_SCOPE,
-      access_type: 'offline', prompt: 'consent', include_granted_scopes: 'true', state, code_challenge: s256(verifier), code_challenge_method: 'S256',
+      access_type: 'offline', prompt: 'select_account consent', include_granted_scopes: 'true', state, code_challenge: s256(verifier), code_challenge_method: 'S256',
     })}`,
     exchange: async (code, verifier) => toTokens(await form(base('MAIL_GOOGLE_TOKEN', 'https://oauth2.googleapis.com/token'), {
       grant_type: 'authorization_code', code, code_verifier: verifier, redirect_uri: ssoRedirect('google'), client_id: config.google.clientId, client_secret: config.google.clientSecret,
@@ -335,13 +449,19 @@ const PROVIDERS: Record<MailProvider, Provider> = {
     },
     async get(at, id) {
       const m = await api(at, `${gApi()}/users/me/messages/${encodeURIComponent(id)}?format=full`);
-      const acc = { plain: [] as string[], html: [] as string[], files: [] as MailAttachmentInfoDTO[] };
-      if (m.payload) gWalk(m.payload, acc);
-      const body = acc.plain.length ? acc.plain.join('\n\n').trim() : htmlToText(acc.html.join('\n'));
-      return {
-        ...gItem(m), hasAttachments: acc.files.length > 0, cc: parseAddressList(gHeader(m.payload, 'Cc')), body: clip(body, MAX_BODY), attachments: acc.files, html: acc.html.length ? acc.html.join('\n') : null,
-        internetId: gHeader(m.payload, 'Message-ID') ?? gHeader(m.payload, 'Message-Id'), references: gHeader(m.payload, 'References'),
-      };
+      return gFull(m);
+    },
+    async threads(at, who, page) {
+      const p = new URLSearchParams({ maxResults: String(THREAD_PAGE), q: gmailWho(who) });
+      if (page) p.set('pageToken', page);
+      const j = await api(at, `${gApi()}/users/me/threads?${p}`);
+      return { threads: await gHeads(at, (j.threads ?? []).map((t: any) => t.id)), next: j.nextPageToken ?? null };
+    },
+    heads: (at, ids) => gHeads(at, ids),
+    async thread(at, id) {
+      const t = await api(at, `${gApi()}/users/me/threads/${encodeURIComponent(id)}?format=full`);
+      const live = (t.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l)));
+      return { mails: live.slice(-THREAD_MAX).map(gFull), cut: live.length > THREAD_MAX };
     },
     async attachment(at, messageId, attachmentId) {
       const j = await api(at, `${gApi()}/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
@@ -351,17 +471,8 @@ const PROVIDERS: Record<MailProvider, Provider> = {
       const p = new URLSearchParams({ maxResults: String(UNREAD_CAP), q: 'in:inbox category:primary is:unread', fields: 'messages(id)' });
       return ((await api(at, `${gApi()}/users/me/messages?${p}`)).messages ?? []).length;
     },
-    async send(at, out) {
-      const raw = mime(out, {});
-      await api(at, `${gApi()}/users/me/messages/send`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ raw: Buffer.from(raw, 'utf8').toString('base64url') }) });
-    },
-    async reply(at, o, out) {
-      const raw = mime(out, { 'In-Reply-To': o.internetId, References: [o.references, o.internetId].filter(Boolean).join(' ') || null });
-      await api(at, `${gApi()}/users/me/messages/send`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ raw: Buffer.from(raw, 'utf8').toString('base64url'), ...(o.threadId ? { threadId: o.threadId } : {}) }),
-      });
-    },
+    send: (at, out) => gSend(at, mime(out, {}), null),
+    async reply(at, o, out) { await gSend(at, mime(out, { 'In-Reply-To': o.internetId, References: [o.references, o.internetId].filter(Boolean).join(' ') || null }), o.threadId); },
   },
   microsoft: {
     label: 'Outlook',
@@ -401,18 +512,53 @@ const PROVIDERS: Record<MailProvider, Provider> = {
       return Math.min(UNREAD_CAP, Number(j['@odata.count'] ?? 0));
     },
     async get(at, id) {
-      const sel = 'id,conversationId,subject,bodyPreview,body,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,hasAttachments,internetMessageId';
+      const sel = 'id,conversationId,subject,bodyPreview,body,from,toRecipients,ccRecipients,bccRecipients,receivedDateTime,sentDateTime,isRead,hasAttachments,internetMessageId';
       // Una sola petición: el correo y la lista de adjuntos (sin su contenido).
       const m = await api(at, `${msApi()}/me/messages/${encodeURIComponent(id)}?$select=${sel}&$expand=${encodeURIComponent('attachments($select=id,name,size,contentType,isInline)')}`, { headers: { prefer: 'outlook.body-content-type="text"' } });
       const files = m.hasAttachments
-        ? ((Array.isArray(m.attachments) ? m.attachments : (await api(at, `${msApi()}/me/messages/${encodeURIComponent(id)}/attachments?$select=id,name,size,contentType,isInline`)).value) ?? [])
-          .filter((a: any) => !a.isInline && a['@odata.type'] !== '#microsoft.graph.itemAttachment')
-          .map((a: any) => ({ id: a.id, name: a.name ?? 'adjunto', size: Number(a.size ?? 0), contentType: a.contentType ?? 'application/octet-stream' }))
+        ? msFiles((Array.isArray(m.attachments) ? m.attachments : (await api(at, `${msApi()}/me/messages/${encodeURIComponent(id)}/attachments?$select=id,name,size,contentType,isInline`)).value) ?? [])
         : [];
-      const raw = m.body?.content ?? '';
       // Aunque se pida texto, algunos buzones devuelven HTML: se limpia igual.
-      const body = m.body?.contentType === 'html' || /<(p|div|br|html|body|table|span)\b/i.test(raw) ? htmlToText(raw) : String(raw).trim();
-      return { ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), body: clip(body, MAX_BODY), attachments: files, internetId: m.internetMessageId ?? null, references: null };
+      return { ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), ...hidden(msAddrs(m.bccRecipients)), body: clip(msBody(m), MAX_BODY), attachments: files, internetId: m.internetMessageId ?? null, references: null };
+    },
+    async threads(at, who, page) {
+      if (page && !page.startsWith(`${msApi()}/`)) throw badRequest('Página inválida');
+      const p = new URLSearchParams({ $top: String(PAGE), $select: MS_ITEM, $search: `"${graphWho(who)}"` });
+      const [j, trash] = await Promise.all([api(at, page ?? `${msApi()}/me/messages?${p}`, { headers: { ConsistencyLevel: 'eventual' } }), msTrash(at)]);
+      const by = new Map<string, any[]>();
+      for (const m of msLive(j.value ?? [], trash)) if (m.conversationId) by.set(m.conversationId, [...(by.get(m.conversationId) ?? []), m]);
+      // Solo se ven los correos que coincidieron: cuántos tiene el hilo entero se sabe al abrirlo.
+      return { threads: [...by].map(([id, list]) => msHead(id, list, null)), next: j['@odata.nextLink'] ?? null };
+    },
+    async heads(at, ids) {
+      const trash = await msTrash(at);
+      const all = await inBatches(ids, 4, async (id) => {
+        const p = new URLSearchParams({ $top: String(THREAD_MAX), $select: MS_ITEM, $filter: byConversation(id) });
+        const live = msLive((await api(at, `${msApi()}/me/messages?${p}`)).value ?? [], trash);
+        return live.length ? msHead(id, live, live.length) : null;
+      });
+      return all.filter((x): x is ThreadHead => !!x);
+    },
+    async thread(at, id) {
+      const p = new URLSearchParams({ $top: '50', $select: `${MS_ITEM},bccRecipients,body`, $filter: byConversation(id) });
+      const trash = await msTrash(at);
+      const all: any[] = [];
+      // Graph no deja ordenar cuando se filtra por hilo: se trae todo (con tope) y se ordena aquí.
+      let url: string | null = `${msApi()}/me/messages?${p}`;
+      for (let n = 0; url && n < 6; n++) {
+        const j: any = await api(at, url, { headers: { prefer: 'outlook.body-content-type="text"' } });
+        all.push(...(j.value ?? []));
+        url = j['@odata.nextLink']?.startsWith(`${msApi()}/`) ? j['@odata.nextLink'] : null;
+      }
+      const seen = new Set<string>();
+      const live = msLive(all, trash).sort((a, b) => String(a.receivedDateTime).localeCompare(String(b.receivedDateTime)))
+        // Un correo que me copié a mí está en Enviados y en Recibidos.
+        .filter((m) => !m.internetMessageId || (!seen.has(m.internetMessageId) && !!seen.add(m.internetMessageId)));
+      const mails = await inBatches(live.slice(-THREAD_MAX), 4, async (m): Promise<Full> => ({
+        ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), ...hidden(msAddrs(m.bccRecipients)), body: clip(msBody(m), MAX_BODY), internetId: m.internetMessageId ?? null, references: null,
+        attachments: m.hasAttachments ? msFiles((await api(at, `${msApi()}/me/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,size,contentType,isInline`)).value ?? []) : [],
+      }));
+      return { mails, cut: !!url || live.length > THREAD_MAX };
     },
     async html(at, id) {
       const m = await api(at, `${msApi()}/me/messages/${encodeURIComponent(id)}?$select=body`);
@@ -423,26 +569,15 @@ const PROVIDERS: Record<MailProvider, Provider> = {
       if (!res.ok) throw new ProviderError(res.status, 'attachment_failed', `Outlook respondió HTTP ${res.status}`);
       return { bytes: Buffer.from(await res.arrayBuffer()) };
     },
-    async send(at, out) {
-      await api(at, `${msApi()}/me/sendMail`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ message: { subject: out.subject, body: { contentType: 'Text', content: out.body }, toRecipients: out.to.map(msRecip), ccRecipients: out.cc.map(msRecip) }, saveToSentItems: true }),
-      });
+    send(at, out) {
+      const inside = msSmall(out.files);
+      return msDraft(at, () => api(at, `${msApi()}/me/messages`, { ...JSON_POST, body: JSON.stringify({ subject: out.subject, body: { contentType: 'Text', content: out.body }, ...msPeople(out), ...(inside && out.files.length ? { attachments: out.files.map(msFile) } : {}) }) }, UPLOAD_MS), inside ? [] : out.files);
     },
     async reply(at, o, out) {
-      // Graph acepta adjuntos en línea hasta ~3 MB en total.
-      const total = out.files.reduce((n, f) => n + f.bytes.length, 0);
-      if (total > 3 * 1024 * 1024) throw new ApiError(413, 'attachments_too_large', 'Outlook solo deja adjuntar hasta 3 MB desde chaggu. Comparte el archivo como enlace.');
-      await api(at, `${msApi()}/me/messages/${encodeURIComponent(o.externalId)}/reply`, {
-        method: 'POST', headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({
-          message: {
-            toRecipients: out.to.map(msRecip), ccRecipients: out.cc.map(msRecip),
-            attachments: out.files.map((f) => ({ '@odata.type': '#microsoft.graph.fileAttachment', name: f.name, contentType: f.contentType, contentBytes: f.bytes.toString('base64') })),
-          },
-          comment: escapeHtml(out.body).replace(/\n/g, '<br>'),
-        }),
-      });
+      const inside = msSmall(out.files), one = `${msApi()}/me/messages/${encodeURIComponent(o.externalId)}`;
+      const body = JSON.stringify({ message: { ...msPeople(out), ...(inside ? { attachments: out.files.map(msFile) } : {}) }, comment: escapeHtml(out.body).replace(/\n/g, '<br>') });
+      if (inside) await api(at, `${one}/reply`, { ...JSON_POST, body }, UPLOAD_MS);
+      else await msDraft(at, () => api(at, `${one}/createReply`, { ...JSON_POST, body }), out.files);
     },
   },
 };
@@ -451,12 +586,45 @@ const missing = (p: MailProvider) => (!mailEnabled() ? OFF_REASON : PROVIDERS[p]
 
 // ---------- Conexiones ----------
 export async function listConnections(userId: string): Promise<MailConnectionDTO[]> {
-  const { rows } = await pool.query('SELECT provider, account_email, status FROM mail_connections WHERE user_id = $1', [userId]);
+  const { rows } = await pool.query('SELECT id, provider, account_email, status FROM mail_connections WHERE user_id = $1 ORDER BY created_at, id', [userId]);
   return (['google', 'microsoft'] as const).map((p) => {
-    const r = rows.find((x) => x.provider === p);
+    const mine = rows.filter((x) => x.provider === p), r = mine.find((x) => x.status === 'active') ?? mine[0];
     const why = missing(p);
-    return { provider: p, label: PROVIDERS[p].label, available: !why, unavailableReason: why, status: r ? r.status : 'none', accountEmail: r?.account_email ?? null };
+    return { provider: p, label: PROVIDERS[p].label, available: !why, unavailableReason: why, status: r ? r.status : 'none', accountEmail: r?.account_email ?? null,
+      accounts: mine.map((x) => ({ id: x.id, email: x.account_email, status: x.status })) };
   });
+}
+
+// ---------- Varias cuentas del mismo proveedor ----------
+/**
+ * Cuál cuenta: por su id, por su dirección (lo que quedó guardado al compartir) o, sin decir nada, la que se usa por defecto: la
+ * activa más antigua.
+ */
+export interface Pick { id?: string | null; email?: string | null }
+export interface Account { id: string; provider: MailProvider; email: string | null; status: 'active' | 'reconnect'; first: boolean }
+const MAX_ACCOUNTS = 5;
+export async function accountsOf(userId: string, provider?: MailProvider): Promise<Account[]> {
+  const { rows } = await pool.query(
+    `SELECT id, provider, account_email, status, row_number() OVER (PARTITION BY provider ORDER BY created_at, id) = 1 AS first
+       FROM mail_connections WHERE user_id = $1 AND ($2::text IS NULL OR provider = $2) ORDER BY created_at, id`, [userId, provider ?? null]);
+  return rows.map((r) => ({ id: r.id, provider: r.provider, email: r.account_email, status: r.status, first: r.first }));
+}
+async function pickAccount(userId: string, provider: MailProvider, pick: Pick = {}): Promise<Account> {
+  const all = await accountsOf(userId, provider);
+  const a = pick.id ? all.find((x) => x.id === pick.id) : pick.email ? all.find((x) => x.email?.toLowerCase() === pick.email!.toLowerCase()) : all.find((x) => x.status === 'active') ?? all[0];
+  if (!a) throw new ApiError(409, 'not_connected', `Conecta tu ${PROVIDERS[provider].label} para ver tus correos`);
+  return a;
+}
+/**
+ * El id de un correo o de un hilo lleva adentro su cuenta cuando no es la primera de ese proveedor («<cuenta>~<id>»). Así todo lo que
+ * ya guarda ids (pines, cuadrícula, apps publicadas) sirve con varias cuentas sin saberlo.
+ */
+export const wrapId = (a: Account, raw: string) => (a.first ? raw : `${a.id}~${raw}`);
+export async function unwrapId(userId: string, provider: MailProvider, id: string): Promise<{ account: Account; raw: string }> {
+  const m = /^([0-9a-f]{8}-[0-9a-f-]{27})~(.+)$/s.exec(id);
+  if (m) return { account: await pickAccount(userId, provider, { id: m[1] }), raw: m[2]! };
+  const all = await accountsOf(userId, provider);
+  return { account: all.find((x) => x.first) ?? await pickAccount(userId, provider), raw: id };
 }
 
 export async function startConnect(userId: string, provider: MailProvider, opts: { platform: string; redirectScheme?: string | null; proofChallenge: string }) {
@@ -515,10 +683,13 @@ export async function confirmConnect(userId: string, input: { receipt: string; p
     const p = rows[0];
     if (!p) throw new ApiError(409, 'mail_confirmation_invalid', 'La conexión venció o no pertenece a esta sesión. Conecta el correo de nuevo.');
     const tk: Tokens = JSON.parse(open(p.tokens_enc)!);
+    await c.query('SELECT 1 FROM users WHERE id = $1 FOR NO KEY UPDATE', [userId]);
+    const others = await c.query("SELECT count(*)::int AS n FROM mail_connections WHERE user_id = $1 AND provider = $2 AND lower(COALESCE(account_email, '')) <> lower(COALESCE($3, ''))", [userId, p.provider, tk.email]);
+    if (others.rows[0].n >= MAX_ACCOUNTS) throw new ApiError(409, 'mail_accounts_limit', `Puedes conectar hasta ${MAX_ACCOUNTS} cuentas de ${PROVIDERS[p.provider as MailProvider].label}`);
     await c.query(
       `INSERT INTO mail_connections (user_id, provider, account_email, scopes, access_token_enc, refresh_token_enc, expires_at, status, updated_at)
        VALUES ($1,$2,$3,$4,$5,$6, now() + make_interval(secs => $7), 'active', now())
-       ON CONFLICT (user_id, provider) DO UPDATE SET account_email = EXCLUDED.account_email, scopes = EXCLUDED.scopes,
+       ON CONFLICT (user_id, provider, lower(COALESCE(account_email, ''))) DO UPDATE SET account_email = EXCLUDED.account_email, scopes = EXCLUDED.scopes,
          access_token_enc = EXCLUDED.access_token_enc, refresh_token_enc = EXCLUDED.refresh_token_enc, expires_at = EXCLUDED.expires_at,
          status = 'active', updated_at = now(), generation = gen_random_uuid()`,
       [userId, p.provider, tk.email, tk.scope, seal(tk.access), seal(tk.refresh), Math.max(60, tk.expiresIn - 60)],
@@ -528,51 +699,53 @@ export async function confirmConnect(userId: string, input: { receipt: string; p
   });
 }
 
-export async function disconnect(userId: string, provider: MailProvider) {
+/** Una cuenta (accountId) o, como lo piden las apps publicadas, todas las de ese proveedor. */
+export async function disconnect(userId: string, provider: MailProvider, accountId?: string) {
   bumpUser(userId);
   await pool.query('DELETE FROM mail_flows WHERE user_id = $1 AND provider = $2', [userId, provider]);
   await pool.query('DELETE FROM mail_confirmations WHERE user_id = $1 AND provider = $2', [userId, provider]);
-  const { rows } = await pool.query('DELETE FROM mail_connections WHERE user_id = $1 AND provider = $2 RETURNING access_token_enc, refresh_token_enc', [userId, provider]);
-  if (rows[0]) { const t = open(rows[0].refresh_token_enc) ?? open(rows[0].access_token_enc); if (t) await PROVIDERS[provider].revoke?.(t); }
+  const { rows } = await pool.query('DELETE FROM mail_connections WHERE user_id = $1 AND provider = $2 AND ($3::uuid IS NULL OR id = $3) RETURNING account_email, access_token_enc, refresh_token_enc', [userId, provider, accountId ?? null]);
+  for (const r of rows) { const t = open(r.refresh_token_enc) ?? open(r.access_token_enc); if (t) await PROVIDERS[provider].revoke?.(t); }
   // Las respuestas programadas de esa cuenta ya no pueden salir.
   await pool.query(
     `UPDATE mail_replies r SET status = 'cancelled', error = 'Se desconectó el correo' FROM shared_emails e
-      WHERE r.email_id = e.id AND r.status = 'queued' AND r.user_id = $1 AND e.provider = $2`, [userId, provider]);
+      WHERE r.email_id = e.id AND r.status = 'queued' AND r.user_id = $1 AND e.provider = $2
+        AND ($3::uuid IS NULL OR lower(e.account_email) = ANY($4::text[]))`, [userId, provider, accountId ?? null, rows.map((r) => (r.account_email ?? '').toLowerCase())]);
   return { ok: true };
 }
 
 const reconnect = (p: MailProvider) => new ApiError(409, 'reconnect_required', `Vuelve a conectar ${PROVIDERS[p].label}: el permiso venció o se revocó`);
 /** Token vigente; si venció se renueva con compare-and-swap. Si el proveedor lo rechaza, queda «reconectar». */
-async function accessToken(userId: string, provider: MailProvider): Promise<{ access: string; email: string | null }> {
-  const r = (await pool.query('SELECT * FROM mail_connections WHERE user_id = $1 AND provider = $2', [userId, provider])).rows[0];
+async function accessToken(userId: string, provider: MailProvider, account: Account): Promise<{ access: string; email: string | null }> {
+  const r = (await pool.query('SELECT * FROM mail_connections WHERE id = $1 AND user_id = $2', [account.id, userId])).rows[0];
   if (!r) throw new ApiError(409, 'not_connected', `Conecta tu ${PROVIDERS[provider].label} para ver tus correos`);
   if (r.status === 'reconnect') throw reconnect(provider);
   if (r.expires_at && new Date(r.expires_at).getTime() > Date.now() + 30_000) return { access: open(r.access_token_enc)!, email: r.account_email };
   const refresh = open(r.refresh_token_enc);
-  const mark = () => pool.query("UPDATE mail_connections SET status = 'reconnect', updated_at = now() WHERE user_id = $1 AND provider = $2 AND generation = $3", [userId, provider, r.generation]);
+  const mark = () => pool.query("UPDATE mail_connections SET status = 'reconnect', updated_at = now() WHERE id = $1 AND generation = $2", [r.id, r.generation]);
   if (!refresh) { await mark(); throw reconnect(provider); }
   try {
     const tk = await PROVIDERS[provider].refresh(refresh);
     await pool.query(
-      `UPDATE mail_connections SET access_token_enc = $4, refresh_token_enc = COALESCE($5, refresh_token_enc), expires_at = now() + make_interval(secs => $6),
-         account_email = COALESCE($7, account_email), updated_at = now()
-       WHERE user_id = $1 AND provider = $2 AND generation = $3`,
-      [userId, provider, r.generation, seal(tk.access), seal(tk.refresh), Math.max(60, tk.expiresIn - 60), tk.email],
+      `UPDATE mail_connections SET access_token_enc = $3, refresh_token_enc = COALESCE($4, refresh_token_enc), expires_at = now() + make_interval(secs => $5), updated_at = now()
+       WHERE id = $1 AND generation = $2`,
+      [r.id, r.generation, seal(tk.access), seal(tk.refresh), Math.max(60, tk.expiresIn - 60)],
     );
-    return { access: tk.access, email: tk.email ?? r.account_email };
+    return { access: tk.access, email: r.account_email ?? tk.email };
   } catch (e) {
     if (e instanceof ProviderError && e.status >= 400 && e.status < 500) { await mark(); throw reconnect(provider); }
     throw new ApiError(502, 'provider_unreachable', `${PROVIDERS[provider].label} no respondió; inténtalo de nuevo`);
   }
 }
 /** Llama al proveedor; un 401 marca la conexión para reconectar. */
-async function withProvider<T>(userId: string, provider: MailProvider, fn: (at: string, email: string | null) => Promise<T>): Promise<T> {
+export async function withProvider<T>(userId: string, provider: MailProvider, fn: (at: string, email: string | null) => Promise<T>, pick?: Account | Pick): Promise<T> {
   if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
-  const { access, email } = await accessToken(userId, provider);
+  const account = pick && 'first' in pick ? pick : await pickAccount(userId, provider, pick);
+  const { access, email } = await accessToken(userId, provider, account);
   try { return await fn(access, email); } catch (e) {
     if (e instanceof ApiError) throw e;
     if (e instanceof ProviderError) {
-      if (e.status === 401) { await pool.query("UPDATE mail_connections SET status = 'reconnect' WHERE user_id = $1 AND provider = $2", [userId, provider]); throw reconnect(provider); }
+      if (e.status === 401) { await pool.query("UPDATE mail_connections SET status = 'reconnect' WHERE id = $1", [account.id]); throw reconnect(provider); }
       if (e.status === 403) throw new ApiError(403, 'mail_forbidden', `${PROVIDERS[provider].label} no dio permiso para esto. Vuelve a conectar y acepta todos los permisos.`);
       if (e.status === 404) throw notFound('Correo');
       if (e.status === 429) throw new ApiError(429, 'provider_busy', `${PROVIDERS[provider].label} pidió esperar un momento. Inténtalo de nuevo.`);
@@ -585,7 +758,14 @@ async function withProvider<T>(userId: string, provider: MailProvider, fn: (at: 
 // ---------- Bandeja en vivo ----------
 export async function listMail(userId: string, q: z.infer<typeof MailListQuery>, fresh = false): Promise<MailListDTO> {
   const key = `${userId}:${genOf(userId)}:${createHash('sha1').update(JSON.stringify(q)).digest('base64url')}`;
-  const load = () => withProvider(userId, q.provider, async (at, email) => ({ ...(await PROVIDERS[q.provider].list(at, q)), accountEmail: email }));
+  const load = async () => {
+    if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
+    const account = await pickAccount(userId, q.provider, { id: q.account });
+    return withProvider(userId, q.provider, async (at, email) => {
+      const r = await PROVIDERS[q.provider].list(at, q);
+      return { ...r, items: r.items.map((i) => ({ ...i, id: wrapId(account, i.id), threadId: i.threadId && wrapId(account, i.threadId) })), accountEmail: email };
+    }, account);
+  };
   if (fresh || !mailEnabled()) { const r = await load(); listCache.set(key, { body: Buffer.from(JSON.stringify(r)) }); return r; }
   return cached(listCache, key, load);
 }
@@ -601,8 +781,8 @@ function loadUnread(userId: string): Promise<number> {
   const running = unreadLoading.get(userId);
   if (running) return running;
   const p = (async () => {
-    const { rows } = await pool.query("SELECT provider FROM mail_connections WHERE user_id = $1 AND status = 'active'", [userId]);
-    const each = await Promise.all(rows.map((r) => withProvider(userId, r.provider as MailProvider, (at) => PROVIDERS[r.provider as MailProvider].unread(at)).catch(() => 0)));
+    const { rows } = await pool.query("SELECT id, provider FROM mail_connections WHERE user_id = $1 AND status = 'active'", [userId]);
+    const each = await Promise.all(rows.map((r) => withProvider(userId, r.provider as MailProvider, (at) => PROVIDERS[r.provider as MailProvider].unread(at), { id: r.id }).catch(() => 0)));
     const n = each.reduce((a, b) => a + b, 0);
     if (unreadCache.size > 5000) unreadCache.clear();
     unreadCache.set(userId, { at: Date.now(), n });
@@ -622,18 +802,35 @@ export async function unreadCount(userId: string): Promise<{ unread: number }> {
 /** El correo completo, en vivo; se guarda unos minutos en memoria (vista previa → compartir no pide dos veces). */
 async function fullMail(userId: string, provider: MailProvider, id: string): Promise<Full> {
   if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
-  return cached(msgCache, `${userId}:${genOf(userId)}:${provider}:${id}`, () => withProvider(userId, provider, (at) => PROVIDERS[provider].get(at, id)));
+  const { account, raw } = await unwrapId(userId, provider, id);
+  return fullFrom(userId, account, raw);
 }
+export const fullFrom = (userId: string, account: Account, raw: string) => cached(msgCache, `${userId}:${genOf(userId)}:${account.id}:${raw}`,
+  () => withProvider(userId, account.provider, (at) => PROVIDERS[account.provider].get(at, raw), account));
+/** El correo de una tarjeta: del buzón del que salió (account_email), no del que hoy se use por defecto. */
+const fullShared = async (e: any) => fullFrom(e.shared_by, await pickAccount(e.shared_by, e.provider, { email: e.account_email }), e.external_id);
+/** Un hilo completo, en vivo; unos minutos en memoria, como un correo abierto. */
+export async function fullThread(userId: string, account: Account, raw: string, fresh = false): Promise<{ mails: Full[]; cut: boolean }> {
+  const key = `${userId}:${genOf(userId)}:${account.id}:th:${raw}`;
+  const load = () => withProvider(userId, account.provider, (at) => PROVIDERS[account.provider].thread(at, raw), account);
+  if (!fresh) return cached(msgCache, key, load);
+  const r = await load();
+  msgCache.set(key, { body: Buffer.from(JSON.stringify(r)) });
+  return r;
+}
+/** Lo que alguien cambió en su buzón desde chaggu: se olvida lo que estaba en memoria. */
+export const forgetMail = bumpUser;
 export async function getMail(userId: string, provider: MailProvider, id: string): Promise<MailMessageDTO> {
-  const { internetId: _i, references: _r, html: _h, ...m } = await fullMail(userId, provider, id);
-  return m;
+  if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
+  const { account, raw } = await unwrapId(userId, provider, id), { internetId: _i, references: _r, html: _h, ...m } = await fullFrom(userId, account, raw);
+  return { ...m, id, threadId: m.threadId && wrapId(account, m.threadId) };
 }
 
 /** El HTML limpio de un correo de tu propio buzón (vista previa antes de llevarlo al chat); null si solo trae texto. */
 export async function liveHtml(userId: string, provider: MailProvider, id: string): Promise<{ html: string | null }> {
   if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
   const raw = provider === 'microsoft'
-    ? await cached(msgCache, `${userId}:${genOf(userId)}:html:${id}`, () => withProvider(userId, 'microsoft', (at) => PROVIDERS.microsoft.html!(at, id)))
+    ? await unwrapId(userId, provider, id).then(({ account, raw: rid }) => cached(msgCache, `${userId}:${genOf(userId)}:${account.id}:html:${rid}`, () => withProvider(userId, 'microsoft', (at) => PROVIDERS.microsoft.html!(at, rid), account)))
     : (await fullMail(userId, provider, id)).html ?? null;
   return { html: raw ? safeHtml(raw, imgProxyUrl) : null };
 }
@@ -652,7 +849,7 @@ async function loadMany(db: Db, ids: string[], viewerId?: string, full = false):
   const { rows } = await db.query(
     `SELECT e.id, e.conversation_id, e.shared_by, e.provider, e.account_email, e.external_id, e.direction, e.from_name, e.from_email, e.to_list, e.cc_list,
             e.subject, e.snippet, e.body_trimmed, ${full ? 'e.body_text,' : ''} e.sent_at, e.attachments, e.message_id, e.comment, e.status, e.replied_at, e.replied_by,
-            e.issue_id, e.created_at, e.meta, e.chaggu_attachments,e.media_status,
+            e.issue_id, e.created_at, e.meta, e.chaggu_attachments,e.media_status, e.thread,
             (SELECT count(*) FROM shared_email_comments x WHERE x.email_id = e.id)::int AS comment_count,
             (SELECT json_agg(y ORDER BY y.created_at) FROM (SELECT * FROM shared_email_comments x WHERE x.email_id = e.id ORDER BY x.created_at DESC LIMIT 2) y) AS last_comments,
             (SELECT json_build_object('id', r.id, 'sendAt', r.send_at, 'userId', r.user_id) FROM mail_replies r WHERE r.email_id = e.id AND r.status = 'queued' LIMIT 1) AS queued
@@ -672,6 +869,8 @@ async function loadMany(db: Db, ids: string[], viewerId?: string, full = false):
       ? `https://mail.google.com/mail/u/?authuser=${encodeURIComponent(r.account_email ?? '')}#all/${encodeURIComponent(r.external_id)}`
       : `https://outlook.office.com/mail/deeplink/read/${encodeURIComponent(r.external_id)}`) : null,
     lastComments: (r.last_comments ?? []).map(commentDTO), createdAt: iso(r.created_at)!,
+    // En vivo (sin viewerId) va sin texto, como el cuerpo.
+    thread: r.thread ? { mails: r.thread.mails, people: r.thread.people, count: r.thread.items.length, ...(full ? { items: r.thread.items } : viewerId ? { last: r.thread.items.slice(-2).map((i: SharedThreadItemDTO) => ({ ...i, text: clip(i.text, 800) })) } : {}) } : null,
   }));
 }
 const commentDTO = (r: any): SharedMailCommentDTO => ({ id: r.id, emailId: r.email_id, authorId: r.author_id, body: r.body, createdAt: iso(r.created_at)! });
@@ -687,17 +886,52 @@ async function readable(db: Db, userId: string, id: string, need: 'read' | 'post
   return e;
 }
 
-/** Llevar un correo a uno o varios chats (hasta 10). Se pide al proveedor una sola vez; cada chat tiene su tarjeta e hilo. */
+// ---------- Hilos ----------
+/** Quién escribió cada correo de un hilo, visto desde esa cuenta. */
+/** El dominio de mi empresa en esa cuenta. null: es un correo personal. */
+export const homeOf = (account: Account): string | null => { const me = account.email?.toLowerCase(); return me && !isPersonalDomain(emailDomain(me)) ? mainDomain(emailDomain(me)) : null; };
+export function threadItems(account: Account, mails: Full[], mineToo: ReadonlySet<string> = new Set()): MailThreadItemDTO[] {
+  const me = account.email?.toLowerCase() ?? '', home = homeOf(account);
+  const nobody = { name: null, email: '' };
+  // El banner de una firma también viene pegado y sí es grande: se conoce porque se repite en varios correos del hilo.
+  const key = (f: MailAttachmentInfoDTO) => `${f.name}:${f.size}`, times = new Map<string, number>();
+  for (const m of mails) for (const k of new Set(m.attachments.filter((f) => f.inline).map(key))) times.set(k, (times.get(k) ?? 0) + 1);
+  const filesOf = (m: Full) => m.attachments.map((f, n) => ({ ...f, n })).filter((f) => !f.inline || times.get(key(f)) === 1);
+  return mailToChat(mails.map((m) => ({ id: m.id, at: m.date ?? new Date(0).toISOString(), from: m.from ?? nobody, to: m.to, cc: m.cc, subject: m.subject, body: m.body, files: filesOf(m) })))
+    .map((b): MailThreadItemDTO => {
+      const mine = b.from.email === me || mineToo.has(b.from.email), bcc = mine && mails.find((m) => m.id === b.id)?.bcc;
+      return { ...b, mine, ours: !mine && !!home && mainDomain(emailDomain(b.from.email)) === home, ...(bcc ? { bcc } : {}) };
+    });
+}
+export const threadPeople = (mails: Full[]) => everyone(mails).filter((p) => !isMailer(p.email));
+/** Lo que se guarda de un hilo entero, en total. Lo más viejo se queda afuera antes que cortar lo reciente. */
+const MAX_THREAD_TEXT = 400_000;
+interface StoredThread { mails: number; people: MailAddressDTO[]; items: SharedThreadItemDTO[] }
+/** El hilo hasta el último correo que la persona vio: lo que haya llegado mientras escogía el chat no se comparte sin que lo sepa. */
+async function threadToShare(userId: string, account: Account, provider: MailProvider, threadId: string, lastId: string): Promise<{ full: Full; thread: StoredThread }> {
+  const t = await unwrapId(userId, provider, threadId);
+  if (t.account.id !== account.id) throw badRequest('Ese correo no es de ese hilo');
+  const { mails } = await fullThread(userId, account, t.raw);
+  const at = mails.findIndex((m) => m.id === lastId);
+  if (at < 0) throw notFound('Correo');
+  const seen = mails.slice(0, at + 1);
+  let room = MAX_THREAD_TEXT;
+  const items = threadItems(account, seen).reverse().map((b): SharedThreadItemDTO => { const { mine, ours, bcc: _secret, ...i } = b; return { ...i, text: clip(b.text, MAX_STORED), trimmed: b.trimmed || b.text.length > MAX_STORED, out: mine || ours }; })
+    .filter((b) => (room -= b.text.length) >= 0).reverse();
+  return { full: seen[at]!, thread: { mails: seen.length, people: threadPeople(seen), items } };
+}
+
+/** Llevar un correo (o su hilo entero) a uno o varios chats (hasta 10). Se pide al proveedor una sola vez; cada chat tiene su tarjeta e hilo. */
 export async function shareMail(userId: string, input: z.infer<typeof ShareMailInput>) {
   const targets = [...new Set(input.conversationIds ?? (input.conversationId ? [input.conversationId] : []))];
   for (const cid of targets) {
     const a = await conversationAccess(pool, userId, cid, 'post');
     if (a.workspaceRole === 'guest') throw forbidden('Las personas invitadas de fuera no pueden traer correos a este chat');
   }
-  const full = await fullMail(userId, input.provider, input.messageId);
+  const { account, raw } = await unwrapId(userId, input.provider, input.messageId);
+  const { full, thread } = input.threadId ? await threadToShare(userId, account, input.provider, input.threadId, raw) : { full: await fullFrom(userId, account, raw), thread: null };
   const clean = cleanBody(full.body);
-  const conn = (await pool.query('SELECT account_email FROM mail_connections WHERE user_id = $1 AND provider = $2', [userId, input.provider])).rows[0];
-  const mine = conn?.account_email?.toLowerCase() ?? null;
+  const mine = account.email?.toLowerCase() ?? null;
   const direction = full.box === 'sent' || (!!mine && full.from?.email === mine) ? 'out' : 'in';
   const emails: SharedMailDTO[] = [];
   for (const cid of targets) {
@@ -711,16 +945,16 @@ export async function shareMail(userId: string, input: z.infer<typeof ShareMailI
       }
       const ins = await c.query(
         `INSERT INTO shared_emails (conversation_id, shared_by, provider, account_email, external_id, thread_id, internet_id, direction, from_name, from_email,
-           to_list, cc_list, subject, snippet, body_text, body_trimmed, sent_at, attachments, comment)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$19,$16,$17,$18) RETURNING id`,
+           to_list, cc_list, subject, snippet, body_text, body_trimmed, sent_at, attachments, comment, thread)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$19,$16,$17,$18,$20) RETURNING id`,
         [cid, userId, input.provider, mine, full.id, full.threadId, [full.internetId, full.references].filter(Boolean).length ? JSON.stringify({ id: full.internetId, refs: full.references }) : null,
           direction, full.from?.name ?? null, full.from?.email ?? null, JSON.stringify(full.to), JSON.stringify(full.cc), clip(full.subject, 500),
-          clip(flat(clean.text || full.snippet), 300), clean.text, full.date, JSON.stringify(full.attachments), input.comment || null, clean.trimmed],
+          clip(flat(clean.text || full.snippet), 300), clean.text, full.date, JSON.stringify(full.attachments), input.comment || null, clean.trimmed, thread ? JSON.stringify(thread) : null],
       );
       const id: string = ins.rows[0].id;
       const m = await appendMessage(c, {
         conversationId: cid, authorId: userId, kind: 'system', topicId,
-        body: sys('mail.shared', { emailId: id, provider: input.provider, subject: clip(full.subject, 200), from: full.from?.name ?? full.from?.email ?? null, ...(input.comment ? { comment: clip(input.comment, 4000) } : {}) }),
+        body: sys('mail.shared', { emailId: id, provider: input.provider, subject: clip(full.subject, 200), from: full.from?.name ?? full.from?.email ?? null, ...(thread ? { mails: thread.mails } : {}), ...(input.comment ? { comment: clip(input.comment, 4000) } : {}) }),
       });
       await c.query('UPDATE shared_emails SET message_id = $2 WHERE id = $1', [id, m.id]);
       await audit(c, userId, 'mail.shared', { type: 'conversation', id: cid, workspaceId: a.workspaceId }, { provider: input.provider, attachments: full.attachments.length, chats: targets.length });
@@ -750,7 +984,7 @@ export async function original(userId: string, id: string) {
   const e = await readable(pool, userId, id);
   if (e.provider === 'whatsapp') return { body: e.body_text as string };
   try {
-    const m = await fullMail(e.shared_by, e.provider, e.external_id);
+    const m = await fullShared(e);
     return { body: m.body };
   } catch (err: any) {
     if (e.shared_by !== userId && ['not_connected', 'reconnect_required', 'mail_forbidden'].includes(err?.code)) {
@@ -769,8 +1003,8 @@ export async function html(userId: string, id: string) {
   if (e.provider === 'whatsapp') return { html: null };
   try {
     const raw = e.provider === 'microsoft'
-      ? await cached(msgCache, `${e.shared_by}:${genOf(e.shared_by)}:html:${e.external_id}`, () => withProvider(e.shared_by, 'microsoft', (at) => PROVIDERS.microsoft.html!(at, e.external_id)))
-      : (await fullMail(e.shared_by, e.provider, e.external_id)).html ?? null;
+      ? await pickAccount(e.shared_by, 'microsoft', { email: e.account_email }).then((a) => cached(msgCache, `${e.shared_by}:${genOf(e.shared_by)}:${a.id}:html:${e.external_id}`, () => withProvider(e.shared_by, 'microsoft', (at) => PROVIDERS.microsoft.html!(at, e.external_id), a)))
+      : (await fullShared(e)).html ?? null;
     return { html: raw ? safeHtml(raw, imgProxyUrl) : null };
   } catch (err: any) {
     if (e.shared_by !== userId && ['not_connected', 'reconnect_required', 'mail_forbidden'].includes(err?.code)) {
@@ -819,11 +1053,13 @@ export async function comment(userId: string, id: string, body: string) {
 export async function fetchAttachment(userId: string, id: string, attachmentId: string) {
   const e = await readable(pool, userId, id);
   if (e.provider === 'whatsapp') throw notFound('Adjunto');
-  const info = (e.attachments as MailAttachmentInfoDTO[]).find((x) => x.id === attachmentId);
+  // En un hilo, el archivo puede venir en cualquiera de sus correos.
+  const from = (e.thread?.items as SharedThreadItemDTO[] | undefined)?.find((i) => i.files.some((x) => x.id === attachmentId));
+  const info = from?.files.find((x) => x.id === attachmentId) ?? (e.attachments as MailAttachmentInfoDTO[]).find((x) => x.id === attachmentId);
   if (!info) throw notFound('Adjunto');
   if (info.size > MAX_ATTACHMENT) throw new ApiError(413, 'attachment_too_large', 'Este adjunto pesa más de 25 MB. Ábrelo desde el correo.');
   try {
-    const { bytes } = await withProvider(e.shared_by, e.provider, (at) => PROVIDERS[e.provider as MailProvider].attachment(at, e.external_id, attachmentId));
+    const { bytes } = await withProvider(e.shared_by, e.provider, (at) => PROVIDERS[e.provider as MailProvider].attachment(at, from?.id ?? e.external_id, attachmentId), { email: e.account_email });
     return { bytes, name: info.name, contentType: info.contentType || 'application/octet-stream' };
   } catch (err: any) {
     if (e.shared_by !== userId && ['not_connected', 'reconnect_required', 'mail_forbidden'].includes(err?.code)) {
@@ -879,7 +1115,8 @@ export async function reply(userId: string, id: string, input: z.infer<typeof Ma
  * (Gmail u Outlook), en el mismo hilo y con «Re:». A quien le escribiste y con copia: lo mismo que al responder una tarjeta.
  */
 export async function replyLive(userId: string, provider: MailProvider, id: string, input: { body: string; cc?: string[] }) {
-  const f = await fullMail(userId, provider, id);
+  const { account, raw } = await unwrapId(userId, provider, id);
+  const f = await fullFrom(userId, account, raw);
   let to: MailAddressDTO[] = [];
   await withProvider(userId, provider, async (at, mine) => {
     const r = recipients({ from_email: f.from?.email ?? null, from_name: f.from?.name ?? null, to_list: f.to, cc_list: f.cc, direction: f.box === 'sent' ? 'out' : 'in' }, mine?.toLowerCase() ?? null, input.cc);
@@ -887,20 +1124,58 @@ export async function replyLive(userId: string, provider: MailProvider, id: stri
     to = r.to;
     await PROVIDERS[provider].reply(at, { externalId: f.id, threadId: f.threadId, internetId: f.internetId, references: f.references },
       { to: r.to, cc: r.cc, subject: reSubject(f.subject || ''), body: input.body, files: [] });
-  });
+  }, account);
   bumpUser(userId); // la carpeta Enviados cambió
   return { ok: true as const, to };
 }
 
-/** Correo nuevo desde el buzón conectado de la persona (gg-actions.ts › mailSend, con su confirmación). */
-export async function sendNew(userId: string, provider: MailProvider, out: { to: MailAddressDTO[]; cc: MailAddressDTO[]; subject: string; body: string }) {
-  await withProvider(userId, provider, async (at) => { await PROVIDERS[provider].send(at, { ...out, files: [] }); });
+/** Lo que falla al enviar se explica distinto a lo que falla al buscar. Si no alcanzó a contestar, pudo haber salido: no se dice «inténtalo de nuevo». */
+export async function sendWith<T>(userId: string, provider: MailProvider, account: Account, fn: (at: string) => Promise<T>): Promise<T> {
+  const label = PROVIDERS[provider].label;
+  return withProvider(userId, provider, async (at) => {
+    try { return await fn(at); } catch (e: any) {
+      if (e instanceof ProviderError && e.status === 413) throw new ApiError(413, 'attachments_too_large', `${label} no recibe un correo tan pesado. Comparte el archivo más grande como enlace.`);
+      if (e instanceof ProviderError && (e.status === 400 || e.status === 422)) throw new ApiError(400, 'mail_rejected', `${label} no aceptó este correo. Revisa que las direcciones estén bien escritas.`);
+      if (e?.name === 'TimeoutError') throw new ApiError(504, 'mail_unknown', `${label} no contestó a tiempo. Mira en tus enviados si salió, antes de mandarlo otra vez.`);
+      throw e;
+    }
+  }, account);
+}
+/** Los adjuntos de un correo que sale: entre todos, lo que recibe casi cualquier buzón. Un correo sin texto y sin nada no sale. */
+export function checkFiles(body: string, files: OutFile[] = []): OutFile[] {
+  if (!body.trim() && !files.length) throw badRequest('Escribe algo o adjunta un archivo');
+  if (files.length > MAX_MAIL_FILES) throw badRequest(`Se pueden adjuntar hasta ${MAX_MAIL_FILES} archivos`);
+  if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_ATTACHMENT) throw new ApiError(413, 'attachments_too_large', 'Los adjuntos pesan más de 25 MB entre todos. Comparte el más pesado como enlace.');
+  return files.map((f) => ({ bytes: f.bytes, name: clip(f.name.replace(/[\x00-\x1f\x7f/\\]+/g, ' ').trim() || 'archivo', 180), contentType: /^[\w.+-]{1,80}\/[\w.+-]{1,80}$/.test(f.contentType) ? f.contentType : 'application/octet-stream' }));
+}
+/** A quién va, sin repetir a nadie: quien ya está en «Para» no va otra vez en copia. Con su nombre, si se sabe. */
+export function addressed(x: { to: readonly string[]; cc: readonly string[]; bcc: readonly string[] }, names: ReadonlyMap<string, string | null> = new Map()) {
+  const had = new Set<string>(), list = (l: readonly string[]): MailAddressDTO[] => l.map((e) => e.toLowerCase()).filter((e) => !had.has(e) && !!had.add(e)).map((email) => ({ name: names.get(email) ?? null, email }));
+  return { to: list(x.to), cc: list(x.cc), bcc: list(x.bcc) };
+}
+/** Los nombres que conozco y, encima, los que se mostraron antes de enviar: lo que llega es lo que se vio. */
+export const withNames = (known: Iterable<readonly [string, string | null]>, shown: Record<string, string>) => new Map([...known, ...Object.entries(shown).flatMap(([e, n]) => (n ? [[e.toLowerCase(), n] as const] : []))]);
+/** Lo que llega para enviar: JSON o, si trae archivos, un formulario con `mail` (el mismo JSON) y cada `file`. Los archivos no se guardan. */
+export async function letterOf(body: unknown, type: string | undefined): Promise<{ mail: unknown; files: OutFile[] }> {
+  if (!Buffer.isBuffer(body)) return { mail: body, files: [] };
+  try {
+    const form = await new Response(new Uint8Array(body), { headers: { 'content-type': type ?? '' } }).formData();
+    const files = await Promise.all(form.getAll('file').flatMap((f) => (typeof f === 'string' ? [] : [f.arrayBuffer().then((b): OutFile => ({ name: f.name, contentType: f.type, bytes: Buffer.from(b) }))])));
+    return { mail: JSON.parse(String(form.get('mail') ?? '')), files };
+  } catch { throw badRequest('No se pudo leer el correo'); }
+}
+/** Correo nuevo desde el buzón conectado de la persona (gg-actions.ts › mailSend, y desde la ficha de alguien), siempre con su confirmación. */
+export async function sendNew(userId: string, provider: MailProvider, out: { to: MailAddressDTO[]; cc: MailAddressDTO[]; bcc?: MailAddressDTO[]; subject: string; body: string; files?: OutFile[] }, pick?: Pick): Promise<{ threadId: string | null }> {
+  if (!mailEnabled()) throw new ApiError(503, 'provider_unavailable', OFF_REASON);
+  const files = checkFiles(out.body, out.files);
+  const account = await pickAccount(userId, provider, pick), { threadId } = await sendWith(userId, provider, account, (at) => PROVIDERS[provider].send(at, { ...out, files }));
   bumpUser(userId); // la carpeta Enviados cambió
+  return { threadId: threadId && wrapId(account, threadId) };
 }
 /** El buzón conectado (Gmail primero), o null si no hay. */
 export async function activeMailbox(userId: string): Promise<{ provider: MailProvider; email: string | null } | null> {
   if (!mailEnabled()) return null;
-  const { rows } = await pool.query("SELECT provider, account_email FROM mail_connections WHERE user_id = $1 AND status = 'active' ORDER BY provider = 'google' DESC LIMIT 1", [userId]);
+  const { rows } = await pool.query("SELECT provider, account_email FROM mail_connections WHERE user_id = $1 AND status = 'active' ORDER BY provider = 'google' DESC, created_at, id LIMIT 1", [userId]);
   return rows[0] ? { provider: rows[0].provider, email: rows[0].account_email ?? null } : null;
 }
 
@@ -946,7 +1221,7 @@ async function sendReply(replyId: string) {
       if (!to.length) throw new ApiError(400, 'no_recipient', 'Este correo no tiene a quién responder');
       await PROVIDERS[e.provider as MailProvider].reply(at, { externalId: e.external_id, threadId: e.thread_id, internetId: refs.id ?? null, references: refs.refs ?? null },
         { to, cc, subject: reSubject(e.subject || ''), body: claimed.body, files });
-    });
+    }, { email: e.account_email });
   } catch (err: any) {
     const retry = err?.code === 'provider_unreachable' || err?.code === 'provider_busy';
     return fail(err?.message ?? 'No se pudo enviar', retry && claimed.attempts < 5);
@@ -1130,10 +1405,10 @@ export async function forwardShared(userId: string, id: string, input: z.infer<t
       const copied=claimed.map((x)=>x.dto);
       const ins = await c.query(
         `INSERT INTO shared_emails (conversation_id, shared_by, provider, account_email, external_id, thread_id, internet_id, direction, from_name, from_email,
-           to_list, cc_list, subject, snippet, body_text, body_trimmed, sent_at, attachments, comment, meta, status, replied_at, replied_by)
+           to_list, cc_list, subject, snippet, body_text, body_trimmed, sent_at, attachments, comment, meta, status, replied_at, replied_by, thread)
          SELECT $2, shared_by, provider, account_email, external_id, thread_id, internet_id, direction, from_name, from_email,
            to_list, cc_list, subject, snippet, body_text, body_trimmed, sent_at, attachments, $3, meta,
-           CASE WHEN status = 'replied' THEN 'replied' ELSE 'pending' END, replied_at, replied_by
+           CASE WHEN status = 'replied' THEN 'replied' ELSE 'pending' END, replied_at, replied_by, thread
            FROM shared_emails WHERE id = $1 RETURNING id`,
         [id, cid, input.comment || null],
       );

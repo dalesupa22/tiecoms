@@ -12,7 +12,7 @@ import { errorText, locale, t } from '../i18n.ts';
 import { dropToast, menuProps, openMenuAbove, toast, type MenuItem } from '../menu.tsx';
 import { emoticonAfterTyping, emoticonAtEnd, formattedPaste, insertAtCaret } from '../paste-format.ts';
 import { LONG_TEXT_LIMIT, textFile } from '../rich-text.ts';
-import { navigate } from '../router.ts';
+import { navigate, peoplePath } from '../router.ts';
 import { authorOf, authorShort, oneLinePoll, personById } from '../ui.tsx';
 import { AnonBar, NamedHere, WhoButton, aliasStopped, askNamed, comesFrom, useAnonMode, type AnonNote } from './AnonMode.tsx';
 import { AskBar, OwedBar } from './Ask.tsx';
@@ -26,6 +26,7 @@ import { MentionMirror, backspaceToken, mentionsFor, useMentionPicker, type Ment
 import { openEmojiPicker, useEmojiAutocomplete } from './Reactions.tsx';
 import { ScheduledStrip, backToBox, scheduleMenu, whenLabel } from './Scheduled.tsx';
 import { SleepNotice } from './Sleep.tsx';
+import { LeftNotice } from './LeftNotice.tsx';
 import { VoiceRecorder } from './Voice.tsx';
 import { draftAccount, draftOf, joined, onGiveBack, saveDraft, takePrefill } from '../drafts.ts';
 import { Icon } from '../icons.tsx';
@@ -42,6 +43,8 @@ export interface ComposerProps {
   embedded: boolean; isSide: boolean; ggDm: boolean; canOpenIssues: boolean;
   /** Tema elegido en la fila: es el tema de lo que escribo. */
   topic: { id: string; name: string } | null;
+  /** El chat tiene temas y no hay ninguno elegido: lo que se escribe queda en «General», y la caja lo dice. */
+  inGeneral?: boolean;
   messages: MessageDTO[]; lastText: MessageDTO | null;
   drafts: ReturnType<typeof useDrafts>; longSending: boolean; setLongSending: (on: boolean) => void;
   replyTo: MessageDTO | null; setReplyTo: (m: MessageDTO | null) => void;
@@ -62,7 +65,7 @@ export interface ComposerProps {
  * encabezado, los mensajes ni los detalles. A la vista quedan ＋, el texto, emoji y micrófono (o enviar); lo demás
  * está en ＋, con las mismas opciones de antes.
  */
-export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, canOpenIssues, topic, messages, lastText, drafts, longSending, setLongSending, replyTo, setReplyTo, privateReply, setPrivateReply, gg, onSending, onJump, onEmpty, onEditLast, onNewIssue, onOpenIssue, onAskSide }: ComposerProps) {
+export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, canOpenIssues, topic, inGeneral, messages, lastText, drafts, longSending, setLongSending, replyTo, setReplyTo, privateReply, setPrivateReply, gg, onSending, onJump, onEmpty, onEditLast, onNewIssue, onOpenIssue, onAskSide }: ComposerProps) {
   const d = useClient((s) => s.data)!;
   const id = conv.id;
   const en = locale().startsWith('en');
@@ -202,7 +205,8 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
       const x = takePrefill(id);
       if (!x) return;
       const fill = () => {
-        const next = typed.current.trim() ? `${typed.current.trimEnd()}\n${x.text}` : x.text;
+        // Sin texto solo pide el cursor: lo que ya tenía escrito queda igual.
+        const next = !x.text ? typed.current : typed.current.trim() ? `${typed.current.trimEnd()}\n${x.text}` : x.text;
         setTokens((ts) => [...ts, ...x.mentions]);
         // Recordar lo que falta contestar: se cita, y no se le vuelve a exigir a quien ya respondió.
         if (x.about) { setReplyTo(x.about); setAsk(null); }
@@ -492,7 +496,7 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
 
   const others = conv.memberIds.filter((m) => m !== d.me.id);
   const placeholder = anon ? (mode.alias ? t('am.placeholder', { name: mode.name }) : t('am.wait')) : isSide ? (others.length === 1 ? t('side.placeholder', { name: personById(d, others[0])?.name.split(' ')[0] ?? '' }) : t('side.placeholderMany'))
-    : answering ? t('ask.placeholder', { name: nameOf(to!.authorId) }) : topic ? t('topic.placeholder', { name: topic.name }) : t('chat.placeholder', { name: title });
+    : answering ? t('ask.placeholder', { name: nameOf(to!.authorId) }) : topic || inGeneral ? t('topic.placeholder', { name: topic?.name ?? t('topic.general') }) : t('chat.placeholder', { name: title });
   // gg contesta el mensaje que estás respondiendo; si no elegiste ninguno, el último que te escribieron.
   const chosen = replyTo && replyTo.authorId !== d.me.id ? replyTo : answering ? messages.find((m) => m.id === answering) ?? null : null;
   const answerTo = chosen ?? (lastText && lastText.authorId !== d.me.id ? lastText : null);
@@ -514,6 +518,7 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
         </div>
       )}
       {ggDm && <GgConsentBanner />}
+      <LeftNotice conv={conv} onPeople={(org) => navigate(peoplePath(`org:${org}`))} />
       {conv.canPost && <SleepNotice conv={conv} typing={!empty} onSchedule={canSchedule ? schedule : undefined} />}
       {conv.sideIssueId && <SideIssueStrip sideId={id} issueId={conv.sideIssueId} onOpen={onOpenIssue} />}
       {conv.canPost && <ScheduledStrip conversationId={id} />}

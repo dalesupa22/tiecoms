@@ -28,21 +28,22 @@ export function topicUnreadCounts(messages: readonly TopicMessage[], readFrom: n
 }
 
 /**
- * Orden de las banderitas de temas (pedido de Danny, 30-sep-2026). «General» y «Todo» no están aquí: siempre van
+ * Orden de las banderitas de temas (pedido de Danny, 30-sep-2026). «Todo» y «General» no están aquí: siempre van
  * primera y segunda, fuera de esta lista. Después van los temas con algo sin leer para mí y luego el resto,
  * los dos grupos en el orden guardado del chat (arrastre; por defecto, orden de llegada). Un tema nunca sale dos
  * veces y los archivados no salen. El bloque de no leídos es solo presentación: el arrastre usa el orden guardado.
+ * `reading`: el tema que se abrió por tener algo sin leer. No se va de su puesto al leerlo, mientras se siga en él:
+ * se perdería de vista justo el que se está viendo.
  */
-export function orderTopicsForDock<T extends OrderTopic>(topics: readonly T[], unread: Readonly<Record<string, number>>): T[] {
+export function orderTopicsForDock<T extends OrderTopic>(topics: readonly T[], unread: Readonly<Record<string, number>>, reading: string | null = null): T[] {
   const seen = new Set<string>();
   const saved = topics
     .map((x, i) => ({ x, i }))
     .filter(({ x }) => !x.archivedAt && !seen.has(x.id) && !!seen.add(x.id))
     .sort((a, b) => a.x.position - b.x.position || a.i - b.i)
     .map(({ x }) => x);
-  const hot = saved.filter((x) => (unread[x.id] ?? 0) > 0);
-  const rest = saved.filter((x) => !((unread[x.id] ?? 0) > 0));
-  return [...hot, ...rest];
+  const first = (x: T) => (unread[x.id] ?? 0) > 0 || x.id === reading;
+  return [...saved.filter(first), ...saved.filter((x) => !first(x))];
 }
 
 /**
@@ -75,19 +76,27 @@ export function pendingInView(unread: Readonly<Record<string, number>>, view: st
 }
 
 /**
- * «Ponerme al día» tema por tema (CH028: «cuando una conversación tiene muchos temas y muchos sin leer me pierdo»).
- * Estoy al día en el tema que veo y quedan pendientes en otros: el siguiente con algo para mí, en el orden de la fila
- * («General» al final). null si no queda nada o si veo «Todo».
+ * «Ponerme al día» tema por tema (CH028: «cuando una conversación tiene muchos temas y muchos sin leer me pierdo»):
+ * el siguiente con algo para mí, sin contar el que veo, en el orden de la fila («General» al final). null si no queda
+ * nada en otro o si veo «Todo». Mientras quede algo aquí también lo dice: antes de proponer otro chat hay que saberlo.
  */
 export function nextTopicWithPending<T extends OrderTopic>(dock: readonly T[], unread: Readonly<Record<string, number>>, view: string): { id: string; n: number } | null {
-  if (view === TOPIC_ALL || (unread[view] ?? 0) > 0) return null;
+  if (view === TOPIC_ALL) return null;
   // La fila ya pone primero los temas con pendientes (orderTopicsForDock): el primero de ellos; «General» al final.
   const id = [...dock.map((x) => x.id), ''].find((k) => k !== view && (unread[k] ?? 0) > 0);
   return id == null ? null : { id, n: unread[id]! };
 }
 
-/** Primer pendiente de ese tema ('' = sin tema) entre los mensajes cargados, sin contar los ya vistos. */
-export function firstPendingIn(messages: readonly TopicMessage[], readFrom: number, meId: string | null | undefined, activeIds: ReadonlySet<string>, key: string, seen: ReadonlySet<number> = new Set()): number | null {
-  const m = messages.find((x) => !seen.has(x.seq) && countsAsUnread(x, readFrom, meId) && (x.topicId && activeIds.has(x.topicId) ? x.topicId : '') === key);
-  return m?.seq ?? null;
+/** Lo que falta por leer en una vista ('' = General, TOPIC_ALL = todo el chat) entre lo cargado y sin lo ya visto, del más viejo al más nuevo. */
+export function pendingSeqs(messages: readonly TopicMessage[], readFrom: number, meId: string | null | undefined, activeIds: ReadonlySet<string>, view: string, seen: ReadonlySet<number> = new Set()): number[] {
+  return messages.filter((x) => !seen.has(x.seq) && countsAsUnread(x, readFrom, meId) && (view === TOPIC_ALL || (x.topicId && activeIds.has(x.topicId) ? x.topicId : '') === view)).map((x) => x.seq);
+}
+
+/**
+ * Lo que se propone como siguiente: sin los temas que ya se dejaron con algo sin leer (`left`: tema → lo más nuevo que
+ * tenía entonces), para no ir y volver entre dos. Si le llega algo más, se vuelve a proponer.
+ */
+export function withoutLeft(unread: Readonly<Record<string, number>>, left: Readonly<Record<string, number>>, newest: (view: string) => number | undefined): Readonly<Record<string, number>> {
+  const out = Object.keys(left).filter((k) => unread[k] && newest(k) === left[k]);
+  return out.length ? Object.fromEntries(Object.entries(unread).filter(([k]) => !out.includes(k))) : unread;
 }

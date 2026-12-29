@@ -36,6 +36,7 @@ button.info-name:hover { background: rgb(var(--ink-rgb) / .06); }
 
 /* ---------- Lo que más se hace, a un toque ---------- */
 .info-actions { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 8px; }
+.info-actions:has(> :nth-child(5)) { gap: 6px; } .info-actions:has(> :nth-child(5)) > .info-action { padding-inline: 0; font-size: 11px; letter-spacing: -.015em; }
 .info-action { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 58px; padding: 8px 2px; border: 0; border-radius: 16px; color: var(--accent-ink); background: var(--card); box-shadow: 0 0 0 1px var(--line), inset 0 1px 0 var(--glass-hi); font: 600 11.5px/1.2 var(--sans, inherit); cursor: pointer; transition: transform .14s ease-out, background .14s; }
 a.info-action, a.info-action:hover { text-decoration: none; }
 .info-action span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -132,7 +133,8 @@ button.info-line, a.info-line { cursor: pointer; } .info-line:focus-visible { ou
 
 /* ---------- Celular ---------- */
 @media (max-width: 860px) {
-  .modal.card-modal { height: calc(100% - 10px - var(--safe-t)); max-height: none; padding: 14px 16px calc(28px + var(--safe-b)); border-radius: 22px 22px 0 0; animation: sheet-in .26s cubic-bezier(.2, .85, .25, 1) both; overscroll-behavior: contain; }
+  /* En una ventana mediana la ficha va centrada: con el ancho de escritorio quedaba pegada a la izquierda. */
+  .modal.card-modal { max-width: 560px; justify-self: center; height: calc(100% - 10px - var(--safe-t)); max-height: none; padding: 14px 16px calc(28px + var(--safe-b)); border-radius: 22px 22px 0 0; animation: sheet-in .26s cubic-bezier(.2, .85, .25, 1) both; overscroll-behavior: contain; }
   .card-modal > .modal-head { border-radius: 22px 22px 0 0; }
   .info-action { min-height: 62px; }
   .info-line { min-height: 50px; }
@@ -142,3 +144,9 @@ button.info-line, a.info-line { cursor: pointer; } .info-line:focus-visible { ou
 @media (min-width: 861px) { .modal.card-modal { animation: card-in .18s cubic-bezier(.2, .9, .3, 1) both; } }
 @keyframes card-in { from { transform: scale(.975); opacity: .3; } }
 @media (prefers-reduced-motion: reduce) { .modal.card-modal, .info-wait i { animation: none; } button.info-photo, .info-action { transition: none; } }
+
+/* Ya no trabaja en su empresa, o parece que ya no (CH140). */
+.left-note { display: flex; align-items: center; gap: 11px; margin: 0 0 12px; padding: 11px 14px; border-radius: 16px; background: rgb(var(--ink-rgb) / .055); color: var(--ink-2); font-size: 13px; line-height: 1.4; }
+.left-note > svg { flex: none; color: var(--muted); } .left-note > .grow { display: flex; flex-direction: column; min-width: 0; } .left-note b { color: var(--ink); font-size: 14px; font-weight: 650; }
+.left-note .link-btn { flex: none; font-size: 13px; } .left-note.is-ask { flex-direction: column; align-items: stretch; gap: 9px; }
+.left-why { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; overflow-wrap: anywhere; } .left-ask { flex: none; display: flex; gap: 7px; }

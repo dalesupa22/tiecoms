@@ -1,6 +1,7 @@
 import type { Key } from './i18n.ts';
 import { socialEn } from './i18n-social-en.ts';
 import { groupsHomeEn } from './i18n-groups-en.ts';
+import { canalesEn } from './i18n-canales-en.ts';
 import { showEn } from './i18n-show-en.ts';
 
 /** Textos en inglés. Se descargan aparte (i18n.ts, loadLang): quien usa chaggu en español no los trae. */
@@ -221,14 +222,15 @@ export const en: Record<Key, string> = {
   'update.offline': 'No connection. Tap “Update” again when it’s back.', 'update.gone': 'You already have the latest version.',
   'update.failed': 'It couldn’t update itself. Download chaggu {v} and install it.',
   // Topics (docs/TEMAS.md)
-  'topic.unreadN': '{n} unread', 'topic.nextPending': '✓ All caught up here · Next: {name} ({n}) →', 'topic.all': 'All', 'topic.general': 'General', 'topic.generalHint': 'Only messages without a topic', 'topic.allHint': 'Every message, with or without a topic', 'topic.new': 'New', 'topic.newFree': 'New · {n} left', 'topic.newFreeN': 'New · {n} left', 'topic.archivedN': 'Archived {n}',
+  'topic.unreadN': '{n} unread', 'topic.seeAll': 'See all topics', 'topic.moreN': '{n} more', 'topic.nextPending': '✓ All caught up here · Next: {name} ({n}) →', 'topic.all': 'All', 'topic.general': 'General', 'topic.generalHint': 'What isn’t in any topic', 'topic.generalShort': 'no topic', 'topic.allHint': 'The whole chat together: General and every topic', 'topic.allShort': 'the whole chat', 'topic.add': 'Topic', 'topic.newFree': 'New · {n} left', 'topic.newFreeN': 'New · {n} left', 'topic.archivedN': 'Archived {n}',
   'topic.bar': 'Chat topics', 'topic.newTitle': 'New topic', 'topic.namePh': 'Finance', 'topic.left': '{n} of {max} left.', 'topic.create': 'Create',
   'topic.full': 'There are already {max} topics', 'topic.fullHint': 'Archive the ones you no longer use: long-press its flag (or right-click).',
   'topic.rename': 'Rename', 'topic.renameTitle': 'Rename topic', 'topic.color': 'Change color', 'topic.archive': 'Archive', 'topic.archiveHint': 'Leaves the row. Its messages keep a gray tag.',
   'topic.remove': 'Remove topic', 'topic.removeHint': 'Messages become untagged. Nothing is deleted.', 'topic.removeConfirm': 'Remove “{name}”? {n} messages become untagged. No message is deleted.',
   'topic.archived': 'Archived {name}', 'topic.removed': 'Removed {name}', 'topic.restored': 'Restored {name}', 'topic.restore': 'Restore', 'topic.archivedTitle': 'Archived topics',
-  'topic.set': 'Topic', 'topic.none': 'No topic', 'topic.tagged': 'Tagged {name}', 'topic.untagged': 'Message untagged', 'task.card': 'Task by {name}', 'task.cardComment': 'Comment on this task…', 'task.cardAll': 'See all {n} comments', 'topic.untaggedTask': 'Task untagged', 'topic.by': 'topic set by {name}',
-  'topic.placeholder': 'Message in {name}', 'topic.only': 'Only {name}', 'topic.empty': 'No messages in {name} yet. What you write now goes to this topic.',
+  'topic.set': 'Topic', 'topic.none': 'No topic', 'topic.tagged': 'Now in {name}', 'task.card': 'Task by {name}', 'task.cardComment': 'Comment on this task…', 'task.cardAll': 'See all {n} comments', 'topic.untaggedTask': 'Task untagged', 'topic.by': 'topic set by {name}',
+  'topic.placeholder': 'Message in {name}', 'topic.only': 'Only {name}', 'topic.empty': 'No messages in {name} yet. What you write now goes to this topic.', 'topic.generalEmpty': 'What you write without choosing a topic goes here. There’s nothing yet.',
+  'topic.looking': 'Looking through earlier messages…', 'topic.noneLately': 'Nothing recent in {name}.', 'topic.lookBack': 'Look further back', 'topic.seeWhole': 'See the whole chat',
   'topic.colors.blue': 'Blue', 'topic.colors.green': 'Green', 'topic.colors.orange': 'Orange', 'topic.colors.violet': 'Violet', 'topic.colors.magenta': 'Pink', 'topic.colors.aqua': 'Aqua', 'topic.colors.red': 'Red', 'topic.colors.yellow': 'Yellow',
   'bar.label': 'Chat shortcuts',
   'bar.pins': 'Pinned',
@@ -883,7 +885,7 @@ export const en: Record<Key, string> = {
   'read.caughtUp': 'You’re all caught up', 'read.seeAll': 'See all chats',
   'today.toRead': '{n} chats to read', 'today.toReadOne': '1 chat to read', 'today.atYou': 'you’re mentioned in {n}', 'today.atYouOne': 'you’re mentioned in 1',
   'today.start': 'Start with the first', 'today.mentions': 'Mentioned you', 'today.directs': 'Direct messages', 'today.groups': 'Groups', 'today.more': 'Show {n} more',
-  'next.label': 'Next', 'next.title': 'Next unread chat',
+  'next.label': 'Next', 'next.title': 'Next unread chat', 'next.topic': 'Next topic', 'next.topicTitle': 'Next unread topic in this chat',
   'swipe.pin': 'Pin', 'swipe.unpin': 'Unpin', 'swipe.read': 'Read', 'swipe.unread': 'Unread',
   'ggs.replyTo': 'To {name}', 'ggs.replyNewer': 'A newer message arrived: draft for that one', 'ggs.replyChosen': 'Draft for {name}’s message', 'ggs.slow': 'This is taking longer than usual. Still trying…', 'ggs.replaced': 'Replaced what you had written',
   'info.group': 'Group info', 'info.person': 'Profile', 'info.open': 'See info for {name}',
@@ -1234,4 +1236,5 @@ export const en: Record<Key, string> = {
   ...socialEn,
   ...groupsHomeEn,
   ...showEn,
+  ...canalesEn,
 };

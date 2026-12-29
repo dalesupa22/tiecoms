@@ -103,13 +103,39 @@ export function kindForEmail(d: Pick<BootstrapDTO, 'organizations'>, kinds: Invi
   return org ? kinds.find((k) => 'orgId' in k && k.orgId === org.id)?.key ?? null : null;
 }
 
+/** Lo que se sabe de alguien a quien se invita. */
+export interface InviteWho { email?: string; orgId?: string | null }
+/** A cuáles de estos grupos puedo invitar a esa persona. «General» primero, que es donde arranca una relación; después, el que más se mueve. */
+export function inviteGroups(d: BootstrapDTO, ids: Iterable<string>, who: InviteWho = {}): ConversationDTO[] {
+  const some = new Set(ids);
+  return d.conversations.filter((c) => { if (!some.has(c.id) || c.deriveKind) return false; const o = inviteOptions(d, c); return o.canInvite && !o.community && !!kindFor(d, c, who); })
+    .sort((a, b) => Number(b.name === 'General') - Number(a.name === 'General') || (b.lastMessageAt ?? '').localeCompare(a.lastMessageAt ?? ''));
+}
+/** Los grupos de mis relaciones con esa empresa. */
+export function groupsWith(d: BootstrapDTO, orgId: string | null | undefined): string[] {
+  const at = new Set(orgId ? d.workspaces.filter((w) => !w.community && !w.isOrgHome && w.organizationIds.includes(orgId)).map((w) => w.id) : []);
+  return d.conversations.filter((c) => !!c.workspaceId && at.has(c.workspaceId)).map((c) => c.id);
+}
+/**
+ * Cómo entra alguien a un grupo: lo dice su correo; si no, la empresa de la que ya se sabe que es; y si tampoco, lo que propone el grupo. Como
+ * gente de mi empresa, solo si su correo o su empresa lo dicen: esa invitación también le abre la empresa. null: ahí no cabe (un grupo interno).
+ */
+export function kindFor(d: BootstrapDTO, conv: ConversationDTO, who: InviteWho): InviteKind | null {
+  const { kinds, initial } = inviteOptions(d, conv), said = who.email ? kindForEmail(d, kinds, who.email) : null;
+  return kinds.find((k) => k.key === said) ?? kinds.find((k) => 'orgId' in k && !!who.orgId && k.orgId === who.orgId) ?? kinds.find((k) => k.key === initial && k.key !== 'mine') ?? kinds.find((k) => k.key === 'guest') ?? null;
+}
+
 /** Qué endpoint usa cada tipo. */
 export type InviteCall =
   | { scope: 'organizations'; id: string; body: { conversationIds: string[]; workspaceId: string; history: 'now' | 'all'; lang: 'es' | 'en'; email?: string; multiUse?: boolean; expiresInDays?: number } }
   | { scope: 'workspaces'; id: string; body: { role: 'member' | 'guest'; conversationIds: string[]; history: 'now' | 'all'; lang: 'es' | 'en'; email?: string; multiUse?: boolean; expiresInDays?: number } };
 
-export function inviteCall(kind: InviteKind, workspaceId: string, conversationId: string, history: 'now' | 'all', lang: 'es' | 'en', how: { email: string } | { link: true }): InviteCall {
-  const extra = 'email' in how ? { email: how.email.trim().toLowerCase() } : { multiUse: true, expiresInDays: 14 };
+/** `link`: uno para varias personas. `once`: el de una sola, que se le manda por otro lado. */
+export type InviteHow = { email: string } | { link: true } | { once: true };
+/** Cuántos días sirve un enlace. */
+export const LINK_DAYS = 14;
+export function inviteCall(kind: InviteKind, workspaceId: string, conversationId: string, history: 'now' | 'all', lang: 'es' | 'en', how: InviteHow): InviteCall {
+  const extra = 'email' in how ? { email: how.email.trim().toLowerCase() } : 'once' in how ? { expiresInDays: LINK_DAYS } : { multiUse: true, expiresInDays: LINK_DAYS };
   if (kind.key === 'mine') {
     return { scope: 'organizations', id: (kind as { orgId: string }).orgId, body: { conversationIds: [conversationId], workspaceId, history, lang, ...extra } };
   }

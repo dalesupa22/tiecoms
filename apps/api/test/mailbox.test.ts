@@ -4,6 +4,7 @@
  */
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { beforeAll, describe, expect, it } from 'vitest';
+import '../src/modules/messages.ts'; // Primero: mailbox.ts y whatsapp.ts se importan en círculo y por otro lado no cargan.
 import { pool } from '../src/db.ts';
 import { cleanBody, gmailQuery, graphListUrl, htmlToText, parseAddressList } from '../src/modules/mailbox.ts';
 
@@ -216,7 +217,7 @@ describe('correo en el chat (API + proveedor falso)', () => {
     expect(out[0].to).toContain('jorge.ramirez@uniandes.edu.co');
     expect(out[0].cc).toContain('oscar@uniandes.edu.co');
     expect(out[0].cc).not.toContain('mock.google@example.com');
-    const subject = String(out[0].subject).replace(/=\?UTF-8\?B\?([^?]+)\?=/g, (_: string, b: string) => Buffer.from(b, 'base64').toString('utf8'));
+    const subject = String(out[0].subject).replace(/\?=\s+=\?/g, '?==?').replace(/=\?UTF-8\?B\?([^?]+)\?=/g, (_: string, b: string) => Buffer.from(b, 'base64').toString('utf8'));
     expect(subject).toBe('Re: Solicitud de presentación para el comité del jueves');
     expect((await sysOf(beto, chat, 'mail.replied')).length).toBe(1);
     const task = await call(`/issues/${(await call(`/mail/shared/${emailId}`, { token: ana.token })).json.issueId}`, { token: ana.token });
@@ -251,10 +252,11 @@ describe('correo en el chat (API + proveedor falso)', () => {
     expect(focused.json.items.map((i: any) => i.id)).toEqual(['ms-g1', 'ms-g6', 'ms-g5']);
     const other = await call('/mail/messages?provider=microsoft&box=inbox&category=other', { token: beto.token });
     expect(other.json.items.map((i: any) => i.subject)).toContain('Recibiste un pago de $4.200.000');
+    const asked = (await stats()).graphAttachments;
     const shared = await post('/mail/share', beto.token, { provider: 'microsoft', messageId: 'ms-g2', conversationId: chat, comment: 'Llegó el pago' });
     expect(shared.status).toBe(201);
     // Correo y adjuntos en una sola petición a Graph ($expand).
-    expect((await stats()).graphAttachments).toBe(0);
+    expect((await stats()).graphAttachments).toBe(asked);
     expect((await call(`/mail/shared/${shared.json.id}?full=1`, { token: beto.token })).json.body).toContain('Recibiste un pago de Uniandes por $4.200.000 & ya está en tu cuenta.');
     const before = (await sentOut()).length;
     const r = await post(`/mail/shared/${shared.json.id}/reply`, beto.token, { body: 'Gracias.\nRecibido.' });

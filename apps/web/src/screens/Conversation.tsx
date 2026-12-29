@@ -4,9 +4,9 @@ import { PaneSizeControl, type PaneSizing } from './PaneSizeControl.tsx';
 import { showDialogUntilClosed } from '../actions.tsx';
 import { usePersonalPreferences, chatAppearanceStyle } from '../personal-prefs.ts';
 import { isTaskActivity } from '../chat-activity.ts';
-import { TOPIC_ALL, filterForEntry, filterForMessage, countsAsUnread, firstPendingIn, nextTopicWithPending, orderTopicsForDock, pendingInView, topicUnreadCounts } from '../topic-order.ts';
+import { TOPIC_ALL, filterForEntry, filterForMessage, countsAsUnread, nextTopicWithPending, orderTopicsForDock, pendingInView, pendingSeqs, topicUnreadCounts, withoutLeft } from '../topic-order.ts';
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import type { ConversationDTO, IssueDTO, MessageDTO } from '@tiecoms/contracts';
+import type { ConversationDTO, IssueDTO, MessageDTO, TopicDTO } from '@tiecoms/contracts';
 import { QUICK_REACTIONS } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { askYes, onYes } from '../asking.tsx';
@@ -25,7 +25,7 @@ import { installHideActionsWhileSelecting } from '../msg-select.ts';
 import { conversationSelection, conversationText, fullMessageText } from '../conversation-copy.ts';
 import { MAX_PANES, ZOOM_MAX, ZOOM_MIN, convZoomNow, setConvZoom, splitAvailable, useConvZoom, useWide } from '../split.ts';
 import { SplitPicker } from './SplitPicker.tsx';
-import { directOtherId, Avatar, ConvAvatar, Modal, authorOf, conversationSubtitle, conversationTitle, dayLabel, isGgChat, isSelfChat, orgById, personById, personColor, sameAuthor } from '../ui.tsx';
+import { directOtherId, Avatar, ConvAvatar, Modal, authorOf, conversationSubtitle, conversationTitle, dayLabel, faceById, isGgChat, isSelfChat, orgById, personById, personColor, sameAuthor } from '../ui.tsx';
 import { leakIn } from '../anon.ts';
 import { tellsItIsMe, writesAnon } from '../anon-mode.ts';
 import { aliasMenu, asMyself, type AnonNote } from './AnonMode.tsx';
@@ -37,7 +37,8 @@ import { createChatRecovery } from '../chat-recovery.ts';
 import { DerivedPendingStrip, JoinRequestsStrip } from './Pending.tsx';
 import { GgThinking, saveToSelf } from './Assistant.tsx';
 import type { CardActions } from '../mail-bits.tsx';
-import { AddMembersDialog, ChatInfoPanel, IssueDrawer, MeetingStrip, NewIssueDialog, PersonalChatDialog, newEvent, openChatInfo, openForwardCard, openPersonProfile } from '../later.tsx';
+import { ChannelComposer, ChannelTabs, dropsInto, useChannel } from './ChannelBar.tsx';
+import { AddMembersDialog, ChannelEmpty, ChannelView, channelsHere, ChatInfoPanel, IssueDrawer, MeetingStrip, NewIssueDialog, PersonalChatDialog, newEvent, openChatInfo, openForwardCard, openPersonProfile } from '../later.tsx';
 import type { InfoHost } from './Info.tsx';
 import { tagsShown } from '../member-tags.ts';
 import { answerFor, owedIn } from '../asks.ts';
@@ -47,7 +48,8 @@ import { isClosed } from '../issue-bits.tsx';
 import { DeriveDialog, LineageBar } from './Lineage.tsx';
 import { ChatBar } from './ChatBar.tsx';
 import { firstUnread, readThroughVisible, isReadTransparentMessage, visibleMessageSeqs, unreadWhileAway, unreadStep } from '../chat-nav.ts';
-import { TopicDock, activeTopicIdsNow, newTopicDialog, openTopicMenu, topicMenu, useTopics } from './Topics.tsx';
+import { AddTopic, TopicDock, TopicEmpty, activeTopicIdsNow, newTopicDialog, openTopicMenu, topicMenu, useTopics } from './Topics.tsx';
+import { toChaggu } from '../canales-base.ts';
 import { ChatSearchBar } from './Chat17.tsx';
 import { refsFor, type RefToken } from '../chat17.ts';
 import { markAgain } from '../perf.ts';
@@ -58,11 +60,11 @@ import { useDirectory, useKidsByMessage, useSteadyApi } from '../steady.ts';
 import { ChatWith, CompanyButton, GroupFace } from '../companies-ui.tsx';
 import { groupCards } from '../places.ts';
 import { saveDraft } from '../drafts.ts';
-import { openedToRead } from '../read-actions.ts';
+import { onUnread, openedToRead } from '../read-actions.ts';
 import { trackSwipe } from '../swipe.ts';
 import { Icon } from '../icons.tsx';
 import { Composer, type ComposerHandle } from './Composer.tsx';
-import { NextUnread } from './NextUnread.tsx';
+import { NextTopic, NextUnread } from './NextUnread.tsx';
 import { MessageList, groupLinkRuns, pendingMessage, type MessageApi, type MessageSetup, type Row } from './Messages.tsx';
 // La barra de acciones no tapa el texto mientras lo seleccionas (msg-select.ts).
 installHideActionsWhileSelecting();
@@ -71,6 +73,10 @@ installHideActionsWhileSelecting();
 const follows = (prev: MessageDTO | null, m: MessageDTO) => !!prev && prev.kind === 'text' && m.kind === 'text' && sameAuthor(prev, m) && !m.replyTo && !m.forwarded
   && Date.parse(m.createdAt) - Date.parse(prev.createdAt) < 5 * 60_000;
 const NO_MESSAGES: MessageDTO[] = [];
+/** Dentro de un tema, repetir su nombre en cada mensaje no dice nada: la etiqueta es para «Todo». */
+const NO_TOPICS: ReadonlyMap<string, TopicDTO> = new Map();
+/** Cuántas veces se busca más atrás, de a 100 mensajes, para llenar un tema antes de preguntar. */
+const LOOK_BACK = 3;
 const DETAILS_KEY = 'chaggu:chat-details';
 const excerpt = (s: string, n = 90) => s.replace(/\s+/g, ' ').trim().slice(0, n);
 
@@ -90,6 +96,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const allIssues = useClient((s) => s.issues);
   // Los detalles se abren cuando los pides y se quedan como los dejaste (antes salían solos en cada chat).
   const [panelPref, setPanelPref] = useState(() => { try { return window.innerWidth > 1180 && localStorage.getItem(DETAILS_KEY) === '1'; } catch { return false; } });
+  const [since] = useState(Date.now);
   const setPanel = (on: boolean) => { setPanelPref(on); if (window.innerWidth > 1180) try { localStorage.setItem(DETAILS_KEY, on ? '1' : '0'); } catch { /* sin almacenamiento */ } };
   // Con varias conversaciones en paralelo no cabe el panel de detalles.
   /** La info va al lado del chat si hay ancho; en el celular, la cuadrícula y los hilos se abre como ficha. */
@@ -147,6 +154,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   /** ¿La caja está vacía? Solo cambia al empezar o al borrar todo: cada letra se queda en Composer.tsx. */
   const [composerEmpty, setComposerEmpty] = useState(true);
   const composer = useRef<ComposerHandle>(null);
+  const channel = useChannel(conv, !!embedded || !!search), other = channel.tab !== 'chaggu';
   const scroller = useRef<HTMLDivElement>(null);
   const [host, setHost] = useState<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -212,12 +220,16 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const liveFrom = useRef<number | null>(null);
   // Mensaje al que se saltó: se centra cuando ya está pintado con el filtro nuevo (ver el efecto sobre `rows`).
   const scrollToSeq = useRef<number | null>(null);
+  // Lo primero sin leer de un tema va arriba, con su línea «Nuevos», como al entrar al chat; lo demás, al centro.
+  const scrollAlign = useRef<'center' | 'start'>('center');
   const [, setJumpTick] = useState(0);
   const lastJump = useRef(0);
   const jumpTo = (seq: number, source: 'link' | 'local' = 'local') => {
     const request = ++lastJump.current;
     setHighlight(null);
     atBottom.current = false;
+    // Un mensaje de chaggu se ve en lo de chaggu, aunque el chat se haya dejado en Correo.
+    if (!embedded) toChaggu(id);
     // Los temas se esperan antes de decidir: si aún no habían llegado, el chat quedaba siempre en «General».
     void client.ensureMessage(id, seq).then(async (found) => {
       if (request !== lastJump.current) return;
@@ -243,7 +255,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       atBottom.current = false;
       setHighlight(seq);
       setRevealed((x) => (x.has(seq) ? x : new Set(x).add(seq)));
-      scrollToSeq.current = seq;
+      scrollToSeq.current = seq; scrollAlign.current = 'center';
       setJumpTick((n) => n + 1);
       setTimeout(() => { if (lastJump.current === request) setHighlight(null); }, 2800);
     }).catch((e) => { if (request === lastJump.current) toast(errorText(e)); });
@@ -330,6 +342,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const rows = useMemo<Row[]>(() => {
     const out: Row[] = [];
     let lastDay = '';
+    // Un día puede salir dos veces si la historia no viene en orden: con la misma clave quedaba un rótulo suelto al cambiar de tema.
+    const days = new Set<string>(), dayKey = (day: string, m: MessageDTO) => (days.has(day) ? `d${day}-${m.id}` : (days.add(day), `d${day}`));
     let prev: MessageDTO | null = null;
     for (const m of local?.messages ?? []) {
       if (messageFeed === 'messages' && isTaskActivity(m) && !revealed.has(m.seq)) continue;
@@ -338,7 +352,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       // «General»: solo lo que no tiene tema (ni tareas de un tema). «Todo» lo muestra todo (docs/TEMAS.md).
       if (generalOnly && !revealed.has(m.seq) && ((m.topicId && activeTopicIds.has(m.topicId)) || (m.kind === 'system' && activeTopicIds.has(issueTopicOf(m) ?? '')))) continue;
       const day = new Date(m.createdAt).toDateString();
-      if (day !== lastDay) { out.push({ kind: 'day', key: `d${day}`, label: dayLabel(m.createdAt) }); lastDay = day; prev = null; }
+      if (day !== lastDay) { out.push({ kind: 'day', key: dayKey(day, m), label: dayLabel(m.createdAt) }); lastDay = day; prev = null; }
       // Bajo la línea «N mensajes nuevos» el primer mensaje vuelve a llevar autor y hora.
       out.push({ kind: 'msg', key: m.clientMessageId ?? m.id, m, cont: follows(prev, m) && !(newLine != null && m.seq >= newLine && prev!.seq < newLine) });
       prev = m;
@@ -349,7 +363,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       if (sentIds.has(p.clientMessageId)) continue;
       const m = pendingMessage(p, d.me.id);
       const day = new Date(m.createdAt).toDateString();
-      if (day !== lastDay) { out.push({ kind: 'day', key: `d${day}`, label: dayLabel(m.createdAt) }); lastDay = day; prev = null; }
+      if (day !== lastDay) { out.push({ kind: 'day', key: dayKey(day, m), label: dayLabel(m.createdAt) }); lastDay = day; prev = null; }
       out.push({ kind: 'msg', key: p.clientMessageId, m, cont: follows(prev, m), pending: p });
       prev = m;
     }
@@ -382,8 +396,17 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   // CH028: lo pendiente en lo que veo (la píldora «↑ N nuevos» ya no cuenta los otros temas) y el siguiente tema con pendientes.
   const topicView = !activeTopicIds.size || showAll ? TOPIC_ALL : activeFilter ?? '';
   const pendingHere = pendingInView(topicUnread, topicView);
-  const nextTopic = useMemo(() => (embedded || !activeTopicIds.size ? null : nextTopicWithPending(orderTopicsForDock(topics, topicUnread), topicUnread, topicView)),
-    [embedded, activeTopicIds, topics, topicUnread, topicView]);
+  const pendingIn = (view: string) => pendingSeqs(local?.messages ?? [], readNow, d.me.id, activeTopicIds, view, visibleRead);
+  /** Los temas que dejé con algo sin leer al pedir «el siguiente», y lo más nuevo que tenían: no se vuelven a proponer por eso. */
+  const [left, setLeft] = useState<Readonly<Record<string, number>>>({});
+  const nextTopic = useMemo(() => {
+    if (embedded || !activeTopicIds.size) return null;
+    const rest = withoutLeft(topicUnread, left, (view) => pendingIn(view).at(-1));
+    return nextTopicWithPending(orderTopicsForDock(topics, rest), rest, topicView);
+  }, [embedded, activeTopicIds, topics, topicUnread, topicView, left]);
+  // Tocar este chat en la lista, o «Siguiente» (NextUnread.tsx, ⌥⇧↓), lleva al tema donde está lo que falta.
+  const goUnread = useRef<(past: boolean) => boolean>(() => false);
+  useEffect(() => (embedded ? undefined : onUnread(id, (past) => goUnread.current(past))), [id, !!embedded]);
 
   // Un solo cálculo por cuadro, siempre sobre el DOM que React terminó de pintar.
   const navRef = useRef(updateNav);
@@ -467,10 +490,26 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     const seq = scrollToSeq.current;
     if (seq == null) return;
     const el = scroller.current?.querySelector<HTMLElement>(`#msg-${CSS.escape(id)}-${seq}`);
-    if (!el) return;
-    scrollToSeq.current = null;
-    scrollWithin(scroller.current, el, 'vertical', 'center');
+    // Si se venía de otro canal, la lista todavía está escondida: se espera al siguiente cuadro.
+    if (!el || !el.getClientRects().length) return;
+    const align = scrollAlign.current, line = align === 'start' ? document.getElementById(`new-${id}`) : null, above = [el.previousElementSibling, el.previousElementSibling?.previousElementSibling];
+    scrollToSeq.current = null; scrollAlign.current = 'center';
+    scrollWithin(scroller.current, line && above.includes(line) ? line : el, 'vertical', align);
   });
+
+  /**
+   * Un tema (o «General») puede no tener nada en lo último que se trajo del chat, y sin nada que correr no se piden mensajes
+   * más viejos: salía en blanco, o decía que no había mensajes. Se busca un poco más atrás; de ahí en adelante, si se pide.
+   */
+  const lookedBack = useRef<Record<string, number>>({});
+  const [lookBack, setLookBack] = useState(0);
+  useEffect(() => {
+    const el = scroller.current;
+    if (!el || !local?.loaded || local.loading || !local.hasMore || !topicsReady || placing.current || !el.getClientRects().length || el.scrollHeight > el.clientHeight + 1) return;
+    if ((lookedBack.current[topicView] ?? 0) >= LOOK_BACK) return;
+    lookedBack.current[topicView] = (lookedBack.current[topicView] ?? 0) + 1;
+    void client.loadOlder(id, 100);
+  }, [rows, topicView, local?.loaded, local?.loading, local?.hasMore, topicsReady, other, lookBack]);
 
   // El cuerpo puede llegar después del contador. Cambiar de tema o mostrar un panel también
   // cambia lo visible sin que necesariamente ocurra un evento de scroll.
@@ -690,7 +729,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     select: (m) => toggleSel(m),
     react: (m, emoji) => react(m, emoji),
     pickReaction: (m, x, y) => pickReaction(m, x, y),
-    person: (who) => { const p = personById(d, who); if (p) openPersonProfile(p, id); },
+    person: (who) => { const p = faceById(d, who); if (p) openPersonProfile(p, id); },
     reply: (m) => reply(m),
     thread: (m) => setDeriving(m),
     copy: (m) => void copyWithToast(fullMessageText(m)),
@@ -723,20 +762,43 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
     if (seq == null) return;
     jumpTo(seq);
   };
-  /** «Siguiente: Tema (n) →»: cambia al tema y deja a la vista su primer pendiente. */
+  /** Abre un tema donde sirve: en lo primero que tiene sin leer, con la línea «Nuevos» encima; si no le falta nada, en lo último. */
+  const openTopic = (filter: string | null) => {
+    const first = pendingIn(activeTopicIds.size ? filter ?? '' : TOPIC_ALL)[0];
+    lastJump.current++;
+    setHighlight(null);
+    setTopicFilter(filter);
+    if (first == null) {
+      atBottom.current = true;
+      requestAnimationFrame(() => { const el = scroller.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; });
+      return;
+    }
+    atBottom.current = false; userScrollAt.current = Date.now();
+    setNewLine(pendingIn(TOPIC_ALL)[0]!);
+    scrollToSeq.current = first; scrollAlign.current = 'start';
+    setJumpTick((n) => n + 1);
+  };
+  /** Al siguiente tema de este chat con algo sin leer. Dice si lo había. */
   const goNextTopic = () => {
-    if (!nextTopic) return;
-    const seq = firstPendingIn(local?.messages ?? [], readNow, d.me.id, activeTopicIds, nextTopic.id, visibleRead);
-    if (nextTopic.id && seq != null) { jumpTo(seq); return; }
-    setTopicFilter(nextTopic.id || null);
-    if (seq != null) setTimeout(() => document.getElementById(`msg-${id}-${seq}`)?.scrollIntoView({ block: 'center' }), 60);
+    if (!nextTopic) return false;
+    const rest = pendingIn(topicView).at(-1);
+    if (rest != null) setLeft((x) => ({ ...x, [topicView]: rest }));
+    openTopic(nextTopic.id || null);
+    return true;
+  };
+  goUnread.current = (past) => {
+    // Todavía se está ubicando en lo primero sin leer: ya va para allá.
+    if (placing.current) return true;
+    if (past || !pendingHere) return goNextTopic();
+    openTopic(topicFilter);
+    return true;
   };
   /** Barra de sin leer. ±1: uno por uno. 0 (tocar el número): al pendiente más nuevo; si ya estás ahí, al anterior. */
   const stepUnread = (dir: 1 | -1 | 0) => {
     const el = scroller.current;
     if (!el || !entry) return;
     input.current?.blur();
-    // Solo lo que está en este filtro: un pendiente de otro tema no cambia el contexto sin avisar.
+    // Se recorre lo de este tema; cuando ↓ ya no tiene más aquí, sigue con el próximo tema que tenga algo.
     const unread = new Set((local?.messages ?? []).filter((m) => countsAsUnread(m, entry.readFrom, d.me.id)).map((m) => m.seq));
     const prefix = `msg-${id}-`;
     const nodes = new Map<number, HTMLElement>();
@@ -754,8 +816,9 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
       else dir = -1;
     }
     const atEnd = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
-    if (!nodes.size) { toast(t('chat.unreadNoneHere')); return; }
+    if (!nodes.size) { if (!goNextTopic()) toast(t('chat.unreadNoneHere')); return; }
     if (seq == null && dir !== 0) seq = unreadStep([...nodes].map(([n, node]) => ({ seq: n, top: node.getBoundingClientRect().top })), line, dir, atEnd);
+    if (dir === 1 && (atEnd || seq == null) && goNextTopic()) return;
     placing.current = false;
     atBottom.current = false;
     userScrollAt.current = Date.now();
@@ -799,7 +862,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   const orgsHere = [...new Set(conv.memberIds.map((m) => personById(d, m)?.orgId).filter(Boolean))].map((o) => orgById(d, o as string));
   const muted = !!conv.mutedUntil && Date.parse(conv.mutedUntil) > Date.now();
   const muteLine = mutedText(conv);
-  const infoHost: InfoHost = { search: () => setSearching(true), pins: () => setShowPins(true), links: () => setShowLinks(true), pinned: pinned.size };
+  const infoHost: InfoHost = { search: () => setSearching(true), pins: () => setShowPins(true), links: () => setShowLinks(true), pinned: pinned.size, since };
   const openInfo = () => {
     if (!panelFits) { openChatInfo(id, infoHost); return; }
     // Con un hilo o gg al lado, tocar el nombre trae la info a ese lugar.
@@ -971,6 +1034,12 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
   };
   const ggShown = ggOpen && !embedded && !sideConv;
 
+  /** Nadie ha escrito todavía por chaggu, y por otro canal sí. */
+  const untouched = channel.on && !other && !activeFilter && !!local?.loaded && !local.hasMore && !(local.messages ?? []).some((m) => m.kind !== 'system' && !m.deletedAt);
+  const dock = topics.length > 0 && <TopicDock conv={conv} list={topics} filter={showAll && activeTopicIds.size ? TOPIC_ALL : activeFilter} onFilter={openTopic} counts={topicCounts} unread={topicUnread} />;
+  /** Al final de lo que se está leyendo va lo que sigue: otro tema de este chat o, si ya no falta nada aquí, el otro chat. */
+  const showsNext = catchingUp && !!local?.loaded && !(pane && pane.count > 1);
+  const topicFace = (key: string) => (key ? topicById.get(key) : null) ?? { name: t('topic.general'), icon: '💬', color: 'plain' as const };
   return (
     <div ref={setHost} style={zoom !== 1 && !embedded ? { zoom } : undefined} className={`conv ${panel || sideConv || ggShown ? '' : 'no-panel'} ${sideConv ? 'has-side' : ''} ${ggShown ? 'has-gg' : ''} ${embedded ? 'is-embedded' : ''}`}>
       {sideConv && <SideConnector host={host} anchorId={sideConv.parentMessageId} color={personColor(sideAnchor?.authorId ?? sideConv.memberIds[0])} />}
@@ -987,7 +1056,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         onDrop={(e) => {
           if (!conv.canPost || longSending || !isFileDrag(e.dataTransfer)) return;
           e.preventDefault(); e.stopPropagation(); endDrop();
-          const files = [...e.dataTransfer.files];
+          const files = [...e.dataTransfer.files], elsewhere = dropsInto(e.currentTarget, channel);
+          if (elsewhere) return void (files.length && elsewhere(files));
           if (files.length) { if (writesAnon(id)) toast(t('am.onlyText')); else drafts.add(files); input.current?.focus(); }
         }}>
         {dropping && <div className="drop-hint" aria-hidden><span>⤓ {t('att.drop', { name: isSide ? t('side.title') : title })}</span></div>}
@@ -995,12 +1065,12 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
         <header className="conv-head chat-header-compact" onContextMenu={contextHandler(() => conversationMenu(conv, { onNewMeeting: () => newEvent({ conversationId: id }) }))}>
           {!embedded && <button className="icon-btn only-mobile" aria-label={t('common.back')} onClick={() => (history.length > 1 ? history.back() : navigate('/conversaciones'))}><Icon name="back" size={22} /></button>}
           <div className="grow conv-head-title">
-            {conv.kind === 'direct' ? <Avatar person={personById(d, directOtherId(d, conv))} size={30} /> : card ? <GroupFace c={conv} card={card} size={32} /> : conv.avatarUrl ? <ConvAvatar c={conv} size={30} /> : null}
+            {conv.kind === 'direct' ? <Avatar person={faceById(d, directOtherId(d, conv))} size={30} /> : card ? <GroupFace c={conv} card={card} size={32} /> : conv.avatarUrl ? <ConvAvatar c={conv} size={30} /> : null}
             <div className="conv-head-text">
             <h2 className="ellipsis"><button type="button" className="head-open" title={t('info.open', { name: title })} aria-haspopup={panelFits ? undefined : 'dialog'} aria-expanded={panelFits ? panel && !ggShown && !sideConv : undefined} onClick={openInfo}>{conv.kind === 'internal' ? '◌ ' : conv.level === 'directivo' ? '◆ ' : ''}{isSide ? `💬 ${t('side.title')}` : title}</button>{muted && <> <button className="head-mute" title={`${muteLine ?? t('side.muted')} · ${t('menu.unmute')}`} aria-label={t('menu.unmute')} onClick={(e) => openMuteMenu(e.currentTarget)}>🔕</button></>}</h2>
             {isSide
               ? <div className="small muted ellipsis side-head-people"><StackedAvatars c={conv} size={18} /> 🔒 {t('side.privateN', { n: conv.memberIds.length })}</div>
-              : <div className="small muted ellipsis">{card ? <ChatWith d={directory} c={conv} card={card} /> : conversationSubtitle(d, conv)}{conv.kind !== 'direct' ? ` · ${tn(conv.memberIds.length, 'n.participant', 'n.participants')}` : ''}<span className="chat-header-context"> · {activeFilter ? topicById.get(activeFilter)?.name : t(generalOnly ? 'topic.general' : 'topic.all')}{messageFeed === 'activity' ? ` · ${locale().startsWith('en') ? 'Task activity' : 'Actividad de tareas'}` : ''}</span></div>}
+              : <div className="small muted ellipsis">{card ? <ChatWith d={directory} c={conv} card={card} /> : conversationSubtitle(d, conv)}{conv.kind !== 'direct' ? ` · ${tn(conv.memberIds.length, 'n.participant', 'n.participants')}` : ''}{!channel.on && <span className="chat-header-context"> · {activeFilter ? topicById.get(activeFilter)?.name : t(generalOnly ? 'topic.general' : 'topic.all')}{messageFeed === 'activity' ? ` · ${locale().startsWith('en') ? 'Task activity' : 'Actividad de tareas'}` : ''}</span>}</div>}
             </div>
           </div>
           <div className="chat-header-primary">
@@ -1047,7 +1117,7 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           </div>
         </header>
         {!embedded && !isSide && <MeetingStrip conversationId={id} />}
-        {!embedded && topics.length > 0 && <div className="chat-header-topics"><TopicDock conv={conv} list={topics} filter={showAll && activeTopicIds.size ? TOPIC_ALL : activeFilter} onFilter={(x) => { setTopicFilter(x); atBottom.current = true; requestAnimationFrame(() => { const el = scroller.current; if (el && atBottom.current) el.scrollTop = el.scrollHeight; }); }} counts={topicCounts} unread={topicUnread} /></div>}
+        {!embedded && (isSide ? dock && <div className="chat-header-topics">{dock}</div> : <ChannelTabs conv={conv} ch={channel} dock={dock} add={conv.canPost && <AddTopic conv={conv} list={topics} onAdd={openTopic} />} />)}
         {searching && <ChatSearchBar conv={conv} scroller={scroller} onJump={jumpTo} onClose={() => { setSearching(false); input.current?.focus(); }} />}
         {!isSide && <CallBanner conversationId={id} />}
         {isSide && (embedded?.anchor || anchorExcerpt) && (
@@ -1071,7 +1141,8 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
 
         {placementFailed && <div className="error" role="alert">{t('chat.unreadLoadFailed')} <button className="link-btn" disabled={local?.loading} onClick={() => void retryUnreadHistory()}>{t('chat.retryUnread')}</button></div>}
         </div>
-        <div className="msgs-wrap">
+        {other && <ChannelView conv={conv} ch={channel} />}
+        <div className="msgs-wrap" hidden={other} style={other ? { display: 'none' } : undefined}>
         <ChatSleigh />
         {/* El número es el de ahora (no el de al abrir): baja al leer y la barra se va cuando no queda nada. */}
         {showUnreadBar && (
@@ -1082,9 +1153,10 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
             <button className="all" onClick={readEverything} title={t('chat.readAllHint')}><Icon name="checks" size={16} />{t('chat.readAll')}</button>
           </div>
         )}
-        {nextTopic && !showUnreadBar && (
+        {/* Abajo del todo ya lo dice «Siguiente tema»: nunca se ven los dos. */}
+        {nextTopic && !pendingHere && !(showsNext && nav.bottom) && (
           <button className="jump-new jump-next-topic" onClick={goNextTopic} data-testid="next-topic">
-            {t('topic.nextPending', { name: nextTopic.id ? topicById.get(nextTopic.id)?.name ?? '' : t('topic.general'), n: nextTopic.n })}
+            {t('topic.nextPending', { name: topicFace(nextTopic.id).name, n: nextTopic.n })}
           </button>
         )}
         <div className="msgs" style={chatAppearanceStyle(personalChat)} data-background={personalChat.background ?? 'default'} data-conv-id={id} ref={scroller} onScroll={onScroll} role="log" aria-live="polite"
@@ -1099,13 +1171,15 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           {local?.loaded && local.hasMore && <div className="msg-sys">{local.loading ? t('chat.loadingOlder') : '·'}</div>}
           {retrying && <div className="hint" role="status" style={{ textAlign: 'center' }}>⟳ {t('chat.reconnecting')}</div>}
           {error && <div className="error" style={{ textAlign: 'center' }}>{error} <button className="link-btn" onClick={() => void openWithRetry()}>{t('chat.retry')}</button></div>}
-          {activeFilter && local?.loaded && !rows.some((r) => r.kind === 'msg' || r.kind === 'links') && <div className="topic-empty">{t('topic.empty', { name: topicById.get(activeFilter)!.name })}</div>}
+          {topicView !== TOPIC_ALL && local?.loaded && !untouched && !rows.some((r) => r.kind === 'msg' || r.kind === 'links') && <TopicEmpty name={topicFace(topicView).name} general={!topicView}
+            looking={local.loading || (local.hasMore && (lookedBack.current[topicView] ?? 0) < LOOK_BACK)} onLookBack={local.hasMore ? () => { lookedBack.current[topicView] = 0; setLookBack((n) => n + 1); } : undefined} onSeeAll={() => openTopic(TOPIC_ALL)} />}
           <MessageList rows={rows} d={directory} setup={setup} api={api} selected={selected} highlight={highlight} pinned={pinned} saved={saved} anchorId={sideConv?.parentMessageId ?? null} editingId={editing}
-            byId={byId} bySeq={bySeq} topics={topicById} issues={issueByOrigin} kids={kids} newLabel={newLabel} liveFrom={liveFrom.current} />
+            byId={byId} bySeq={bySeq} topics={activeFilter ? NO_TOPICS : topicById} issues={issueByOrigin} kids={kids} newLabel={newLabel} liveFrom={liveFrom.current} />
+          {untouched && <ChannelEmpty conv={conv} ch={channel} />}
           {ggHere && <GgThinking conversationId={id} inDm={ggDm} />}
           {/* CH102: «Configura tu empresa» al final, como siguientes pasos después de la bienvenida. */}
           {conv.kind === 'group' && local?.loaded && <CompanySetupBanner workspaceId={conv.workspaceId} />}
-          {catchingUp && local?.loaded && !nextTopic && !(pane && pane.count > 1) && <NextUnread id={id} />}
+          {showsNext && (nextTopic ? <NextTopic {...topicFace(nextTopic.id)} n={nextTopic.n} onGo={goNextTopic} /> : <NextUnread id={id} />)}
         </div>
         {(showJump || (pendingMentions.length > 0 && !nav.bottom)) && (
           <div className="jump-stack">
@@ -1131,13 +1205,13 @@ export function ConversationScreen({ id, embedded, pane, search }: { id: string;
           <QuickReplies onSend={(q) => { atBottom.current = true; setCatchingUp(false); const { to, blocked } = answerFor(owedIn(conv), null); if (blocked) toast(t('ask.firstConfirm')); else asMyself(id, 'do', () => void client.send(id, q, to?.messageId ?? null)); }} onAsk={() => setAdding(true)} />
         )}
         <div className="typing">{typers.length ? t(typers.length > 1 ? 'chat.typingMany' : 'chat.typingOne', { names: typers.join(', ') }) : ''}</div>
-        <Composer conv={conv} title={title} input={input} handle={composer} embedded={!!embedded} isSide={isSide} ggDm={ggDm} canOpenIssues={canOpenIssues}
-          topic={activeFilter ? topicById.get(activeFilter)! : null} messages={local?.messages ?? NO_MESSAGES} lastText={lastText} drafts={drafts} longSending={longSending} setLongSending={setLongSending}
+        <ChannelComposer conv={conv} ch={channel}><Composer conv={conv} title={title} input={input} handle={composer} embedded={!!embedded} isSide={isSide} ggDm={ggDm} canOpenIssues={canOpenIssues}
+          topic={activeFilter ? topicById.get(activeFilter)! : null} inGeneral={activeTopicIds.size > 0 && !activeFilter} messages={local?.messages ?? NO_MESSAGES} lastText={lastText} drafts={drafts} longSending={longSending} setLongSending={setLongSending}
           replyTo={replyTo} setReplyTo={setReplyTo} privateReply={privateReply} setPrivateReply={setPrivateReply}
           gg={{ source: ggSource, host: ggHost, used: ggUsed, shown: ggShown, open: openGg }}
-          onSending={() => { atBottom.current = true; setCatchingUp(false); }} onJump={(seq) => jumpTo(seq)} onEmpty={setComposerEmpty} onEditLast={editLast} onNewIssue={() => setNewIssue({})} onOpenIssue={setOpenIssue}
+          onSending={() => { atBottom.current = true; setCatchingUp(false); channelsHere()?.answeredByChaggu(conv); }} onJump={(seq) => jumpTo(seq)} onEmpty={setComposerEmpty} onEditLast={editLast} onNewIssue={() => setNewIssue({})} onOpenIssue={setOpenIssue}
           // Ancla: el mensaje al que se responde o el último visible con texto; sin ancla no se ofrece.
-          onAskSide={embedded || !sideAnchorFor() ? undefined : (p) => { const anchor = sideAnchorFor(); if (anchor) setSideFor({ message: anchor, userIds: [p.id] }); }} />
+          onAskSide={embedded || !sideAnchorFor() ? undefined : (p) => { const anchor = sideAnchorFor(); if (anchor) setSideFor({ message: anchor, userIds: [p.id] }); }} /></ChannelComposer>
         </div>
       </section>
 

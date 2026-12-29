@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as RMouseEvent, type TouchEvent as RTouchEvent } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent as RMouseEvent, type ReactNode, type TouchEvent as RTouchEvent } from 'react';
 import { t } from './i18n.ts';
 import { Glyph, Icon } from './icons.tsx';
 import './screens/Toasts.css';
@@ -12,6 +12,8 @@ import { InOverlayHost } from './overlay-host.tsx';
 export interface MenuItem {
   label?: string;
   icon?: string;
+  /** Un ícono propio en vez del símbolo: el logo de un canal, el emoji de un tema. */
+  face?: ReactNode;
   onSelect?: () => void;
   items?: MenuItem[];
   danger?: boolean;
@@ -157,7 +159,7 @@ function MenuList({ items: all, x, y, up, depth, onDone }: { items: MenuItem[]; 
               className={`ctx-item${it.danger ? ' is-danger' : ''}${active === i ? ' is-active' : ''}`}
               onMouseEnter={() => { setActive(i); if (it.items) openSub(i); else setSub(null); }}
               onClick={() => choose(it, i)}>
-              <span className="ctx-ico"><Glyph of={it.icon} /></span>
+              <span className="ctx-ico">{it.face ?? <Glyph of={it.icon} />}</span>
               <span className="grow">{it.label}</span>
               {it.hint && <span className="ctx-hint">{it.hint}</span>}
               {it.items && <span className="ctx-more"><Icon name="down" size={14} /></span>}

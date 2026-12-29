@@ -1,7 +1,7 @@
 import { useMinuteClock } from './minute-clock.ts';
 import { asset } from './router.ts';
 import { createContext, useContext, useEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { ANON_USER_ID, stripChatFormat, type AnonAliasDTO, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
+import { ANON_USER_ID, briefCompany, stripChatFormat, type AnonAliasDTO, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO } from '@tiecoms/contracts';
 import { aliasName } from './anon.ts';
 import { AliasFace } from './alias-ui.tsx';
 import { historicalPerson } from './historical-author.ts';
@@ -68,7 +68,7 @@ export function Avatar({ person, org, size = 34 }: { person?: Author | null; org
   const bg = person ? personColor(person.id) : 'var(--paper-3)';
   const fg = person ? '#ffffff' : 'var(--ink-2)';
   return (
-    <span className="avatar" style={{ position: 'relative', overflow: 'visible', width: size, height: size, background: bg, color: fg, fontSize: size * 0.36 }}>
+    <span className={person?.left ? 'avatar is-left' : 'avatar'} style={{ position: 'relative', overflow: 'visible', width: size, height: size, background: bg, color: fg, fontSize: size * 0.36 }}>
       {person?.avatarUrl
         ? <img src={apiUrl(person.avatarUrl)} alt="" loading="lazy" draggable={false} style={{ width: '100%', height: '100%', borderRadius: 'inherit', objectFit: 'cover' }} />
         : initials(person?.name ?? '?')}
@@ -194,6 +194,11 @@ export const orgById = (d: BootstrapDTO, id: string | null | undefined) => (id =
 /** La cuenta «Anónimo» firma lo que cada quien escribe con su alias. No es nadie: no va en listas de personas. */
 export const isNobody = (id: string) => id === ANON_USER_ID;
 export const personById = (d: BootstrapDTO, id: string | null | undefined) => (id == null ? null : indexById(d.people).get(id) ?? null);
+/**
+ * Para mostrar a alguien en lo que ya se habló: también a quien su empresa le cerró la cuenta (CH140), que sigue teniendo nombre y cara.
+ * Para ofrecer a alguien (sumar, mencionar, asignar) es `personById`: a esa persona ya no se le puede escribir.
+ */
+export const faceById = (d: BootstrapDTO, id: string | null | undefined) => personById(d, id) ?? (id == null || !d.former ? null : indexById(d.former).get(id) ?? null);
 
 // ---------- Quién firma un mensaje ----------
 export interface Signed { authorId: string; anon?: AnonAliasDTO | null; historicalAuthor?: unknown }
@@ -202,7 +207,7 @@ export type Author = PersonDTO & { alias?: AnonAliasDTO };
 /** Su alias si lo escribió en anónimo (CH125), quien figuraba en lo importado, o la persona. */
 export function authorOf(d: BootstrapDTO, m: Signed): Author | null {
   if (m.anon) return { id: m.authorId, name: aliasName(m.anon), kind: 'agent', orgId: null, title: null, area: null, guest: false, guestUntil: null, alias: m.anon };
-  return historicalPerson(m.historicalAuthor, m.authorId) ?? personById(d, m.authorId);
+  return historicalPerson(m.historicalAuthor, m.authorId) ?? faceById(d, m.authorId);
 }
 /** En corto: el primer nombre de una persona y el alias completo («Zorro Azul» no es «Zorro»). */
 export const authorShort = (d: BootstrapDTO, m: Signed) => (m.anon ? aliasName(m.anon) : authorOf(d, m)?.name.split(' ')[0] ?? '');
@@ -213,10 +218,10 @@ export function conversationTitle(d: BootstrapDTO, c: ConversationDTO) {
   if (c.kind === 'direct') {
     if (isSelfChat(d, c)) return t('self.title');
     const other = c.memberIds.find((m) => m !== d.me.id);
-    return personById(d, other)?.name ?? t('chat.aDirect');
+    return faceById(d, other)?.name ?? t('chat.aDirect');
   }
   if (c.kind === 'multi' && !c.name) {
-    const names = c.memberIds.filter((m) => m !== d.me.id).map((m) => personById(d, m)?.name.split(' ')[0]).filter(Boolean) as string[];
+    const names = c.memberIds.filter((m) => m !== d.me.id).map((m) => faceById(d, m)?.name.split(' ')[0]).filter(Boolean) as string[];
     return names.length > 3 ? `${names.slice(0, 3).join(', ')} ${t('chat.andMore', { n: names.length - 3 })}` : names.join(', ') || t('chat.groupChat');
   }
   // Nombres que crea el sistema por defecto se muestran en el idioma de quien lee.
@@ -227,9 +232,13 @@ export function conversationTitle(d: BootstrapDTO, c: ConversationDTO) {
   return c.name ?? t('chat.aConversation');
 }
 
+/** «Ya no está en Andina Legal». */
+export const goneFrom = (org: string | null | undefined) => (org ? t('left.from', { org: briefCompany(org) }) : t('left.short'));
+
 export function conversationSubtitle(d: BootstrapDTO, c: ConversationDTO) {
   if (c.kind === 'direct') {
-    const other = personById(d, directOtherId(d, c));
+    const other = faceById(d, directOtherId(d, c));
+    if (other?.left) return goneFrom(orgById(d, other.orgId)?.name);
     return other ? [other.title, orgById(d, other.orgId)?.name ?? (other.guest ? t('common.guest') : null)].filter(Boolean).join(' · ') : '';
   }
   if (c.kind === 'multi') {

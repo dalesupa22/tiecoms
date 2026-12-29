@@ -27,7 +27,6 @@
 .conv-top > .call-banner { margin: 0; border-radius: 0; }
 .conv-top > .side-anchor { border-left: 3px solid var(--teal); }
 .conv-top > .error { padding: 8px 14px; }
-.conv-top .topic-dock { background: transparent; border: 0; }
 .conv .conv-top .conv-head .icon-btn { border-radius: 99px; color: var(--ink-2); }
 .conv .conv-top .conv-head .icon-btn:hover { background: rgb(var(--ink-rgb) / .08); color: var(--ink); }
 .conv .conv-head.chat-header-compact .chat-header-primary-call > .icon-btn:not(.head-call-video),

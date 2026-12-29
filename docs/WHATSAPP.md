@@ -23,3 +23,19 @@ QR (Ajustes › Dispositivos vinculados › Vincular un dispositivo) o, desde el
 - Se anuncia la versión actual de WhatsApp Web (`fetchLatestWaWebVersion`, refrescada cada 6 h).
 - Riesgo: WhatsApp no permite oficialmente clientes no oficiales y puede suspender números que los usan de forma abusiva. Para lectura personal el riesgo es bajo, pero existe; al enviar mensajes sube. Por eso responder es opcional y viene apagado.
 - Pruebas: `test/whatsapp.test.ts` (API + guardado, sin hablar con WhatsApp).
+
+## Con quién hablo (28-dic-2026)
+
+Los chats de WhatsApp de una persona, un grupo o una empresa se ven en su ficha, en la gente de la relación y en la pestaña WhatsApp del chat. Sirven con las cuentas ya vinculadas; no hay que conectar nada más.
+
+- **De quién es cada número** lo dice la libreta privada de quien mira (`contact_addresses`, la misma del correo). Una persona puede tener varios. El celular que alguien puso en su perfil de chaggu cuenta solo; cualquier otro se guarda a mano o se confirma cuando chaggu lo sugiere. chaggu nunca le muestra a nadie el número de otra persona.
+- **Quien escribe en un grupo se puede tocar:** se busca su ficha por el número (`authorPhone`). Si no está en chaggu ni en la libreta, sale una con lo que hay de ese número. `POST /many` recibe `phones` para eso, y solo mira en las cuentas de quien pregunta.
+- **No marca nada como leído.** La ficha y la vista de la relación leen por `/whatsapp/with/…`. Abrir el chat en la pestaña sí lo marca, como en la pantalla WhatsApp.
+- **Los chats bloqueados con clave no salen** en ninguna parte: ni sus mensajes, ni el nombre, ni como sugerencia. El servidor los quita (`wa_chat_visible`) y la web los vuelve a revisar.
+- **Grupos de WhatsApp:** se pueden poner en un grupo de chaggu a mano (`wa_chat_links`). Eso solo cambia lo que ve quien lo hizo.
+- **De qué empresa es un contacto** lo dice quien mira, con `PUT /org` (un número o un grupo, y `in` u `out`). El contacto que sí es queda en `wa_contact_orgs`; lo demás, en `wa_org_marks`. Con una sola empresa, `POST /many` trae en `maybe` hasta 12 contactos y grupos guardados con su nombre (`namedAfter` en `people.ts`), solo de chats donde ya se ha hablado. Un grupo que lleva el nombre de la empresa y tiene a alguien de ella sale sin preguntar.
+- **Responder** exige «Responder desde chaggu» en esa cuenta, igual que en la pantalla WhatsApp. Por defecto se escribe por chaggu; WhatsApp hay que escogerlo (docs/CORREO.md › Hilos como chat). Lo enviado se ve de inmediato en la conversación, con su estado.
+- **Lo último que dijo** (`WaTalkDTO.heard`) es lo último que escribió la otra persona, aunque yo ya haya contestado. `last` es lo último del chat, de quien sea.
+- **A quién ya se invitó** (`WaTalkDTO.invited`): si en los últimos mensajes le mandé un enlace de invitación, desde chaggu o desde el celular, ya no sale en «Por invitar» mientras el enlace dure.
+
+Rutas (`/api/v1/whatsapp/with`): `GET /`, `GET /contacts?q=`, `POST /many`, `PUT /org`, `GET /person/:id`, `GET /person/:id/suggest`, `GET /chat/:id`, `PUT /chat/:id/link`. `WaMessageDTO.authorPhone` dice el número de quien escribió en un grupo, para reconocer a quien está en la libreta.

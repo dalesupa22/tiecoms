@@ -5,7 +5,7 @@ import { question } from '../src/question.ts';
 const src = new URL('../src/', import.meta.url);
 /** Los textos de un idioma, leídos de los archivos (i18n.ts toca el navegador al cargar). */
 const texts = (files: string[]) => new Map(files.flatMap((f) => [...readFileSync(new URL(f, src), 'utf8').matchAll(/'([a-zA-Z0-9.]+)':\s*'((?:[^'\\]|\\.)*)'/g)].map((m) => [m[1]!, m[2]!.replace(/\\n/g, '\n').replace(/\\'/g, "'")] as const)));
-const es = texts(['i18n.ts', 'i18n-community.ts', 'i18n-social.ts', 'i18n-show.ts']), en = texts(['i18n-en.ts', 'i18n-community-en.ts', 'i18n-social-en.ts', 'i18n-show-en.ts']);
+const es = texts(['i18n.ts', 'i18n-community.ts', 'i18n-social.ts', 'i18n-show.ts', 'i18n-canales.ts']), en = texts(['i18n-en.ts', 'i18n-community-en.ts', 'i18n-social-en.ts', 'i18n-show-en.ts', 'i18n-canales-en.ts']);
 
 describe('la pregunta va de título', () => {
   it('lo que la explica queda debajo, esté antes o después', () => {

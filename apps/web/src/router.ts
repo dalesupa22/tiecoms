@@ -22,13 +22,16 @@ export function navigate(path: string, replace = false) {
   notify();
 }
 
+/** ¿Ese chat es el que se está viendo? */
+export const onScreen = (conversationId: string) => location.pathname === `${BASE}/c/${conversationId}`;
+
 export function usePath() {
   return useSyncExternalStore((l) => { listeners.add(l); return () => listeners.delete(l); }, () => location.pathname.slice(BASE.length) || '/');
 }
 
 export type Route =
-  | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved'; tab: 'messages' | 'links' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community'; id: string | null; tab: CommunityTab; item: string | null; post: string | null } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
-  | { name: 'oversight'; id: string } | { name: 'readonly'; id: string } | { name: 'companyAdmin'; id: string }
+  | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved'; tab: 'messages' | 'links' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'teams' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community'; id: string | null; tab: CommunityTab; item: string | null; post: string | null } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
+  | { name: 'around'; id: string } | { name: 'oversight'; id: string } | { name: 'readonly'; id: string } | { name: 'companyAdmin'; id: string }
   | { name: 'conversation'; id: string } | { name: 'workspace'; id: string } | { name: 'waChat'; accountId: string; jid: string }
   | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string } | { name: 'password'; token: string | null };
 
@@ -64,6 +67,7 @@ export function parse(path: string): Route {
   if (a === 'conversaciones') return { name: 'inbox' };
   if (a === 'grupos') return { name: 'groups' };
   if (a === 'dms') return { name: 'dms' };
+  if (a === 'gente' && b) return { name: 'around', id: decodeURIComponent(b) };
   if (a === 'supervision' && b) return { name: 'oversight', id: b };
   if (a === 'empresa' && b) return { name: 'companyAdmin', id: b };
   if (a === 'ver' && b) return { name: 'readonly', id: b };
@@ -85,6 +89,7 @@ export function parse(path: string): Route {
   if (a === 'firmas') return { name: 'signed' };
   if (a === 'llamadas') return { name: 'calls' };
   if (a === 'correo') return { name: 'mail' };
+  if (a === 'teams') return { name: 'teams' };
   if (a === 'notas') return { name: 'notes' };
   if (a === 'alertas') return { name: 'alerts' };
   // /comunidad (todas), /comunidad/:id (inicio), …/empresas y …/personas (el directorio), …/anonimo[/:grupo[/:publicación]], …/tablero/:id y …/tienda[/:producto].
@@ -96,6 +101,9 @@ export function parse(path: string): Route {
   if (a === 'cuadricula') return { name: 'grid' };
   return { name: 'today' };
 }
+
+/** La gente de una relación (Gente.tsx). `key`: el de groups-home.ts (`org:…`, `pending:…`, `shared`) o `chat:<id>`, la de un grupo. */
+export const peoplePath = (key: string) => `/gente/${encodeURIComponent(key)}`;
 
 /** Parámetro de búsqueda actual (p. ej. ?m=12 para saltar a un mensaje). */
 export function queryParam(name: string) {

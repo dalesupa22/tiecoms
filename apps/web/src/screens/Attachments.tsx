@@ -19,7 +19,7 @@ import { isEditableDocument, openOfficeEditor, useOfficeEdit } from '../office-e
 import { InOverlayHost } from '../overlay-host.tsx';
 
 /** Un adjunto de chaggu se puede arrastrar a un chat de WhatsApp (se manda un enlace para verlo). Los de WhatsApp no. */
-const fileDragProps = (a: AttachmentDTO) => waPathScope(a.url) ? {} : { draggable: true, onDragStart: (e: React.DragEvent) => { e.stopPropagation(); setFileDrag(e, { attachmentId: a.id, name: a.name }); } };
+const dragProps = (a: AttachmentDTO) => waPathScope(a.url) ? {} : { draggable: true, onDragStart: (e: React.DragEvent) => { e.stopPropagation(); setFileDrag(e, { attachmentId: a.id, name: a.name }); } };
 
 // ---------- Descarga autenticada con caché en memoria ----------
 type BlobEntry = { path: string; promise: Promise<string>; url?: string; bytes: number; refs: number; used: number };
@@ -173,13 +173,13 @@ const imageMenu = (a: AttachmentDTO) => [
 ];
 
 // ---------- En la burbuja ----------
-function Tile({ a, more, onOpen }: { a: AttachmentDTO; more?: number; onOpen: () => void }) {
+function Tile({ a, more, onOpen, plain }: { a: AttachmentDTO; more?: number; onOpen: () => void; plain?: boolean }) {
   const tile = useRef<HTMLButtonElement>(null);
   const seen = useSeen(tile);
   const { url, failed } = useBlobUrl(seen ? (a.contentType.split(';')[0]?.toLowerCase() === 'image/gif' ? a.url : isImage(a) ? a.thumbUrl ?? a.url : a.thumbUrl) : null);
   const ratio = a.width && a.height ? a.width / a.height : 4 / 3;
   return (
-    <button ref={tile} type="button" className="att-tile" onClick={onOpen} {...menuProps(() => imageMenu(a))} {...fileDragProps(a)} aria-label={a.name} style={{ aspectRatio: String(Math.min(2, Math.max(0.6, ratio))) }}>
+    <button ref={tile} type="button" className="att-tile" onClick={onOpen} {...menuProps(() => imageMenu(a))} {...(plain ? {} : dragProps(a))} aria-label={a.name} style={{ aspectRatio: String(Math.min(2, Math.max(0.6, ratio))) }}>
       {url ? <img src={url} alt="" draggable={false} /> : <span className="att-tile-ph">{failed ? '⚠' : isVideo(a) ? '🎬' : ''}</span>}
       {isVideo(a) && <span className="att-play">▶</span>}
       {more ? <span className="att-more">{t('att.more', { n: more })}</span> : null}
@@ -201,11 +201,12 @@ export function FileChip({ a, onRemove, status }: { a: { name: string; contentTy
 }
 
 /** Fotos y videos en cuadrícula (1–4 visibles + «+N») y archivos como fichas con descarga. */
-export function AttachmentsView({ list, onCreateIssue, conversationId }: { list: AttachmentDTO[]; onCreateIssue?: (title: string) => void; conversationId?: string }) {
+/** `plain`: archivos que no están en chaggu (los de un correo). Se ven y se bajan; no se firman, ni se editan, ni se pasan a otro chat. */
+export function AttachmentsView({ list, onCreateIssue, conversationId, plain }: { list: AttachmentDTO[]; onCreateIssue?: (title: string) => void; conversationId?: string; plain?: boolean }) {
   const [viewing, setViewing] = useState<number | null>(null);
   const [office, setOffice] = useState<AttachmentDTO | null>(null);
   const [zip, setZip] = useState<AttachmentDTO | null>(null);
-  const canEdit = useOfficeEdit();
+  const canEdit = useOfficeEdit() && !plain, fileDragProps = plain ? () => ({}) : dragProps;
   const [pdf, setPdf] = useState<{ a: AttachmentDTO; sign: boolean; office?: { original: AttachmentDTO } } | null>(null);
   function openOffice(original: AttachmentDTO) {
     const a = { ...original, name: original.name.replace(/\.(docx?|xlsx?)$/i, '.pdf'),
@@ -228,7 +229,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
       {voices.map((a) => <VoiceNote key={a.id} a={a} onCreateIssue={onCreateIssue} />)}
       {shown.length > 0 && (
         <div className={`att-grid n${shown.length}`}>
-          {shown.map((a, i) => <Tile key={a.id} a={a} more={i === 3 && visual.length > 4 ? visual.length - 4 : undefined} onOpen={() => setViewing(i)} />)}
+          {shown.map((a, i) => <Tile key={a.id} a={a} plain={plain} more={i === 3 && visual.length > 4 ? visual.length - 4 : undefined} onOpen={() => setViewing(i)} />)}
         </div>
       )}
       {list.filter((a) => !!a.provenance).map((a) => <details className="media-credits" key={`credits-${a.id}`}><summary>{getLang() === 'en' ? 'Credits' : 'Créditos'}</summary><span>{a.provenance!.title} · {a.provenance!.author} · {a.provenance!.license}</span>{a.provenance!.sourceUrl && <a href={a.provenance!.sourceUrl!} target="_blank" rel="noopener noreferrer">{getLang() === 'en' ? 'Source' : 'Fuente'}</a>}{a.provenance!.licenseUrl && <a href={a.provenance!.licenseUrl!} target="_blank" rel="noopener noreferrer">{getLang() === 'en' ? 'License' : 'Licencia'}</a>}</details>)}
@@ -238,7 +239,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
           <button type="button" className="grow" style={{ border: 0, background: 'transparent', padding: 0, textAlign: 'left', minWidth: 0 }} title={t('att.preview')} onClick={() => setPdf({ a, sign: false })}>
             <FileChip a={a} />
           </button>
-          <button type="button" className="att-sign" onClick={() => setPdf({ a, sign: true })}>✍️ {t('att.signBtn')}</button>
+          {!plain && <button type="button" className="att-sign" onClick={() => setPdf({ a, sign: true })}>✍️ {t('att.signBtn')}</button>}
           <button type="button" className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>
         </div>
       ) : isChatOffice(a) ? (
@@ -284,7 +285,7 @@ export function AttachmentsView({ list, onCreateIssue, conversationId }: { list:
       {viewing !== null && <Viewer list={visual} start={viewing} onClose={() => setViewing(null)} />}
       {pdf && (
         <Suspense fallback={<div className="pdf-sheet"><div className="pdf-msg"><span className="pdf-spin" /> {t('common.loading')}</div></div>}>
-          <PdfSheet key={pdf.a.url} a={pdf.a} office={pdf.office} startSigning={pdf.sign} onClose={() => setPdf(null)} />
+          <PdfSheet key={pdf.a.url} a={pdf.a} office={pdf.office} startSigning={pdf.sign} plain={plain} onClose={() => setPdf(null)} />
         </Suspense>
       )}
     </div>

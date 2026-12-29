@@ -1,4 +1,5 @@
 import { useMemo } from 'react';
+import type { TopicColor } from '@tiecoms/contracts';
 import { t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { pendingOf } from '../home-order.ts';
@@ -25,6 +26,20 @@ export function NextUnread({ id }: { id: string }) {
         {next.wa ? <WaAvatar w={next.wa} size={30} /> : <RowAvatar c={next.c} dir={dir} group={group} size={30} />}
         <span className="next-text"><span className="next-eyebrow">{t('next.label')}</span><b className="ellipsis">{name}</b></span>
         <Count n={pendingOf(next.sum)} at={next.sum.unreadMentions ?? 0} />
+        <Icon name="next" size={19} />
+      </button>
+    </div>
+  );
+}
+
+/** Lo mismo, dentro del chat: otro de sus temas tiene algo sin leer. Va antes que el chat siguiente. */
+export function NextTopic({ name, icon, color, n, onGo }: { name: string; icon: string; color: TopicColor | 'plain'; n: number; onGo: () => unknown }) {
+  return (
+    <div className="next-chat" aria-live="off">
+      <button className="next-unread" onClick={() => onGo()} title={`${t('next.topicTitle')} (${nextKeys})`} aria-label={`${t('next.topicTitle')}: ${name}`} data-testid="next-topic-card">
+        <span className={`next-topic-ico c-${color}`} aria-hidden="true">{icon}</span>
+        <span className="next-text"><span className="next-eyebrow">{t('next.topic')}</span><b className="ellipsis">{name}</b></span>
+        <Count n={n} at={0} />
         <Icon name="next" size={19} />
       </button>
     </div>

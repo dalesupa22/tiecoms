@@ -5,6 +5,7 @@ import { askYes } from '../asking.tsx';
 import { dndMenu, openDialog } from '../actions.tsx';
 import { setSoundEnabled, soundEnabled } from '../sound.ts';
 import { errorText, getLang, langPreference, setLang, t, type Lang } from '../i18n.ts';
+import { TeamsIcon } from '../mail-bits.tsx';
 import { openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { THEME_PREFS, accentPreference, themePreference } from '../theme.ts';
@@ -124,6 +125,7 @@ export function openAccountMenu(anchor: HTMLElement) {
     { label: t('nav.files'), icon: '📁', onSelect: () => navigate('/archivos') },
     ...(client.getState().data?.features?.mail ? [{ label: t('nav.mail'), icon: '✉', onSelect: () => navigate('/correo') }] : []),
     { label: t('nav.whatsapp'), icon: '✆', onSelect: () => navigate('/whatsapp') },
+    ...(client.getState().data?.features?.teams ? [{ label: 'Teams', face: <TeamsIcon size={18} />, onSelect: () => navigate('/teams') }] : []),
     { label: t('settings.language'), icon: '🌐', hint: pref ? (pref === 'es' ? 'ES' : 'EN') : getLang().toUpperCase(),
       items: langs.map(([v, label]) => ({ label, icon: pref === v ? '✓' : '', onSelect: () => void setLang(v).catch(() => toast(t('later.failed'))) })) },
     { label: t('theme.title'), icon: '◐', hint: t(`theme.${themePreference()}`),

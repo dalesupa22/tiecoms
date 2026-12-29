@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { htmlToText, parseAddress, safeHtml } from '../src/modules/mail-html.ts';
+import { decodeWords, htmlToText, parseAddress, safeHtml } from '../src/modules/mail-html.ts';
 
 // Correo con su diseño en la tarjeta (30-sep-2026): el HTML llega limpio y además la web lo pinta con sandbox.
 describe('safeHtml', () => {
@@ -48,5 +48,14 @@ describe('un correo hecho para trabar el servidor', () => {
     expect(performance.now() - t).toBeLessThan(500);
     expect(parseAddress(' "Jorge Ramírez"  <Jorge@X.co> ')).toEqual({ name: 'Jorge Ramírez', email: 'jorge@x.co' });
     expect(parseAddress('<jorge@x.co>')).toEqual({ name: null, email: 'jorge@x.co' });
+  });
+  it('un nombre con tildes que viene codificado se lee, aunque una letra venga partida', () => {
+    const b = (x: Buffer) => `=?UTF-8?B?${x.toString('base64')}?=`, nora = Buffer.from('Nora Díaz');
+    expect(parseAddress(`${b(nora)} <nora@x.co>`)).toEqual({ name: 'Nora Díaz', email: 'nora@x.co' });
+    expect(decodeWords(`Re: ${b(nora.subarray(0, 7))}\r\n ${b(nora.subarray(7))} y más`)).toBe('Re: Nora Díaz y más');
+    expect(decodeWords('=?iso-8859-1?Q?Jos=E9_N=FA=F1ez?=')).toBe('José Núñez'); expect(decodeWords('=?UTF-8*es?q?A=C3=B1o?=')).toBe('Año');
+    // Lo que no es, o no se conoce, queda como vino.
+    expect(['¿=? 100%', '=?x-nada?B?YQ==?=', 'a =?UTF-8?B?'].map(decodeWords)).toEqual(['¿=? 100%', '=?x-nada?B?YQ==?=', 'a =?UTF-8?B?']);
+    const t = performance.now(); decodeWords(`=?UTF-8?B?${'YQ'.repeat(50_000)} `.repeat(3)); decodeWords('=?a'.repeat(50_000)); expect(performance.now() - t).toBeLessThan(500);
   });
 });

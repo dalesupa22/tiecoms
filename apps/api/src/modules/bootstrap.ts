@@ -1,5 +1,6 @@
 import { callsEnabled, missedCount, myActiveCall } from './calls.ts';
 import { mailEnabled } from './mailbox.ts';
+import { teamsEnabled } from './teams.ts';
 import { ANON_USER_ID, CONTRACT_VERSION, openAccess, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO, type WorkspaceDTO } from '@tiecoms/contracts';
 import { closedBot } from '../access.ts';
 import { pool } from '../db.ts';
@@ -114,12 +115,15 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
          -- La cuenta «Anónimo», si estoy en algún grupo donde se puede participar con un alias.
          UNION SELECT '${ANON_USER_ID}'::uuid WHERE EXISTS (SELECT 1 FROM anon_rooms r JOIN conversation_memberships cm ON cm.conversation_id = r.conversation_id AND cm.user_id = $1 AND cm.removed_at IS NULL)
        )
-       SELECT ${AVAILABILITY_SQL}, u.id, u.name, u.kind, CASE WHEN po.solo THEN NULL ELSE u.primary_org_id END AS org_id, u.avatar_file_id, u.profile_phone, u.profile_company, u.profile_bio, om.title, om.area, u.sleep_on, u.sleep_start, u.sleep_end, u.sleep_tz,
+       SELECT ${AVAILABILITY_SQL}, u.id, u.name, u.kind, CASE WHEN po.solo THEN NULL ELSE u.primary_org_id END AS org_id, u.avatar_file_id, u.profile_phone, u.profile_company, u.profile_bio, om.title, om.area, u.disabled_at, om.suspended_at, gone.at AS left_at, u.sleep_on, u.sleep_start, u.sleep_end, u.sleep_tz,
               (SELECT bool_and(g.role = 'guest') FROM workspace_memberships g WHERE g.user_id = u.id AND g.revoked_at IS NULL) AS guest,
               (SELECT max(g.expires_at) FROM workspace_memberships g WHERE g.user_id = u.id AND g.role = 'guest' AND g.revoked_at IS NULL) AS guest_until
-         FROM visible v JOIN users u ON u.id = v.user_id AND u.disabled_at IS NULL
+         FROM visible v JOIN users u ON u.id = v.user_id
          LEFT JOIN organization_memberships om ON om.user_id = u.id AND om.org_id = u.primary_org_id
          LEFT JOIN organizations po ON po.id = u.primary_org_id
+         -- A quien marqué que ya no trabaja ahí (left.ts), mientras siga en esa empresa.
+         LEFT JOIN people_left gone ON gone.user_id = $1 AND gone.key = 'p:' || u.id AND gone.state = 'gone' AND gone.org_id IS NOT DISTINCT FROM u.primary_org_id
+        WHERE u.disabled_at IS NULL OR (om.suspended_at IS NOT NULL AND u.kind = 'human')
         ORDER BY u.name`,
       [userId],
     ),
@@ -175,16 +179,19 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     };
   });
 
-  const personList: PersonDTO[] = people.rows.map((r) => ({
+  const everyone: PersonDTO[] = people.rows.map((r) => ({
     id: r.id, name: r.name, kind: r.kind, phone: r.profile_phone, company: r.profile_company, bio: r.profile_bio, orgId: r.guest ? null : r.org_id, title: r.title, area: r.area,
     availability: effectiveAvailability(r), guest: Boolean(r.guest), guestUntil: r.guest_until ? new Date(r.guest_until).toISOString() : null,
     avatarUrl: r.avatar_file_id ? `/api/v1/avatars/${r.avatar_file_id}` : null,
     sleep: r.kind === 'human' && r.sleep_on && r.sleep_start ? { start: String(r.sleep_start).slice(0, 5), end: String(r.sleep_end).slice(0, 5), tz: r.sleep_tz } : null,
+    ...(r.disabled_at ? { left: { at: new Date(r.suspended_at).toISOString(), by: 'company' as const } } : r.left_at ? { left: { at: new Date(r.left_at).toISOString(), by: 'me' as const } } : {}),
   }));
+  // A quien su empresa le cerró la cuenta va aparte: las apps lo muestran en lo que escribió, pero no lo ofrecen para nada nuevo.
+  const personList = everyone.filter((p) => p.left?.by !== 'company'), former = everyone.filter((p) => p.left?.by === 'company').map((p): PersonDTO => ({ ...p, phone: null, bio: null, availability: undefined, sleep: null }));
 
   const orgIds = new Set<string>();
   workspaces.forEach((w) => w.organizationIds.forEach((o) => orgIds.add(o)));
-  personList.forEach((p) => p.orgId && orgIds.add(p.orgId));
+  everyone.forEach((p) => p.orgId && orgIds.add(p.orgId));
   if (me.primaryOrgId) orgIds.add(me.primaryOrgId);
   if (me.primaryOrgId) orgIds.add(me.primaryOrgId);
   // Organizaciones y lo que no depende del resto, en paralelo (antes eran 6 consultas en serie al final). Va después
@@ -210,7 +217,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     ...(r.my_role ? { reactionActions: r.reaction_actions } : {}),
   }));
 
-  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, features: { calls: callsEnabled(), mail: mailEnabled() }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
+  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, ...(former.length ? { former } : {}), features: { calls: callsEnabled(), mail: mailEnabled(), teams: teamsEnabled() }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
 }
 
 function legacyAttachmentPreview(list: { contentType: string; name: string }[]) {

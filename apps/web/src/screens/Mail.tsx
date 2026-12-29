@@ -1,6 +1,7 @@
 import { AttachmentsView } from './Attachments.tsx';
 import { MailLiveReply } from './MailLiveReply.tsx';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { cleanSnippet, cleanSubject, isMailer } from '@tiecoms/contracts';
 import type { MailConnectionDTO, MailListItemDTO, MailMessageDTO, MailProvider, MessageDTO, SharedMailDTO, SharedMailCommentDTO, WaSharedItemDTO, AttachmentDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, locale, t } from '../i18n.ts';
@@ -17,7 +18,11 @@ import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../mee
 import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
-import { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared } from '../mail-bits.tsx';
+import { byThread, changed, loadBook, type MailRow } from '../canales.ts';
+import { openWaDialog } from '../wa-privacy-ui.tsx';
+import { MailOrThread, ThreadInCard, ThreadPane } from './Canales.tsx';
+import { FilesIn } from './Escribir.tsx';
+import { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, openRemoteFile, type CardActions, type WaShared } from '../mail-bits.tsx';
 export { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared };
 import './MailReader.css';
 
@@ -76,7 +81,7 @@ function useConfirmReturn(onDone: () => void) {
     if (receipt && p && userId) {
       try {
         const verifier = takeMeetingProof(sessionStorage, userId, p);
-        void client.confirmMailProvider(receipt, verifier).then((r) => { toast(t('mail.connectedToast', { name: LABEL[r.provider] })); onDone(); }).catch((e) => toast(errorText(e)));
+        void client.confirmMailProvider(receipt, verifier).then((r) => { toast(t('mail.connectedToast', { name: LABEL[r.provider] })); void loadBook(true); onDone(); }).catch((e) => toast(errorText(e)));
       } catch (e) { toast(errorText(e)); }
     } else {
       clearMeetingProof(sessionStorage);
@@ -86,6 +91,7 @@ function useConfirmReturn(onDone: () => void) {
 }
 
 export function ConnectCards({ list, reload }: { list: MailConnectionDTO[]; reload: () => void }) {
+  const drop = (p: MailProvider, account?: string) => void changed(client.disconnectMailProvider(p, account)).then(reload).catch((e) => toast(errorText(e)));
   return (
     <div className="mail-connect">
       {list.map((c) => (
@@ -98,7 +104,9 @@ export function ConnectCards({ list, reload }: { list: MailConnectionDTO[]; relo
             </span>
           </span>
           {c.available && c.status !== 'active' && <button className="btn small primary" onClick={() => void connectMail(c.provider)}>{c.status === 'reconnect' ? t('mail.reconnect') : t('mail.connect')}</button>}
-          {c.status !== 'none' && <button className="btn small ghost" onClick={() => void client.disconnectMailProvider(c.provider).then(reload).catch((e) => toast(errorText(e)))}>{t('mail.disconnect')}</button>}
+          {c.status !== 'none' && !(c.accounts && c.accounts.length > 1) && <button className="btn small ghost" onClick={() => drop(c.provider)}>{t('mail.disconnect')}</button>}
+          {(c.accounts?.length ?? 0) > 1 && <ul className="mail-accounts">{c.accounts!.map((a) => <li key={a.id}><span className="grow ellipsis">{a.email}</span>{a.status === 'reconnect' && <span className="small error">{t('mail.reconnectHint')}</span>}<button className="btn small ghost" aria-label={`${t('mail.disconnect')} ${a.email ?? ''}`} onClick={() => drop(c.provider, a.id)}>{t('mail.disconnect')}</button></li>)}</ul>}
+          {c.available && c.status === 'active' && <button className="link-btn small mail-other" onClick={() => void connectMail(c.provider)}>{t('ch.otherAccount', { name: c.label })}</button>}
         </div>
       ))}
       <div className="hint">{t('mail.privacyHint')}</div>
@@ -142,6 +150,7 @@ const EMPTY: Filters = { box: 'inbox', q: '', from: '', to: '', after: '', befor
 export function MailBrowser({ connections, onPick, pickLabel, compact, inPane, onOpen }: { connections: MailConnectionDTO[]; onPick: (provider: MailProvider, item: MailListItemDTO) => void; pickLabel: string; compact?: boolean; inPane?: boolean; onOpen?: (provider: MailProvider, item: MailListItemDTO) => void }) {
   const ready = connections.filter((c) => c.status === 'active');
   const [provider, setProvider] = useState<MailProvider | null>(ready[0]?.provider ?? null);
+  const [account, setAccount] = useState<string | undefined>(undefined);
   const [f, setF] = useState<Filters>(EMPTY);
   // Pestaña de Recibidos: por defecto Principal (sin promociones). Al buscar, todas, salvo que se haya elegido una.
   const [cat, setCat] = useState<string | null>(null);
@@ -158,7 +167,7 @@ export function MailBrowser({ connections, onPick, pickLabel, compact, inPane, o
   useEffect(() => { const h = setTimeout(() => setF((x) => (x.q === qText.trim() ? x : { ...x, q: qText.trim() })), 400); return () => clearTimeout(h); }, [qText]);
   const cats = provider === 'microsoft' ? ['focused', 'other', 'any'] : ['primary', 'updates', 'promotions', 'social', 'forums', 'any'];
   const category = f.box !== 'inbox' ? undefined : cat ?? (f.q || f.from || f.to || f.label ? 'any' : cats[0]);
-  const query = (page?: string) => ({ provider: provider!, box: f.box, category, q: f.q, from: f.from, to: f.to, after: f.after, before: f.before, attachments: f.attachments, unread: f.unread, label: f.label, page });
+  const query = (page?: string) => ({ provider: provider!, account, box: f.box, category, q: f.q, from: f.from, to: f.to, after: f.after, before: f.before, attachments: f.attachments, unread: f.unread, label: f.label, page });
   const cacheKey = provider ? JSON.stringify(query()) : '';
   const load = async (page?: string, fresh = false) => {
     if (!provider) return;
@@ -203,17 +212,20 @@ export function MailBrowser({ connections, onPick, pickLabel, compact, inPane, o
   };
   const rangeLabel = f.range === 'today' ? t('mail.date.today') : f.range === '7' ? t('mail.date.7') : f.range === '30' ? t('mail.date.30') : f.range === 'year' ? t('mail.date.year')
     : f.range === 'older' ? t('mail.date.older') : f.after || f.before ? `${f.after || '…'} – ${f.before || '…'}` : t('mail.f.date');
-  const conn = connections.find((c) => c.provider === provider);
+  // Para llevar un correo al chat se escoge cuál; para leer, un renglón por conversación.
+  const rows = useMemo(() => (compact ? (items ?? []).map((m): MailRow => ({ m, n: 1, unread: m.unread, who: [] })) : byThread(items ?? [])), [items, compact]);
+  const conn = connections.find((c) => c.provider === provider), accounts = (conn?.accounts ?? []).filter((a) => a.status === 'active');
   if (!ready.length) return <ConnectCards list={connections} reload={() => location.reload()} />;
   return (
     <div className={`mail-browser ${compact ? 'is-compact' : ''} ${inPane ? 'is-pane' : ''}`}>
       <div className="mail-bar">
         {ready.length > 1 && (
           <div className="seg" role="tablist">
-            {ready.map((c) => <button key={c.provider} className={provider === c.provider ? 'on' : ''} onClick={() => setProvider(c.provider)}><ProviderIcon provider={c.provider} size={14} /> {c.label}</button>)}
+            {ready.map((c) => <button key={c.provider} className={provider === c.provider ? 'on' : ''} onClick={() => { setProvider(c.provider); setAccount(undefined); }}><ProviderIcon provider={c.provider} size={14} /> {c.label}</button>)}
           </div>
         )}
-        {ready.length === 1 && conn && <span className="mail-account"><ProviderIcon provider={conn.provider} size={16} /> {conn.accountEmail}</span>}
+        {accounts.length > 1 && <select className="input mail-account-pick" aria-label={t('ch.account')} value={account ?? accounts[0]!.id} onChange={(e) => setAccount(e.target.value === accounts[0]!.id ? undefined : e.target.value)}>{accounts.map((a) => <option key={a.id} value={a.id}>{a.email}</option>)}</select>}
+        {ready.length === 1 && accounts.length < 2 && conn && <span className="mail-account"><ProviderIcon provider={conn.provider} size={16} /> {conn.accountEmail}</span>}
         <div className="seg" role="radiogroup" aria-label={t('mail.box')}>
           {(['inbox', 'sent', 'all'] as const).map((b) => <button key={b} className={f.box === b ? 'on' : ''} onClick={() => setF((x) => ({ ...x, box: b }))}>{t(`mail.box.${b}`)}</button>)}
         </div>
@@ -244,23 +256,23 @@ export function MailBrowser({ connections, onPick, pickLabel, compact, inPane, o
           <button className="btn small" onClick={() => setOpen(null)}>{t('common.done')}</button>
         </div>
       )}
-      <div className="mail-res-h"><button className="link-btn mail-refresh" disabled={busy} title={t('mail.refresh')} aria-label={t('mail.refresh')} onClick={() => void load(undefined, true)}>{busy ? '…' : '↻'}</button> {filtered ? (items ? t('mail.results', { n: items.length + (next ? '+' : ''), name: LABEL[provider!] }) : t('mail.searching')) : (f.box === 'inbox' && category && category !== 'any' ? `${t('mail.latest.inbox')} · ${t(`mail.cat.${category}` as 'mail.cat.any')}` : t(`mail.latest.${f.box}`))}</div>
+      <div className="mail-res-h"><button className="link-btn mail-refresh" disabled={busy} title={t('mail.refresh')} aria-label={t('mail.refresh')} onClick={() => void load(undefined, true)}>{busy ? '…' : '↻'}</button> {filtered ? (items ? t('mail.results', { n: rows.length + (next ? '+' : ''), name: LABEL[provider!] }) : t('mail.searching')) : (f.box === 'inbox' && category && category !== 'any' ? `${t('mail.latest.inbox')} · ${t(`mail.cat.${category}` as 'mail.cat.any')}` : t(`mail.latest.${f.box}`))}</div>
       {error && <div className="error" style={{ padding: '8px 12px' }}>{error}</div>}
       <div className="mail-list">
         {/* Fijados en Correo (2-oct-2026): arriba de la bandeja, sin buscar ni filtrar. */}
         {!filtered && f.box === 'inbox' && <MailPinRows where="mail" provider={provider!} onOpen={(p, item) => (onOpen ? onOpen(p, item) : setPreview(item))} />}
         {items === null && <div className="hint" style={{ padding: 16 }}>{t('common.loading')}</div>}
         {items?.length === 0 && !error && <div className="empty" style={{ padding: 16 }}>{filtered ? t('mail.noResults') : t('mail.empty')}</div>}
-        {items?.map((m) => {
-          const other = m.box === 'sent' ? m.to[0] : m.from;
+        {rows.map(({ m, n, unread, who: from }) => {
+          const other = m.box === 'sent' ? m.to[0] : from[0] ?? m.from, lost = !!m.from && isMailer(m.from.email);
           return (
-            <div key={m.id} className={`mail-row ${m.unread ? 'is-unread' : ''}`} {...menuProps(() => mailPinItems(m, pinsNow()))} {...(compact && !inPane ? {} : { draggable: true, onDragStart: (e: React.DragEvent) => setDrag(e, 'mail', { provider: provider!, id: m.id, subject: m.subject, from: who(other) }, m.subject || t('mail.noSubject')) })} onMouseEnter={() => prefetch(m)} onMouseLeave={() => { if (hover.current) clearTimeout(hover.current); }} onTouchStart={() => prefetch(m)}>
+            <div key={m.id} className={`mail-row ${unread ? 'is-unread' : ''}`} {...menuProps(() => mailPinItems(m, pinsNow()))} {...(compact && !inPane ? {} : { draggable: true, onDragStart: (e: React.DragEvent) => setDrag(e, 'mail', { provider: provider!, id: m.id, subject: m.subject, from: who(other) }, m.subject || t('mail.noSubject')) })} onMouseEnter={() => prefetch(m)} onMouseLeave={() => { if (hover.current) clearTimeout(hover.current); }} onTouchStart={() => prefetch(m)}>
               <button className="mail-row-main" onClick={() => (onOpen ? onOpen(provider!, m) : setPreview(m))}>
                 <span className="avatar" style={{ width: 32, height: 32, fontSize: 12, background: personColor(other?.email ?? m.id) }} aria-hidden>{initials(who(other) || '?')}</span>
                 <span className="grow" style={{ minWidth: 0 }}>
-                  <span className="row" style={{ gap: 6 }}>{f.box !== 'inbox' && <DirBadge out={m.box === 'sent'} />}<b className="ellipsis grow">{m.box === 'sent' ? `${t('mail.toShort')} ${who(other)}` : who(other)}</b><span className="small muted mail-date">{fmtDate(m.date)}</span></span>
+                  <span className="row" style={{ gap: 6 }}>{f.box !== 'inbox' && <DirBadge out={m.box === 'sent'} />}<b className="ellipsis grow">{m.box === 'sent' ? `${t('mail.toShort')} ${who(other)}` : from.length > 1 ? from.map((p) => who(p).split(' ')[0]).join(', ') : who(other)}{n > 1 && <span className="mail-many" title={t('ch.inList', { n })}>{n}</span>}</b><span className="small muted mail-date">{fmtDate(m.date)}</span></span>
                   <span className="ellipsis mail-subj" style={{ display: 'block' }}><Highlight text={m.subject || t('mail.noSubject')} q={f.q} /></span>
-                  <span className="small muted ellipsis" style={{ display: 'block' }}>{m.hasAttachments ? '📎 ' : ''}<Highlight text={m.snippet} q={f.q} /></span>
+                  <span className="small muted ellipsis" style={{ display: 'block' }}>{m.hasAttachments ? '📎 ' : ''}{lost ? t('ch.bouncedSome') : <Highlight text={f.q ? m.snippet : cleanSnippet(m.snippet)} q={f.q} />}</span>
                 </span>
               </button>
               {!compact && !inPane && <PinToGrid payload={{ kind: 'mail', provider: provider!, id: m.id, subject: m.subject, from: who(other) }} name={m.subject || t('mail.noSubject')} />}
@@ -302,30 +314,33 @@ function MailPreview({ provider, item, pickLabel, pin, onPick, onClose }: { prov
     return () => { live = false; };
   }, [item.id]);
   return (
-    <Modal title={item.subject || t('mail.noSubject')} onClose={onClose}>
+    <Modal title={cleanSubject(item.subject) || t('mail.noSubject')} onClose={onClose} className="mail-open">
+      <MailOrThread r={item.threadId ? { provider, id: item.threadId } : null}>
       <MailMeta from={item.from} to={m?.to ?? item.to} cc={m?.cc ?? []} date={item.date} provider={provider} />
       {error && <div className="error">{error}</div>}
       {html && !asText ? <MailHtml html={html} maxHeight={560} /> : <div className="mail-body" aria-busy={!m || html === undefined}>{m ? m.body || t('mail.noBody') : t('common.loading')}</div>}
       {html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
       {!!m?.attachments.length && <div className="att-chips">{m.attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name} · {kb(a.size)}</span>)}</div>}
       {m && <MailLiveReply provider={provider} id={item.id} m={m} onSent={() => LIST_CACHE.clear()} />}
+      </MailOrThread>
       <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t('common.close')}</button>{pin && <PinToGrid payload={pin} name={item.subject || t('mail.noSubject')} className="is-lg" />}<button className="btn primary" onClick={onPick}>{pickLabel}</button></div>
     </Modal>
   );
 }
 
-export function MailMeta({ from, to, cc, date, provider }: { from: SharedMailDTO['from']; to: SharedMailDTO['to']; cc: SharedMailDTO['cc']; date: string | null; provider: MailProvider | 'whatsapp' }) {
+export function MailMeta({ from, to, cc, bcc = [], date, provider }: { from: SharedMailDTO['from']; to: SharedMailDTO['to']; cc: SharedMailDTO['cc']; /** Solo en los que mandé yo. */ bcc?: SharedMailDTO['cc']; date: string | null; provider: MailProvider | 'whatsapp' }) {
   const list = (l: SharedMailDTO['to']) => l.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ');
   const sender = from ? (from.name ? `${from.name} <${from.email}>` : from.email) : '—';
   return (
     <div className="mail-meta-compact">
       <div className="mail-meta-sender"><span className="muted">{t('mail.meta.from')}</span> <span className="mail-sender-address" title={sender}>{sender}</span></div>
       <div className="mail-meta-date small muted">{date && <time dateTime={date}>{new Date(date).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' })}</time>}<span><SrcIcon provider={provider} size={12} /> {LABEL[provider]}</span></div>
-      {(!!to.length || !!cc.length) && <details className="mail-recipients">
-        <summary>{[to.length ? `${t('mail.meta.to')} ${to.length}` : '', cc.length ? `CC ${cc.length}` : ''].filter(Boolean).join(' · ')}</summary>
+      {to.length + cc.length + bcc.length > 0 && <details className="mail-recipients">
+        <summary>{[to.length ? `${t('mail.meta.to')} ${to.length}` : '', cc.length ? `CC ${cc.length}` : '', bcc.length ? `${t('ch.bcc').toUpperCase()} ${bcc.length}` : ''].filter(Boolean).join(' · ')}</summary>
         <dl className="mail-meta">
           {!!to.length && <><dt>{t('mail.meta.to')}</dt><dd>{list(to)}</dd></>}
           {!!cc.length && <><dt>CC</dt><dd>{list(cc)}</dd></>}
+          {!!bcc.length && <><dt>{t('ch.bcc').toUpperCase()}</dt><dd>{list(bcc)}</dd></>}
         </dl>
       </details>}
     </div>
@@ -368,16 +383,17 @@ const shareLabel = (d: NonNullable<ReturnType<typeof client.getState>['data']>, 
   return picked.length > 1 ? t('mail.shareInMany', { n: picked.length }) : t('mail.share');
 };
 
-export function ShareStep({ provider, item, conversationId, onDone, onBack }: { provider: MailProvider; item: MailListItemDTO; conversationId?: string; onDone: (convId: string) => void; onBack: () => void }) {
+export function ShareStep({ provider, item, conversationId, whole: all, onDone, onBack }: { provider: MailProvider; item: MailListItemDTO; conversationId?: string; /** Se llega desde el hilo entero: no se pregunta cuánto llevar. */ whole?: boolean; onDone: (convId: string) => void; onBack: () => void }) {
   const d = useClient((s) => s.data)!;
   const [picked, setPicked] = useState<string[]>(conversationId ? [conversationId] : []);
   const [comment, setComment] = useState('');
+  const [whole, setWhole] = useState(!!all);
   const [busy, setBusy] = useState(false);
   const share = async () => {
     if (!picked.length || busy) return;
     setBusy(true);
     try {
-      await client.shareMail({ provider, messageId: item.id, conversationIds: picked, comment: comment.trim() || undefined });
+      await client.shareMail({ provider, messageId: item.id, ...(whole && item.threadId ? { threadId: item.threadId } : {}), conversationIds: picked, comment: comment.trim() || undefined });
       toast(picked.length > 1 ? t('mail.sharedMany', { n: picked.length }) : t('mail.shared'));
       onDone(conversationId && picked.includes(conversationId) ? conversationId : picked[0]!);
     } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
@@ -388,6 +404,10 @@ export function ShareStep({ provider, item, conversationId, onDone, onBack }: { 
         <div className="xcard-top"><span className="src-ico"><ProviderIcon provider={provider} size={20} /></span>
           <div style={{ minWidth: 0 }}><b className="ellipsis" style={{ display: 'block' }}><DirBadge out={item.box === 'sent'} /> {item.subject || t('mail.noSubject')}</b><span className="small muted">{who(item.box === 'sent' ? item.to[0] : item.from)} · {fmtDate(item.date)}{item.hasAttachments ? ' · 📎' : ''}</span></div></div>
       </div>
+      {!all && item.threadId && <div className="ch-seg" role="radiogroup">
+        {[false, true].map((x) => <button key={String(x)} type="button" role="radio" aria-checked={whole === x} className={whole === x ? 'is-on' : ''} onClick={() => setWhole(x)}>{t(x ? 'ch.untilHere' : 'ch.justThis')}</button>)}
+      </div>}
+      {whole && <p className="hint">{t('ch.threadSees')}</p>}
       <ChatPicker picked={picked} setPicked={setPicked} />
       <textarea className="input" rows={3} maxLength={4000} placeholder={t('mail.commentPh')} value={comment} onChange={(e) => setComment(e.target.value)} />
       <WhoSees picked={picked} />
@@ -408,6 +428,49 @@ export function MailPickDialog({ conversationId, onClose }: { conversationId?: s
       {!list && (error ? <div className="error">{error}</div> : <div className="muted">{t('common.loading')}</div>)}
       {list && !pick && <MailBrowser connections={list} compact pickLabel={conversationId ? t('mail.pickHere') : t('mail.bring')} onPick={(provider, item) => setPick({ provider, item })} />}
       {pick && <ShareStep {...pick} conversationId={conversationId} onBack={() => setPick(null)} onDone={(id) => { onClose(); if (id !== conversationId) navigate(`/c/${id}`); }} />}
+    </Modal>
+  );
+}
+
+/** Llevar al chat un correo o su hilo, desde la conversación (Canales.tsx). */
+export const openMailShare = (p: { provider: MailProvider; item: MailListItemDTO; conversationId?: string; whole?: boolean }) => openDialog((close) => (
+  <Modal title={t('mail.shareTitle')} onClose={close}><ShareStep {...p} onBack={close} onDone={(id) => { close(); if (id !== p.conversationId) navigate(`/c/${id}`); }} /></Modal>
+));
+/** El correo tal como llegó, en vivo. */
+export const openMailOriginal = (provider: MailProvider, id: string, subject: string) => openDialog((close) => <MailOriginal provider={provider} id={id} subject={subject} onClose={close} />);
+function MailOriginal({ provider, id, subject, onClose }: { provider: MailProvider; id: string; subject: string; onClose: () => void }) {
+  const [m, setM] = useState<MailMessageDTO | null>(null), [html, setHtml] = useState<string | null | undefined>(undefined), [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    previewOf(provider, id).then((x) => live && setM(x)).catch((e) => live && setError(errorText(e)));
+    liveHtmlOf(provider, id).then((h) => live && setHtml(h)).catch(() => live && setHtml(null));
+    return () => { live = false; };
+  }, [provider, id]);
+  // Las imágenes pegadas ya se ven dentro del correo; sin su diseño, van con los demás archivos.
+  const files = useMemo(() => (m?.attachments ?? []).flatMap((f, n) => (f.inline && html ? [] : [{ name: f.name, type: f.contentType, size: f.size, path: client.mailFilePath(provider, id, n) }])), [m, html]);
+  return (
+    <Modal title={m?.subject || subject || t('mail.noSubject')} onClose={onClose}>
+      {m && <MailMeta from={m.from} to={m.to} cc={m.cc} bcc={m.bcc} date={m.date} provider={provider} />}
+      {error && <div className="error">{error}</div>}
+      {!error && (html ? <MailHtml html={html} maxHeight={560} /> : <div className="mail-body" aria-busy={!m || html === undefined}>{m && html !== undefined ? <MailText text={m.body || t('mail.noBody')} /> : t('common.loading')}</div>)}
+      {files.length > 0 && <FilesIn id={id} files={files} />}
+      <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t('common.close')}</button></div>
+    </Modal>
+  );
+}
+/** Poner a mano un hilo en un chat: solo lo ve quien lo pone. */
+export const openMailLink = (conversationId: string) => openDialog((close) => <MailLinkDialog conversationId={conversationId} onClose={close} />);
+function MailLinkDialog({ conversationId, onClose }: { conversationId: string; onClose: () => void }) {
+  const { list, error } = useMailConnections();
+  const pick = (provider: MailProvider, item: MailListItemDTO) => {
+    if (!item.threadId) return;
+    void changed(client.linkMailThread(conversationId, { provider, threadId: item.threadId, state: 'linked' })).then(() => { toast(t('ch.linked')); onClose(); }).catch((e) => toast(errorText(e)));
+  };
+  return (
+    <Modal title={t('ch.link')} onClose={onClose}>
+      <p className="hint">{t('ch.linkHow')}</p>
+      {!list && (error ? <div className="error">{error}</div> : <div className="muted">{t('common.loading')}</div>)}
+      {list && <MailBrowser connections={list} compact pickLabel={t('ch.linkPick')} onPick={pick} />}
     </Modal>
   );
 }
@@ -442,16 +505,7 @@ function useSharedMail(id: string) {
   useEffect(() => { if (!email) client.loadSharedMail(id).catch(() => setMissing(true)); }, [id, !!email]);
   return { email, missing };
 }
-async function openAttachment(emailId: string, a: { id: string; name: string; contentType: string }) {
-  const w = /^(image\/|application\/pdf)/.test(a.contentType) ? window.open('', '_blank') : null;
-  try {
-    const blob = await client.fetchBlob(client.mailAttachmentPath(emailId, a.id));
-    const url = URL.createObjectURL(blob);
-    if (w) w.location.href = url;
-    else { const l = document.createElement('a'); l.href = url; l.download = a.name; l.click(); }
-    setTimeout(() => URL.revokeObjectURL(url), 60_000);
-  } catch (e) { w?.close(); toast(errorText(e)); }
-}
+const openAttachment = (emailId: string, a: { id: string; name: string; contentType: string }) => openRemoteFile(client.mailAttachmentPath(emailId, a.id), a.name, a.contentType);
 
 export function MailStatus({ email }: { email: SharedMailDTO }) {
   const d = useClient((s) => s.data)!;
@@ -673,20 +727,20 @@ export function MailCard({ emailId, banner, onIssue }: { emailId: string; banner
       <div className="mail-card-top">
         <span className="src-ico"><SrcIcon provider={email.provider} size={22} /></span>
         <div style={{ minWidth: 0 }}>
-          <div className="mail-card-kind"><DirBadge out={email.direction === 'out'} /> {t(email.direction === 'out' ? 'mail.kind.out' : 'mail.kind.in', { name: LABEL[email.provider] })}</div>
-          <button className="mail-card-title" onClick={() => open('read')}>{email.subject || t('mail.noSubject')}</button>
+          <div className="mail-card-kind"><DirBadge out={email.direction === 'out'} /> {email.thread ? t('ch.threadKind', { name: LABEL[email.provider] }) : t(email.direction === 'out' ? 'mail.kind.out' : 'mail.kind.in', { name: LABEL[email.provider] })}</div>
+          <button className="mail-card-title" onClick={() => open('read')}>{cleanSubject(email.subject) || t('mail.noSubject')}</button>
           <div className="small muted ellipsis">{email.direction === 'out' ? `${t('mail.toShort')} ` : ''}{who(other)}{other?.name ? ` · ${other.email}` : ''} · {fmtDate(email.sentAt)}</div>
         </div>
       </div>
-      {peek
+      {email.thread ? <ThreadInCard email={email} /> : peek
         ? html ? <MailHtml html={html} maxHeight={460} />
           : <div className="mail-peek" aria-busy={!email.full || html === undefined}>{email.full ? (email.body ? <MailText text={email.body} /> : t('mail.noBody')) : `${mailSnippet(email.snippet)}…`}</div>
         : <button className="mail-card-snip" onClick={() => setPeek(true)}>{mailSnippet(email.snippet) || t('mail.noBody')}</button>}
-      <div className="mail-peek-bar">
+      {!email.thread && <div className="mail-peek-bar">
         <button className="link-btn small" aria-expanded={peek} onClick={() => setPeek((v) => !v)}>{peek ? `▴ ${t('mail.peekHide')}` : `▾ ${t('mail.peek')}`}</button>
         {peek && <button className="link-btn small" onClick={() => open('read')}>⤢ {t('mail.peekPanel')}</button>}
-      </div>
-      {!!email.attachments.length && (
+      </div>}
+      {!email.thread && !!email.attachments.length && (
         <div className="att-chips">
           {email.attachments.slice(0, 4).map((a) => <button key={a.id} className="file-chip" title={t('mail.openAttachment')} onClick={() => void openAttachment(email.id, a)}>📎 {a.name} · {kb(a.size)}</button>)}
           {email.attachments.length > 4 && <button className="file-chip" onClick={() => open('read')}>+{email.attachments.length - 4}</button>}
@@ -1022,11 +1076,11 @@ export function WaSharedRow({ m, p, onIssue, actions }: { m: MessageDTO; p: WaSh
 
 type WaShareMsg = { id: string; body: string; author: string | null; fromMe: boolean; sentAt?: string };
 /** Llevar uno o varios mensajes de WhatsApp (del mismo chat, en su orden) a uno o varios chats, igual que un correo. Varios llegan en una sola tarjeta. */
-export function WaShareDialog({ accountId, jid, message, messages, chatName, isGroup, onClose, onDone }: { accountId: string; jid: string; message?: WaShareMsg; messages?: WaShareMsg[]; chatName: string; isGroup?: boolean; onClose: () => void; onDone?: () => void }) {
+export function WaShareDialog({ accountId, jid, message, messages, chatName, isGroup, conversationId, onClose, onDone }: { accountId: string; jid: string; message?: WaShareMsg; messages?: WaShareMsg[]; chatName: string; isGroup?: boolean; /** El chat que ya viene escogido. */ conversationId?: string; onClose: () => void; onDone?: () => void }) {
   const d = useClient((s) => s.data)!;
   const list = messages ?? (message ? [message] : []);
   const many = list.length > 1;
-  const [picked, setPicked] = useState<string[]>([]);
+  const [picked, setPicked] = useState<string[]>(conversationId ? [conversationId] : []);
   const [comment, setComment] = useState('');
   const [busy, setBusy] = useState(false);
   const share = async () => {
@@ -1059,6 +1113,10 @@ export function WaShareDialog({ accountId, jid, message, messages, chatName, isG
     </Modal>
   );
 }
+
+/** Llevar al chat un mensaje de WhatsApp, desde la conversación (Canales.tsx). Si ese chat se bloquea, la ventana se cierra. */
+export const openWaShare = (p: { accountId: string; jid: string; name: string; isGroup: boolean; message: WaShareMsg; conversationId?: string }) =>
+  openWaDialog(p, (close) => <WaShareDialog accountId={p.accountId} jid={p.jid} chatName={p.name} isGroup={p.isGroup} message={p.message} conversationId={p.conversationId} onClose={close} />);
 
 /** Hoy: invitación a conectar el correo. Solo si nadie está conectado; se cierra con ✕ y no vuelve. */
 const NUDGE_KEY = 'chaggu:mail-nudge-off';

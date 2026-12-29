@@ -7,12 +7,12 @@ const state = vi.hoisted(() => {
   vi.stubGlobal('document', { documentElement: {}, addEventListener: () => {} });
   return { data: { me: { id: 'ana', primaryOrgId: 'o1' }, people: [{ id: 'ana', name: 'Ana', orgId: 'o1', kind: 'human' }], organizations: [{ id: 'o1', name: 'Ana SAS' }], conversations: [] as unknown[], workspaces: [], features: {}, preferences: {} }, communities: {}, conversations: {}, events: {}, issues: {}, scheduled: [] };
 });
-vi.mock('../src/app-client.ts', () => ({ client: { getState: () => state, subscribe: () => () => {} }, platform: 'web', isDesktop: false, apiUrl: (p: string) => p, onOtherAccount: () => {}, useClient: (pick: (s: unknown) => unknown) => pick(state) }));
+vi.mock('../src/app-client.ts', () => ({ client: { getState: () => state, subscribe: () => () => {}, subscribeWaPrivacy: () => {} }, platform: 'web', isDesktop: false, apiUrl: (p: string) => p, onOtherAccount: () => {}, useClient: (pick: (s: unknown) => unknown) => pick(state) }));
 vi.mock('../src/router.ts', () => ({ navigate: vi.fn(), asset: (p: string) => p, useRoute: () => '/' }));
 vi.mock('../src/actions.tsx', () => ({ openDialog: vi.fn(), openCard: vi.fn(), mutedText: () => null, soundName: () => '', muteOptions: () => [], soundMenu: () => [], unmute: vi.fn() }));
 vi.mock('../src/call.ts', () => ({ startCall: vi.fn() }));
 vi.mock('../src/minute-clock.ts', () => ({ useMinuteClock: () => 0 }));
-for (const [file, names] of Object.entries({ 'later.tsx': 'AddMembersDialog ConversationIssues EventRow IntegrationsPanel IssueDrawer IssueRow NewIssueDialog PersonalChatDialog newEvent openCompany openGroupAccess', 'screens/InboxList.tsx': 'RowAvatar', 'screens/PhotoCrop.tsx': 'PhotoCropDialog pickImage', 'screens/Profile.tsx': 'openProfile' })) vi.doMock(`../src/${file}`, () => Object.fromEntries(names.split(' ').map((n) => [n, () => null])));
+for (const [file, names] of Object.entries({ 'later.tsx': 'AddMembersDialog ConversationIssues EventRow IntegrationsPanel IssueDrawer IssueRow NewIssueDialog PersonalChatDialog newEvent openCompany openGroupAccess', 'screens/InboxList.tsx': 'RowAvatar', 'screens/PhotoCrop.tsx': 'PhotoCropDialog pickImage', 'screens/Profile.tsx': 'openProfile', 'screens/CanalesFicha.tsx': 'GroupChannels PersonChannels useWriteTo' })) vi.doMock(`../src/${file}`, () => Object.fromEntries(names.split(' ').map((n) => [n, () => null])));
 
 const { ChatInfo } = await import('../src/screens/Info.tsx');
 const { setLang, t } = await import('../src/i18n.ts');

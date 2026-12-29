@@ -65,8 +65,8 @@ function downloadPdf(blob: Blob, name: string) {
   try { link.click(); } finally { link.remove(); window.setTimeout(() => URL.revokeObjectURL(url), 30_000); }
 }
 
-export default function PdfSheet({ a, office, startSigning = false, onClose }: {
-  a: AttachmentDTO; office?: { original: AttachmentDTO }; startSigning?: boolean; onClose: () => void;
+export default function PdfSheet({ a, office, startSigning = false, plain, onClose }: {
+  a: AttachmentDTO; office?: { original: AttachmentDTO }; startSigning?: boolean; /** No está en chaggu: solo se lee. */ plain?: boolean; onClose: () => void;
 }) {
   const isOffice = !!office;
   const [conversion, setConversion] = useState<{ blob: Blob; sha256: string } | null>(null);
@@ -115,7 +115,7 @@ export default function PdfSheet({ a, office, startSigning = false, onClose }: {
         if (alive) setLoadError(e?.name === 'PasswordException' ? t('sign.encrypted') : errorText(e) || t('sign.cantOpen'));
       }
     })();
-    if (!isOffice) client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
+    if (!isOffice && !plain) client.signInfo(a.id).then((i) => alive && setInfo(i)).catch(() => {});
     return () => { alive = false; void task?.destroy(); };
   }, [a.id, a.url, isOffice]);
 
@@ -310,7 +310,7 @@ export default function PdfSheet({ a, office, startSigning = false, onClose }: {
               <span>{t('sign.downloadPdf')}</span><span aria-hidden>⤓ PDF</span>
             </button>)
           : <button className="icon-btn" aria-label={t('att.download')} onClick={() => void downloadAttachment(a)}>⤓</button>}
-        {!signing && !loadError && <button className="btn accent small" disabled={!doc || !!info?.encrypted} onClick={() => setSigning(true)}>✍️ {t('sign.sign')}</button>}
+        {!signing && !loadError && !plain && <button className="btn accent small" disabled={!doc || !!info?.encrypted} onClick={() => setSigning(true)}>✍️ {t('sign.sign')}</button>}
       </div>
 
       {office && doc && (

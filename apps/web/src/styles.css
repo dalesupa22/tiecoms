@@ -179,6 +179,8 @@ a:hover { color: var(--accent-ink); }
 /* ---------- Marca de empresa y avatares ---------- */
 .mark { display: grid; place-items: center; font-weight: 800; flex: none; border-radius: 8px; }
 .avatar { display: grid; place-items: center; font-weight: 700; flex: none; border-radius: 99px; position: relative; }
+/* Ya no trabaja en su empresa (CH140): en gris en todas partes, sin perder quién es. */
+.avatar.is-left { filter: grayscale(1); opacity: .58; }
 .avatar .badge {
   position: absolute; right: -3px; bottom: -3px; font-size: 8px; font-weight: 800; border-radius: 5px; padding: 1px 3px; border: 1.5px solid var(--card);
 }
@@ -1190,6 +1192,9 @@ select.link-act { appearance: none; padding-right: 10px; }
 }
 /* No molestar todas las noches: aviso a quien escribe */
 .sleep-notice { display: flex; align-items: center; gap: 8px; border: 1px solid var(--violet-line); background: var(--violet-bg); color: var(--violet-ink); border-radius: 10px; padding: 7px 12px; margin-bottom: 6px; font-size: 13px; font-weight: 600; flex-wrap: wrap; }
+/* Su empresa le cerró la cuenta: lo que se escriba ahí ya no lo lee nadie. En el celular el botón va debajo: a la derecha lo tapa el de gg. */
+.sleep-notice.is-left { border-color: var(--line); background: rgb(var(--ink-rgb) / .05); color: var(--ink-2); } .sleep-notice.is-left > svg { flex: none; }
+@media (max-width: 860px) { .sleep-notice.is-left > .grow { flex: 1 1 calc(100% - 30px); } .sleep-notice.is-left > .btn { margin-left: 24px; } }
 
 /* Tamaño del texto (Ajustes): --ui-zoom lo pone text-size.ts */
 .side, .main, .modal { zoom: var(--ui-zoom, 1); }
@@ -1339,14 +1344,16 @@ select.link-act { appearance: none; padding-right: 10px; }
 .c-yellow { --tp-bg: #f8edc5; --tp-ink: #7a5a06; }
 .c-gray { --tp-bg: var(--paper-3); --tp-ink: var(--muted); }
 .c-plain { --tp-bg: var(--card); --tp-ink: var(--ink-2); }
-.topic-dock { display: flex; gap: 4px; align-items: flex-start; overflow-x: auto; scrollbar-width: none; padding: 0 12px; height: 38px; flex: none; border-bottom: 1px solid var(--line); background: var(--paper-2); -webkit-mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); mask-image: linear-gradient(90deg, #000 calc(100% - 24px), transparent); }
+/* «Todo» y «General» quedan fijos y los temas se corren al lado. Lo que no cabe entero no se ve a la mitad: está en el botón del final. */
+.topic-tabs { display: flex; align-items: center; gap: 4px; flex: 1; min-width: 0; }
+.topic-dock { display: flex; gap: 4px; align-items: center; flex: 0 1 auto; min-width: 0; height: 26px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
 .topic-dock::-webkit-scrollbar { display: none; }
+.topic-dock > .topic-flag { max-width: 100%; }
+.topic-flag.is-cut:not(:focus-visible) { opacity: 0; pointer-events: none; transition: none; }
+.topic-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .topic-flag { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 26px; padding: 0 18px 0 11px; border: 0; cursor: pointer; font: inherit; font-size: 12.5px; font-weight: 600; white-space: nowrap;
   background: var(--tp-bg); color: var(--tp-ink); clip-path: polygon(0 0, calc(100% - 9px) 0, 100% 50%, calc(100% - 9px) 100%, 0 100%);
-  box-shadow: inset 5px 0 0 color-mix(in srgb, var(--tp-ink) 22%, transparent); transition: height .15s ease, transform .15s ease; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
-.topic-flag:hover { height: 30px; }
-.topic-flag.is-on { height: 36px; }
-.topic-flag.is-new { color: var(--muted); font-weight: 500; }
+  box-shadow: inset 5px 0 0 color-mix(in srgb, var(--tp-ink) 22%, transparent); transition: opacity .12s ease, transform .15s ease; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 .topic-flag.c-plain { box-shadow: inset 5px 0 0 var(--line); }
 .topic-count { font-size: 11px; font-weight: 700; opacity: .7; }
 .topic-tag { display: inline-flex; align-items: center; gap: 3px; border: 0; font: inherit; font-size: 11px; font-weight: 600; padding: 1px 8px; border-radius: 8px; background: var(--tp-bg); color: var(--tp-ink); white-space: nowrap; }
@@ -1354,7 +1361,7 @@ button.topic-tag { cursor: pointer; }
 button.topic-tag:hover { filter: brightness(.96); }
 .topic-by { font-size: 11px; color: var(--faint); }
 .msg-meta.is-topic-only { margin: 2px 0 0; }
-.topic-empty { margin: 32px auto; max-width: 340px; text-align: center; color: var(--muted); font-size: 14px; }
+.topic-empty { margin: 32px auto; max-width: 340px; text-align: center; color: var(--muted); font-size: 14px; } .topic-empty-do { justify-content: center; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 .topic-pick { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 0; }
 .topic-pick-icon { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); font-size: 18px; cursor: pointer; }
 .topic-pick-icon.is-on { border-color: var(--ink); background: var(--surface); }
@@ -1362,7 +1369,7 @@ button.topic-tag:hover { filter: brightness(.96); }
 .topic-swatch.is-on { border-color: var(--ink); }
 .topic-preview { margin: 14px 0 6px; }
 .topic-preview .topic-flag { cursor: default; }
-@media (max-width: 520px) { .topic-dock { padding: 0 8px; } .topic-flag { font-size: 12px; } }
+@media (max-width: 520px) { .topic-flag { font-size: 12px; } }
 .issue-topic { margin-right: 6px; vertical-align: 1px; }
 .topic-x { border: 0; background: transparent; color: inherit; font: inherit; font-size: 13px; line-height: 1; padding: 0 0 0 4px; cursor: pointer; opacity: .6; }
 .topic-x:hover { opacity: 1; }
@@ -1929,9 +1936,9 @@ body.is-resizing-row, body.is-resizing-row * { cursor: row-resize !important; us
 @container (max-width: 380px) { .conv-head .head-call-video { display: none; } }
 @container (max-width: 380px) { .conv-head .zoom-pill { display: none; } }
 @container (max-width: 300px) { .conv-head .head-keep:first-of-type { display: none; } }
-/* «General» y «Todo» compactas (solo ícono si no están elegidas). */
-.topic-flag.is-compact { padding-inline: 10px; }
-.topic-flag.is-compact:not(.is-on) { min-width: 0; }
+/* «Todo» es el chat entero, no un tema: por eso no tiene forma de banderita. */
+.topic-view { flex: none; height: 26px; padding: 0 11px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 600 12.5px/1 var(--sans); white-space: nowrap; cursor: pointer; }
+.topic-view:hover { background: rgb(var(--ink-rgb) / .06); }
 /* Reordenar temas arrastrando. */
 .topic-flag[draggable="true"] { cursor: grab; }
 .topic-flag.is-dragging { opacity: 0.45; }

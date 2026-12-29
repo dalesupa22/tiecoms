@@ -322,6 +322,7 @@ export async function listChatMessages(userId: string, accountId: string, jid: s
   );
   const messages: WaMessageDTO[] = rows.reverse().map((r) => ({
     id: r.id, fromMe: r.from_me, author: r.from_me ? null : (r.author_name ?? r.who_name ?? phoneLabel(r.who_pn)),
+    ...(!r.from_me && jid.endsWith('@g.us') && /^\d{6,15}@/.test(r.who_pn ?? '') ? { authorPhone: r.who_pn.split('@')[0] as string } : {}),
     kind: r.kind, body: r.body, media:waMediaDTO(r), sentAt: new Date(r.sent_at).toISOString(),
     ...(r.reactions ? { reactions: Object.values(r.reactions as Record<string, { emoji: string; name: string }>) } : {}),
   }));

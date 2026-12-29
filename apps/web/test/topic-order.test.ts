@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { TOPIC_ALL, filterForEntry, filterForMessage, firstPendingIn, nextTopicWithPending, orderTopicsForDock, pendingInView, topicUnreadCounts } from '../src/topic-order.ts';
+import { TOPIC_ALL, filterForEntry, filterForMessage, nextTopicWithPending, orderTopicsForDock, pendingInView, pendingSeqs, topicUnreadCounts, withoutLeft } from '../src/topic-order.ts';
 
 const tp = (id: string, position: number, archivedAt: string | null = null) => ({ id, position, archivedAt });
 // Orden guardado (arrastre): C, A, D, B. Llegan desordenados a propósito.
@@ -14,12 +14,17 @@ describe('orden de la fila de temas', () => {
   it('con no leídos: primero esos (en el orden guardado, no por hora) y luego el resto', () => {
     expect(ids(orderTopicsForDock(topics, { B: 2, A: 5 }))).toEqual(['A', 'B', 'C', 'D']);
     expect(ids(orderTopicsForDock(topics, { D: 1 }))).toEqual(['D', 'C', 'A', 'B']);
-    // «General» ('') no entra en esta lista: va siempre primera y «Todo» segunda, fuera de ella.
+    // «General» ('') no entra en esta lista: va siempre segunda y «Todo» primera, fuera de ella.
     expect(ids(orderTopicsForDock(topics, { '': 3, X: 4 }))).toEqual(['C', 'A', 'D', 'B']);
   });
   it('al leerse, el tema vuelve a su lugar', () => {
     expect(ids(orderTopicsForDock(topics, { B: 1 }))).toEqual(['B', 'C', 'A', 'D']);
     expect(ids(orderTopicsForDock(topics, { B: 0 }))).toEqual(['C', 'A', 'D', 'B']);
+  });
+  it('el que estoy leyendo no se va de su puesto al quedar al día: se perdería de vista', () => {
+    expect(ids(orderTopicsForDock(topics, {}, 'B'))).toEqual(['B', 'C', 'A', 'D']);
+    expect(ids(orderTopicsForDock(topics, { A: 2 }, 'B'))).toEqual(['A', 'B', 'C', 'D']);
+    expect(ids(orderTopicsForDock(topics, { A: 2 }, 'X'))).toEqual(['A', 'C', 'D', 'B']);
   });
   it('nunca repite un tema aunque venga dos veces', () => {
     const dup = [...topics, tp('A', 9), tp('C', 0)];
@@ -89,17 +94,29 @@ describe('CH028: pendientes en la vista y siguiente tema', () => {
     expect(nextTopicWithPending(dock, { '': 5 }, 'D')).toEqual({ id: '', n: 5 });
     expect(nextTopicWithPending(dock, { A: 1 }, '')).toEqual({ id: 'A', n: 1 });
   });
-  it('sin sugerencia si aún hay pendientes aquí, si veo «Todo» o si no queda nada', () => {
-    expect(nextTopicWithPending(dock, { A: 1, D: 4 }, 'A')).toBeNull();
+  it('sin sugerencia si solo falta lo de aquí, si veo «Todo» o si no queda nada', () => {
+    expect(nextTopicWithPending(dock, { A: 1 }, 'A')).toBeNull();
     expect(nextTopicWithPending(dock, { D: 4 }, TOPIC_ALL)).toBeNull();
     expect(nextTopicWithPending(dock, {}, 'A')).toBeNull();
   });
-  it('primer pendiente de un tema, sin contar lo ya visto ni lo mío', () => {
+  it('aunque falte algo aquí, dice que otro tema también tiene: antes proponía irse a otro chat', () => {
+    expect(nextTopicWithPending(dock, { A: 1, D: 4 }, 'A')).toEqual({ id: 'D', n: 4 });
+  });
+  it('lo que falta por leer de un tema, de General o del chat entero, sin lo ya visto ni lo mío', () => {
     const active = new Set(['A', 'B']);
-    const ms = [msg(2, 'A', 'danny'), msg(3, 'B'), msg(4, 'A'), msg(5, 'A'), msg(6, null)];
-    expect(firstPendingIn(ms, 1, 'danny', active, 'A')).toBe(4);
-    expect(firstPendingIn(ms, 1, 'danny', active, 'A', new Set([4]))).toBe(5);
-    expect(firstPendingIn(ms, 1, 'danny', active, '')).toBe(6);
-    expect(firstPendingIn(ms, 6, 'danny', active, 'A')).toBeNull();
+    const ms = [msg(2, 'A', 'danny'), msg(3, 'B'), msg(4, 'A'), msg(5, 'A'), msg(6, null), msg(7, 'X')];
+    expect(pendingSeqs(ms, 1, 'danny', active, 'A')).toEqual([4, 5]);
+    expect(pendingSeqs(ms, 1, 'danny', active, 'A', new Set([4]))).toEqual([5]);
+    expect(pendingSeqs(ms, 1, 'danny', active, '')).toEqual([6, 7]);
+    expect(pendingSeqs(ms, 1, 'danny', active, TOPIC_ALL)).toEqual([3, 4, 5, 6, 7]);
+    expect(pendingSeqs(ms, 7, 'danny', active, 'A')).toEqual([]);
+  });
+  it('un tema que dejé con algo sin leer no se vuelve a proponer, salvo que le llegue algo más', () => {
+    const unread = { A: 3, D: 1 }, newest = (view: string) => ({ A: 9, D: 12 })[view];
+    expect(withoutLeft(unread, {}, newest)).toBe(unread);
+    expect(withoutLeft(unread, { A: 9 }, newest)).toEqual({ D: 1 });
+    expect(withoutLeft(unread, { A: 7 }, newest)).toEqual(unread);
+    // Así «Siguiente» no va y vuelve entre dos temas: cuando ya pasó por los dos, sigue con el otro chat.
+    expect(nextTopicWithPending(dock, withoutLeft(unread, { A: 9, D: 12 }, newest), 'D')).toBeNull();
   });
 });

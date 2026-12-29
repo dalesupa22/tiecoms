@@ -8,6 +8,7 @@
  */
 import { z } from 'zod';
 import type { DriveFileDTO } from './drive.ts';
+import type { MailBubble, MailSign } from './mail-chat.ts';
 import { ORG_CONTACTS_MAX, OrgContactInput, OrgOfferInput, SHOW_OFFERS_MAX, ShowcaseInput, type OrgContactDTO, type OrgDocumentDTO, type OrgOfferDTO, type ShowPhotoDTO } from './showcase.ts';
 import { AskInput, AskKind, PollInput, type AnonAliasDTO, type AskDTO, type CommunityAccess, type CommunityCardDTO, type CommunityInfoDTO, type PendingAskDTO, type PollDTO, type SocialAccountEvent } from './social.ts';
 
@@ -511,7 +512,11 @@ export interface PersonDTO {
   avatarUrl?: string | null;
   /** Horario de descanso de la persona (solo si lo tiene encendido): a quien escribe se le avisa que no le sonará. */
   sleep?: { start: string; end: string; tz: string } | null;
+  /** Ya no trabaja en su empresa. null o ausente: sigue ahí. */
+  left?: LeftDTO | null;
 }
+/** Desde cuándo y cómo se sabe: `company`, su empresa le cerró la cuenta; `me`, lo marqué yo y solo yo lo veo (left.ts). */
+export interface LeftDTO { at: string; by: 'company' | 'me' }
 
 export interface WorkspaceDTO {
   id: string;
@@ -1027,9 +1032,11 @@ export type MailProvider = z.infer<typeof MailProvider>;
 export interface MailConnectionDTO {
   provider: MailProvider; label: 'Gmail' | 'Outlook'; available: boolean; unavailableReason: string | null;
   status: 'none' | 'active' | 'reconnect'; accountEmail: string | null;
+  /** Todas las cuentas de ese proveedor, de la más antigua a la más nueva. status y accountEmail son los de la que se usa por defecto. */
+  accounts?: { id: string; email: string | null; status: 'active' | 'reconnect' }[];
 }
 export interface MailAddressDTO { name: string | null; email: string }
-export interface MailAttachmentInfoDTO { id: string; name: string; size: number; contentType: string }
+export interface MailAttachmentInfoDTO { id: string; name: string; size: number; contentType: string; /** Una imagen pegada en el texto, no un archivo adjunto. */ inline?: true; /** Su puesto en el correo, para pedirlo. Solo viene en los hilos. */ n?: number }
 /** Fila de la lista (en vivo, no se guarda). */
 export interface MailListItemDTO {
   provider: MailProvider; id: string; threadId: string | null; from: MailAddressDTO | null; to: MailAddressDTO[];
@@ -1052,9 +1059,188 @@ export const MailPinInput = z.object({
 });
 export type MailPinInputDTO = z.input<typeof MailPinInput>;
 /** Correo completo leído en vivo (vista previa antes de compartir). */
-export interface MailMessageDTO extends MailListItemDTO { cc: MailAddressDTO[]; body: string; attachments: MailAttachmentInfoDTO[] }
+export interface MailMessageDTO extends MailListItemDTO { cc: MailAddressDTO[]; /** A quién le mandé copia oculta. Solo viene en los míos. */ bcc?: MailAddressDTO[]; body: string; attachments: MailAttachmentInfoDTO[] }
+// Hilos como chat (CH140): lo hablado por correo con una persona o un grupo. Se lee en vivo y no se guarda.
+/** Un hilo en la lista. `mails` es null cuando el proveedor no lo dice sin abrirlo (Outlook). */
+export interface MailThreadDTO {
+  provider: MailProvider; id: string; accountEmail: string | null; subject: string; mails: number | null; people: MailAddressDTO[];
+  last: { from: MailAddressDTO | null; mine: boolean; /** Lo escribió alguien de mi empresa. */ ours: boolean; snippet: string; at: string }; unread: boolean;
+  /** Lo último es de afuera, va dirigido a mí o a alguien de mi empresa y nadie ha respondido (people.ts). */
+  owed: boolean;
+  /** Lo puso a mano en este chat (no salió por las direcciones). */
+  linked?: boolean;
+  /** Nadie lo escribió: lo manda un sistema o es publicidad. No espera respuesta. */
+  auto?: boolean;
+}
+export interface MailThreadListDTO {
+  threads: MailThreadDTO[]; next: string | null;
+  /** Buzones que no respondieron esta vez: lo que se ve puede estar incompleto. */
+  failed: { provider: MailProvider; email: string | null; code: string }[];
+  /** Cuentas conectadas que se consultaron. 0 = no hay correo conectado. */
+  accounts: number;
+  /** De cuántas personas del chat (sin contarme) hay correo guardado. */
+  known: number; others: number;
+  /** Direcciones de esos hilos que ya no existen: un correo rebotó y no han vuelto a escribir desde ahí. */
+  bounced?: { email: string; at: string }[];
+}
+export interface MailThreadItemDTO extends MailBubble<MailAttachmentInfoDTO> { /** Lo escribí yo. */ mine: boolean; /** Lo escribió alguien de mi empresa. */ ours: boolean; /** A quién le mandé copia oculta: solo lo sé yo, y no va cuando el hilo se lleva a un chat. */ bcc?: MailAddressDTO[] }
+export interface MailThreadFullDTO {
+  provider: MailProvider; id: string; accountEmail: string | null; subject: string; mails: number; people: MailAddressDTO[]; items: MailThreadItemDTO[];
+  /** Solo vienen los más recientes: el hilo es más largo. */
+  cut: boolean;
+  /** A quién le llega lo que se responda aquí, y con qué asunto. null = no hay a quién. */
+  reply: { to: MailAddressDTO[]; cc: MailAddressDTO[]; subject: string } | null;
+  /** El correo más reciente (para llevar el hilo al chat). */
+  lastId: string;
+  /** Lo último es de afuera y nadie ha respondido. */
+  owed: boolean;
+  /** El cargo y el teléfono con que firma cada quien, por su correo. Solo para quien mira: no va cuando el hilo se lleva a un chat. */
+  signs?: Record<string, MailSign>;
+  /** Se reconoció a alguien de chaggu en este hilo y quedó en mi libreta: hay que volver a leerla. */
+  met?: boolean;
+}
+/** Lo que pesan entre todos los adjuntos de un correo que sale de chaggu. Es lo que dejan Gmail y casi todos los que lo reciben. */
+export const MAX_MAIL_FILES_BYTES = 25 * 1024 * 1024;
+export const MAX_MAIL_FILES = 20;
+const MailTo = (max: number) => z.array(z.email().max(254)).max(max);
+/** Con qué nombre va cada quien: el mismo que se mostró antes de enviar. De quien no venga, el que firma en el hilo o el de mi libreta. */
+const MailNames = z.record(z.string().max(254), z.string().max(200).transform((x) => x.replace(/[\x00-\x1f\x7f]+/g, ' ').trim())).refine((x) => Object.keys(x).length <= 150).default({});
+/**
+ * Responder en un hilo. recipients: a quiénes se le mostró que iba el hilo. Si ya no coincide (alguien entró o salió), no sale: 409
+ * recipients_changed. `to` y `cc`: solo si cambié a quién le llega; sin ellos, a todos los del hilo. Con archivos, va como formulario:
+ * `mail` es esto en JSON y cada `file`, un adjunto; entonces puede ir sin texto.
+ */
+export const MailThreadReplyInput = z.object({ body: z.string().trim().max(20000), recipients: z.array(z.string().max(254)).min(1).max(200), to: MailTo(50).min(1).optional(), cc: MailTo(50).optional(), bcc: MailTo(50).default([]), names: MailNames });
+/** Un correo nuevo para alguien, desde una de mis cuentas. Los archivos, como al responder. */
+export const MailNewInput = z.object({ provider: MailProvider, account: z.uuid().optional(), to: MailTo(50).min(1), cc: MailTo(50).default([]), bcc: MailTo(50).default([]), names: MailNames,
+  subject: z.string().max(300).transform((x) => x.replace(/[\r\n]+/g, ' ').trim()).default(''), body: z.string().trim().max(20000) });
+export const MailThreadLinkInput = z.object({ provider: MailProvider, threadId: z.string().min(1).max(500), state: z.enum(['linked', 'hidden']).nullable() });
+/**
+ * Un correo o un número de WhatsApp de alguien, en mi libreta privada. El número va con indicativo y solo dígitos. De quien no está en
+ * chaggu no hay `personId`: `outside` es la dirección por la que se le conoce, m:<correo> o w:<número>.
+ */
+export interface ContactAddressDTO { id: string; personId: string | null; outside?: string; channel: 'mail' | 'whatsapp'; address: string; label: 'work' | 'personal' }
+/** Mi libreta. `chats`: donde puse algún correo a mano. `accounts`: cuentas de correo conectadas. */
+export interface MailBookDTO { contacts: ContactAddressDTO[]; chats: string[]; accounts: number }
+export const ContactAddressInput = z.object({ personId: z.uuid().optional(), outside: z.string().max(260).regex(/^(?:m:[^\s@]+@[^\s@]+|w:[1-9]\d{7,14})$/).optional(), channel: z.enum(['mail', 'whatsapp']).default('mail'), address: z.string().trim().min(5).max(254), label: z.enum(['work', 'personal']).default('work'), rejected: z.boolean().default(false) })
+  .refine((x) => x.channel !== 'mail' || z.email().safeParse(x.address).success, { path: ['address'], message: 'Escribe un correo válido' })
+  .refine((x) => !x.personId !== !x.outside && !(x.outside && x.rejected), { path: ['personId'], message: 'Falta de quién es' });
+export type ContactAddressQuery = z.input<typeof ContactAddressInput>;
+export const ContactAddressPatch = z.object({ label: z.enum(['work', 'personal']) });
+/** `sure`: además de firmar con su nombre, escribe desde el dominio que su empresa probó. Esos quedan guardados sin preguntar. */
+export interface MailSuggestDTO { added: ContactAddressDTO[]; suggestions: MailAddressDTO[] }
+
+// La gente de una relación (CH140): una empresa, varias, o sus grupos. Se pide por canal, porque WhatsApp está en casa y el correo hay que ir a buscarlo.
+export const AroundInput = z.object({ people: z.array(z.uuid()).max(400).default([]), orgs: z.array(z.uuid()).max(30).default([]), chats: z.array(z.uuid()).max(200).default([]), page: z.string().max(8000).optional(),
+  /** Por correo, también quien no está en chaggu: alguien por sus direcciones, o toda la gente de una empresa por sus dominios. */
+  emails: z.array(z.email().max(254).transform((x) => x.toLowerCase())).max(20).default([]), domains: z.array(z.string().max(253).regex(/^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i).transform((x) => x.toLowerCase())).max(10).default([]),
+  /** Por WhatsApp, el chat con quien no está en chaggu: su número, solo dígitos. */
+  phones: z.array(z.string().regex(/^\d{7,15}$/)).max(20).default([]) });
+export type AroundQuery = z.input<typeof AroundInput>;
+/** Lo último que alguien dijo en los chats de chaggu que comparto con esa persona. `owed`: lo que espera respuesta mía en nuestro directo. */
+export type SaidDTO = MessagePreviewDTO & { conversationId: string };
+export interface PersonSaidDTO { personId: string; said: SaidDTO | null; owed: SaidDTO | null }
+/**
+ * «Ya está»: lo que alguien esperaba de mí se resolvió por otro lado (una llamada, en persona). Vale hasta `at`: si escribe algo después,
+ * vuelve a faltar. `undo`: no era eso.
+ */
+export const OwedDoneInput = z.object({ at: z.iso.datetime({ offset: true }), undo: z.boolean().default(false), of: z.discriminatedUnion('channel', [
+  z.object({ channel: z.literal('chaggu'), conversationId: z.uuid() }),
+  z.object({ channel: z.literal('whatsapp'), accountId: z.uuid(), jid: z.string().min(3).max(120) }),
+  z.object({ channel: z.literal('teams'), chatId: z.string().min(3).max(320) }),
+  z.object({ channel: z.literal('mail'), provider: MailProvider, threadId: z.string().min(1).max(500) }),
+]) });
+export type OwedDone = z.input<typeof OwedDoneInput>;
+/**
+ * Marcar para mí que alguien ya no trabaja en su empresa (`gone`), que sigue ahí (`here`: no se vuelve a preguntar por lo de antes) o
+ * quitar lo que marqué (`none`). Alguien de chaggu va por su id; quien no está, por sus correos y sus números. `at`: desde cuándo.
+ */
+export const LeftInput = z.object({ personId: z.uuid().optional(), emails: z.array(z.email().max(254)).max(20).default([]), phones: z.array(z.string().regex(/^[1-9]\d{7,14}$/)).max(20).default([]),
+  state: z.enum(['gone', 'here', 'none']), at: z.iso.datetime({ offset: true }).optional() }).refine((x) => !!x.personId || x.emails.length + x.phones.length > 0, { path: ['personId'], message: 'Falta de quién se trata' });
+export type LeftQuery = z.input<typeof LeftInput>;
+/** Alguien que está en esos correos, esté o no en chaggu. */
+export interface MailPersonDTO {
+  email: string; name: string | null; /** Quién es en chaggu, si lo sé. */ personId: string | null; /** De mi empresa. */ ours: boolean; /** En cuántos hilos está. */ threads: number;
+  /** Lo último que escribió. null: solo ha estado en copia. */
+  said: { at: string; snippet: string; subject: string; provider: MailProvider; threadId: string } | null;
+  /** No es alguien: un sistema que avisa, o publicidad. */
+  auto?: boolean;
+}
+export interface MailAroundDTO extends MailThreadListDTO { people: MailPersonDTO[]; /** Con qué correos de empresa se buscó. */ domains: string[] }
+
+// WhatsApp de una persona, un grupo o una relación (CH140, docs/WHATSAPP.md). Solo de mis cuentas, y nada marca como leído.
+export interface WaTalkDTO {
+  accountId: string; accountLabel: string; accountKind: WaKind; accountStatus: WaStatus; sendEnabled: boolean;
+  jid: string; name: string; isGroup: boolean; participants: number | null;
+  /** En un 1 a 1: su número, solo dígitos. */
+  phone: string | null; personId: string | null; unread: number;
+  last: { mine: boolean; author: string | null; kind: string; text: string; at: string } | null;
+  /** Lo último que escribió la otra persona, aunque yo ya haya contestado. null: no ha escrito, o es un grupo. */
+  heard: { at: string; text: string } | null;
+  /** Lo que escribió después de lo último mío y espera respuesta. No siempre es lo último: «¿me la mandas?» y después «gracias». Nunca en un grupo. */
+  owed: { at: string; text: string } | null;
+  /** Cuándo le mandé por aquí un enlace para entrar a chaggu, si es de lo último que se dijo. */
+  invited?: string;
+  /** Lo puse a mano en este chat. */
+  linked?: boolean;
+  /** Sus mensajes ya se copian a este chat de chaggu (o de ahí salió la invitación). */
+  copied?: boolean;
+  /** En un grupo: cuántas de estas personas están. */
+  common?: number;
+  /** Teams: la cuenta de la otra persona, para poder decir que no es suya. */
+  owner?: { id: string; email: string | null };
+  /** Teams: el mismo chat, en Teams. */
+  webUrl?: string;
+}
+/** Una cuenta mía. `ready` false: está sincronizando lo privado y todavía no se muestra nada de ella. */
+export interface WaSourceDTO { id: string; label: string; kind: WaKind; status: WaStatus; ready: boolean; sendEnabled: boolean; /** Mi número en esa cuenta, solo dígitos: dice mi indicativo. */ phone: string | null }
+/** Un número de alguien. `id` null: sale de su perfil de chaggu, no de mi libreta. */
+export interface WaNumberDTO { id: string | null; personId: string; address: string; label: 'work' | 'personal' }
+export interface WaWithDTO { accounts: WaSourceDTO[]; numbers: WaNumberDTO[]; chats: WaTalkDTO[]; /** Una persona: los grupos en común. Un grupo: los que parecen ser el mismo y todavía no puse. */ groups: WaTalkDTO[] }
+/** Con quién tengo chat de WhatsApp y en qué chats de chaggu puse alguno: para saber dónde mostrarlo sin preguntar uno por uno. */
+export interface WaBookDTO { accounts: number; people: string[]; chats: string[] }
+export const WaTalkLinkInput = z.object({ accountId: z.uuid(), jid: z.string().min(3).max(120), state: z.enum(['linked', 'hidden']).nullable() });
+export interface WaPersonDTO {
+  phone: string; name: string | null; personId: string | null; /** La empresa que yo le puse en WhatsApp, si no se sabe por chaggu. */ orgId: string | null;
+  chat: { accountId: string; jid: string } | null;
+  said: { at: string; text: string; accountId: string; jid: string; /** El grupo donde lo dijo. null: a mí. */ group: string | null } | null;
+  groups: number;
+}
+export interface WaAroundDTO { accounts: WaSourceDTO[]; people: WaPersonDTO[]; chats: WaTalkDTO[]; groups: WaTalkDTO[]; /** Mis chats con los números que le agregué a quien no está en chaggu, sea o no de esta relación. */ outside?: WaTalkDTO[]; /** Quién más parece ser de esa empresa. Solo si se pregunta por una. */ maybe?: WaMaybeDTO[] }
+/** Un contacto o un grupo de mi WhatsApp que se llama como la empresa: se pregunta si es de ella. `ref`: su número, o el jid del grupo. */
+export interface WaMaybeDTO { ref: string; accountId: string; jid: string; name: string; isGroup: boolean; participants: number | null; at: string }
+/** Un contacto o un grupo de mi WhatsApp es de esa empresa (`in`), no lo es (`out`), o se deja como estaba (null). Solo para mí. */
+export const WaOrgInput = z.object({ ref: z.string().max(120).regex(/^(?:[1-9]\d{7,14}|[\w.-]{3,100}@g\.us)$/), orgId: z.uuid(), state: z.enum(['in', 'out']).nullable() });
+export type WaOrgQuery = z.input<typeof WaOrgInput>;
+
+// Microsoft Teams como un canal más (CH140, docs/TEAMS.md). Se lee en vivo de la cuenta de trabajo de cada quien y no se guarda.
+/** Sus chats se entregan como los de WhatsApp (WaTalkDTO) y esta es su «cuenta»: hay una sola por persona. `jid` es el id del chat. */
+export const TEAMS = 'teams';
+export interface TeamsConnectionDTO { available: boolean; unavailableReason: string | null; status: 'none' | 'active' | 'reconnect'; accountEmail: string | null; displayName: string | null }
+/** Si tengo Teams, con quién tengo chat y en qué chats de chaggu puse alguno. */
+export interface TeamsBookDTO { available: boolean; status: TeamsConnectionDTO['status']; email: string | null; people: string[]; chats: string[] }
+/** Una cuenta de Teams que parece de alguien: se pregunta. `loose`: no se pudo comprobar que ese correo sea de su organización. */
+export interface TeamsAccountDTO { id: string; name: string; email: string | null; loose: boolean }
+/** Esa cuenta de Teams es de esta persona, o no lo es. Queda en mi libreta privada. */
+export const TeamsOwnerInput = z.object({ id: z.string().regex(/^[\w-]{3,80}$/).transform((x) => x.toLowerCase()), yes: z.boolean() });
+export const TeamsLinkInput = z.object({ chatId: z.string().min(3).max(320), state: z.enum(['linked', 'hidden']).nullable() });
+export const TeamsSendInput = z.object({ text: z.string().trim().min(1).max(4000) });
+export interface TeamsPersonDTO {
+  id: string; name: string | null; email: string | null; personId: string | null; /** Su chat conmigo. */ jid: string | null;
+  said: { at: string; text: string; jid: string; /** El chat de grupo donde lo dijo. null: a mí. */ group: string | null } | null;
+  groups: number;
+}
+export interface TeamsAroundDTO { people: TeamsPersonDTO[]; chats: WaTalkDTO[]; groups: WaTalkDTO[] }
+/** Un contacto de mi WhatsApp, para escogerlo sin escribir el número. */
+export interface WaContactDTO { phone: string; name: string; accountLabel: string; lastAt: string | null }
+/** Un hilo de correo dentro de una tarjeta del chat. items solo llega con full=true; last, en la tarjeta. */
+export interface SharedThreadDTO { mails: number; people: MailAddressDTO[]; count: number; last?: SharedThreadItemDTO[]; items?: SharedThreadItemDTO[] }
+export interface SharedThreadItemDTO extends MailBubble<MailAttachmentInfoDTO> { /** Del lado de quien lo llevó. */ out: boolean }
+
 export const MailListQuery = z.object({
   provider: MailProvider,
+  /** Cuál de mis cuentas de ese proveedor (MailConnectionDTO.accounts). Sin esto, la que se usa por defecto. */
+  account: z.uuid().optional(),
   box: z.enum(['inbox', 'sent', 'all']).default('inbox'),
   /** Pestaña de Recibidos: Gmail primary/promotions/updates/social/forums; Outlook focused/other. any = todas. */
   category: z.enum(['primary', 'promotions', 'updates', 'social', 'forums', 'focused', 'other', 'any']).optional(),
@@ -1071,6 +1257,8 @@ export const MailListQuery = z.object({
 export const ShareMailInput = z.object({
   provider: MailProvider,
   messageId: z.string().min(1).max(500),
+  /** Llevar todo el hilo, hasta messageId (el último que se vio). */
+  threadId: z.string().min(1).max(500).optional(),
   /** Un chat (clientes anteriores) o varios a la vez (conversationIds, hasta 10). */
   conversationId: z.uuid().optional(),
   conversationIds: z.array(z.uuid()).min(1).max(10).optional(),
@@ -1104,6 +1292,8 @@ export interface SharedMailDTO {
   issueId: string | null; commentCount: number; lastComments: SharedMailCommentDTO[]; createdAt: string;
   /** Abrir en Gmail/Outlook (solo para quien lo compartió; null para los demás y en vivo). */
   webLink?: string | null;
+  /** Se llevó el hilo entero: los demás campos son los de su último correo. */
+  thread?: SharedThreadDTO | null;
 }
 /** Responder un correo de tu buzón en vivo (sin traerlo antes a un chat). */
 export const MailLiveReplyInput = z.object({ body: z.string().trim().min(1).max(20000), cc: z.array(z.email()).max(20).optional() });
@@ -1315,8 +1505,10 @@ export interface BootstrapDTO {
   workspaces: WorkspaceDTO[];
   conversations: ConversationDTO[];
   people: PersonDTO[];
+  /** Compartían algo conmigo y su empresa les cerró la cuenta: su nombre y su cara siguen en lo que escribieron, pero ya no se les puede escribir ni sumar a nada. */
+  former?: PersonDTO[];
   /** Funciones que el servidor tiene prendidas (aditivo: clientes viejos lo ignoran). */
-  features?: { calls: boolean; mail?: boolean };
+  features?: { calls: boolean; mail?: boolean; teams?: boolean };
   /** Id de gg (participante bot): su chat es el directo con este id; «Tú» es el directo con uno mismo. */
   assistantId?: string;
   /** 1.7.1: la llamada en la que estoy desde algún dispositivo (con myDevices), o null. Ausente = servidor anterior. */
@@ -2098,7 +2290,7 @@ export interface WaChatDTO {
   readingList?: boolean;
 }
 export interface WaMediaDTO { status: 'pending' | 'ready' | 'failed' | 'unavailable' | 'restricted'; attachment?: AttachmentDTO | null; error?: string | null }
-export interface WaMessageDTO { media?: WaMediaDTO; id: string; fromMe: boolean; author: string | null; kind: string; body: string; sentAt: string; reactions?: { emoji: string; name: string }[] }
+export interface WaMessageDTO { media?: WaMediaDTO; id: string; fromMe: boolean; author: string | null; /** En un grupo, el número de quien escribió, si se sabe: para mostrarlo como la misma persona de chaggu. */ authorPhone?: string; kind: string; body: string; sentAt: string; reactions?: { emoji: string; name: string }[]; /** Teams: quién escribió, si sé quién es en chaggu. */ personId?: string; /** Teams: sus archivos viven en SharePoint y allá se abren. */ files?: { name: string; url: string | null }[] }
 
 // ---------- Eventos en tiempo real ----------
 /** Evento durable de una conversación, ordenado por eventSeq. */
@@ -2367,6 +2559,9 @@ export * from './task-state.ts';
 export * from './community.ts';
 export * from './company-names.ts';
 export * from './mail-domains.ts';
+export * from './mail-chat.ts';
+export * from './people.ts';
+export * from './left.ts';
 export * from './showcase.ts';
 export * from './social.ts';
 

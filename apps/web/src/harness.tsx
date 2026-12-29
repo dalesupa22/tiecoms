@@ -628,8 +628,12 @@ if (q.get('caso')) {
     return base(path, init);
   };
 }
+// CH140: ?canales=1 — los correos con alguien dentro de su chat, con un buzón de mentira.
+if (q.get('canales')) await (await import('./canales-ejemplo.ts')).montarCanales(q);
 // Para las pruebas en el navegador: el cliente y la burbuja de mensaje nuevo.
 Object.assign(window, { __client: client, __bubble: showMessageBubble });
+// Al recargar, main.tsx vuelve aquí: si no, abriría la app de verdad, que en el arnés no tiene servidor.
+try { sessionStorage.setItem('chaggu:harness', location.search); } catch { /* sin almacenamiento */ }
 history.replaceState(null, '', q.get('to') ?? '/');
 installKeyboardFit();
 createRoot(document.getElementById('root')!).render(<StrictMode><App /></StrictMode>);

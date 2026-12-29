@@ -556,8 +556,22 @@ export class TieComsClient {
       this.authorizeWaChats(response.chats);
       response.chats = response.chats.filter((chat) => this.isWaChatVisible(chat.accountId, chat.jid));
     }
+    // Lo de una persona, un grupo o una relación: la misma regla. El servidor solo manda lo visible en este momento.
+    if (/^\/whatsapp\/with\/(?:person|chat)\/[^/]+$|^\/whatsapp\/with\/many$/.test(pathname)) this.acceptWaAround(result as import('@tiecoms/contracts').WaWithDTO & { people?: import('@tiecoms/contracts').WaPersonDTO[] });
   }
-  private authorizeWaChats(chats: import('@tiecoms/contracts').WaChatDTO[]) {
+  private acceptWaAround(r: import('@tiecoms/contracts').WaWithDTO & { people?: import('@tiecoms/contracts').WaPersonDTO[] }) {
+    if (!Array.isArray(r?.accounts)) return;
+    for (const a of r.accounts) {
+      const known = this.state.waPrivacy?.[a.id];
+      if (!a.ready && known?.ready !== false) this.invalidateWaPrivacy({ type: 'wa.privacy', accountId: a.id, reset: true });
+      else if (a.ready && known?.ready === false) this.set({ waPrivacy: { ...this.state.waPrivacy, [a.id]: { ...known, ready: true } } });
+    }
+    const see = (x: { accountId: string; jid: string } | null) => !!x && this.isWaChatVisible(x.accountId, x.jid);
+    this.authorizeWaChats([...(r.chats ?? []), ...(r.groups ?? [])]);
+    r.chats = (r.chats ?? []).filter(see); r.groups = (r.groups ?? []).filter(see);
+    if (r.people) r.people = r.people.map((p) => ({ ...p, chat: see(p.chat) ? p.chat : null, said: see(p.said) ? p.said : null }));
+  }
+  private authorizeWaChats(chats: readonly { accountId: string; jid: string }[]) {
     const privacy = { ...this.state.waPrivacy }; let changed = false;
     for (const chat of chats) {
       const previous = privacy[chat.accountId];
@@ -1966,7 +1980,9 @@ export class TieComsClient {
   /** Una tarjeta sin cuerpo no borra el cuerpo que ya se había cargado al abrir el correo. */
   private putMail(m: import('@tiecoms/contracts').SharedMailDTO) {
     const prev = this.state.mails[m.id];
-    const merged = !m.full && prev?.full ? { ...m, body: prev.body, full: true } : m;
+    // En vivo el hilo llega sin sus mensajes: se conservan los que ya se tenían.
+    const kept = prev?.thread && !m.thread?.last && !m.thread?.items ? { ...m, thread: m.thread === null ? null : { ...prev.thread, ...m.thread } } : m;
+    const merged = !m.full && prev?.full ? { ...kept, body: prev.body, thread: prev.thread ?? kept.thread, full: true } : kept;
     this.set({ mails: { ...this.state.mails, [m.id]: merged } });
     return merged;
   }
@@ -1993,9 +2009,77 @@ export class TieComsClient {
   confirmMailProvider(receipt: string, proofVerifier: string) {
     return this.request<{ ok: true; provider: import('@tiecoms/contracts').MailProvider }>('/mail/connect/confirm', { method: 'POST', json: { receipt, proofVerifier } });
   }
-  async disconnectMailProvider(provider: import('@tiecoms/contracts').MailProvider) { await this.request(`/mail/connections/${provider}`, { method: 'DELETE' }); }
+  /** Sin cuenta, todas las de ese proveedor. */
+  async disconnectMailProvider(provider: import('@tiecoms/contracts').MailProvider, account?: string) { await this.request(`/mail/connections/${provider}${account ? `?account=${account}` : ''}`, { method: 'DELETE' }); }
+  // Hilos como chat (docs/CORREO.md): lo hablado por correo con alguien o con un grupo. En vivo y solo para mí.
+  mailBook() { return this.request<import('@tiecoms/contracts').MailBookDTO>('/mail/contacts'); }
+  /** Un correo o un número de WhatsApp de alguien, en mi libreta. Quien no está en chaggu va con `outside`: la dirección por la que se le conoce. */
+  saveMailContact(input: import('@tiecoms/contracts').ContactAddressQuery) { return this.request<import('@tiecoms/contracts').ContactAddressDTO>('/mail/contacts', { method: 'POST', json: input }); }
+  labelMailContact(id: string, label: 'work' | 'personal') { return this.request<import('@tiecoms/contracts').ContactAddressDTO>(`/mail/contacts/${id}`, { method: 'PATCH', json: { label } }); }
+  async removeMailContact(id: string) { await this.request(`/mail/contacts/${id}`, { method: 'DELETE' }); }
+  suggestMailContacts(personId: string) { return this.request<import('@tiecoms/contracts').MailSuggestDTO>(`/mail/with/person/${personId}/suggest`, { method: 'POST' }); }
+  // La gente de una relación (docs/GRUPOS.md › Su gente): cada canal se pide aparte, porque el correo hay que ir a buscarlo.
+  mailAround(input: import('@tiecoms/contracts').AroundQuery) { return this.request<import('@tiecoms/contracts').MailAroundDTO>('/mail/with/many', { method: 'POST', json: input }); }
+  waAround(input: import('@tiecoms/contracts').AroundQuery) { return this.request<import('@tiecoms/contracts').WaAroundDTO>('/whatsapp/with/many', { method: 'POST', json: input }); }
+  async peopleSaid(input: import('@tiecoms/contracts').AroundQuery) { return (await this.request<{ people: import('@tiecoms/contracts').PersonSaidDTO[] }>('/people/said', { method: 'POST', json: input })).people; }
+  /** «Ya está»: lo que alguien esperaba de mí se resolvió por otro lado. */
+  async owedDone(input: import('@tiecoms/contracts').OwedDone) { await this.request('/people/done', { method: 'POST', json: input }); }
+  /** Quien ya no trabaja en su empresa, según yo (docs/GRUPOS.md › Quien ya no está). */
+  async leftMarks() { return (await this.request<{ marks: import('@tiecoms/contracts').LeftMarkDTO[] }>('/people/left')).marks; }
+  /** La marca de alguien de chaggu se ve de una vez en toda la app: en su cara, en sus chats y en las listas. */
+  private paintLeft(personId: string, left: import('@tiecoms/contracts').LeftDTO | null) {
+    const d = this.state.data;
+    if (d) this.set({ data: { ...d, people: d.people.map((p) => (p.id === personId ? { ...p, left } : p)) } });
+  }
+  async markLeft(input: import('@tiecoms/contracts').LeftQuery) {
+    const id = input.personId, was = id ? this.state.data?.people.find((p) => p.id === id)?.left ?? null : null;
+    if (id) this.paintLeft(id, input.state === 'gone' ? { at: input.at ?? new Date().toISOString(), by: 'me' } : null);
+    try { return (await this.request<{ marks: import('@tiecoms/contracts').LeftMarkDTO[] }>('/people/left', { method: 'POST', json: input })).marks; }
+    catch (e) { if (id) this.paintLeft(id, was); throw e; }
+  }
+  // WhatsApp de una persona o un grupo (docs/WHATSAPP.md › Con quién hablo). Solo para mí, y mirarlo no marca nada como leído.
+  waBook() { return this.request<import('@tiecoms/contracts').WaBookDTO>('/whatsapp/with'); }
+  waWith(where: 'person' | 'chat', id: string) { return this.request<import('@tiecoms/contracts').WaWithDTO>(`/whatsapp/with/${where}/${id}`); }
+  async waSuggest(personId: string) { return (await this.request<{ suggestions: { phone: string; name: string }[] }>(`/whatsapp/with/person/${personId}/suggest`)).suggestions; }
+  /** Un contacto o un grupo de mi WhatsApp es de una empresa, o no lo es. Solo para mí. */
+  async setWaOrg(input: import('@tiecoms/contracts').WaOrgQuery) { await this.request('/whatsapp/with/org', { method: 'PUT', json: input }); }
+  async waContacts(q: string) { return (await this.request<{ people: import('@tiecoms/contracts').WaContactDTO[] }>(`/whatsapp/with/contacts?q=${encodeURIComponent(q)}`)).people; }
+  async linkWaChat(conversationId: string, input: { accountId: string; jid: string; state: 'linked' | 'hidden' | null }) { await this.request(`/whatsapp/with/chat/${conversationId}/link`, { method: 'PUT', json: input }); }
+  /** Los mensajes de un chat de WhatsApp. Abrirlo lo marca como leído. */
+  waMessages(accountId: string, jid: string, before?: string, limit = 60) { return this.request<{ messages: import('@tiecoms/contracts').WaMessageDTO[]; hasMore: boolean }>(`/whatsapp/chats/${accountId}/${encodeURIComponent(jid)}/messages?limit=${limit}${before ? `&before=${encodeURIComponent(before)}` : ''}`); }
+  // Microsoft Teams (docs/TEAMS.md): mi cuenta de trabajo, en vivo y solo para mí. Microsoft no deja consultar en bucle: se pide al abrir algo.
+  teamsConnection() { return this.request<import('@tiecoms/contracts').TeamsConnectionDTO>('/teams/connection'); }
+  connectTeams(proofChallenge: string, platform: 'web' | 'ios' | 'android' | 'desktop' = 'web') { return this.request<{ url: string }>('/teams/connect', { method: 'POST', json: { platform, proofChallenge } }); }
+  confirmTeams(receipt: string, proofVerifier: string) { return this.request<{ ok: true; accountEmail: string | null }>('/teams/connect/confirm', { method: 'POST', json: { receipt, proofVerifier } }); }
+  async disconnectTeams() { await this.request('/teams/connection', { method: 'DELETE' }); }
+  teamsBook() { return this.request<import('@tiecoms/contracts').TeamsBookDTO>('/teams/with'); }
+  teamsWith(where: 'person' | 'chat', id: string) { return this.request<import('@tiecoms/contracts').WaWithDTO>(`/teams/with/${where}/${id}`); }
+  async teamsSuggest(personId: string) { return (await this.request<{ suggestions: import('@tiecoms/contracts').TeamsAccountDTO[] }>(`/teams/with/person/${personId}/suggest`)).suggestions; }
+  /** Esa cuenta de Teams es de esta persona, o no lo es. */
+  async setTeamsOwner(personId: string, input: { id: string; yes: boolean }) { await this.request(`/teams/with/person/${personId}/account`, { method: 'PUT', json: input }); }
+  async teamsChats(q: string) { return (await this.request<{ chats: import('@tiecoms/contracts').WaTalkDTO[] }>(`/teams/with/chats?q=${encodeURIComponent(q)}`)).chats; }
+  async linkTeamsChat(conversationId: string, input: { chatId: string; state: 'linked' | 'hidden' | null }) { await this.request(`/teams/with/chat/${conversationId}/link`, { method: 'PUT', json: input }); }
+  teamsAround(input: import('@tiecoms/contracts').AroundQuery) { return this.request<import('@tiecoms/contracts').TeamsAroundDTO>('/teams/with/many', { method: 'POST', json: input }); }
+  /** Los mensajes de un chat de Teams. Abrirlo lo marca como leído allá. */
+  teamsMessages(chatId: string, before?: string) { return this.request<{ messages: import('@tiecoms/contracts').WaMessageDTO[]; hasMore: boolean }>(`/teams/chats/${encodeURIComponent(chatId)}/messages${before ? `?before=${encodeURIComponent(before)}` : ''}`); }
+  sendTeams(chatId: string, text: string) { return this.request<{ id: string }>(`/teams/chats/${encodeURIComponent(chatId)}/messages`, { method: 'POST', json: { text } }); }
+  mailThreads(where: 'person' | 'chat', id: string, page?: string) { return this.request<import('@tiecoms/contracts').MailThreadListDTO>(`/mail/with/${where}/${id}${page ? `?page=${encodeURIComponent(page)}` : ''}`); }
+  async linkMailThread(conversationId: string, input: { provider: import('@tiecoms/contracts').MailProvider; threadId: string; state: 'linked' | 'hidden' | null }) { await this.request(`/mail/with/chat/${conversationId}/link`, { method: 'PUT', json: input }); }
+  mailThread(provider: import('@tiecoms/contracts').MailProvider, id: string, fresh = false) { return this.request<import('@tiecoms/contracts').MailThreadFullDTO>(`/mail/threads/${provider}/${encodeURIComponent(id)}${fresh ? '?fresh=1' : ''}`); }
+  /** Lo que sale por correo. Con archivos va como formulario y dice cuánto lleva; los archivos no se guardan en chaggu. */
+  private postMail<T>(path: string, mail: object, files: readonly { name: string; blob: Blob }[] = [], onProgress?: (p: number) => void): Promise<T> {
+    if (!files.length) return this.request<T>(path, { method: 'POST', json: mail });
+    const form = new FormData(); form.set('mail', JSON.stringify(mail));
+    for (const f of files) form.append('file', f.blob, f.name);
+    return this.postWithProgress<T>(path, form, {}, { onProgress });
+  }
+  /** Responder en el hilo. `to` y `cc` solo van si cambié a quién le llega; `bcc` no lo ve nadie más. */
+  async replyMailThread(provider: import('@tiecoms/contracts').MailProvider, id: string, input: { body: string; recipients: string[]; to?: string[]; cc?: string[]; bcc?: string[]; /** Con qué nombre va cada correo. */ names?: Record<string, string> }, files?: readonly { name: string; blob: Blob }[], onProgress?: (p: number) => void) { await this.postMail(`/mail/threads/${provider}/${encodeURIComponent(id)}/reply`, input, files, onProgress); }
+  /** Un correo nuevo, que sale ya: antes se le muestra a la persona a quién le llega. */
+  async sendNewMail(input: { provider: import('@tiecoms/contracts').MailProvider; account?: string; to: string[]; cc?: string[]; bcc?: string[]; names?: Record<string, string>; subject: string; body: string }, files?: readonly { name: string; blob: Blob }[], onProgress?: (p: number) => void): Promise<{ ok: true; /** En qué hilo quedó. */ threadId?: string }> { return this.postMail('/mail/send', input, files, onProgress); }
+  mailFilePath(provider: import('@tiecoms/contracts').MailProvider, messageId: string, n: number) { return `/mail/messages/${provider}/${encodeURIComponent(messageId)}/files/${n}`; }
   /** Lista en vivo (Gmail/Outlook). Los filtros van tal cual al proveedor; nada se guarda. */
-  listMail(q: { provider: import('@tiecoms/contracts').MailProvider; box?: 'inbox' | 'sent' | 'all'; category?: string; q?: string; from?: string; to?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; label?: string; page?: string; fresh?: boolean }) {
+  listMail(q: { provider: import('@tiecoms/contracts').MailProvider; box?: 'inbox' | 'sent' | 'all'; category?: string; q?: string; from?: string; to?: string; after?: string; before?: string; attachments?: boolean; unread?: boolean; label?: string; page?: string; fresh?: boolean; account?: string }) {
     const p = new URLSearchParams();
     for (const [k, v] of Object.entries(q)) if (v !== undefined && v !== '' && v !== false) p.set(k, v === true ? '1' : String(v));
     return this.request<import('@tiecoms/contracts').MailListDTO>(`/mail/messages?${p}`);
@@ -2004,7 +2088,7 @@ export class TieComsClient {
     return this.request<import('@tiecoms/contracts').MailMessageDTO>(`/mail/messages/${provider}/${encodeURIComponent(id)}`);
   }
   /** Llevar un correo a uno o varios chats (conversationIds, hasta 10). */
-  async shareMail(input: { provider: import('@tiecoms/contracts').MailProvider; messageId: string; conversationIds: string[]; comment?: string; topicId?: string | null }) {
+  async shareMail(input: { provider: import('@tiecoms/contracts').MailProvider; messageId: string; threadId?: string; conversationIds: string[]; comment?: string; topicId?: string | null }) {
     const r = await this.request<{ emails: import('@tiecoms/contracts').SharedMailDTO[] }>('/mail/share', { method: 'POST', json: input });
     return r.emails.map((e) => this.putMail(e));
   }
@@ -2071,7 +2155,7 @@ export class TieComsClient {
 
   /** Responder un chat de WhatsApp desde chaggu. Solo si esa cuenta tiene «Responder desde chaggu» activado. */
   sendWhatsApp(accountId: string, jid: string, text: string) {
-    return this.request<{ id: string; status: 'sent' | 'queued' | 'failed'; error?: string }>(`/whatsapp/chats/${accountId}/${encodeURIComponent(jid)}/send`, { method: 'POST', json: { text } });
+    return this.request<{ id: string; status: 'sent' | 'queued' | 'failed'; error?: string; messageId?: string }>(`/whatsapp/chats/${accountId}/${encodeURIComponent(jid)}/send`, { method: 'POST', json: { text } });
   }
   /** El HTML limpio de un correo de tu buzón, en vivo (vista previa antes de llevarlo al chat); null si solo tiene texto. */
   liveMailHtml(provider: import('@tiecoms/contracts').MailProvider, id: string) {
@@ -2410,8 +2494,11 @@ export class TieComsClient {
       ...(meta.durationMs ? { 'x-duration-ms': String(Math.round(meta.durationMs)) } : {}),
       ...(meta.width ? { 'x-width': String(Math.round(meta.width)) } : {}), ...(meta.height ? { 'x-height': String(Math.round(meta.height)) } : {}),
     };
-    const path = `/conversations/${conversationId}/videos`;
-    if (typeof XMLHttpRequest === 'undefined') return this.request<AttachmentDTO>(path, { method: 'POST', body: file, headers, signal: opts.signal });
+    return this.postWithProgress<AttachmentDTO>(`/conversations/${conversationId}/videos`, file, headers, opts);
+  }
+  /** Una subida que dice cuánto lleva y se puede cancelar. Sin XHR cae a fetch, sin progreso. */
+  private async postWithProgress<T>(path: string, body: Blob | FormData, headers: Record<string, string>, opts: { onProgress?: (p: number) => void; signal?: AbortSignal }): Promise<T> {
+    if (typeof XMLHttpRequest === 'undefined') return this.request<T>(path, { method: 'POST', body, headers, signal: opts.signal });
     const generation = this.sessionGeneration;
     const once = () => new Promise<{ status: number; body: string }>((resolve, reject) => {
       const xhr = new XMLHttpRequest();
@@ -2426,7 +2513,7 @@ export class TieComsClient {
       xhr.onerror = () => reject(new ApiRequestError(0, 'network', 'No hay conexión'));
       xhr.onabort = () => reject(new ApiRequestError(0, 'canceled', 'Cancelado'));
       if (opts.signal) { if (opts.signal.aborted) { reject(new ApiRequestError(0, 'canceled', 'Cancelado')); return; } opts.signal.addEventListener('abort', () => xhr.abort(), { once: true }); }
-      xhr.send(file);
+      xhr.send(body);
     });
     if (this.accessToken && Date.now() > this.accessExp - 60_000) await this.refresh();
     this.assertSession(generation);
@@ -2438,7 +2525,7 @@ export class TieComsClient {
     } finally { this.sending--; }
     this.assertSession(generation);
     if (r.status < 200 || r.status >= 300) throw await parseError(new Response(r.body || null, { status: r.status }));
-    return JSON.parse(r.body) as AttachmentDTO;
+    return JSON.parse(r.body) as T;
   }
   /** URL prefirmada de S3 para reproducir un video en streaming (o descargarlo con download). */
   videoPlayUrl(attachmentId: string, download = false) {

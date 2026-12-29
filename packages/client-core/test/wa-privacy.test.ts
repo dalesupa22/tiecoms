@@ -71,6 +71,24 @@ describe('WA privacy revocation races', () => {
     client.raw = async () => Response.json({ chats: [chat()] }); await client.request('/whatsapp/chats?accountId=account-a');
     expect(client.isWaChatVisible('account-a', chat().jid)).toBe(true);
   });
+  it('what a person or a relation has on WhatsApp follows the same rule: nothing revoked, nothing from an account that is not ready', async () => {
+    const { client } = make(), response = held(), talk = (accountId: string, jid = 'ana@s.whatsapp.net') => ({ accountId, jid, name: 'Ana' });
+    const account = (id: string, ready: boolean) => ({ id, label: id, ready });
+    client.raw = () => response.promise;
+    const slow = client.waWith('person', 'ana'), rejected = expect(slow).rejects.toMatchObject({ code: 'wa_privacy_changed' });
+    client.onAccountEvent({ type: 'wa.privacy', accountId: 'account-a', jids: ['ana@s.whatsapp.net'] });
+    response.resolve(Response.json({ accounts: [account('account-a', true)], numbers: [], chats: [talk('account-a')], groups: [] })); await rejected;
+    // La respuesta pedida después sí manda: el servidor ya la filtró.
+    client.raw = async () => Response.json({ accounts: [account('account-a', true)], numbers: [], chats: [talk('account-a')], groups: [] });
+    expect((await client.waWith('person', 'ana')).chats).toHaveLength(1); expect(client.isWaChatVisible('account-a', 'ana@s.whatsapp.net')).toBe(true);
+    client.raw = async () => Response.json({ accounts: [account('account-a', false), account('account-b', true)], chats: [talk('account-a'), talk('account-b')], groups: [],
+      people: [{ phone: '1', name: 'Ana', chat: talk('account-a'), said: { ...talk('account-a'), at: '', text: 'x', group: null } }, { phone: '2', name: 'Eva', chat: talk('account-b'), said: null }] });
+    const many = await client.waAround({ people: ['ana'] });
+    expect(client.isWaChatVisible('account-a')).toBe(false); expect(many.chats.map((c: any) => c.accountId)).toEqual(['account-b']);
+    expect(many.people.map((p: any) => [p.phone, !!p.chat, !!p.said])).toEqual([['1', false, false], ['2', true, false]]);
+    client.raw = async () => Response.json({ accounts: [account('account-a', true)], numbers: [], chats: [], groups: [] });
+    await client.waWith('chat', 'dm'); expect(client.isWaChatVisible('account-a')).toBe(true);
+  });
   it('a denied open chat removes its cached name and notifies scoped subscribers', async () => {
     const { client } = make(), listener = vi.fn(); client.subscribeWaPrivacy(listener);
     client.raw = async () => Response.json({ error: { code: 'not_found', message: 'Unavailable' } }, { status: 404 });

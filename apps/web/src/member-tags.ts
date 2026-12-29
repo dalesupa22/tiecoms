@@ -34,10 +34,10 @@ const fold = (x: string | null | undefined) => (x ?? '').normalize('NFD').replac
 export interface MemberGroup { org: OrganizationDTO | null; people: PersonDTO[] }
 /**
  * Participantes por empresa: la mía primero y las demás por nombre. En cada una yo de primero, luego quienes administran
- * y después por nombre; los bots al final. `query` busca en nombre, rol, cargo y empresa.
+ * y después por nombre; quien ya no trabaja ahí y los bots al final. `query` busca en nombre, rol, cargo y empresa.
  */
 export function groupMembers(d: BootstrapDTO, c: ConversationDTO, query = ''): MemberGroup[] {
-  const people = new Map(d.people.map((p) => [p.id, p])), orgs = new Map(d.organizations.map((o) => [o.id, o]));
+  const people = new Map([...d.people, ...(d.former ?? [])].map((p) => [p.id, p])), orgs = new Map(d.organizations.map((o) => [o.id, o]));
   const words = fold(query).split(/\s+/).filter(Boolean);
   const byOrg = new Map<string, MemberGroup>();
   for (const id of c.memberIds) {
@@ -50,7 +50,7 @@ export function groupMembers(d: BootstrapDTO, c: ConversationDTO, query = ''): M
     const g = byOrg.get(key) ?? { org, people: [] };
     g.people.push(p); byOrg.set(key, g);
   }
-  const rank = (p: PersonDTO) => (p.id === d.me.id ? 0 : p.kind === 'agent' ? 3 : c.adminIds?.includes(p.id) ? 1 : 2);
+  const rank = (p: PersonDTO) => (p.id === d.me.id ? 0 : p.kind === 'agent' ? 4 : p.left ? 3 : c.adminIds?.includes(p.id) ? 1 : 2);
   const mine = d.me.primaryOrgId;
   return [...byOrg.values()]
     .map((g) => ({ ...g, people: g.people.sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name)) }))

@@ -62,7 +62,7 @@ span.gbox-go:hover .gbox-name b { text-decoration: none; }
 .gbox-fold { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); cursor: pointer; }
 .gbox-fold:hover { background: rgb(var(--ink-rgb) / .09); color: var(--ink); }
 .gbox-fold svg, .gbox-more > .ico-line:last-child svg { transition: transform .16s; }
-.is-shut .gbox-fold svg { transform: rotate(-90deg); }
+.is-shut .gbox-fold:not(.gbox-people) svg { transform: rotate(-90deg); }
 .gbox .gbox-invite { flex: none; background: var(--card); margin-right: 4px; }
 .gbox-wa { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 99px; background: #1a7f51; color: #fff; }
 

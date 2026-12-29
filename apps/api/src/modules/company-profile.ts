@@ -51,6 +51,8 @@ const WORKS = `EXISTS (SELECT 1 FROM organization_memberships om WHERE om.user_i
 async function accessTo(db: Db, userId: string, orgId: string): Promise<{ sees: boolean; works: boolean }> {
   return (await db.query(`SELECT (${SEES}) AS sees, (${WORKS}) AS works`, [userId, orgId])).rows[0];
 }
+/** La ve en la app. */
+export const seesCompany = async (db: Db, userId: string, orgId: string): Promise<boolean> => (await accessTo(db, userId, orgId)).sees;
 
 /** GET /organizations/:id/profile · de una empresa que no ve no se dice ni que existe. */
 export async function companyProfile(userId: string, orgId: string): Promise<OrgProfileDTO> {

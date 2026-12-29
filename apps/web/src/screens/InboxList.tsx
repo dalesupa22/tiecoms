@@ -23,7 +23,7 @@ import { DRAG_TYPE } from '../split.ts';
 import { navigate } from '../router.ts';
 import { sameDirectory } from '../steady.ts';
 import { trackSwipe } from '../swipe.ts';
-import { Avatar, SideIcon, conversationPreview, conversationTitle, directOtherId, isGgChat, isSelfChat, oneLinePoll, orgById, personById, timeLabel } from '../ui.tsx';
+import { Avatar, SideIcon, conversationPreview, conversationTitle, directOtherId, faceById, isGgChat, isSelfChat, oneLinePoll, orgById, personById, timeLabel } from '../ui.tsx';
 import { setInboxFilter, useInbox, useInboxFilter, type HomeTab } from '../use-inbox.ts';
 import { openWaMenuAt, useWaPrivacy, waMenuProps } from '../wa-privacy-ui.tsx';
 import { CallDot } from './Call.tsx';
@@ -120,12 +120,12 @@ export function RowAvatar({ c, dir, group, size, within, brief = false }: { c: C
   if (group) return <GroupFace c={c} card={group} size={size} />;
   if (c.avatarUrl) return <img className="row-logo" src={apiUrl(c.avatarUrl)} alt="" loading="lazy" draggable={false} style={{ width: size, height: size, borderRadius: c.kind === 'multi' ? 99 : undefined }} />;
   if (c.deriveKind === 'side') return <SideIcon size={size} />;
-  const others = c.memberIds.filter((m) => m !== dir.me.id).map((m) => personById(dir, m)).filter((p) => !!p);
+  const others = c.memberIds.filter((m) => m !== dir.me.id).map((m) => faceById(dir, m)).filter((p) => !!p);
   if (c.kind === 'multi' && others.length > 1) {
     const each = Math.round(size * .66);
     return <span className="row-duo" style={{ width: size, height: size }}>{others.slice(0, 2).map((p) => <span key={p.id}><Avatar person={p} org={null} size={each} /></span>)}</span>;
   }
-  return <Avatar person={personById(dir, directOtherId(dir, c)) ?? others[0] ?? (c.kind === 'direct' ? personById(dir, dir.me.id) : null)} org={null} size={size} />;
+  return <Avatar person={faceById(dir, directOtherId(dir, c)) ?? others[0] ?? (c.kind === 'direct' ? personById(dir, dir.me.id) : null)} org={null} size={size} />;
 }
 
 /** Tres niveles: naranja con @ si te mencionaron, oscuro si hay algo nuevo, y solo la cifra en gris si está silenciado. */

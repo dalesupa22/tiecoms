@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactElement, type ReactNode } from 'react';
 import { ANON_MIN_MEMBERS, openAccess, type AskKind, type BootstrapDTO, type CalendarEventDTO, type ConversationDTO, type IssueDTO, type PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { onYes } from '../asking.tsx';
@@ -8,16 +8,20 @@ import { askKinds } from '../asks.ts';
 import { startCall } from '../call.ts';
 import { errorText, locale, t, tn } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
+import { ChagguIcon } from '../mail-bits.tsx';
 import { isClosed } from '../issue-bits.tsx';
 import { TAG_MAX, canTag, cleanTag, groupMembers, memberTag, saveMemberTag } from '../member-tags.ts';
 import { menuProps, openMenuAt, toast, type MenuItem } from '../menu.tsx';
 import { AuthorFrom } from '../author-ui.tsx';
 import { ChatWith, CompanyButton } from '../companies-ui.tsx';
 import { groupCards } from '../places.ts';
-import { navigate } from '../router.ts';
-import { Avatar, Modal, OrgMark, conversationSubtitle, conversationTitle, directOtherId, orgById, personById, personInk } from '../ui.tsx';
+import { navigate, peoplePath } from '../router.ts';
+import { Avatar, Modal, OrgMark, conversationSubtitle, conversationTitle, directOtherId, faceById, orgById, personById, personInk } from '../ui.tsx';
 import { AddMembersDialog, ConversationIssues, EventRow, IntegrationsPanel, IssueDrawer, IssueRow, NewIssueDialog, PersonalChatDialog, newEvent, openCompany, openGroupAccess } from '../later.tsx';
+import { goChaggu, withDirect, writeIn } from '../direct.ts';
 import { callIn } from './Call.tsx';
+import { GroupChannels, Passing, PersonChannels, useHint, useWriteTo } from './CanalesFicha.tsx';
+import { LeftNote, leftItem, type One } from '../left-ui.tsx';
 import { RowAvatar } from './InboxList.tsx';
 import { PhotoCropDialog, pickImage } from './PhotoCrop.tsx';
 import { openProfile } from './Profile.tsx';
@@ -29,7 +33,7 @@ import '../info.css';
  */
 
 /** Lo que solo se puede hacer con el chat a la vista. Sin él (desde la lista) la ficha no lo ofrece. */
-export interface InfoHost { search: () => void; pins: () => void; links: () => void; pinned: number }
+export interface InfoHost { search: () => void; pins: () => void; links: () => void; pinned: number; /** Cuándo se abrió el chat. */ since: number }
 const fail = (e: unknown) => toast(errorText(e));
 export const first = (name: string) => name.split(' ')[0]!;
 export const under = (el: HTMLElement, items: MenuItem[]) => { const r = el.getBoundingClientRect(); openMenuAt(r.left, r.bottom + 4, items); };
@@ -59,9 +63,12 @@ export function Line({ icon, label, value, onClick, tone, end }: { icon: Paramet
   if (!onClick || end) return <div className={cls}>{onClick ? <button type="button" className="info-line-main" onClick={(e) => onClick(e.currentTarget)}>{body}</button> : body}{end}</div>;
   return <button type="button" className={cls} onClick={(e) => onClick(e.currentTarget)}>{body}<Icon name="down" size={16} /></button>;
 }
-export function Actions({ items }: { items: ({ icon: Parameters<typeof Icon>[0]['name']; label: string; onClick: (el: HTMLElement) => void; main?: boolean } | false | undefined)[] }) {
+export interface ActionItem { icon: Parameters<typeof Icon>[0]['name'] | ReactElement; label: string; onClick: (el: HTMLElement) => void; main?: boolean }
+export function Actions({ items }: { items: (ActionItem | false | undefined)[] }) {
   const list = items.filter((x) => !!x);
-  return <div className="info-actions">{list.map((a) => <button key={a.label} type="button" className={`info-action ${a.main ? 'is-main' : ''}`} onClick={(e) => a.onClick(e.currentTarget)}><Icon name={a.icon} size={20} /><span>{a.label}</span></button>)}</div>;
+  // Más de cinco en una fila quedan sin aire: van en dos, y cada una llena el ancho aunque una traiga menos.
+  const two = list.length > 5, top = Math.ceil(list.length / 2), low = list.length - top;
+  return <div className="info-actions" style={two ? { gridAutoFlow: 'row', gridTemplateColumns: `repeat(${top * low}, minmax(0, 1fr))` } : undefined}>{list.map((a, n) => <button key={a.label} type="button" style={two ? { gridColumn: `span ${n < top ? low : top}` } : undefined} className={`info-action ${a.main ? 'is-main' : ''}`} onClick={(e) => a.onClick(e.currentTarget)}>{typeof a.icon === 'string' ? <Icon name={a.icon} size={20} /> : a.icon}<span>{a.label}</span></button>)}</div>;
 }
 export const Plus = ({ label, onClick }: { label: string; onClick: () => void }) => <button type="button" className="icon-btn info-plus" aria-label={label} title={label} onClick={onClick}><Icon name="plus" size={18} /></button>;
 /** Lo que se dice mientras no hay filas que mostrar. */
@@ -72,8 +79,6 @@ export function Nothing({ ask, children }: { ask: ReturnType<typeof useAsk>; chi
 }
 
 // ---------- Hablar, llamar, reunirse o dejarle una tarea ----------
-/** Con su chat directo (se crea si no lo había). */
-export const withDirect = (userId: string, then: (id: string) => unknown) => void client.openDirect(userId).then((r) => then(r.id)).catch(fail);
 export const goDirect = (userId: string, onClose: () => void, call?: 'audio' | 'video') => withDirect(userId, (id) => { onClose(); navigate(`/c/${id}`); return call && startCall(id, call); });
 
 /** Todo lo que se puede hacer con alguien de un grupo (clic derecho, mantener pulsado o «···»). */
@@ -153,7 +158,7 @@ const SHOWN = 8;
 function MemberRow({ d, conv, p }: { d: BootstrapDTO; conv: ConversationDTO; p: PersonDTO }) {
   const tag = memberTag(conv, p.id), me = p.id === d.me.id;
   const guest = p.guest ? (p.guestUntil ? t('chat.guestUntil', { date: new Date(p.guestUntil).toLocaleDateString(locale(), { day: 'numeric', month: 'short' }) }) : t('common.guest')) : null;
-  const about = [tag ? null : p.title, tag ? null : p.area, p.kind === 'agent' ? t('chat.bot') : null, guest].filter(Boolean).join(' · ');
+  const about = p.left ? t('left.short') : [tag ? null : p.title, tag ? null : p.area, p.kind === 'agent' ? t('chat.bot') : null, guest].filter(Boolean).join(' · ');
   const menu = () => memberMenu(conv, p);
   return (
     <div className="member-row" {...menuProps(menu)}>
@@ -173,7 +178,7 @@ function MemberRow({ d, conv, p }: { d: BootstrapDTO; conv: ConversationDTO; p: 
 function Members({ d, conv }: { d: BootstrapDTO; conv: ConversationDTO }) {
   const [q, setQ] = useState(''), [looking, setLooking] = useState(false), [all, setAll] = useState(false);
   const total = conv.memberIds.length, many = total > SHOWN;
-  const groups = useMemo(() => groupMembers(d, conv, looking ? q : ''), [d.people, d.organizations, conv, q, looking]);
+  const groups = useMemo(() => groupMembers(d, conv, looking ? q : ''), [d.people, d.former, d.organizations, conv, q, looking]);
   const found = groups.reduce((n, g) => n + g.people.length, 0);
   let room = all || looking ? Infinity : SHOWN;
   return (
@@ -346,9 +351,11 @@ function GroupInfo({ d, conv, host, onClose }: { d: BootstrapDTO; conv: Conversa
         calls && !side && { icon: 'video', label: t('info.video'), onClick: () => { onClose(); callIn(conv.id, 'video'); } },
         conv.canPost && { icon: 'calendar', label: t('info.meeting'), onClick: () => newEvent({ conversationId: conv.id }) },
         conv.canPost && { icon: 'task', label: t('issue.drawerTitle'), onClick: () => newTask(conv.id) },
+        !side && !conv.anonAllowed && !conv.communityAccess && conv.memberIds.length > 2 && { icon: 'people', label: t('pp.their'), onClick: () => { onClose(); navigate(peoplePath(`chat:${conv.id}`)); } },
         host ? { icon: 'search', label: t('info.search'), onClick: () => { onClose(); host.search(); } } : { icon: 'thread', label: t('cal.toChat'), main: true, onClick: () => { onClose(); navigate(`/c/${conv.id}`); } },
       ]} />
       <Access conv={conv} />
+      <GroupChannels conv={conv} onClose={onClose} />
       {canTag(conv, d.me.id, d.me.id) && <section className="info-sec"><div className="info-box"><Line icon="tag" label={t('mtag.mine')} value={mine ?? t('mtag.empty')} onClick={() => openRole(conv.id, d.me.id)} /></div></section>}
       <Members d={d} conv={conv} />
       {conv.canPost && <Meetings conv={conv} />}
@@ -424,11 +431,11 @@ function InCommon({ d, p, onClose }: { d: BootstrapDTO; p: PersonDTO; onClose: (
   const groups = useMemo(() => groupsWith(d, p.id), [d, p.id]);
   const cards = useMemo(() => groupCards(d), [d]);
   const direct = d.conversations.find((c) => c.kind === 'direct' && c.memberIds.length === 2 && c.memberIds.includes(p.id));
-  const shownGroups = more ? groups : groups.slice(0, 4);
+  const shownGroups = more ? groups : groups.slice(0, 4), open = p.left?.by !== 'company';
   return (
     <>
-      <CommonMeetings title={t('info.commonMeetings')} none={t('info.noCommonMeetings')} pick={meets} action={<Plus label={t('info.meetWith', { name })} onClick={() => withDirect(p.id, (id) => newEvent({ conversationId: id }))} />} />
-      <CommonTasks title={t('info.commonTasks')} none={t('info.noCommonTasks')} pick={tasks} action={direct && <Plus label={t('info.giveTask')} onClick={() => newTask(direct.id, [p.id])} />} />
+      <CommonMeetings title={t('info.commonMeetings')} none={t('info.noCommonMeetings')} pick={meets} action={open && <Plus label={t('info.meetWith', { name })} onClick={() => withDirect(p.id, (id) => newEvent({ conversationId: id }))} />} />
+      <CommonTasks title={t('info.commonTasks')} none={t('info.noCommonTasks')} pick={tasks} action={open && direct && <Plus label={t('info.giveTask')} onClick={() => newTask(direct.id, [p.id])} />} />
       {groups.length > 0 && <Section title={t('person.inGroups')} n={groups.length}>
         {shownGroups.map((c) => {
           const role = memberTag(c, p.id);
@@ -455,6 +462,8 @@ function PersonInfo({ d, p, conv, host, onClose }: { d: BootstrapDTO; p: PersonD
   const time = p.sleep?.tz ? new Date().toLocaleTimeString(locale(), { hour: 'numeric', minute: '2-digit', timeZone: p.sleep.tz }) : null;
   const admin = !!group?.adminIds?.includes(p.id);
   const rest = group ? memberMenu(group, p).filter((i) => i.icon === '👑' || i.icon === '⎋') : [];
+  const their = !!org && !org.personId && { icon: 'people' as const, label: t('pp.their'), onClick: () => { onClose(); navigate(peoplePath(`org:${org.id}`)); } };
+  const write = useWriteTo(p, onClose, me || bot), one: One = { who: { personId: p.id }, name: p.name, firm: org && !org.personId ? org.name : p.company ?? null, left: p.left ?? null }, closed = p.left?.by === 'company', hint = useHint(p);
   return (
     <>
       <div className="info-hero">
@@ -465,15 +474,21 @@ function PersonInfo({ d, p, conv, host, onClose }: { d: BootstrapDTO; p: PersonD
         {org && <button type="button" className="co-chip" title={t('co.view', { name: org.name })} onClick={() => openCompany(`org:${org.id}`)}><OrgMark org={org} size={20} /><span className="ellipsis">{org.name}</span><Icon name="down" size={14} /></button>}
         {time && !me && <div className="info-sub"><Icon name="clock" size={13} /> {t('person.local')}: {time}</div>}
       </div>
+      {!me && !bot && <LeftNote x={one} hint={hint} />}
       {me ? <Actions items={[{ icon: 'edit', label: t('profile.edit'), onClick: openProfile, main: true }, canRole && { icon: 'tag', label: t('mtag.mine'), onClick: () => openRole(group!.id, p.id) }]} />
         : !bot && <Actions items={[
-          !here && { icon: 'mail', label: t('info.message'), main: true, onClick: () => goDirect(p.id, onClose) },
-          calls && { icon: 'phone', label: t('person.call'), onClick: () => goDirect(p.id, onClose, 'audio') },
-          calls && { icon: 'video', label: t('info.video'), onClick: () => goDirect(p.id, onClose, 'video') },
-          { icon: 'calendar', label: t('info.meeting'), onClick: () => withDirect(p.id, (id) => newEvent({ conversationId: id })) },
-          { icon: 'task', label: t('issue.drawerTitle'), onClick: () => (conv?.canPost ? newTask(conv.id, [p.id]) : withDirect(p.id, (id) => newTask(id, [p.id]))) },
+          // Escribirle es escribirle por chaggu; los otros canales van después. Con quien ya no está, lo que sigue es hablar con quien sí.
+          closed ? their && { ...their, main: true } : { icon: <ChagguIcon size={22} />, label: 'chaggu', main: true, onClick: () => { if (here) { onClose(); writeIn(conv.id); } else goChaggu(p.id, undefined, onClose); } },
+          !here && closed && { icon: 'thread', label: t('left.chat'), onClick: () => withDirect(p.id, (id) => { onClose(); navigate(`/c/${id}`); }) },
+          ...write,
+          !closed && !!p.left && their,
+          calls && !closed && { icon: 'phone', label: t('person.call'), onClick: () => goDirect(p.id, onClose, 'audio') },
+          calls && !closed && { icon: 'video', label: t('info.video'), onClick: () => goDirect(p.id, onClose, 'video') },
+          !closed && { icon: 'calendar', label: t('info.meeting'), onClick: () => withDirect(p.id, (id) => newEvent({ conversationId: id })) },
+          !closed && { icon: 'task', label: t('issue.drawerTitle'), onClick: () => (conv?.canPost ? newTask(conv.id, [p.id]) : withDirect(p.id, (id) => newTask(id, [p.id]))) },
           here && host && { icon: 'search', label: t('info.search'), onClick: () => { onClose(); host.search(); } },
         ]} />}
+      {!me && !bot && <PersonChannels p={p} onClose={onClose} />}
       {group && (canRole || admin || rest.length > 0) && <Section title={t('info.inGroup', { name: conversationTitle(d, group) })}>
         {canRole && <Line icon="tag" label={me ? t('mtag.mine') : t('mtag.his')} value={role ?? t(me ? 'mtag.empty' : 'mtag.emptyFor')} onClick={() => openRole(group.id, p.id)} />}
         {admin && !rest.some((i) => i.icon === '👑') && <Line icon="crown" label={t('person.admin')} value={group.createdBy === p.id ? t('chat.creator') : null} />}
@@ -485,6 +500,7 @@ function PersonInfo({ d, p, conv, host, onClose }: { d: BootstrapDTO; p: PersonD
         {p.area && <Line icon="people" label={t('profile.area')} value={p.area} />}
         {p.bio && <Line icon="info" label={t('info.about')} value={p.bio} />}
       </Section>}
+      {!me && !bot && !p.left && !hint && leftItem(one).map((i) => <Section key={i.label} title=""><Line icon="leave" label={i.label!} onClick={() => i.onSelect?.()} /></Section>)}
       <Security d={d} p={p} />
     </>
   );
@@ -495,7 +511,7 @@ export function ChatInfo({ id, host, onClose }: { id: string; host?: InfoHost; o
   const d = useClient((s) => s.data)!;
   const conv = d.conversations.find((c) => c.id === id);
   if (!conv) return null;
-  const other = conv.kind === 'direct' ? personById(d, directOtherId(d, conv)) : null;
+  const other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null;
   if (conv.kind !== 'direct') return <div className="info"><GroupInfo d={d} conv={conv} host={host} onClose={onClose} /></div>;
   return (
     <div className="info">
@@ -507,14 +523,18 @@ export function ChatInfo({ id, host, onClose }: { id: string; host?: InfoHost; o
 }
 const infoTitle = (id: string) => t(client.getState().data?.conversations.find((c) => c.id === id)?.kind === 'direct' ? 'info.person' : 'info.group');
 
+const STAY = 1000;
 /** En el computador, al lado del chat. */
 export function ChatInfoPanel({ id, host, onClose }: { id: string; host: InfoHost; onClose: () => void }) {
   const box = useRef<HTMLElement>(null);
+  // Si el panel viene abierto con cada chat, primero el chat: lo de WhatsApp y el correo se pide cuando uno se queda en él.
+  const [passing, setPassing] = useState(() => Date.now() - host.since < STAY);
+  useEffect(() => { if (!passing) return; const h = setTimeout(() => setPassing(false), STAY - (Date.now() - host.since)); return () => clearTimeout(h); }, []);
   // Esc cierra el panel si el cursor está en él; en el chat, Esc es de la caja de escribir.
   return (
     <aside className="panel info-panel" ref={box} aria-label={infoTitle(id)} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}>
       <div className="info-panel-head"><h3 className="grow">{infoTitle(id)}</h3><button type="button" className="icon-btn" onClick={onClose} aria-label={t('common.close')}><Icon name="close" size={18} /></button></div>
-      <ChatInfo id={id} host={host} onClose={() => {}} />
+      <Passing.Provider value={passing}><ChatInfo id={id} host={host} onClose={() => {}} /></Passing.Provider>
     </aside>
   );
 }
@@ -524,7 +544,7 @@ export const openChatInfo = (id: string, host?: InfoHost) => openCard((close) =>
 function PersonCard({ id, fallback, conversationId, onClose }: { id: string; fallback: PersonDTO; conversationId?: string; onClose: () => void }) {
   const d = useClient((s) => s.data)!;
   return <Modal title={t('info.person')} onClose={onClose} className="card-modal"><div className="info">
-    <PersonInfo d={d} p={personById(d, id) ?? fallback} conv={d.conversations.find((c) => c.id === conversationId)} onClose={onClose} />
+    <PersonInfo d={d} p={faceById(d, id) ?? fallback} conv={d.conversations.find((c) => c.id === conversationId)} onClose={onClose} />
   </div></Modal>;
 }
 export const openPerson = (person: PersonDTO, conversationId?: string) => openCard((close) => <PersonCard id={person.id} fallback={person} conversationId={conversationId} onClose={close} />);

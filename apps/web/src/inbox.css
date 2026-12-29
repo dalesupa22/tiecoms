@@ -183,11 +183,16 @@
 .next-unread:active { transform: scale(.97); }
 .next-unread > .ico-line { flex: none; color: var(--accent-ink); }
 .next-unread .row-logo { border-radius: 9px; }
+.next-topic-ico { flex: none; display: grid; place-items: center; width: 30px; height: 30px; border-radius: 50%; background: var(--tp-bg); color: var(--tp-ink); font-size: 15px; } .next-topic-ico.c-plain { background: rgb(var(--ink-rgb) / .07); }
 .next-text { min-width: 0; display: grid; line-height: 1.25; font-size: 13.5px; }
 .next-eyebrow { font-size: 11px; color: var(--muted); }
 .next-done { display: inline-flex; align-items: center; gap: 7px; color: var(--green-ink); font-size: 13px; font-weight: 600; }
 .next-chat { animation: later-in .25s ease-out both; }
-@media (max-width: 860px) { .next-unread { max-width: calc(100% - 132px); } }
+/* A la derecha queda el lugar del botón de gg. Va centrado; si el nombre es largo, se corre a la izquierda antes que cortarlo. */
+@media (max-width: 860px) {
+  .next-chat::before, .next-chat::after { content: ''; flex: 1 0 66px; } .next-chat::before { flex-shrink: 1; }
+  .next-unread { flex-shrink: 0; max-width: calc(100% - 66px); }
+}
 @media (prefers-reduced-motion: reduce) { .is-settling > * { transition: none !important; } .next-chat, .row-tools { animation: none; } }
 
 /* En el celular la bandeja va sobre el papel de la página, no sobre el tono de la barra lateral. */

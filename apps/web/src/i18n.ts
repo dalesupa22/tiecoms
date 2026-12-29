@@ -2,6 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { ANON_NOTICE } from '@tiecoms/contracts';
 import { social } from './i18n-social.ts';
 import { groupsHome } from './i18n-groups.ts';
+import { canales } from './i18n-canales.ts';
 import { show } from './i18n-show.ts';
 
 export type Lang = 'es' | 'en';
@@ -239,14 +240,15 @@ const es = {
   'update.offline': 'Sin conexión. Vuelve a tocar «Actualizar» cuando regrese.', 'update.gone': 'Ya tienes la última versión.',
   'update.failed': 'No se pudo actualizar sola. Descarga chaggu {v} e instálala.',
   // Temas (docs/TEMAS.md)
-  'topic.unreadN': '{n} sin leer', 'topic.nextPending': '✓ Al día aquí · Siguiente: {name} ({n}) →', 'topic.all': 'Todo', 'topic.general': 'General', 'topic.generalHint': 'Solo los mensajes sin tema', 'topic.allHint': 'Todos los mensajes, con y sin tema', 'topic.new': 'Nuevo', 'topic.newFree': 'Nuevo · {n} libre', 'topic.newFreeN': 'Nuevo · {n} libres', 'topic.archivedN': 'Archivados {n}',
+  'topic.unreadN': '{n} sin leer', 'topic.seeAll': 'Ver todos los temas', 'topic.moreN': '{n} más', 'topic.nextPending': '✓ Al día aquí · Siguiente: {name} ({n}) →', 'topic.all': 'Todo', 'topic.general': 'General', 'topic.generalHint': 'Lo que no está en ningún tema', 'topic.generalShort': 'sin tema', 'topic.allHint': 'Todo el chat junto: lo de General y lo de cada tema', 'topic.allShort': 'el chat entero', 'topic.add': 'Tema', 'topic.newFree': 'Nuevo · {n} libre', 'topic.newFreeN': 'Nuevo · {n} libres', 'topic.archivedN': 'Archivados {n}',
   'topic.bar': 'Temas del chat', 'topic.newTitle': 'Nuevo tema', 'topic.namePh': 'Finanzas', 'topic.left': 'Quedan {n} de {max}.', 'topic.create': 'Crear',
   'topic.full': 'Ya hay {max} temas', 'topic.fullHint': 'Archiva los que ya no uses: mantén presionada su banderita (o clic derecho).',
   'topic.rename': 'Renombrar', 'topic.renameTitle': 'Renombrar tema', 'topic.color': 'Cambiar color', 'topic.archive': 'Archivar', 'topic.archiveHint': 'Sale de la fila. Sus mensajes quedan con etiqueta gris.',
   'topic.remove': 'Quitar tema', 'topic.removeHint': 'Los mensajes quedan sin tema. No se borra nada.', 'topic.removeConfirm': '¿Quitar «{name}»? {n} mensajes quedan sin tema. No se borra ningún mensaje.',
   'topic.archived': 'Archivaste {name}', 'topic.removed': 'Quitaste {name}', 'topic.restored': 'Restauraste {name}', 'topic.restore': 'Restaurar', 'topic.archivedTitle': 'Temas archivados',
-  'topic.set': 'Tema', 'topic.none': 'Sin tema', 'topic.tagged': 'Etiquetado en {name}', 'topic.untagged': 'Mensaje sin tema', 'task.card': 'Tarea de {name}', 'task.cardComment': 'Comenta esta tarea…', 'task.cardAll': 'Ver los {n} comentarios', 'topic.untaggedTask': 'Tarea sin tema', 'topic.by': 'tema puesto por {name}',
-  'topic.placeholder': 'Mensaje en {name}', 'topic.only': 'Solo {name}', 'topic.empty': 'Todavía no hay mensajes en {name}. Lo que escribas ahora queda en este tema.',
+  'topic.set': 'Tema', 'topic.none': 'Sin tema', 'topic.tagged': 'Quedó en {name}', 'task.card': 'Tarea de {name}', 'task.cardComment': 'Comenta esta tarea…', 'task.cardAll': 'Ver los {n} comentarios', 'topic.untaggedTask': 'Tarea sin tema', 'topic.by': 'tema puesto por {name}',
+  'topic.placeholder': 'Mensaje en {name}', 'topic.only': 'Solo {name}', 'topic.empty': 'Todavía no hay mensajes en {name}. Lo que escribas ahora queda en este tema.', 'topic.generalEmpty': 'Aquí queda lo que se escribe sin escoger un tema. Todavía no hay nada.',
+  'topic.looking': 'Buscando en los mensajes anteriores…', 'topic.noneLately': 'No hay nada reciente en {name}.', 'topic.lookBack': 'Buscar más atrás', 'topic.seeWhole': 'Ver todo el chat',
   'topic.colors.blue': 'Azul', 'topic.colors.green': 'Verde', 'topic.colors.orange': 'Naranja', 'topic.colors.violet': 'Violeta', 'topic.colors.magenta': 'Rosa', 'topic.colors.aqua': 'Aguamarina', 'topic.colors.red': 'Rojo', 'topic.colors.yellow': 'Amarillo',
   'bar.label': 'Accesos del chat',
   'bar.pins': 'Fijados',
@@ -924,7 +926,7 @@ const es = {
   'read.caughtUp': 'Estás al día', 'read.seeAll': 'Ver todos los chats',
   'today.toRead': '{n} chats por leer', 'today.toReadOne': '1 chat por leer', 'today.atYou': 'te mencionan en {n}', 'today.atYouOne': 'te mencionan en 1',
   'today.start': 'Empezar por lo primero', 'today.mentions': 'Te mencionaron', 'today.directs': 'Directos', 'today.groups': 'Grupos', 'today.more': 'Ver {n} más',
-  'next.label': 'Siguiente', 'next.title': 'Siguiente chat sin leer',
+  'next.label': 'Siguiente', 'next.title': 'Siguiente chat sin leer', 'next.topic': 'Siguiente tema', 'next.topicTitle': 'Siguiente tema sin leer de este chat',
   'swipe.pin': 'Fijar', 'swipe.unpin': 'Desfijar', 'swipe.read': 'Leído', 'swipe.unread': 'No leído',
   'ggs.replyTo': 'Para {name}', 'ggs.replyNewer': 'Llegó otro mensaje: redactar para ese', 'ggs.replyChosen': 'Redactar para el mensaje de {name}', 'ggs.slow': 'Está tardando más de lo normal. Sigo intentando…', 'ggs.replaced': 'Cambié lo que tenías escrito',
   // Fichas de grupo y persona, y el rol de cada quien en un grupo (CH125).
@@ -1278,6 +1280,7 @@ const es = {
   ...social,
   ...groupsHome,
   ...show,
+  ...canales,
 };
 export type Key = keyof typeof es;
 
@@ -1368,6 +1371,9 @@ function lenientJson(body: string): any {
   for (const m of body.matchAll(/"(\w+)":("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null)/g)) {
     try { out[m[1]!] = JSON.parse(m[2]!); } catch {}
   }
+  // El texto que quedó cortado a la mitad (un asunto largo) también sirve.
+  const cut = /"(\w+)":"((?:[^"\\]|\\.)+)$/.exec(body);
+  if (cut) { try { out[cut[1]!] ??= `${JSON.parse(`"${cut[2]}"`)}…`; } catch {} }
   if (typeof out.k !== 'string') throw new Error('not a system message');
   return out;
 }

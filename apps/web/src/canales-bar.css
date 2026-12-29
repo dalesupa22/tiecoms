@@ -1,0 +1,29 @@
+/* La fila de canales de un chat (ChannelBar.tsx). Va con el arranque; lo demás, en canales.css. */
+/* Una sola fila bajo el nombre: los canales y, después de la raya, lo que hay dentro del que se ve. */
+.ch-bar { display: flex; align-items: center; min-width: 0; min-height: 38px; }
+.ch-tabs { display: flex; flex: 0 1 auto; gap: 2px; min-width: 0; padding: 4px 8px; overflow-x: auto; scrollbar-width: none; }
+.ch-tabs::-webkit-scrollbar { display: none; }
+.ch-tab { display: inline-flex; align-items: center; gap: 6px; flex: none; min-height: 30px; padding: 4px 11px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 600 12.5px/1.3 var(--sans); cursor: pointer; }
+.ch-tab:hover { background: rgb(var(--ink-rgb) / .06); }
+.ch-tab.is-on { background: var(--ink); color: var(--paper); }
+.ch-tab:not(.is-on) .mail-prov-ico { opacity: .95; }
+/* Si no caben con su nombre, se queda el del que se ve: así el punto de «Correo» nunca queda escondido. */
+@container (max-width: 460px) { .ch-tabs { gap: 0; padding-inline: 5px; } .ch-tab { padding-inline: 9px; } .ch-tab:not(.is-on) > span { display: none; } }
+.ch-tab { position: relative; } .ch-switch .ch-tab > .ch-dot { position: absolute; top: 3px; right: 2px; } @container (max-width: 460px) { .ch-tab > .ch-dot { position: absolute; top: 4px; right: 3px; } }
+/* Con temas, un número o un correo adentro: solo el canal que se ve. Los demás, en su menú. */
+.ch-switch { display: flex; align-items: center; flex: none; gap: 2px; padding: 4px 9px 4px 8px; } .ch-switch .ch-tab { padding-inline: 8px; }
+.ch-now { gap: 5px; background: rgb(var(--ink-rgb) / .07); color: var(--ink); } .ch-now:hover { background: rgb(var(--ink-rgb) / .12); } .ch-now > .ico-line:last-of-type { flex: none; margin-right: -2px; opacity: .55; }
+/* En el celular o en una columna angosta, con su logo basta: el nombre le quita el lugar al tema, al número o al asunto. */
+@container (max-width: 500px) { .ch-now > span { display: none; } }
+@container (max-width: 700px) { .ch-now:only-child > span { display: none; } }
+@container (max-width: 460px) { .ch-spot > .topic-tabs { gap: 3px; } .ch-spot .topic-view { padding-inline: 8px; } .ch-spot .topic-tabs > .topic-flag > .topic-face { display: none; } .ch-spot .topic-tabs > .topic-flag { padding: 0 15px 0 10px; } }
+.ch-spot { display: flex; align-items: center; gap: 7px; flex: 1; min-width: 0; padding: 3px 8px 3px 9px; background: linear-gradient(var(--line), var(--line)) left center / 1px 18px no-repeat; font-size: 13px; } .ch-spot > .icon-btn { flex: none; width: 30px; height: 30px; } .ch-spot > .icon-btn:first-child { margin-left: -4px; }
+.ch-spot > b { flex: 0 1 auto; min-width: 0; font-weight: 650; } .ch-spot > .grow { flex: 1 0 0; } .ch-spot > .btn { display: inline-flex; align-items: center; gap: 6px; flex: none; }
+.ch-facts { flex: 0 99 auto; min-width: 0; color: var(--muted); font-size: 12px; } .ch-lock { display: inline-flex; align-items: center; gap: 4px; flex: none; color: var(--muted); font-size: 12px; }
+@container (max-width: 640px) { .ch-lock > span { display: none; } }
+@container (max-width: 520px) { .ch-spot > .btn > span { display: none; } }
+.ch-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.ch-picks { display: flex; flex: 0 1 auto; gap: 6px; min-width: 0; padding: 1px; overflow-x: auto; scrollbar-width: none; } .ch-picks::-webkit-scrollbar { display: none; }
+.ch-pick { display: inline-flex; align-items: center; gap: 6px; flex: none; max-width: 200px; min-height: 26px; padding: 2px 10px; border: 0; border-radius: 99px; background: none; box-shadow: 0 0 0 1px var(--line); color: var(--ink-2); font: 600 12px/1.3 var(--sans); cursor: pointer; }
+.ch-pick:hover { background: rgb(var(--ink-rgb) / .05); } .ch-pick.is-on { background: rgb(var(--ink-rgb) / .09); box-shadow: none; color: var(--ink); }
+.chaggu-ico { flex: none; border-radius: 27%; }

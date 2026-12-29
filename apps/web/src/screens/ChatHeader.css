@@ -13,9 +13,17 @@
 .conv .conv-head.chat-header-compact .chat-header-more { display: inline-flex !important; width: 28px; height: 28px; align-items: center; justify-content: center; flex-shrink: 0; }
 .chat-header-primary-call .head-call-video { display: none !important; }
 .conv .conv-head.chat-header-compact .chat-header-primary-control.pane-pin-control { width: auto; }
-.chat-header-topics { flex: none; min-width: 0; max-width: 100%; overflow: hidden; }
-.chat-header-topics .topic-dock { min-width: 0; max-width: 100%; height: 34px; padding: 4px 8px; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; }
-.chat-header-topics .topic-flag, .chat-header-topics .topic-flag:hover, .chat-header-topics .topic-flag.is-on { height: 26px; }
+.chat-header-topics { display: flex; align-items: center; flex: none; min-width: 0; max-width: 100%; overflow: hidden; }
+.chat-header-topics > .topic-tabs { padding: 4px 8px; }
+/* Los temas que no caben: cuántos son, y al tocarlo salen todos. Después, siempre, «＋ Tema». */
+.topic-more { position: relative; flex: none; display: inline-grid; place-items: center; min-width: 34px; height: 26px; padding: 0 9px; border: 0; border-radius: 99px; background: rgb(var(--ink-rgb) / .07); color: var(--ink-2); font: 700 12px/1 var(--sans); cursor: pointer; }
+.topic-more > .is-long { display: inline-flex; align-items: center; gap: 3px; } .topic-more > .is-short { display: none; }
+.topic-add { display: inline-flex; align-items: center; gap: 4px; flex: none; height: 26px; padding: 0 10px 0 7px; border: 0; border-radius: 99px; background: none; color: var(--ink-2); font: 600 12.5px/1 var(--sans); white-space: nowrap; cursor: pointer; }
+.topic-add:hover { background: rgb(var(--ink-rgb) / .07); color: var(--ink); }
+@container (max-width: 700px) { .topic-more > .is-long { display: none; } .topic-more > .is-short { display: inline; } }
+/* En el celular, con temas que no caben, «＋ Tema» queda en esa misma lista: al lado le quitaría el nombre al tema que se está leyendo. */
+@container (max-width: 460px) { .topic-more + .topic-add { display: none; } }
+.topic-more:hover { background: rgb(var(--ink-rgb) / .13); color: var(--ink); } .topic-more-dot { position: absolute; top: 0; right: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
 .chat-header-popover {
   position: fixed; z-index: 40; width: min(390px, calc(100vw - 16px)); max-height: calc(100dvh - 16px);
   padding: 10px; overflow: auto; overscroll-behavior: contain; color: var(--ink); background: var(--card);

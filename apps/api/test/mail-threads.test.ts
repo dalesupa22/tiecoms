@@ -359,3 +359,42 @@ describe('hilos con el API', () => {
     expect(last.items.at(-1).bcc).toEqual([{ name: 'Nueva, Persona Bcc: otro@x.example', email: 'nueva@x.example' }]); expect(last.people).toContainEqual({ name: 'Ana T. Núñez', email: 'ana@sur.example' });
   });
 });
+
+describe('al eliminar la cuenta', () => {
+  it('se van sus conexiones con las credenciales y lo que anotó; en la libreta de los demás queda como alguien de fuera', async () => {
+    const { pool } = await import('../src/db.ts');
+    const [eva, rita] = [await signup('Eva Elimina'), await signup('Rita Recuerda')], box = `eva.${run}@sur.example`, chat = randomUUID(), number = '573009876543';
+    await pool.query("INSERT INTO conversations (id, kind, name, created_by) VALUES ($1,'multi','Cierre',$2)", [chat, eva.id]);
+    for (const u of [eva, rita]) await pool.query('INSERT INTO conversation_memberships (conversation_id, user_id) VALUES ($1,$2)', [chat, u.id]);
+    await connect(eva, 'google', box);
+    await pool.query("INSERT INTO meeting_connections (user_id, provider, refresh_token_enc) VALUES ($1,'microsoft','x')", [eva.id]);
+    await pool.query("INSERT INTO teams_connections (user_id, ms_user_id, refresh_token_enc) VALUES ($1,'ms-eva','x')", [eva.id]);
+    await pool.query("INSERT INTO teams_chat_links (user_id, conversation_id, chat_id, state) VALUES ($1,$2,'19:x','linked')", [eva.id, chat]);
+    await pool.query("INSERT INTO mail_pins (user_id, provider, thread_key, message_id, subject) VALUES ($1,'google','h1','m1','Asunto privado')", [eva.id]);
+    await pool.query("INSERT INTO owed_done (user_id, channel, ref, until) VALUES ($1,'mail','x|y',now())", [eva.id]);
+    await pool.query("INSERT INTO people_left (user_id, key, state) VALUES ($1,$2,'gone'), ($3,$4,'gone')", [eva.id, `p:${rita.id}`, rita.id, `p:${eva.id}`]);
+    expect((await save(eva, rita.id, 'rita@sur.example')).status).toBe(201);
+    // Rita tiene de Eva un correo, un número, su cuenta de Teams y un correo que dijo que no era suyo.
+    expect((await save(rita, eva.id, box)).status).toBe(201);
+    expect((await call('/mail/contacts', { token: rita.token, body: { personId: eva.id, channel: 'whatsapp', address: number } })).status).toBe(201);
+    await pool.query("INSERT INTO contact_addresses (user_id, person_id, channel, address, rejected) VALUES ($1,$2,'teams','ms-eva',false), ($1,$2,'mail','otra@sur.example',true)", [rita.id, eva.id]);
+
+    const email = `eva.elimina.th.${run}@example.com`;
+    expect((await call('/account', { method: 'DELETE', token: eva.token, body: { confirmEmail: email, password: 'clave-segura-123' } })).status).toBe(200);
+    // Toda tabla que guarde credenciales de una persona, también las que se agreguen después.
+    const secret = (await pool.query("SELECT DISTINCT a.table_name AS t FROM information_schema.columns a JOIN information_schema.columns b USING (table_schema, table_name) WHERE table_schema = current_schema() AND a.column_name LIKE '%\\_enc' AND b.column_name = 'user_id'")).rows.map((r) => r.t);
+    expect(secret).toEqual(expect.arrayContaining(['mail_connections', 'meeting_connections', 'teams_connections']));
+    for (const table of [...secret, 'contact_addresses', 'people_left', 'owed_done', 'mail_pins', 'mail_thread_links', 'teams_chat_links', 'wa_chat_links', 'wa_org_marks'])
+      expect([table, (await pool.query(`SELECT 1 FROM ${table} WHERE user_id = $1`, [eva.id])).rowCount]).toEqual([table, 0]);
+    expect(await (await fetch(`${FAKE}/__revoked`)).json()).toContain(box);
+
+    const book = async () => (await pool.query('SELECT person_id, outside, channel, address FROM contact_addresses WHERE user_id = $1 ORDER BY channel', [rita.id])).rows;
+    expect(await book()).toEqual([{ person_id: null, outside: `m:${box}`, channel: 'mail', address: box }, { person_id: null, outside: `m:${box}`, channel: 'whatsapp', address: number }]);
+    expect((await pool.query('SELECT 1 FROM people_left WHERE key = $1', [`p:${eva.id}`])).rowCount).toBe(0);
+    // Vuelve con otra cuenta: guardar uno de sus datos le devuelve los dos.
+    const back = await signup('Eva Regresa');
+    await pool.query('INSERT INTO conversation_memberships (conversation_id, user_id) VALUES ($1,$2)', [chat, back.id]);
+    expect((await save(rita, back.id, box)).status).toBe(201);
+    expect(await book()).toEqual([{ person_id: back.id, outside: null, channel: 'mail', address: box }, { person_id: back.id, outside: null, channel: 'whatsapp', address: number }]);
+  });
+});

@@ -183,12 +183,14 @@ async function forgetChoices(c: Tx, userId: string) {
   await c.query("DELETE FROM owed_done WHERE user_id = $1 AND channel = 'teams'", [userId]);
 }
 export async function disconnect(userId: string) {
-  await tx(async (c) => {
-    for (const table of ['teams_flows', 'teams_confirmations', 'teams_connections']) await c.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
-    await forgetChoices(c, userId);
-  });
-  changed(userId);
+  (await tx((c) => forget(c, userId)))();
   return { ok: true as const };
+}
+/** También al eliminar la cuenta. Lo que se devuelve, después de confirmar: Microsoft no tiene cómo revocar un permiso desde aquí. */
+export async function forget(c: Tx, userId: string): Promise<() => void> {
+  for (const table of ['teams_flows', 'teams_confirmations', 'teams_connections']) await c.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+  await forgetChoices(c, userId);
+  return () => changed(userId);
 }
 
 const watching = new Set<(userId: string) => void>();

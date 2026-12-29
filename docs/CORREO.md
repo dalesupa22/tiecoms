@@ -39,6 +39,8 @@ Dos respuestas que no son un error de la persona:
 - `error=missing_permission`: Google pone una casilla por permiso y deja seguir sin marcarlas. No se conecta nada y la tarjeta de Gmail pide marcarlas todas. No se revoca lo que sí marcó: ese mismo permiso puede ser el de Reuniones.
 - `mail_api_off` (503): la Gmail API está apagada en Google Cloud. Al prenderla, el correo carga solo; no hay que reconectar.
 
+**Al eliminar la cuenta** se van las conexiones de correo, Teams y reuniones con sus credenciales (a Google se le retira el permiso), los hilos fijados o asociados, la libreta y las marcas privadas; lo que iba a salir se cancela. En la libreta de los demás esa persona queda como alguien de fuera, por su correo o su número (`forget` en `mailbox.ts`, `teams.ts`, `meetings.ts` y `contact-book.ts`). Una tabla nueva que guarde algo privado de una persona se agrega ahí: la prueba falla sola si guarda credenciales (`*_enc`).
+
 **Redactar con gg** manda a DeepSeek quién escribió, el asunto, el texto de ese correo y los comentarios del equipo. Por eso el servidor pide el permiso de IA de la persona (`users.ai_consent_at`, 403 `ai_consent_required`), el mismo de gg en los chats; la caja de respuesta dice siempre qué se lee y lo pide la primera vez. Google lo exige para lo que sale de Gmail, y la política de privacidad lo promete.
 
 ### Lo que hay que configurar

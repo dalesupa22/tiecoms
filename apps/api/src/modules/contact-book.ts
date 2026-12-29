@@ -121,6 +121,20 @@ export async function removeContact(userId: string, id: string) {
   return { ok: true as const };
 }
 
+/**
+ * Se elimina la cuenta: se va lo que anotó de su gente. En la libreta de los demás sigue siendo un contacto suyo, pero como alguien de
+ * fuera: por su correo o su número, sin nada que lo una a la cuenta anonimizada. Si algún día vuelve, `adopt` lo pasa a su ficha nueva.
+ */
+export async function forget(c: Tx, userId: string) {
+  for (const table of ['contact_addresses', 'people_left', 'owed_done', 'wa_chat_links', 'wa_org_marks']) await c.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+  await c.query('DELETE FROM people_left WHERE key = $1', [`p:${userId}`]);
+  await c.query("DELETE FROM contact_addresses WHERE person_id = $1 AND (rejected OR channel = 'teams')", [userId]);
+  await c.query(
+    `UPDATE contact_addresses a SET person_id = NULL, outside = k.key
+       FROM (SELECT user_id, (array_agg(${OWN_KEY} ORDER BY channel, created_at, id))[1] AS key FROM contact_addresses WHERE person_id = $1 GROUP BY user_id) k
+      WHERE a.person_id = $1 AND a.user_id = k.user_id`, [userId]);
+}
+
 /** Cómo se llaman los dueños de esos correos, si están en mi libreta: así el correo les sale con su nombre y no solo con la dirección. */
 export async function namesOf(userId: string, mails: string[]): Promise<Map<string, string | null>> {
   const { rows } = await pool.query("SELECT c.address, u.name FROM contact_addresses c JOIN users u ON u.id = c.person_id WHERE c.user_id = $1 AND c.channel = 'mail' AND NOT c.rejected AND c.address = ANY($2::text[])", [userId, mails.map((m) => m.toLowerCase())]);

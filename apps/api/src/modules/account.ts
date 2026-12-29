@@ -3,14 +3,19 @@ import { badRequest, forbidden, unauthorized } from '../errors.ts';
 import { verifyPassword } from '../security.ts';
 import { lockAppleAccountForDeletion, queueAppleAccountRevocation } from './apple-auth.ts';
 import { leadGone } from './communities.ts';
+import * as contacts from './contact-book.ts';
 import { PEOPLE } from './domains.ts';
+import * as mailbox from './mailbox.ts';
+import * as meetings from './meetings.ts';
+import * as teams from './teams.ts';
 
 /**
  * Eliminar la cuenta (lo exigen App Store y Google Play). Los mensajes en
  * espacios compartidos son registro de las empresas y se conservan asociados
  * a una cuenta anonimizada: se borran nombre, correo, contraseña, identidades
- * de Google/Microsoft, WhatsApp vinculado, preferencias y recordatorios, y la
- * persona sale de todas sus empresas, espacios y conversaciones.
+ * de Google/Microsoft, WhatsApp vinculado, conexiones de correo, Teams y
+ * reuniones, lo que anotó de sus contactos, preferencias y recordatorios, y
+ * la persona sale de todas sus empresas, espacios y conversaciones.
  */
 export async function deleteAccount(userId: string, input: { confirmEmail: string; password?: string }) {
   const { rows } = await pool.query("SELECT email, password_hash FROM users WHERE id = $1 AND kind = 'human' AND disabled_at IS NULL", [userId]);
@@ -20,7 +25,7 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
   // Con contraseña se vuelve a pedir; las cuentas solo de Google/Microsoft confirman con el correo.
   if (u.password_hash && !(await verifyPassword(input.password ?? '', u.password_hash))) throw forbidden('Contraseña incorrecta');
 
-  const waIds = await tx(async (c) => {
+  const { waIds, told } = await tx(async (c) => {
     const appleSubjects = await lockAppleAccountForDeletion(c, userId);
     const active = await c.query('SELECT id FROM users WHERE id = $1 AND disabled_at IS NULL FOR NO KEY UPDATE', [userId]);
     if (!active.rows.length) throw unauthorized();
@@ -72,6 +77,8 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
     await c.query('DELETE FROM password_resets WHERE user_id = $1', [userId]);
     await c.query('DELETE FROM company_matches WHERE user_id = $1', [userId]);
     await c.query('DELETE FROM signup_confirmations WHERE email = $1', [u.email]);
+    const told = [await mailbox.forget(c, userId), await teams.forget(c, userId), await meetings.forget(c, userId)];
+    await contacts.forget(c, userId);
     await c.query('DELETE FROM reminders WHERE user_id = $1', [userId]);
     await c.query('DELETE FROM personal_notes WHERE owner_id = $1', [userId]);
     await c.query('DELETE FROM user_personal_preferences WHERE user_id = $1', [userId]);
@@ -116,8 +123,10 @@ export async function deleteAccount(userId: string, input: { confirmEmail: strin
       await enqueueOutbox(c, 'account.event', { userIds: peers.rows.map((r) => r.user_id), event: { type: 'scope.changed', reason: 'account.deleted' } });
     }
     await audit(c, userId, 'account.deleted', { type: 'user', id: userId }, { conversations: convs.rowCount, whatsapp: wa.rowCount });
-    return wa.rows.map((r) => r.id as string);
+    return { waIds: wa.rows.map((r) => r.id as string), told };
   });
+  // Google y los demás cierran ese permiso; si no contestan, aquí ya no queda con qué usarlo.
+  await Promise.all(told.map(async (tell) => tell())).catch(() => {});
   // El puente de WhatsApp cierra esas sesiones y borra sus credenciales.
   for (const id of waIds) await pool.query("SELECT pg_notify('tiecoms_wa', $1)", [id]);
   return { ok: true };

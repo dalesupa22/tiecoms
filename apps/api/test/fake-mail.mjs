@@ -59,6 +59,8 @@ const boxes = new Map(); let nextAccount = null, nextScope = null;
 const ticked = (p) => (p === 'google' ? 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly' : 'mock');
 /** Outlook: borradores que todavía no salen y archivos que se están subiendo por partes. */
 const drafts = new Map(), uploads = new Map();
+/** De qué buzones se retiró el permiso (GET /__revoked). */
+const revoked = [];
 /** Lo que falla la próxima vez que se envíe: { status, at: 'send' | 'attach' } (POST /__fail). */
 let failNext = null;
 
@@ -140,6 +142,7 @@ http.createServer(async (req, res) => {
   if (u.pathname === '/sent') return send(res, 200, sent);
   if (u.pathname === '/drafts') return send(res, 200, [...drafts.keys()]);
   // Lo que «responde la IA» la próxima vez (gg-actions.test.ts); sin esto, el texto fijo de siempre. También guarda el último prompt.
+  if (u.pathname === '/__revoked') return send(res, 200, revoked);
   if (u.pathname === '/__llm' && req.method === 'POST') { const b = await body(req); llmNext = b.content ?? null; llmSticky = b.sticky === true; return send(res, 200, {}); }
   if (u.pathname === '/__llm' && req.method === 'GET') return send(res, 200, { last: llmLast });
   if (u.pathname === '/__fail' && req.method === 'POST') { const b = await body(req); failNext = b.status ? b : null; return send(res, 200, {}); }
@@ -179,7 +182,7 @@ http.createServer(async (req, res) => {
     if (email) { const rt = `rt-${randomUUID()}`; boxes.set(at, email); boxes.set(rt, email); return send(res, 200, { access_token: at, refresh_token: rt, expires_in: 3600, scope, id_token: idToken(email) }); }
     return send(res, 200, { access_token: at, refresh_token: `rt-${randomUUID()}`, expires_in: 3600, scope, id_token: idToken(`mock.${parts[0]}@example.com`) });
   }
-  if (parts[1] === 'revoke') return send(res, 200, {});
+  if (parts[1] === 'revoke') { revoked.push(boxes.get(u.searchParams.get('token')) ?? null); return send(res, 200, {}); }
   if (parts[0] === 'llm' && llmNext != null) { llmLast = await body(req).catch(() => null); const content = llmNext; if (!llmSticky) llmNext = null; return send(res, 200, { choices: [{ message: { content } }] }); }
   if (parts[0] === 'llm') return send(res, 200, { choices: [{ message: { content: 'Hola, Jorge. Te adjunto la presentación con los precios por volumen.\n\nSaludos, Danny' } }] });
   if (parts[0] === 'up' && req.method === 'PUT') {

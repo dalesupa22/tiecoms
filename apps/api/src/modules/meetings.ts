@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, createHash, randomBytes } from 'node:
 import type { MeetingConnectionDTO, MeetingDTO, MeetingProvider } from '@tiecoms/contracts';
 import { conversationAccess } from '../access.ts';
 import { config } from '../config.ts';
-import { pool, tx, type Db } from '../db.ts';
+import { pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
 import { createEvent } from './calendar.ts';
 import { connectError } from './channel-access.ts';
@@ -313,6 +313,13 @@ export async function disconnect(userId: string, provider: MeetingProvider) {
     if (t) await PROVIDERS[provider].revoke?.(t);
   }
   return { ok: true };
+}
+
+/** Se elimina la cuenta: se van sus conexiones con las credenciales. Lo que se devuelve, después de confirmar: le avisa a cada proveedor. */
+export async function forget(c: Tx, userId: string): Promise<() => Promise<unknown>> {
+  for (const table of ['meeting_flows', 'meeting_confirmations']) await c.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+  const { rows } = await c.query('DELETE FROM meeting_connections WHERE user_id = $1 RETURNING provider, access_token_enc, refresh_token_enc', [userId]);
+  return () => Promise.all(rows.map(async (r) => { const t = open(r.refresh_token_enc) ?? open(r.access_token_enc); if (t) await PROVIDERS[r.provider as MeetingProvider].revoke?.(t); }));
 }
 
 /** Token vigente; si venció se renueva. Si el proveedor lo rechaza, la conexión queda «reconectar». */

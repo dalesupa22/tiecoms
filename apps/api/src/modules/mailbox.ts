@@ -726,6 +726,17 @@ export async function disconnect(userId: string, provider: MailProvider, account
   return { ok: true };
 }
 
+/** Se elimina la cuenta: se van sus buzones con las credenciales, lo que tenía fijado y lo que iba a salir. Lo que se devuelve, después de confirmar: le avisa a Google. */
+export async function forget(c: Tx, userId: string): Promise<() => Promise<unknown>> {
+  for (const table of ['mail_flows', 'mail_confirmations', 'mail_pins']) await c.query(`DELETE FROM ${table} WHERE user_id = $1`, [userId]);
+  await c.query("UPDATE mail_replies SET status = 'cancelled', error = 'Se eliminó la cuenta' WHERE user_id = $1 AND status = 'queued'", [userId]);
+  const { rows } = await c.query('DELETE FROM mail_connections WHERE user_id = $1 RETURNING provider, access_token_enc, refresh_token_enc', [userId]);
+  return async () => {
+    bumpUser(userId);
+    await Promise.all(rows.map(async (r) => { const t = open(r.refresh_token_enc) ?? open(r.access_token_enc); if (t) await PROVIDERS[r.provider as MailProvider].revoke?.(t); }));
+  };
+}
+
 const reconnect = (p: MailProvider) => new ApiError(409, 'reconnect_required', `Vuelve a conectar ${PROVIDERS[p].label}: el permiso venció o se revocó`);
 /** Token vigente; si venció se renueva con compare-and-swap. Si el proveedor lo rechaza, queda «reconectar». */
 async function accessToken(userId: string, provider: MailProvider, account: Account): Promise<{ access: string; email: string | null }> {

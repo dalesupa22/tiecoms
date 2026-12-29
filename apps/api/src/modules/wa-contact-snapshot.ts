@@ -2,11 +2,10 @@ import {
   decodePatches, decodeSyncdSnapshot, extractSyncdPatches, getBinaryNodeChildren, S_WHATSAPP_NET,
   type BinaryNode, type ChatMutation, type WASocket, proto,
 } from 'baileys';
-import { matchContactExclusions } from './wa-contact-matches.ts';
+import { matchContactExclusions, type IdentityCollection } from './wa-contact-matches.ts';
 import type { Pair } from './wa-alias-recovery.ts';
 
-const name='critical_unblock_low';
-type ContactState=Awaited<ReturnType<typeof extractSyncdPatches>>[typeof name];
+type ContactState=Awaited<ReturnType<typeof extractSyncdPatches>>[IdentityCollection];
 type FetchKey=Parameters<typeof decodeSyncdSnapshot>[2];
 type Proof=ReturnType<typeof matchContactExclusions>;
 
@@ -14,6 +13,7 @@ type Proof=ReturnType<typeof matchContactExclusions>;
 // Baileys can return partial data after a warning. Reject all partial results.
 export async function matchVerifiedContactState(
   state:ContactState, pairs:readonly Pair[], getKey:FetchKey, floor:number, alive:()=>boolean, options:RequestInit,
+  name:IdentityCollection='critical_unblock_low',
 ):Promise<Proof|null> {
   const {snapshot,patches,hasMorePatches}=state;
   if(!alive() || hasMorePatches || !snapshot || !snapshot.records?.length) return null;
@@ -43,12 +43,13 @@ export async function matchVerifiedContactState(
     current=verified.state;
   }
   if(!alive() || !Number.isSafeInteger(current.version) || current.version<floor) return null;
-  return matchContactExclusions(pairs,latest.values());
+  return matchContactExclusions(pairs,latest.values(),name);
 }
 
 // The caller must consume the specific single-use authorization before invoking this function.
 // No resyncAppState, writes to the key store, chat history queries or contact upserts.
-export async function contactSnapshotProof(sock:Pick<WASocket,'query'|'authState'>,pairs:readonly Pair[],alive:()=>boolean) {
+export async function contactSnapshotProof(sock:Pick<WASocket,'query'|'authState'>,pairs:readonly Pair[],alive:()=>boolean,
+  name:IdentityCollection='critical_unblock_low') {
   if(!alive() || !pairs.length) return null;
   const deadline=Date.now()+45_000;
   const live=()=>alive() && Date.now()<deadline;
@@ -74,7 +75,7 @@ export async function contactSnapshotProof(sock:Pick<WASocket,'query'|'authState
        blocks[0]!.attrs.has_more_patches==='true' || getBinaryNodeChildren(blocks[0]!,'snapshot').length!==1) return null;
     const state=(await extractSyncdPatches(result,options))[name];
     if(!state || !live()) return null;
-    const proof=await matchVerifiedContactState(state,pairs,fetchKey,version,live,options);
+    const proof=await matchVerifiedContactState(state,pairs,fetchKey,version,live,options,name);
     return live() && await floor()===version && live() ? proof : null;
   } catch { return null; }
   finally { cache.clear(); }

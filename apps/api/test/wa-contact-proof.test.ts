@@ -198,4 +198,116 @@ describe('WhatsApp provider contact proof', () => {
     expect(await result).toBe('unavailable');
     expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
   });
+
+  describe('scoped device proof', () => {
+    const device = (id: string): BinaryNode => ({ tag: 'device', attrs: { id, 'key-index': '1' } });
+    const roster = (...entries: BinaryNode[]): BinaryNode => ({ tag: 'device-list', attrs: {}, content: entries });
+    const devices = (...entries: BinaryNode[]): BinaryNode => ({ tag: 'devices', attrs: {}, content: entries });
+    const keys = { tag: 'key-index-list', attrs: { ts: '100' }, content: Buffer.from([1, 2]) };
+    const data = devices(roster(device('0'), device('12'), device('99')), keys);
+    const modern = (id: string, phone: string, ...nodes: BinaryNode[]) =>
+      iq(list({ tag: 'user', attrs: { jid: id, pn_jid: phone }, content: [data, ...nodes] }));
+    const run = async (answer: BinaryNode | Error | undefined, notice = vi.fn()) => {
+      const sock = socket(answer, exact);
+      const result = await verifyProviderPair(sock, pn, lid, alive, notice, 'devices');
+      expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
+      return result;
+    };
+
+    it('sends only one devices v2 and LID query for the exact PN without a contact or session lookup', async () => {
+      const metadata: BinaryNode = { tag: 'result', attrs: {}, content: [
+        { tag: 'devices', attrs: { refresh: '3600' } }, { tag: 'lid', attrs: {} },
+      ] };
+      const sock = socket(iq(metadata, list(user([data, identity]))));
+      expect(await verifyProviderPair(sock, pn, lid, alive, undefined, 'devices')).toBe('confirmed');
+      expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
+      const query = sock.executeUSyncQuery.mock.calls[0]![0];
+      expect(query.context).toBe('message');
+      expect(query.mode).toBe('query');
+      expect(query.protocols.map(p => p.getQueryElement())).toEqual([
+        { tag: 'devices', attrs: { version: '2' } }, { tag: 'lid', attrs: {} },
+      ]);
+      expect(query.users).toEqual([{ id: pn }]);
+      expect(await run(single(devices(roster(device('0'))), identity))).toBe('confirmed');
+      expect(await run(iq(list(user([data, { tag: 'lid', attrs: { val: pn } }], lid))))).toBe('confirmed');
+      expect(await run(modern(lid, pn, identity))).toBe('confirmed');
+      expect(await run(modern(lid, pn))).toBe('confirmed');
+    });
+
+    it('rejects all contradictory provider pairs even with a valid roster', async () => {
+      const differentPn = '12025550124@s.whatsapp.net';
+      for (const answer of [
+        single(data, other), iq(list(user([data, identity], differentPn))),
+        modern(lid, differentPn, identity), modern(lid, pn, other), modern(other.attrs.val, pn),
+        modern(lid, pn, { tag: 'lid', attrs: { val: differentPn } }),
+        modern(pn, differentPn, identity),
+      ]) expect(await run(answer)).toBe('mismatch');
+    });
+
+    it('never infers a pair from an echo, invalid roster, partial reply or unsupported protocol', async () => {
+      const valid = roster(device('0'));
+      const row = user([data, identity]);
+      for (const answer of [
+        undefined, iq(), iq(list()), iq(list(row, row)), iq(list(row), list(row)),
+        iq(list(row), { tag: 'side_list', attrs: {}, content: [row] }),
+        iq(list(row), { tag: 'result', attrs: {}, content: [error] }),
+        iq(list(row), { tag: 'result', attrs: {}, content: [other] }),
+        iq(list(row), { tag: 'result', attrs: {}, content: [identity, identity] }),
+        single(data), iq(list(user([data, identity], lid))), single(identity),
+        single(data, contact, identity), single(data, data, identity), single(data, identity, identity),
+        single(data, { tag: 'lid', attrs: {} }), single(data, { ...identity, content: [error] }),
+        single(devices(), identity), single(devices(roster()), identity), single(devices(valid, valid), identity),
+        single(devices(valid, keys, keys), identity), single(devices(valid, error), identity),
+        single(devices(valid, { ...keys, content: [identity] }), identity),
+        single(devices(roster(device('1'), device('1'))), identity),
+        single(devices(roster({ tag: 'device', attrs: {} })), identity),
+        single(devices(roster({ ...device('1'), content: [identity] })), identity),
+        single(devices(roster({ tag: 'device', attrs: { id: '2', jid: pn } })), identity),
+        ...['-1', '00', '01', '1.0', '256', '0x10', 'not-a-device'].map(id =>
+          single(devices(roster(device(id))), identity)),
+        Object.assign(new Error(), { isBoom: true, data: 501 }),
+      ]) expect(await run(answer)).toBe('unavailable');
+    });
+
+    it('rejects a wrong query, partial page or rate limit and discloses only fixed reason codes', async () => {
+      for (const attrs of [{ context: 'interactive' }, { mode: 'full' }, { last: 'false' }, { index: '1' }]) {
+        const answer = single(data, identity);
+        if (Array.isArray(answer.content)) Object.assign(answer.content[0]!.attrs, attrs);
+        expect(await run(answer)).toBe('unavailable');
+      }
+      for (const answer of [
+        iq(list(user([data, identity])), { tag: 'result', attrs: {}, content: [
+          { tag: 'lid', attrs: {}, content: [{ tag: 'error', attrs: { code: '429', text: pn } }] },
+        ] }),
+        single({ ...data, attrs: { backoff: '60' } }, identity),
+        Object.assign(new Error(pn), { data: 429 }),
+      ]) {
+        const notice = vi.fn();
+        expect(await run(answer, notice)).toBe('unavailable');
+        expect(notice.mock.calls.flat()).toEqual(expect.arrayContaining(['backoff']));
+        expect(notice.mock.calls.flat().every(v => v === 'backoff' || v === 'invalidEnvelope')).toBe(true);
+      }
+    });
+
+    it('requires a live authorization before and after response and rejects late or unparsed data', async () => {
+      const sock = socket(single(data, identity));
+      expect(await verifyProviderPair(sock, pn, lid, () => false, undefined, 'devices')).toBe('unavailable');
+      expect(await verifyProviderPair(sock, lid, pn, alive, undefined, 'devices')).toBe('unavailable');
+      expect(sock.executeUSyncQuery).not.toHaveBeenCalled();
+      expect(await verifyProviderPair(sock, pn, lid, () => !sock.executeUSyncQuery.mock.calls.length,
+        undefined, 'devices')).toBe('unavailable');
+      const unparsed = { executeUSyncQuery: async () => ({ list: [{ id: pn, lid, devices: {} }], sideList: [] }) };
+      expect(await verifyProviderPair(unparsed, pn, lid, alive, undefined, 'devices')).toBe('unavailable');
+      const altered = { executeUSyncQuery: async (query: USyncQuery) => {
+        const parsed = query.parseUSyncQueryResult(single(data, other))!;
+        parsed.list[0]!.lid = lid;
+        return parsed;
+      } };
+      expect(await verifyProviderPair(altered, pn, lid, alive, undefined, 'devices')).toBe('mismatch');
+      vi.useFakeTimers({ toFake: ['performance'] });
+      const late = run(single(data, identity));
+      vi.advanceTimersByTime(15_000);
+      expect(await late).toBe('unavailable');
+    });
+  });
 });

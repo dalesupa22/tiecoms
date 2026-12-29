@@ -63,9 +63,11 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   const reply=vi.fn(async(query:USyncQuery)=>{
     const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone || p.pn===query.users[0]?.id);
     if(!pair) throw new Error('unexpected lookup');
+    const devices={tag:'devices',attrs:{},content:[{tag:'device-list',attrs:{},content:[{tag:'device',attrs:{id:'0'}}]}]};
     return query.parseUSyncQueryResult({tag:'iq',attrs:{type:'result'},content:[
       {tag:'usync',attrs:{},content:[{tag:'list',attrs:{},content:[{tag:'user',attrs:{jid:pair.pn},
-        content:[...(query.users[0]?.phone?[{tag:'contact',attrs:{type:'in'}}]:[]),{tag:'lid',attrs:{val:pair.lid}}]}]}]}]});
+        content:[...(query.context==='message'?[devices]:[]),...(query.users[0]?.phone?[{tag:'contact',attrs:{type:'in'}}]:[]),
+          {tag:'lid',attrs:{val:pair.lid}}]}]}]}]});
   });
   const invoke=()=>recover({accountId,userId,owner,path,sock:{executeUSyncQuery:reply},alive:()=>true});
   beforeAll(async()=>{
@@ -123,7 +125,10 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   });
   it('excludes both variants without merging messages, keeps a normal chat visible and does not repeat lookups',async()=>{
     reply.mockClear();
-    const scoped=()=>recover({accountId,userId,owner,path,sock:{executeUSyncQuery:reply},alive:()=>true,scoped:true});
+    const query=vi.fn(async()=>({tag:'iq',attrs:{type:'error'}}));
+    const sock={executeUSyncQuery:reply,query,authState:{keys:{get:async()=>({})}}};
+    const mapping=sock as unknown as NonNullable<Parameters<typeof recover>[0]['mapping']>;
+    const scoped=()=>recover({accountId,userId,owner,path,sock,mapping,alive:()=>true,scoped:true});
     const marker=path+'.verify';
     const grant=(pairs:Candidate['pairs'])=>writeFile(marker,JSON.stringify({...fixture(),pairs}),{mode:0o600});
     await writeFile(path,JSON.stringify({...fixture(),expiresAt:new Date(0).toISOString()}));
@@ -135,11 +140,15 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
     await expect(scoped()).rejects.toThrow();
     await grant([a,b]);
     expect(reply).not.toHaveBeenCalled();
+    expect(query).not.toHaveBeenCalled();
     expect((await db.pool.query('SELECT wa_account_visible($1) AS ok',[accountId])).rows[0].ok).toBe(false);
-    expect(await scoped()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0});
+    expect(await scoped()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0,snapshotVerified:false,snapshotMatches:0});
     expect(await scoped()).toBeNull();
     expect(await invoke()).toBeNull();
+    expect(query).toHaveBeenCalledOnce();
+    expect(JSON.stringify(query.mock.calls)).toContain('"name":"regular"');
     expect(reply).toHaveBeenCalledTimes(2);
+    expect(reply.mock.calls.every(([q])=>q.context==='message')).toBe(true);
     expect(reply.mock.calls.map(([query])=>query.users[0]?.id)).toEqual([a.pn,b.pn]);
     const check=await db.pool.query(`SELECT wa_account_visible($1) AS ok,wa_chat_visible($1,$2) AS ordinary,
       (SELECT count(*) FROM wa_chats WHERE account_id=$1 AND wa_locked AND NOT wa_chat_visible($1,jid)) AS excluded,

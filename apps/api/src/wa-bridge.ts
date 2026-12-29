@@ -115,7 +115,7 @@ async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>
 
 // Optional one-shot repair: historical candidate numbers are never trusted until
 // the live provider returns the exact LID. The file is private and time-limited.
-async function recoverLockedAliasCandidates(s:Session,mode:'legacy'|'verify'|'contacts'='legacy') {
+async function recoverLockedAliasCandidates(s:Session,mode:'legacy'|'verify'|'contacts'='legacy',stable=()=>true) {
   const path=process.env.WA_ALIAS_RECOVERY_FILE;
   if(!path || process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID!==s.id || !s.sock || s.stopping) return;
   const event=mode==='contacts'?'wa.alias_contacts':mode==='verify'?'wa.alias_verify':'wa.alias_recovery';
@@ -124,8 +124,8 @@ async function recoverLockedAliasCandidates(s:Session,mode:'legacy'|'verify'|'co
     if(!sock.executeUSyncQuery || !s.leaseOwner) return null;
     const result=await recoverExclusions({
       path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock,
-      contacts:mode==='contacts'?sock:undefined, scoped:mode==='verify',
-      alive:()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock,
+      contacts:mode==='contacts'?sock:undefined, scoped:mode==='verify', mapping:mode==='verify'?sock:undefined,
+      alive:()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock && stable(),
     });
     if(!result) return null;
     if(result.confirmed) notifyOwner(s);
@@ -287,8 +287,9 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             // Distinct, short-lived grants. No retry and no provider call without the matching file.
             if(pendingAliases && !reconstruct && process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID===s.id && process.env.WA_ALIAS_RECOVERY_FILE) {
               for(const mode of ['verify','contacts'] as const) setTimeout(()=>{
-                if(current() && hydration.complete() && privacyPhase==='ready')
-                  void recoverLockedAliasCandidates(s,mode);
+                const revision=lockRevision;
+                const stable=()=>current() && hydration.complete() && privacyPhase==='ready' && revision===lockRevision;
+                if(stable()) void recoverLockedAliasCandidates(s,mode,stable);
               },mode==='verify'?30_000:90_000).unref();
             }
             if(aliasRecovery?.unavailable && !aliasRecovery.mismatch && !('issues' in aliasRecovery)) void retryLockedAliasRecovery({attempts:1,

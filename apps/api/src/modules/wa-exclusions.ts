@@ -8,18 +8,19 @@ import { lockWaLease } from './wa-lease.ts';
 const boot=Date.now()-1000*process.uptime();
 const claimed=new Set<string>();
 
-// An optional second, independent file is issued after this process starts.
-// It never renews the direct provider lookup. A restart invalidates the receipt.
-async function readContactGrant(path:string) {
-  const marker=path+'.contacts';
+// One grant per purpose and process. Neither file reactivates the original
+// candidate list. That list remains an exclusion guard even after expiry.
+async function readScopedGrant(path:string,purpose:'contacts'|'verify') {
+  const marker=path+'.'+purpose;
   const file=await lstat(marker);
   if(!file.isFile() || file.mtimeMs<=boot || file.mtimeMs>Date.now()+500)
-    throw new Error('inactive contact grant');
+    throw new Error('inactive verification grant');
   const base=await readAliasCandidates(path,Date.now(),process.getuid?.(),true);
   const once=await readAliasCandidates(marker);
   if(Date.parse(base.expiresAt)>=Date.now() || base.accountId!==once.accountId || base.userId!==once.userId ||
+    (purpose==='verify' && once.pairs.length!==2) ||
     !once.pairs.every(p=>base.pairs.some(q=>p.lid===q.lid && p.pn===q.pn)))
-      throw new Error('invalid contact scope');
+      throw new Error('invalid verification scope');
   return once;
 }
 
@@ -29,10 +30,17 @@ export async function recoverExclusions(input:{
   path:string; accountId:string; userId:string; owner:string;
   sock:Parameters<typeof verifyProviderPair>[0]; alive:()=>boolean;
   contacts?:Parameters<typeof contactSnapshotProof>[0];
+  scoped?:boolean;
 }) {
   const {path,accountId,userId,owner,sock,alive}=input;
   if(!owner || !alive()) return null;
-  const read=()=>input.contacts ? readContactGrant(path) : readAliasCandidates(path);
+  if(input.contacts && input.scoped) return null;
+  const purpose=input.contacts ? 'contacts' : input.scoped ? 'verify' : null;
+  const read=()=>purpose ? readScopedGrant(path,purpose) : readAliasCandidates(path);
+  if(!purpose) {
+    const guard=await readAliasCandidates(path,Date.now(),process.getuid?.(),true);
+    if(Date.parse(guard.expiresAt)<=Date.now()) return null;
+  }
   const candidate=await read();
   if(candidate.accountId!==accountId || candidate.userId!==userId) return null;
   const active=()=>alive() && Date.parse(candidate.expiresAt)>Date.now();
@@ -95,14 +103,19 @@ export async function recoverExclusions(input:{
     return {verified:state!==null,checked:pairs.length,confirmed:complete ? pairs.length : 0,
       unavailable:pairs.length-proven.length-mismatch,mismatch};
   }
+  if(input.scoped) {
+    if(unresolved.size!==candidate.pairs.length || claimed.has('verify:'+accountId)) return null;
+    claimed.add('verify:'+accountId);
+  }
   const issues:Partial<Record<ProofIssue,number>>={};
   const result=await verifyLockedAliasCandidates({
     candidate,accountId,userId,unresolved,alive:active,
     check:async(pn,lid,live)=>{
       await checkScope();
-      if(!live()) return 'unavailable';
+      if(!live() || issues.backoff) return 'unavailable';
       return verifyProviderPair(sock,pn,lid,live,issue=>{issues[issue]=(issues[issue]??0)+1;});
     },
+    allOrNothing:input.scoped,
     persist:async pairs=>{await eligible(pairs,true);}
   });
   return Object.keys(issues).length ? {...result,issues} : result;

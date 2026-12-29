@@ -7,6 +7,8 @@ const c = { lid: '1234569@lid', pn: '12025550125@s.whatsapp.net' };
 const action = (index: unknown, value: unknown) => ({ index, syncAction: { value } });
 const direct = (pair = a, pnJid?: string | null) =>
   action(['contact', pair.pn], { contactAction: { lidJid: pair.lid, pnJid } });
+const byLid = (pair = a, index = pair.lid) =>
+  action(['contact', index], { contactAction: { lidJid: pair.lid, pnJid: pair.pn } });
 const inverse = (pair = a) => action(['pn_for_lid_chat', pair.lid], { pnForLidChatAction: { pnJid: pair.pn } });
 
 describe('verified contact exclusion matching', () => {
@@ -22,10 +24,31 @@ describe('verified contact exclusion matching', () => {
     ]));
   });
 
+  it('accepts LID-indexed contacts with both exact fields and a matching index', () => {
+    expect(matchContactExclusions([a, b], [byLid(), byLid(c), byLid(b), inverse(b)])).toEqual(new Map([
+      [a.lid, 'confirmed'], [b.lid, 'confirmed'],
+    ]));
+  });
+
+  it('does not infer a pair from partial records, unknown indexes or noncanonical identifiers', () => {
+    const contactAction = { lidJid: a.lid, pnJid: a.pn };
+    for (const mutation of [
+      ...[{}, { lidJid: a.lid }, { pnJid: a.pn }, { lidJid: null, pnJid: a.pn },
+        { lidJid: a.lid, pnJid: null }, { lidJid: a.lid, pnJid: '12025550123:1@s.whatsapp.net' }]
+        .map(fields => action(['contact', a.lid], { contactAction: fields })),
+      action(['unrelated', a.lid], { contactAction }),
+      action(['unrelated', a.lid], { pnForLidChatAction: { pnJid: a.pn } }),
+      action(['contact', a.lid], { pnForLidChatAction: { pnJid: a.pn } }),
+      action(['contact', a.lid, 'extra'], { contactAction }),
+      byLid(a, '1234567:1@lid'),
+    ]) {
+      expect(matchContactExclusions([a], [mutation]).get(a.lid)).toBe('unavailable');
+    }
+  });
+
   it('ignores missing, reversed, unrelated and noncanonical mappings', () => {
     const mutations = [
       null, {}, { index: 'contact' }, action(['contact', a.pn], { contactAction: {} }),
-      action(['contact', a.lid], { contactAction: { lidJid: a.lid, pnJid: a.pn } }),
       action(['contact', a.pn], { pnForLidChatAction: { pnJid: a.pn } }),
       action(['unrelated', a.pn], { contactAction: { lidJid: a.lid } }),
       action(['contact', a.pn, 'extra'], { contactAction: { lidJid: a.lid } }),
@@ -38,8 +61,8 @@ describe('verified contact exclusion matching', () => {
 
   it('gives conflicts on either identifier precedence irrespective of order', () => {
     for (const pair of [{ lid: a.lid, pn: c.pn }, { lid: c.lid, pn: a.pn }]) {
-      for (const conflict of [direct(pair), inverse(pair)]) {
-        for (const mutations of [[direct(), conflict, inverse(b)], [conflict, inverse(), direct(b)]]) {
+      for (const conflict of [direct(pair), inverse(pair), byLid(pair)]) {
+        for (const mutations of [[byLid(), conflict, inverse(b)], [conflict, inverse(), direct(b)]]) {
           expect(matchContactExclusions([a, b], mutations)).toEqual(new Map([
             [a.lid, 'mismatch'], [b.lid, 'confirmed'],
           ]));
@@ -48,14 +71,19 @@ describe('verified contact exclusion matching', () => {
     }
   });
 
-  it('rejects crossed pairs, contradictory embedded phones and incompatible actions', () => {
+  it('rejects crossed pairs, contradictory identifiers and incompatible actions in either order', () => {
     for (const conflict of [
       direct({ ...a, pn: b.pn }), inverse({ ...a, pn: b.pn }), direct(a, b.pn),
+      byLid({ ...a, pn: b.pn }), byLid(a, b.lid), byLid({ ...a, lid: b.lid }, a.lid),
+      action(['contact', a.lid], { contactAction: { pnJid: b.pn } }),
+      action(['contact', a.lid], { contactAction: { lidJid: a.lid, pnJid: a.pn }, pnForLidChatAction: { pnJid: b.pn } }),
       action(['contact', a.pn], { contactAction: { lidJid: a.lid }, pnForLidChatAction: { pnJid: b.pn } }),
     ]) {
-      expect(matchContactExclusions([a, b], [direct(), conflict, inverse(b)])).toEqual(new Map([
-        [a.lid, 'mismatch'], [b.lid, 'mismatch'],
-      ]));
+      for (const mutations of [[direct(), conflict, inverse(b)], [conflict, byLid(), byLid(b)]]) {
+        expect(matchContactExclusions([a, b], mutations)).toEqual(new Map([
+          [a.lid, 'mismatch'], [b.lid, 'mismatch'],
+        ]));
+      }
     }
   });
 

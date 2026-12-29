@@ -34,12 +34,12 @@ export function matchContactExclusions(
   }
   if (!byLid.size) return result;
 
-  function compare(lid: unknown, pn: unknown) {
+  function compare(lid: unknown, pn: unknown, canConfirm = true) {
     if (!isLid(lid) || !isPn(pn)) return;
     if (byLid.get(lid) !== pn || byPn.get(pn) !== lid) {
       conflict(lid);
       conflict(pn);
-    } else if (result.get(lid) !== 'mismatch') {
+    } else if (canConfirm && result.get(lid) !== 'mismatch') {
       result.set(lid, 'confirmed');
     }
   }
@@ -67,7 +67,18 @@ export function matchContactExclusions(
       } else {
         compare(direct.lidJid, id);
       }
-    } else if (inverse && isLid(id)) {
+    } else if (direct && index[0] === 'contact' && isLid(id)) {
+      // A LID-indexed contact must explicitly repeat the LID and supply the PN.
+      // A partial record can contradict a candidate, but cannot confirm it.
+      const { lidJid, pnJid } = direct;
+      if (lidJid != null && lidJid !== id) {
+        conflict(id);
+        conflict(lidJid);
+        conflict(pnJid);
+      } else {
+        compare(id, pnJid, lidJid === id);
+      }
+    } else if (inverse && index[0] === 'pn_for_lid_chat' && isLid(id)) {
       compare(id, inverse.pnJid);
     }
   }

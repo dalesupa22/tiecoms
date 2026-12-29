@@ -90,12 +90,17 @@ async function resolveLids(s: Session) {
   if (rows.length) console.log(`[wa] ${s.id} LID resueltos ${found}/${rows.length}`);
 }
 
-async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>) {
-  const repo=(sock as any).signalRepository?.lidMapping;
-  if(!repo || s.stopping || s.sock!==sock) return false;
-  const rows=await pool.query(`SELECT jid FROM wa_chats c WHERE c.account_id=$1 AND c.wa_locked IS TRUE
+async function unresolvedLocks(s:Session) {
+  return waLeaseQuery(s.id,s.leaseOwner,`SELECT jid FROM wa_chats c WHERE c.account_id=$1 AND c.wa_locked IS TRUE
     AND (jid LIKE '%@lid' OR jid LIKE '%@s.whatsapp.net')
     AND NOT EXISTS(SELECT 1 FROM wa_jid_alias a WHERE a.account_id=c.account_id AND (a.lid=c.jid OR a.pn=c.jid))`,[s.id]);
+}
+
+async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>) {
+  const repo=sock.signalRepository?.lidMapping;
+  if(s.stopping || s.sock!==sock) return false;
+  const rows=await unresolvedLocks(s);
+  if(!repo || !rows.rows.length) return rows.rows.length>0;
   const pairs=[];
   for(const {jid} of rows.rows) {
     if(s.stopping || s.sock!==sock) return false;
@@ -104,26 +109,29 @@ async function resolveLockedAliases(s:Session, sock:NonNullable<Session['sock']>
   }
   if(s.stopping || s.sock!==sock) return false;
   await storeAliases(s,pairs);
-  return pairs.some(({lid,pn})=>!lid || !pn);
+  // The exclusion guard can reject even a complete pair from Baileys' cache.
+  return (await unresolvedLocks(s)).rows.length>0;
 }
 
 // Optional one-shot repair: historical candidate numbers are never trusted until
 // the live provider returns the exact LID. The file is private and time-limited.
-async function recoverLockedAliasCandidates(s:Session,contactsOnly=false) {
+async function recoverLockedAliasCandidates(s:Session,mode:'legacy'|'verify'|'contacts'='legacy') {
   const path=process.env.WA_ALIAS_RECOVERY_FILE;
   if(!path || process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID!==s.id || !s.sock || s.stopping) return;
+  const event=mode==='contacts'?'wa.alias_contacts':mode==='verify'?'wa.alias_verify':'wa.alias_recovery';
   try {
     const sock=s.sock;
     if(!sock.executeUSyncQuery || !s.leaseOwner) return null;
     const result=await recoverExclusions({
-      path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock, contacts:contactsOnly?sock:undefined,
+      path, accountId:s.id, userId:s.userId, owner:s.leaseOwner, sock,
+      contacts:mode==='contacts'?sock:undefined, scoped:mode==='verify',
       alive:()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock,
     });
     if(!result) return null;
     if(result.confirmed) notifyOwner(s);
-    console.log(JSON.stringify({event:contactsOnly?'wa.alias_contacts':'wa.alias_recovery',accountId:s.id,...result}));
+    console.log(JSON.stringify({event,accountId:s.id,...result}));
     return result;
-  } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:contactsOnly?'wa.alias_contacts_failed':'wa.alias_recovery_failed',accountId:s.id})); return null; }
+  } catch(error) { if((error as NodeJS.ErrnoException)?.code!=='ENOENT') console.error(JSON.stringify({event:event+'_failed',accountId:s.id,...privacyExceptionDetails(error)})); return null; }
 }
 
 async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
@@ -249,7 +257,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             privacyPhase='persist_locks';
             await lockWork;
             privacyPhase='resolve_aliases';
-            const pendingAliases=await resolveLockedAliases(s,sock);
+            await resolveLockedAliases(s,sock);
             const aliasRecovery=!reconstruct && current() && hydration.complete() ? await recoverLockedAliasCandidates(s) : null;
             if(s.stopping || s.sock!==sock || !hydration.complete()) throw new Error('Estado de privacidad incompleto');
             privacyPhase='checkpoint';
@@ -268,19 +276,22 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             if(!done) throw new Error('La privacidad sigue cambiando');
             if(!current()) return;
             if(!hydration.complete()) throw new Error('Estado de privacidad incompleto');
+            const {rows}=await waLeaseQuery(s.id,BRIDGE_ID,'SELECT wa_account_visible($1) AS ready',[s.id]);
+            if(!current() || !hydration.complete()) throw new Error('Estado de privacidad incompleto');
+            const pendingAliases=rows[0]?.ready!==true;
             privacyPhase='ready';
             recovery.ready();
             if(pendingAliases) recovery.aliasesPending();
-            console.log(JSON.stringify({event:'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
+            console.log(JSON.stringify({event:pendingAliases?'wa.privacy.aliases_pending':'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
-            // One brief post-start opportunity for the operator's distinct grant. No retries.
-            if(!reconstruct && process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID===s.id && process.env.WA_ALIAS_RECOVERY_FILE) {
-              setTimeout(()=>{
+            // Distinct, short-lived grants. No retry and no provider call without the matching file.
+            if(pendingAliases && !reconstruct && process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID===s.id && process.env.WA_ALIAS_RECOVERY_FILE) {
+              for(const mode of ['verify','contacts'] as const) setTimeout(()=>{
                 if(current() && hydration.complete() && privacyPhase==='ready')
-                  void recoverLockedAliasCandidates(s,true);
-              },30_000).unref();
+                  void recoverLockedAliasCandidates(s,mode);
+              },mode==='verify'?30_000:90_000).unref();
             }
-            if(aliasRecovery?.unavailable && !aliasRecovery.mismatch) void retryLockedAliasRecovery({attempts:1,
+            if(aliasRecovery?.unavailable && !aliasRecovery.mismatch && !('issues' in aliasRecovery)) void retryLockedAliasRecovery({attempts:1,
               alive:()=>!s.stopping && s.sock===sock,
               wait:()=>new Promise(resolve=>setTimeout(resolve,15000)),
               run:async()=>await recoverLockedAliasCandidates(s) ?? null});

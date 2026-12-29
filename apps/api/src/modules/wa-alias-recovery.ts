@@ -34,6 +34,7 @@ export async function verifyLockedAliasCandidates(input:{
   alive:()=>boolean;
   persist:(pairs:Pair[])=>Promise<void>;
   timeoutMs?:number;
+  allOrNothing?:boolean;
 }):Promise<Result> {
   const out={checked:0,confirmed:0,unavailable:0,mismatch:0};
   const {candidate,accountId,userId}=input;
@@ -59,7 +60,7 @@ export async function verifyLockedAliasCandidates(input:{
     } catch {out.unavailable++;}
     finally {done=true;clearTimeout(timer);}
   }
-  if(confirmed.length && active() && !out.mismatch) {
+  if(confirmed.length && active() && !out.mismatch && (!input.allOrNothing || confirmed.length===candidate.pairs.length)) {
     await input.persist(confirmed);
     out.confirmed=confirmed.length;
   }

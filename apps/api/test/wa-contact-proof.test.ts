@@ -39,6 +39,7 @@ describe('WhatsApp provider contact proof', () => {
     expect(query.context).toBe('interactive');
     expect(query.mode).toBe('query');
     expect(query.protocols.map(p => p.name)).toEqual(['contact', 'lid']);
+    expect(query.protocols[0]!.getQueryElement()).toEqual({tag:'contact',attrs:{addressing_mode:'lid'}});
     expect(query.users).toEqual([{ phone: '+12025550123' }]);
     const direct = socket(exact, second);
     expect(await verifyProviderPair(direct, pn, lid, alive)).toBe('confirmed');
@@ -95,10 +96,50 @@ describe('WhatsApp provider contact proof', () => {
       expect(await verifyProviderPair(sock, pn, lid, alive)).toBe('confirmed');
       expect(sock.executeUSyncQuery).toHaveBeenCalledTimes(2);
       const query = sock.executeUSyncQuery.mock.calls[1]![0];
-      expect(query.context).toBe('interactive');
+      expect(query.context).toBe('background');
       expect(query.protocols.map(p => p.name)).toEqual(['lid']);
       expect(query.users).toEqual([{ id: pn }]);
     }
+  });
+
+  it('checks an exact provider PN on LID-addressed results even when rc14 drops pn_jid', async () => {
+    const modern = (id:string, phone:string, ...nodes:BinaryNode[]) =>
+      iq(list({tag:'user',attrs:{jid:id,pn_jid:phone},content:nodes}));
+    const echo={...contact,content:'+12025550123'};
+    for (const answer of [modern(lid,pn,echo,identity), modern(lid,pn,contact)]) {
+      const sock=socket(answer);
+      expect(await verifyProviderPair(sock,pn,lid,alive)).toBe('confirmed');
+      expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
+    }
+    for(const answer of [modern(lid,pn,contact,other), modern(other.attrs.val,pn,contact),
+      modern(lid,'12025550124@s.whatsapp.net',contact,identity),
+      modern(pn,'12025550124@s.whatsapp.net',contact,identity)]) {
+      const sock=socket(answer,second);
+      expect(await verifyProviderPair(sock,pn,lid,alive)).toBe('mismatch');
+      expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
+    }
+    for(const answer of [modern(lid,pn,identity),modern(lid,pn,contact,identity,other),
+      modern(lid,pn,contact,error),modern(lid,pn,{...contact,content:'+12025550124'}),
+      modern(lid,'12025550123',contact,identity),modern(lid,pn,contact,{...identity,attrs:{}})]) {
+      expect(await verifyProviderPair(socket(answer),pn,lid,alive)).not.toBe('confirmed');
+    }
+  });
+
+  it('never infers a phone from a LID echo, and accepts only an explicit inverse pair', async () => {
+    const echo=iq(list(user([contact,identity],lid)));
+    const inverse=(val:string)=>iq(list(user([{tag:'lid',attrs:{val}}],lid)));
+    expect(await verifyProviderPair(socket(echo,inverse(lid)),pn,lid,alive)).toBe('unavailable');
+    expect(await verifyProviderPair(socket(echo,inverse(pn)),pn,lid,alive)).toBe('confirmed');
+    expect(await verifyProviderPair(socket(echo,inverse('12025550124@s.whatsapp.net')),pn,lid,alive)).toBe('mismatch');
+  });
+
+  it('reports provider backoff without retrying or logging a provider identifier', async () => {
+    const notice=vi.fn();
+    const rateLimit={tag:'error',attrs:{code:'429',backoff:'60'}};
+    const sock=socket(iq(list(user([contact,identity])),{tag:'result',attrs:{},content:[rateLimit]}),second);
+    expect(await verifyProviderPair(sock,pn,lid,alive,notice)).toBe('unavailable');
+    expect(notice).toHaveBeenCalledWith('backoff');
+    expect(sock.executeUSyncQuery).toHaveBeenCalledOnce();
   });
 
   it('requires an exact, unambiguous fallback and never attempts a third query', async () => {

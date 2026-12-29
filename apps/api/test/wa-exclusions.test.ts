@@ -48,6 +48,13 @@ describe('bounded exclusion verification',()=>{
     expect(live.some(check=>check())).toBe(false);
     expect(f.persist).not.toHaveBeenCalled();
   });
+  it('discards partial results under an indivisible grant',async()=>{
+    const f=setup();
+    const r=await verifyLockedAliasCandidates({...f,allOrNothing:true,candidate:{...fixture(),pairs:[a,b]},
+      check:async pn=>pn===a.pn?'confirmed':'unavailable'});
+    expect(r).toEqual({checked:2,confirmed:0,unavailable:1,mismatch:0});
+    expect(f.persist).not.toHaveBeenCalled();
+  });
 });
 
 describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transaction',()=>{
@@ -116,8 +123,21 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   });
   it('excludes both variants without merging messages, keeps a normal chat visible and does not repeat lookups',async()=>{
     reply.mockClear();
+    const scoped=()=>recover({accountId,userId,owner,path,sock:{executeUSyncQuery:reply},alive:()=>true,scoped:true});
+    const marker=path+'.verify';
+    const grant=(pairs:Candidate['pairs'])=>writeFile(marker,JSON.stringify({...fixture(),pairs}),{mode:0o600});
+    await writeFile(path,JSON.stringify({...fixture(),expiresAt:new Date(0).toISOString()}));
+    expect(await invoke()).toBeNull();
+    await expect(scoped()).rejects.toThrow();
+    await grant([a,b,c]);
+    await expect(scoped()).rejects.toThrow();
+    await grant([a,{...b,pn:c.pn}]);
+    await expect(scoped()).rejects.toThrow();
+    await grant([a,b]);
+    expect(reply).not.toHaveBeenCalled();
     expect((await db.pool.query('SELECT wa_account_visible($1) AS ok',[accountId])).rows[0].ok).toBe(false);
-    expect(await invoke()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0});
+    expect(await scoped()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0});
+    expect(await scoped()).toBeNull();
     expect(await invoke()).toBeNull();
     expect(reply).toHaveBeenCalledTimes(2);
     const check=await db.pool.query(`SELECT wa_account_visible($1) AS ok,wa_chat_visible($1,$2) AS ordinary,

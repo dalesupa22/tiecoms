@@ -72,21 +72,36 @@ describe('privacy app-state reconstruction',()=>{
     expect(writes).toHaveLength(2);expect(writes[1]).toEqual({session:{s:'fixture'}});
     expect(await state.keys.get('app-state-sync-version',['regular'])).toEqual({regular:{version:3}});
   });
-  it('installed Baileys decoder emits success for empty and failure for swallowed decode errors',async()=>{
-    const path=createRequire(import.meta.url).resolve('baileys').replace(/index\.js$/,'Socket/chats.js');
-    const source=readFileSync(path,'utf8');
-    const start=source.indexOf('    const resyncAppState =');const end=source.indexOf('    /**',start);
-    const section=source.slice(start,end);
-    const decoder=(fail:boolean)=>new Function('env',`with(env) { ${section}; return resyncAppState; }`)({
-      ev:{createBufferedFunction:(fn:any)=>fn},authState:{keys:{transaction:async(fn:any)=>fn(),get:async()=>({}),set:async()=>{}},creds:{}},
-      getAppStateSyncKey:async()=>null,newLTHashState:()=>({version:0}),query:async()=>({}),S_WHATSAPP_NET:'fixture',
-      extractSyncdPatches:async()=>Object.fromEntries(PRIVACY_COLLECTIONS.map(name=>[name,{patches:[],hasMorePatches:false,...(fail?{snapshot:{}}:{})}])),
-      decodeSyncdSnapshot:async()=>{throw new Error('synthetic decode failure');},appStateMacVerification:{snapshot:true},
-      logger:{info(){},warn(){}},isMissingKeyError:()=>false,isAppStateSyncIrrecoverable:()=>true,blockedCollections:new Set(),config:{},
-      newAppStateChunkHandler:()=>({onMutation(){}}),
+  // Run the installed SDK's real page loop and patched wrapper with no socket.
+  const source = readFileSync(createRequire(import.meta.url).resolve('baileys').replace(/index\.js$/, 'Socket/chats.js'), 'utf8');
+  const start = source.indexOf('    const syncAppStateCollection =');
+  const section = source.slice(start, source.indexOf('    /**', source.indexOf('    const resyncAppState =', start)));
+  const decoder = (failure?: 'page'|'decode'|'save'|'disconnect'|'stalled') => {
+    let active = true;
+    return new Function('env', `with(env) { ${section}; return resyncAppState; }`)({
+      ev: { createBufferedFunction: (fn: any) => fn }, appStateConnection: 1,
+      isAppStateConnectionActive: () => active, appStatePatchMutex: { mutex: (_name: string, fn: Function) => fn() },
+      readAppState: async () => ({version: 0}), appStateQuery: async () => ({}), downloadOptions: {}, getMediaHost: () => '',
+      extractSyncdPatches: async () => failure === 'page' ? {} : Object.fromEntries(PRIVACY_COLLECTIONS.map(name => [
+        name, { patches: failure === 'save' ? [{}] : [], hasMorePatches: failure === 'stalled' },
+      ])),
+      appStateMacVerification: {snapshot:true,patch:true},
+      applyAppStatePage: async () => {
+        if (failure === 'decode') throw new Error('synthetic decode failure');
+        if (failure === 'disconnect') active = false;
+        return {state:{version:0},mutations:{}};
+      },
+      saveAppState: async () => { if (failure === 'save') throw new Error('synthetic write failure'); },
+      authState: {creds:{}}, signalRepository: {}, applyAssignments: async () => ({updates:[]}),
+      logger: {warn(){}}, isMissingKeyError: () => false, isAppStateSyncIrrecoverable: () => true,
+      blockedCollections: new Set(), newAppStateChunkHandler: () => ({onMutation(){}}),
     });
-    expect(await decoder(false)([...PRIVACY_COLLECTIONS],false)).toEqual({completedCollections:[...PRIVACY_COLLECTIONS],failedCollections:[]});
-    expect(await decoder(true)([...PRIVACY_COLLECTIONS],false)).toEqual({completedCollections:[],failedCollections:[...PRIVACY_COLLECTIONS]});
+  };
+  it('accepts a confirmed empty collection from the installed Baileys', async () => {
+    expect(await decoder()([...PRIVACY_COLLECTIONS],false)).toEqual({completedCollections:[...PRIVACY_COLLECTIONS],failedCollections:[]});
+  });
+  it.each(['page','decode','save','disconnect','stalled'] as const)('rejects incomplete Baileys sync (%s)', async error => {
+    expect(await decoder(error)([...PRIVACY_COLLECTIONS],false)).toEqual({completedCollections:[],failedCollections:[...PRIVACY_COLLECTIONS]});
   });
 });
 

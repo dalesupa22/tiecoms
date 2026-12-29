@@ -3,10 +3,10 @@ import { z } from 'zod';
 import { pool } from '../db.ts';
 import type { McpCtx } from './mcp-wa.ts';
 
-// One approved snapshot, never a wildcard. The file is private to the API and
+// One approved snapshot, never a wildcard. The file is private to the API and bridge and
 // re-read per request so removing it also invalidates previously issued cursors.
 const digest = z.string().regex(/^[a-f0-9]{64}$/);
-const grantSchema = z.object({
+export const grantSchema = z.object({
   userId: z.string().uuid(), tokenId: z.string().uuid(), accountId: z.string().uuid(),
   groups: z.array(digest).min(1).max(5000), locks: z.array(digest).length(2),
 }).strict();
@@ -39,7 +39,9 @@ export function limitedGroupsSql(first: number) {
   const groups = '$' + (first + 3), locks = '$' + (first + 4);
   const fingerprint = (jid: string) => opaque(`${token}::uuid::text || '|' || ${account}::uuid::text || '|' || ${jid}`);
   return `group_account AS MATERIALIZED (
-    SELECT a.id, a.label FROM wa_accounts a JOIN mcp_tokens t ON t.user_id=a.user_id
+    SELECT a.id, a.label, a.connected_at, a.lease_owner, a.lease_until,
+      a.send_enabled AND (t.scopes IS NULL OR 'whatsapp:send'=ANY(t.scopes)) AS can_send
+    FROM wa_accounts a JOIN mcp_tokens t ON t.user_id=a.user_id
     JOIN users u ON u.id=t.user_id
     WHERE a.id=${account}::uuid AND a.user_id=${user}::uuid AND t.id=${token}::uuid AND u.disabled_at IS NULL
       AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now())
@@ -63,7 +65,8 @@ export function limitedGroupsSql(first: number) {
     WHERE c.is_group AND c.jid ~ '^[0-9]+(-[0-9]+)?@g[.]us$'
       AND NOT c.hidden AND NOT c.privacy_only AND c.wa_locked IS NOT TRUE
       AND ${fingerprint('c.jid')}=ANY(${groups}::text[])
-      AND NOT EXISTS (SELECT 1 FROM wa_jid_alias x WHERE x.account_id=c.account_id AND (x.lid=c.jid OR x.pn=c.jid))
+      AND NOT EXISTS (SELECT 1 FROM wa_jid_alias x WHERE x.account_id=c.account_id AND x.lid=c.jid)
+      AND NOT EXISTS (SELECT 1 FROM wa_jid_alias x WHERE x.account_id=c.account_id AND x.pn=c.jid)
   )`;
 }
 

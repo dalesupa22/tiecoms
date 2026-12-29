@@ -1,3 +1,5 @@
+import { directCard, directGrant, directParams, directRef, scopedReply, verifiedSql } from './mcp-wa-verified-direct.ts';
+export { verifiedCount } from './mcp-wa-verified-direct.ts';
 import { groupCard, groupGrant, groupMessageId, groupRef, groupText, grantParams, limitedGroupsSql } from './mcp-wa-group-read.ts';
 export { groupReadAccount } from './mcp-wa-group-read.ts';
 import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
@@ -101,10 +103,11 @@ const decCursor = (raw: string) => {
 /** One contact per account; unrelated accounts and groups remain separate. */
 export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: boolean; since?: string; groups?: boolean; limit: number; cursor?: string; includePreview?: boolean }, includeLimitedGroups = false) {
   const cur = q.cursor ? decCursor(q.cursor) : null;
-  const grant = includeLimitedGroups && q.groups !== false ? await groupGrant(ctx) : null;
+  const direct = includeLimitedGroups && q.groups !== true ? await directGrant(ctx) : null;
+  const grant = direct ?? (includeLimitedGroups && q.groups !== false ? await groupGrant(ctx) : null);
   // Apply sorting, filters and pagination once across the two disjoint sets.
   // There is no join to contacts, group authors or preview text for the limited view.
-  const source = grant ? `, ${limitedGroupsSql(11)}, page_source AS (
+  const source = grant ? `, ${limitedGroupsSql(11)}${direct ? verifiedSql(11) : ''}, page_source AS (
     SELECT account_id,jid,name,names,account_label,unread,last_message_at,is_group,participants,pn,
       account_kind,account_status,send_enabled,integrations_shared,alias_count,last_preview,last_from_me,last_kind,false AS limited
       FROM logical_chats
@@ -112,6 +115,10 @@ export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: b
     SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,true,NULL,NULL,
       'personal','connected',false,false,1,NULL,NULL,NULL,true
       FROM limited_groups
+    ${direct ? `UNION ALL
+    SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,false,NULL,pn,
+      'personal','connected',send_enabled,false,1,NULL,NULL,NULL,true
+      FROM verified_directs` : ''}
   )` : '';
   const { rows } = await pool.query(
     `WITH ${logicalChatsCte()}${source}
@@ -123,12 +130,12 @@ export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: b
           ELSE (COALESCE(c.last_message_at, '-infinity'), c.jid, c.account_id) < (COALESCE($7::timestamptz, '-infinity'), $8, $9::uuid) END)
       ORDER BY c.last_message_at DESC NULLS LAST, c.jid DESC, c.account_id DESC LIMIT $10`,
     [ctx.userId, ctx.waAccountIds, q.query?.trim() || null, !!q.unreadOnly, q.since ?? null, q.groups ?? null,
-      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(grant ? grantParams(grant) : [])],
+      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(direct ? directParams(direct) : grant ? grantParams(grant) : [])],
   );
   const more = rows.length > q.limit;
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
-  return { chats: page.map((r) => r.limited ? groupCard(r) : mapChat(r, !!q.includePreview)), hasMore: more,
+  return { chats: page.map((r) => r.limited ? (r.is_group ? groupCard(r) : directCard(r, ctx)) : mapChat(r, !!q.includePreview)), hasMore: more,
     ...(more && last ? { nextCursor: encCursor(last.cursor_at, last.jid, last.account_id) } : {}) };
 }
 
@@ -252,22 +259,26 @@ function historyCursors(c: { account_id: string; logical_jid: string }, pageStat
 
 /** Only read_whatsapp understands the opaque references from list_whatsapp_chats. */
 export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: ReadOptions) {
-  if (!ref.chat || !groupRef.test(ref.chat)) return readChat(ctx, ref, q);
+  if (!ref.chat || (!groupRef.test(ref.chat) && !directRef.test(ref.chat))) return readChat(ctx, ref, q);
   if (ref.phone) throw badRequest('Indica exactamente uno de chat o phone');
-  const grant = await groupGrant(ctx);
+  const isDirect = directRef.test(ref.chat);
+  const direct = isDirect ? await directGrant(ctx) : null;
+  const grant = isDirect ? direct : await groupGrant(ctx);
   if (!grant || !ref.chat.startsWith(grant.accountId + '|')) throw notFound('Chat');
   const c = { account_id: grant.accountId, logical_jid: ref.chat.split('|')[1]! };
   const state = pageFor(c, q);
   const order = state.ascending ? 'ASC' : 'DESC';
   // Reauthorize on every page, in the statement that reads the messages.
-  // An empty group yields one null message. Revocation yields no group at all.
+  // An empty chat yields one null message. Revocation yields no row.
   const { rows } = await pool.query(
-    `WITH ${limitedGroupsSql(1)}
-     SELECT g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
+    `WITH ${limitedGroupsSql(1)}${direct ? verifiedSql(1, 14) : ''}
+     SELECT ${direct ? 'g.pn,g.send_enabled,' : ''}g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
        to_char(h.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
-     FROM limited_groups g LEFT JOIN LATERAL (
+     FROM ${direct ? 'verified_directs' : 'limited_groups'} g LEFT JOIN LATERAL (
        SELECT ${groupMessageId} AS id,m.sent_at,m.kind,m.from_me,CASE WHEN m.kind='text' THEN m.body END AS body
-       FROM wa_messages m WHERE m.account_id=g.account_id AND m.chat_jid=g.raw_group
+       FROM wa_messages m WHERE m.account_id=g.account_id AND m.chat_jid=${direct ? `g.pn
+         AND m.kind='text' AND m.media_state IS DISTINCT FROM 'restricted'
+         AND (m.from_me OR m.author_jid IN (g.pn,g.lid))` : 'g.raw_group'}
          AND ($7::timestamptz IS NULL OR CASE WHEN $8::text IS NULL THEN m.sent_at>$7 ELSE (m.sent_at,${groupMessageId})>($7::timestamptz,$8) END)
          AND ($9::timestamptz IS NULL OR CASE WHEN $10::text IS NULL THEN m.sent_at<$9 ELSE (m.sent_at,${groupMessageId})<($9::timestamptz,$10) END)
          AND ($11::text[] IS NULL OR m.kind=ANY($11))
@@ -276,7 +287,7 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
      WHERE g.jid=$6 AND ($13::text IS NULL OR g.account_id::text=$13 OR lower(g.account_label)=lower($13))
      ORDER BY h.sent_at ${order},h.id ${order}`,
     [...grantParams(grant), c.logical_jid, state.sinceAt, state.sinceId, state.beforeAt, state.beforeId,
-      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null],
+      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null, ...(direct ? directParams(direct).slice(5) : [])],
   );
   if (!rows[0]) throw notFound('Chat');
   const more = rows.length > q.limit;
@@ -284,9 +295,9 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
   const ordered = state.ascending ? page : page.reverse();
   const messages = ordered.map(m => ({
     id: m.id, at: new Date(m.sent_at).toISOString(), fromMe: m.from_me, kind: m.kind,
-    text: m.kind === 'text' ? groupText(m.body) : '[contenido multimedia omitido]',
+    text: direct ? m.body : m.kind === 'text' ? groupText(m.body) : '[contenido multimedia omitido]',
   }));
-  return { chat: groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
+  return { chat: direct ? directCard(rows[0], ctx) : groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
 }
 
 /** Authorized PN/LID history, de-duplicated before filtering/pagination. */
@@ -475,16 +486,20 @@ async function queueDirect(ctx: McpCtx, a: DirectSend, fingerprint: Buffer): Pro
         const prev = (await db.query('SELECT request,response FROM mcp_idempotency WHERE token_id=$1 AND key=$2', [ctx.tokenId, key])).rows[0];
         if (prev && !fingerprint.equals(prev.request)) throw waError('idempotency_mismatch', 'Esa idempotency_key ya se usó con otro destino o texto', 409);
         if (!prev?.response) throw waError('in_progress', 'Ese envío ya está en curso. Reintenta con la misma idempotency_key.', 409);
-        const receipt: WaReceipt = prev.response;
+        const { replyHash: _internal, ...receipt } = prev.response as WaReceipt & { replyHash?: string };
         // Una llave repetida solo consulta el recibo. Nunca vuelve a crear el chat.
         try {
-          await findChat(live, receipt.chat, db);
+          if (directRef.test(receipt.chat)) await scopedReply(db, live, { ...a, chat: receipt.chat }, true);
+          else await findChat(live, receipt.chat, db);
         } catch (err) {
           if (!(err instanceof ApiError) || err.code !== 'not_found') throw err;
           throw waError('receipt_unavailable', 'Ya se registró este envío. El recibo no está disponible. No reenvíes el mensaje.', 409);
         }
         return { ...receipt, duplicate: true };
       }
+    }
+    if (a.chat && directRef.test(a.chat)) {
+      return scopedReply(db, live, { ...a, chat: a.chat });
     }
     const t = await target(live, a, db, true);
     checkSendAccount(t.account);

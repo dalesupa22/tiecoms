@@ -18,7 +18,17 @@ async function sending() {
 }
 const state = async (id: string) => (await pool.query('SELECT status,message_id,error FROM mcp_whatsapp_schedules WHERE id=$1', [id])).rows[0];
 
-describe('scheduled WhatsApp provider boundary', () => {
+const target = { accountId: account, jid, leaseOwner: 'fake-provider-fixture' };
+async function direct() {
+  const id = randomUUID();
+  await pool.query(`INSERT INTO wa_outbox(id,account_id,user_id,jid,body,status,claimed_at)
+    VALUES($1,$2,$3,$4,'synthetic direct','sending',now())`, [id, account, user, jid]);
+  return id;
+}
+const receipt = async (id: string) => (await pool.query(
+  'SELECT status,wa_message_id,error,body,sent_at FROM wa_outbox WHERE id=$1', [id])).rows[0];
+
+describe('WhatsApp provider boundary', () => {
   beforeAll(async () => {
     await pool.query('INSERT INTO users(id,email,name) VALUES($1,$2,$3)', [user, `${user}@example.test`, 'Synthetic schedule sender']);
     await pool.query('INSERT INTO mcp_tokens(id,user_id,name,token_hash,token_hint,scopes) VALUES($1,$2,$3,$4,$5,$6)',
@@ -72,5 +82,66 @@ describe('scheduled WhatsApp provider boundary', () => {
       expect(provider).not.toHaveBeenCalled();
       expect((await state(row.id)).status).toBe('failed');
     } finally { await pool.query('UPDATE mcp_tokens SET revoked_at=NULL WHERE id=$1', [token]); }
+  });
+
+  it('persists an immediate receipt before history, even if the history write fails', async () => {
+    const id = await direct();
+    const provider = vi.fn(async () => ({ key: { id: 'DIRECT-' + randomUUID() } }));
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    let atHistory: unknown;
+    try {
+      const result = await deliverScheduledWaOutbox(id, provider, async () => {
+        atHistory = await receipt(id);
+        throw new Error('synthetic history failure');
+      }, target);
+      expect(atHistory).toMatchObject({ status: 'sent', wa_message_id: result.key.id, body: '', error: null, sent_at: expect.any(Date) });
+      await expect(deliverScheduledWaOutbox(id, provider, undefined, target)).rejects.toThrow(/disponible/);
+      expect(await receipt(id)).toEqual(atHistory);
+      expect(provider).toHaveBeenCalledTimes(1);
+    } finally { log.mockRestore(); }
+  });
+
+  it('never marks an immediate send confirmed or writes history when the provider omits the message ID', async () => {
+    for (const value of [undefined, { key: {} }, { key: { id: null } }, { key: { id: '   ' } }]) {
+      const id = await direct();
+      const provider = vi.fn(async () => value);
+      const history = vi.fn(async () => {});
+      await expect(deliverScheduledWaOutbox(id, provider, history, target)).rejects.toThrow(/no confirmó/);
+      const failed = await receipt(id);
+      expect(failed).toMatchObject({ status: 'failed', wa_message_id: null, sent_at: null, body: '' });
+      await expect(deliverScheduledWaOutbox(id, provider, history, target)).rejects.toThrow(/disponible/);
+      expect(await receipt(id)).toEqual(failed);
+      expect(history).not.toHaveBeenCalled();
+      expect(provider).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('stops immediate delivery when send permission, visibility or the bridge lease changes after claiming', async () => {
+    const provider = vi.fn(async () => ({ key: { id: 'MUST-NOT-SEND' } }));
+    for (const [change, restore, params] of [
+      ['UPDATE wa_accounts SET send_enabled=false WHERE id=$1', 'UPDATE wa_accounts SET send_enabled=true WHERE id=$1', [account]],
+      ['UPDATE wa_chats SET wa_locked=true WHERE account_id=$1 AND jid=$2', 'UPDATE wa_chats SET wa_locked=false WHERE account_id=$1 AND jid=$2', [account, jid]],
+      ["UPDATE wa_accounts SET lease_owner='other' WHERE id=$1", "UPDATE wa_accounts SET lease_owner='fake-provider-fixture' WHERE id=$1", [account]],
+      ["UPDATE wa_accounts SET lease_until=now()-interval '1 minute' WHERE id=$1", "UPDATE wa_accounts SET lease_until=now()+interval '1 hour' WHERE id=$1", [account]],
+    ] as const) {
+      const id = await direct();
+      await pool.query(change, [...params]);
+      try {
+        await expect(deliverScheduledWaOutbox(id, provider, undefined, target)).rejects.toMatchObject({ code: 'forbidden' });
+        expect(await receipt(id)).toMatchObject({ status: 'failed', wa_message_id: null, body: '' });
+      } finally { await pool.query(restore, [...params]); }
+    }
+    expect(provider).not.toHaveBeenCalled();
+  });
+
+  it('rejects a changed immediate destination or a cancelled claim without overwriting its reason', async () => {
+    const provider = vi.fn(async () => ({ key: { id: 'MUST-NOT-SEND' } }));
+    const changed = await direct();
+    await expect(deliverScheduledWaOutbox(changed, provider, undefined, { ...target, jid: '999@lid' })).rejects.toMatchObject({ code: 'forbidden' });
+    const cancelled = await direct();
+    await pool.query("UPDATE wa_outbox SET status='failed',body='',error='privacy revoked' WHERE id=$1", [cancelled]);
+    await expect(deliverScheduledWaOutbox(cancelled, provider, undefined, target)).rejects.toThrow(/disponible/);
+    expect(await receipt(cancelled)).toMatchObject({ status: 'failed', error: 'privacy revoked' });
+    expect(provider).not.toHaveBeenCalled();
   });
 });

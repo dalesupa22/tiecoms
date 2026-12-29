@@ -1,6 +1,7 @@
 import { recoverExclusions } from './modules/wa-exclusions.ts';
 import { retryLockedAliasRecovery } from './modules/wa-alias-recovery.ts';
 import { deliverScheduledWaOutbox } from './modules/mcp-scheduled-wa-guard.ts';
+import { directGrant, directQueueRef } from './modules/mcp-wa-verified-direct.ts';
 import { queueWaWebhooks } from './modules/mcp-wa.ts';
 import { startWaLeaseHeartbeat,waLeaseQuery } from './modules/wa-lease.ts';
 import { applyWaLocks, requireWaVisible, finishWaPrivacy, shutdownWaPrivacy,quarantineWaSession } from './modules/wa-privacy.ts';
@@ -58,6 +59,7 @@ async function currentVersion() {
 
 // ---------- Sesiones ----------
 const sessions = new Map<string, Session>();
+const scopedSockets = new WeakSet<NonNullable<Session['sock']>>();
 
 async function syncGroups(s: Session) {
   if (!s.sock) return;
@@ -177,6 +179,8 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
   };
 
   const version = await currentVersion();
+  const grant = s.kind === 'personal' ? await directGrant() : null;
+  const scopedSocket = grant?.accountId === s.id && grant.userId === s.userId;
   if(s.stopping || stop) return;
   const sock = makeWASocket({
     ...(version ? { version } : {}),
@@ -186,10 +190,14 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
     browser: Browsers.macOS('Chrome'),
     syncFullHistory: true,
     markOnlineOnConnect: false,
+    // processOutbox stores our own sends after the receipt. A synthetic append
+    // could race it and resolve a verified LID through a different alias.
+    ...(scopedSocket ? { emitOwnEvents: false } : {}),
     generateHighQualityLinkPreview: false,
     shouldIgnoreJid: (jid) => skipJid(jid),
     getMessage: async () => undefined,
   });
+  if (scopedSocket) scopedSockets.add(sock);
   s.sock = sock;
   const current=()=>!stop && !s.stopping && sessions.get(s.id)===s && s.sock===sock;
   const recovery=attachRecovery({
@@ -442,38 +450,64 @@ async function purgeRemoved() {
  * enviar (queda en WhatsApp). Un envío que se quedó «sending» no se reintenta a ciegas: pudo haber salido.
  */
 async function processOutbox() {
+  // Expire single-use scoped replies even when no local session is online.
+  await pool.query(`UPDATE wa_outbox SET status='failed', error='La respuesta ya no está disponible.', body=''
+    WHERE status='queued' AND jid ~ $1
+      AND (created_at<=now()-interval '2 minutes' OR attempts<>0 OR mcp_schedule_id IS NOT NULL)`, [directQueueRef.source]);
   const live = [...sessions.values()].filter((s) => s.sock && s.registered && !s.stopping);
   if (live.length) {
     const { rows } = await pool.query(
       `UPDATE wa_outbox SET status = 'sending', attempts = attempts + 1, claimed_at = now()
         WHERE id IN (SELECT o.id FROM wa_outbox o JOIN wa_accounts a ON a.id = o.account_id
-                      WHERE o.status = 'queued' AND o.account_id = ANY($1) AND a.lease_owner=$2 AND a.lease_until>now() AND a.send_enabled AND wa_chat_visible(o.account_id,o.jid)
+                      WHERE o.status = 'queued' AND o.account_id = ANY($1) AND a.lease_owner=$2 AND a.lease_until>now() AND a.send_enabled
+                        AND ((left(o.jid,7)<>'direct_' AND wa_chat_visible(o.account_id,o.jid))
+                          OR (o.jid ~ $3 AND o.mcp_schedule_id IS NULL AND o.attempts=0 AND o.created_at>now()-interval '2 minutes'))
                       ORDER BY o.created_at LIMIT 20 FOR UPDATE OF o SKIP LOCKED)
-        RETURNING id, account_id, jid, body, mcp_schedule_id`,
-      [live.map((s) => s.id),BRIDGE_ID],
+        RETURNING id, account_id, jid, body`,
+      [live.map((s) => s.id),BRIDGE_ID,directQueueRef.source],
     );
     for (const r of rows) {
       const s = sessions.get(r.account_id);
+      const scoped = directQueueRef.test(r.jid);
       try {
         if (!s?.sock || s.stopping) throw new Error('La sesión de WhatsApp no está lista');
-        await waLeaseQuery(s.id,BRIDGE_ID,'SELECT 1',[ ]);
-        await requireWaVisible(pool,r.account_id,r.jid);
-        if (r.mcp_schedule_id) {
-          await deliverScheduledWaOutbox(r.id, async () => {
-            if (!s.sock || s.stopping) throw new Error('La sesión de WhatsApp no está lista');
-            return s.sock.sendMessage(r.jid,{text:r.body});
-          }, async sent => {
-            if(sent) { const row=msgRow(s,sent); if(row) { await storeMessages(s,[row],false); await queueWaWebhooks(s.id,[row]).catch(()=>{}); } }
-          });
-        } else {
-          const sent=await s.sock.sendMessage(r.jid,{text:r.body});
-          if(sent) { const row=msgRow(s,sent); if(row) { await storeMessages(s,[row],false); await queueWaWebhooks(s.id,[row]).catch(()=>{}); } }
-          await pool.query("UPDATE wa_outbox SET status = 'sent', sent_at = now(), body = '', wa_message_id = $2 WHERE id = $1", [r.id, sent?.key?.id ?? null]);
-        }
+        const sock = s.sock;
+        await waLeaseQuery(s.id,BRIDGE_ID,'SELECT 1',[]);
+        if (!scoped) await requireWaVisible(pool,r.account_id,r.jid);
+        // Directos y programados guardan el recibo antes de actualizar el historial.
+        await deliverScheduledWaOutbox(r.id, async destination => {
+          if (stop || s.stopping || s.sock !== sock || sessions.get(s.id) !== s) throw new Error('La sesión de WhatsApp no está lista');
+          if (scoped) {
+            const me = sock.authState.creds.me;
+            const ownLid = me?.lid && jidNormalizedUser(me.lid);
+            const lid = /^[1-9][0-9]{0,19}@lid$/;
+            if (!destination || !scopedSockets.has(sock) || !s.registered || s.leasePaused || !sock.ws.isOpen || !ownLid || !lid.test(ownLid)
+                || !s.me || jidNormalizedUser(me.id) !== s.me || !lid.test(destination.lid)
+                || !/^[1-9][0-9]{6,14}@s\.whatsapp\.net$/.test(destination.pn)
+                || destination.lid === ownLid || destination.pn === s.me) throw new Error('Destino no disponible');
+            const sent = await sock.sendMessage(destination.lid, { text: r.body, linkPreview: null });
+            if (sent?.key?.fromMe !== true || sent.key.remoteJid !== destination.lid
+                || (sent.key.remoteJidAlt != null && sent.key.remoteJidAlt !== destination.pn)) throw new Error('Recibo no válido');
+            return sent;
+          }
+          return sock.sendMessage(r.jid, { text: r.body });
+        }, async (sent, destination) => {
+          const row = sent && msgRow(s, sent);
+          if (!row) return;
+          if (scoped) {
+            if (destination && row.chat === destination.lid && row.fromMe && row.kind === 'text') {
+              await storeMessages(s, [{ ...row, chat: destination.pn }], false);
+            }
+            return;
+          }
+          await storeMessages(s, [row], false);
+          await queueWaWebhooks(s.id, [row]);
+        }, { accountId: r.account_id, jid: r.jid, leaseOwner: BRIDGE_ID, body: r.body });
         notifyOwner(s);
       } catch (e: any) {
-        console.error(`[wa] ${r.account_id} no pude enviar`, e?.message);
-        await pool.query("UPDATE wa_outbox SET status = 'failed', error = $2, body = '' WHERE id = $1 AND status <> 'sent'", [r.id, String(e?.message ?? e).slice(0, 300)]);
+        const reason = scoped ? 'No se confirmó la respuesta. Revisa WhatsApp antes de reintentar.' : String(e?.message ?? e).slice(0, 300);
+        console.error(`[wa] ${r.account_id} no pude enviar`, reason);
+        await pool.query("UPDATE wa_outbox SET status = 'failed', error = $2, body = '' WHERE id = $1 AND status = 'sending'", [r.id, reason]);
       }
     }
   }

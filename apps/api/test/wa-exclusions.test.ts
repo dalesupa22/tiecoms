@@ -63,7 +63,7 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   const reply=vi.fn(async(query:USyncQuery)=>{
     const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone?.replace(/@c\.us$/,'') || p.pn===query.users[0]?.id);
     if(!pair) throw new Error('unexpected lookup');
-    if(query.users[0]?.phone?.endsWith('@c.us')){
+    if(query.users[0]?.phone && query.protocols.length===1 && query.protocols[0]?.name==='contact'){
       // Only the first directory response confirms both. The second needs an independent proof.
       const attrs:Record<string,string>=pair===a?{jid:pair.lid,pn_jid:pair.pn}:{jid:pair.pn};
       return query.parseUSyncQueryResult({tag:'iq',attrs:{type:'result',from:'@s.whatsapp.net'},content:[
@@ -157,7 +157,7 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
     expect(JSON.stringify(query.mock.calls)).toContain('"name":"regular"');
     expect(reply).toHaveBeenCalledTimes(3);
     expect(reply.mock.calls.map(([q])=>q.context)).toEqual(['interactive','interactive','message']);
-    expect(reply.mock.calls.map(([q])=>q.users[0])).toEqual([{phone:'+12025550150@c.us'},{phone:'+12025550151@c.us'},{id:b.pn}]);
+    expect(reply.mock.calls.map(([q])=>q.users[0])).toEqual([{phone:'+12025550150'},{phone:'+12025550151'},{id:b.pn}]);
     const check=await db.pool.query(`SELECT wa_account_visible($1) AS ok,wa_chat_visible($1,$2) AS ordinary,
       (SELECT count(*) FROM wa_chats WHERE account_id=$1 AND wa_locked AND NOT wa_chat_visible($1,jid)) AS excluded,
       (SELECT count(DISTINCT chat_jid) FROM wa_messages WHERE account_id=$1) AS untouched,

@@ -144,12 +144,13 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, method: Me
   if (method === 'devices') query.withDeviceProtocol();
   if (contact) {
     query.withContactProtocol();
-    // Same request as withContactProtocol('lid') in newer Baileys. Scope to this lookup.
-    query.protocols[0]!.getQueryElement = () => ({ tag: 'contact', attrs: { addressing_mode: 'lid' } });
+    // Preserve the SDK's onWhatsApp wire format for the directory.
+    // Only the historical combined probe sets an addressing mode.
+    if (method === 'contact') query.protocols[0]!.getQueryElement = () => ({ tag: 'contact', attrs: { addressing_mode: 'lid' } });
   }
   if (method !== 'directory') query.withLIDProtocol();
   query.withUser(contact
-    ? new USyncUser().withPhone('+' + pn.slice(0, pn.indexOf('@')) + (method==='directory'?'@c.us':''))
+    ? new USyncUser().withPhone('+' + pn.slice(0, pn.indexOf('@')))
     : new USyncUser().withId(pn));
 
   const parse = query.parseUSyncQueryResult.bind(query);
@@ -161,7 +162,7 @@ async function attempt(sock: Socket, pn: string, expectedLid: string, method: Me
     if (++calls !== 1) return undefined;
     const user = responseUser(iq, method, notice);
     if (!user) return undefined;
-    // rc14 discards pn_jid when the provider returns a LID-addressed row.
+    // The SDK parser discards pn_jid when the provider returns a LID-addressed row.
     providerPhone = user.attrs.pn_jid;
     rawId = user.attrs.jid;
     rawLid = Array.isArray(user.content) ? user.content.find(n => n.tag === 'lid')?.attrs.val : undefined;

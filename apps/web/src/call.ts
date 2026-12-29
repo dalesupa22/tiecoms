@@ -195,6 +195,15 @@ async function connect(j: CallJoinDTO, camera: boolean) {
     const devices = new sdk.DefaultDeviceController(logger, { enableWebAudio: false });
     session = new sdk.DefaultMeetingSession(new sdk.MeetingSessionConfiguration(j.meeting, j.attendee), logger, devices);
     const av = session.audioVideo;
+    // La misma pista que Chime envía, silencia y sustituye al cambiar el micrófono.
+    // Un segundo getUserMedia podría grabar el micrófono predeterminado incluso en silencio.
+    devices.addMediaStreamBrokerObserver({
+      audioInputDidChange(stream) {
+        if (session?.audioVideo !== av || leaving) return;
+        micStream = stream;
+        syncRecorder();
+      },
+    });
     const mics = await av.listAudioInputDevices();
     await av.startAudioInput(mics[0]?.deviceId ?? 'default');
     view.audioInput = mics[0]?.deviceId ?? '';
@@ -223,7 +232,9 @@ async function connect(j: CallJoinDTO, camera: boolean) {
       contentShareDidStart: () => patch({ sharing: true }),
       contentShareDidStop: () => patch({ sharing: false }),
     });
-    av.realtimeSubscribeToMuteAndUnmuteLocalAudio((muted: boolean) => patch({ muted }));
+    av.realtimeSubscribeToMuteAndUnmuteLocalAudio((muted: boolean) => {
+      if (session?.audioVideo === av) patch({ muted });
+    });
     const attendeeUsers = new Map<string, string>();
     const mutedBy = new Map<string, boolean>();
     av.realtimeSubscribeToAttendeeIdPresence((attendeeId: string, present: boolean, externalUserId?: string) => {
@@ -397,62 +408,66 @@ const CHUNK_MAX_MS = 20_000;
 /** Voz mínima dentro del pedazo para mandarlo (evita pagar silencios y las alucinaciones de Whisper). */
 const MIN_VOICE_MS = 800;
 const VOICE_RMS = 0.015;
-let rec: { stop: () => void } | null = null;
+let micStream: MediaStream | undefined;
+let rec: { stream: MediaStream; stop: () => void } | null = null;
 
 function syncRecorder() {
   // Los invitados por enlace también mandan su micrófono (con su secreto, /call-guests/:id/audio).
-  const want = !!view && view.phase === 'live' && view.call.transcribing;
-  if (want && !rec) startRecorder();
-  if (!want && rec) { rec.stop(); rec = null; }
+  const stream = !leaving && view?.phase === 'live' && view.call.transcribing && !view.muted ? micStream : undefined;
+  if (rec && rec.stream !== stream) { rec.stop(); rec = null; }
+  if (stream?.active && !rec) startRecorder(stream);
 }
 
-function startRecorder() {
+function startRecorder(stream: MediaStream) {
   if (!view || typeof MediaRecorder === 'undefined') return;
   const callId = view.call.id;
   const startedAt = Date.parse(view.call.startedAt);
   // Invitado: sus credenciales quedan con la grabación (al colgar se borran antes de subir el último pedazo).
   const g = guest;
-  let stopped = false;
-  rec = { stop: () => { stopped = true; } };
+  let ac: AudioContext | undefined;
+  const capture = { stream, stop: () => {} };
+  rec = capture;
   void (async () => {
-    let stream: MediaStream;
-    try {
-      // Pista aparte del mismo micrófono, con cancelación de eco para no transcribir a los demás.
-      stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch { rec = null; return; }
     const mime = ['audio/webm;codecs=opus', 'audio/mp4', 'audio/webm', 'audio/ogg;codecs=opus'].find((m) => MediaRecorder.isTypeSupported(m)) ?? '';
-    const ac = new AudioContext();
+    ac = new AudioContext();
     const an = ac.createAnalyser();
     an.fftSize = 1024;
     ac.createMediaStreamSource(stream).connect(an);
     const buf = new Float32Array(an.fftSize);
-    while (!stopped) {
+    while (rec === capture && stream.active) {
       const chunks: Blob[] = [];
       const mr = new MediaRecorder(stream, mime ? { mimeType: mime, audioBitsPerSecond: 24_000 } : undefined);
       mr.ondataavailable = (e) => { if (e.data.size) chunks.push(e.data); };
       const t0 = Date.now();
       let voiced = 0;
       let lastVoice = 0;
-      mr.start();
       await new Promise<void>((resolve) => {
+        mr.start();
         const iv = setInterval(() => {
           an.getFloatTimeDomainData(buf);
           let sum = 0;
           for (const v of buf) sum += v * v;
           const now = Date.now();
-          if (!view?.muted && Math.sqrt(sum / buf.length) > VOICE_RMS) { voiced += 100; lastVoice = now; }
+          if (Math.sqrt(sum / buf.length) > VOICE_RMS) { voiced += 100; lastVoice = now; }
           const el = now - t0;
-          if (stopped || el >= CHUNK_MAX_MS || (el >= CHUNK_MIN_MS && now - lastVoice > 700)) { clearInterval(iv); resolve(); }
+          if (el >= CHUNK_MAX_MS || (el >= CHUNK_MIN_MS && now - lastVoice > 700)) capture.stop();
         }, 100);
+        // Cortar de inmediato al silenciar o cambiar de entrada. El último pedazo solo
+        // contiene lo anterior al corte, aunque onstop llegue después de reanudar.
+        capture.stop = () => {
+          clearInterval(iv);
+          if (mr.state !== 'inactive') mr.stop();
+        };
+        mr.onstop = () => { clearInterval(iv); resolve(); };
       });
-      const done = new Promise((r) => { mr.onstop = r; });
-      mr.stop();
-      await done;
       if (voiced >= MIN_VOICE_MS && chunks.length) void uploadChunk(callId, new Blob(chunks, { type: (mime || 'audio/webm').split(';')[0] }), t0 - startedAt, Date.now() - t0, g);
     }
-    stream.getTracks().forEach((x) => x.stop());
-    void ac.close().catch(() => {});
-  })();
+  })().catch(() => { /* Un fallo de MediaRecorder no debe interrumpir la llamada. */ })
+    .finally(() => {
+      // Solo Chime puede detener las pistas compartidas con la llamada.
+      void ac?.close().catch(() => {});
+      if (rec === capture) rec = null;
+    });
 }
 
 async function uploadChunk(callId: string, blob: Blob, offsetMs: number, durationMs: number, g: { id: string; secret: string } | null = null) {
@@ -513,6 +528,7 @@ export async function hangUp(forAll = false) {
 
 async function teardown() {
   leaving = true;
+  micStream = undefined;
   if (rec) { rec.stop(); rec = null; }
   if (beat) clearInterval(beat);
   beat = null;

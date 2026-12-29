@@ -120,6 +120,8 @@ export async function buildHttp() {
   const app = Fastify({
     trustProxy: config.trustProxy,
     bodyLimit: 64 * 1024,
+    // Los ids de Outlook y de Teams y las imágenes firmadas de un correo van en la ruta y pasan de 100 letras, el tope de fábrica: respondía 414.
+    routerOptions: { maxParamLength: 5000 },
     logger: {
       level: config.env === 'production' ? 'info' : 'debug', redact: ['req.headers.authorization', 'req.headers.cookie', 'req.body.identityToken', 'req.body.authorizationCode', 'req.body.codeVerifier'],
       // OAuth codes/state/receipts and other URL credentials must never enter access logs.

@@ -263,6 +263,8 @@ describe('hilos con el API', () => {
     expect(made).toEqual({ ok: true, threadId: expect.any(String) });
     expect((await call(`/mail/threads/microsoft/${made.threadId}`, { token: eva.token })).json.items).toMatchObject([{ text: 'Hola, Ana.', mine: true }]);
     expect((await call(`/mail/with/person/${ana.id}`, { token: eva.token })).json.threads[0]).toMatchObject({ provider: 'microsoft', subject: 'Desde Outlook', last: { mine: true, snippet: 'Hola, Ana.' } });
+    // Los ids de Outlook pasan de 100 letras: llegan al buzón (404: no existe), no se quedan en la ruta (414).
+    for (const path of [`/mail/threads/microsoft/${'A'.repeat(152)}`, `/mail/messages/microsoft/${'A'.repeat(480)}`]) expect((await call(path, { token: eva.token })).status).toBe(404);
     const t = (await call('/mail/threads/microsoft/th-cobro', { token: eva.token })).json;
     expect(t.items[0].text).toBe('Hola Leo,\n\n¿Nos ayudas con el cobro?'); expect(JSON.stringify(t)).not.toContain('Borrador que no ha salido');
     expect(t.items[2].files.map((f: any) => f.name)).toEqual(['cobro.pdf']);

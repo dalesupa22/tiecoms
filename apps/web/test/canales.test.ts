@@ -113,6 +113,13 @@ describe('Teams al lado de WhatsApp', () => {
     expect(owed()).toEqual([null, '¿Firmas?']); expect(Object.keys(canales().talks)).toEqual([talkKey(tm)]);
     expect(canales().wa[listKey('chat', 'dm')]!.data!.chats).toEqual([]);
   });
+  it('también sale de la página de una relación, hasta el de quien no está en chaggu', async () => {
+    await both(); api.waAround.mockResolvedValue({ accounts: [], people: [], chats: [wa], groups: [], outside: [wa], maybe: [{ ref: '573001', accountId: wa.accountId, jid: wa.jid, name: 'Ana', isGroup: false, participants: null, at: '' }] });
+    api.waBook.mockResolvedValue({ accounts: 1, people: [], chats: [] }); await C.loadWaBook(true);
+    C.loadWaAround('org:sur', { people: ['ana'], chats: [], orgs: [] }, true); await vi.waitFor(() => expect(canales().waAround['org:sur']?.data?.outside).toHaveLength(1));
+    api.hidden.add(wa.jid); api.hides.forEach((f) => f());
+    expect(canales().waAround['org:sur']!.data).toMatchObject({ chats: [], outside: [], maybe: [] });
+  });
   it('al desconectar Teams, o cambiar de cuenta, lo de esa cuenta deja de verse; lo de WhatsApp sigue', async () => {
     await both(); api.teamsBook.mockResolvedValue({ status: 'none', people: [], chats: [], accounts: [] });
     await C.dropTeams();

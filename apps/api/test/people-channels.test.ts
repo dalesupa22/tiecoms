@@ -67,6 +67,10 @@ describe('reglas', () => {
     expect(cleanSnippet('Ok thanks On Wed, Dec 2, 2026 at 3:00 PM Leo')).toBe('Ok thanks');
     expect(cleanSnippet('Nos vemos. El miércoles, si quieres, almorzamos')).toBe('Nos vemos. El miércoles, si quieres, almorzamos');
     expect(cleanSnippet('👍 Ana Torres reaccionó a través de Gmail El mar')).toBe('👍');
+    expect(cleanSnippet('Listo. El 2 de diciembre de 2026, 12:54, Ana Torres <ana@sur.example> escribió: Hola')).toBe('Listo.');
+    expect(cleanSnippet('Ok. On Wednesday, December 2, 2026 at 3:00 PM, Ana Torres wrote: Hi')).toBe('Ok.');
+    // Una fecha en una frase no es una cita, y lo que se pregunta después cuenta.
+    for (const x of ['La audiencia es el 15 de enero de 2027, ¿puedes ir?', 'Te pago el 15 de enero', 'Confirmo que el 3 de marzo de 2027 firmamos. ¿Me envías el contrato?', 'Hola. El 15 de enero de 2027 firmamos, ¿te sirve?']) { expect(cleanSnippet(x)).toBe(x); expect(mayAsk(cleanSnippet(x))).toBe(mayAsk(x)); }
     // Tampoco la despedida con la firma, que además haría creer que falta responder.
     expect(cleanSnippet('Va el anexo con los cambios. Saludos, *Ana Torres* Datos personales Sur <https://sur.example>')).toBe('Va el anexo con los cambios.');
     expect(cleanSnippet('Perfecto, gracias. Atentamente, Ana Torres Gerente')).toBe('Perfecto, gracias.');
@@ -182,6 +186,16 @@ describe('con el API', () => {
     const r = (await wa(`/person/${ana.id}`)).json;
     expect(r.accounts.map((a: any) => a.ready)).toEqual([false, true]); expect(r.chats.map((c: any) => c.phone)).toEqual([ANA2]);
     await pool.query('UPDATE wa_accounts SET privacy_synced_at = now() WHERE id = $1', [sp.id]);
+  });
+  it('un chat que oculté en chaggu tampoco aparece, aunque lo haya ocultado por su otra dirección', async () => {
+    const lid = `98${tail}@lid`, hide = (chat: string, on: boolean) => pool.query('UPDATE wa_chats SET hidden = $3 WHERE account_id = $1 AND jid = $2', [sp.id, chat, on]);
+    const all = async () => JSON.stringify([(await wa(`/person/${ana.id}`)).json.chats, (await wa(`/chat/${dm}`)).json.chats, (await wa('/contacts?q=ana')).json, (await wa('')).json.chats, (await call('/whatsapp/with/many', { token: leo.token, body: { people: [ana.id], orgs: [ana.orgId] } })).json.chats]);
+    expect(await all()).toContain('factura');
+    await hide(jid(ANA1), true); expect(await all()).not.toContain('factura'); await hide(jid(ANA1), false);
+    await storeAliases(sp, [{ lid, pn: jid(ANA1) }]); await pool.query('INSERT INTO wa_chats (account_id, jid, is_group, hidden) VALUES ($1,$2,false,true) ON CONFLICT (account_id, jid) DO UPDATE SET hidden = true', [sp.id, lid]);
+    expect(await all()).not.toContain('factura');
+    await pool.query('DELETE FROM wa_chats WHERE jid = $1', [lid]); await pool.query('DELETE FROM wa_jid_alias WHERE lid = $1', [lid]);
+    expect(await all()).toContain('factura');
   });
   it('sugiere números de mis contactos con su nombre, y lo que rechazo o quito no vuelve', async () => {
     await upsertContacts(sp, [{ id: jid(NEW), name: 'Ana Torres (casa)' }, { id: jid(BANK), name: 'Ana Gómez' }]);

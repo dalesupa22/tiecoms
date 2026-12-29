@@ -24,7 +24,7 @@ client.subscribeWaPrivacy(() => {
   const s = now(), stale = <T,>(all: Record<string, Loaded<T>>, clean: (d: T) => T) => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, { ...v, at: 0, data: v.data && clean(v.data) }]));
   const talks = <T extends { chats: WaTalkDTO[]; groups: WaTalkDTO[] }>(d: T): T => ({ ...d, chats: d.chats.filter(seen), groups: d.groups.filter(seen) });
   put({
-    wa: stale(s.wa, talks), waAround: stale(s.waAround, (d) => ({ ...talks(d), people: d.people.map((p) => ({ ...p, chat: seen(p.chat) ? p.chat : null, said: seen(p.said) ? p.said : null })), ...(d.maybe ? { maybe: d.maybe.filter(seen) } : {}) })),
+    wa: stale(s.wa, talks), waAround: stale(s.waAround, (d) => ({ ...talks(d), people: d.people.map((p) => ({ ...p, chat: seen(p.chat) ? p.chat : null, said: seen(p.said) ? p.said : null })), ...(d.maybe ? { maybe: d.maybe.filter(seen) } : {}), ...(d.outside ? { outside: d.outside.filter(seen) } : {}) })),
     talks: Object.fromEntries(Object.entries(s.talks).filter(([k]) => seen(talkOf(k)))),
     going: s.going.filter((g) => { const x = talkOf(g.place); return !x || seen(x); }),
   });

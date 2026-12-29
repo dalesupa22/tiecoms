@@ -15,12 +15,14 @@ import { LETS_ANON } from './anon-rooms.ts';
 import { known, knownAmong, myPhones, numbersOf, outsideContacts } from './contact-book.ts';
 import { invitationUrl } from './invitations.ts';
 import { answeredIn, doneIn, owedRef } from './owed.ts';
+import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 import { ownChat, whoSql } from './whatsapp.ts';
 import { visibleWaChatSql } from './wa-privacy.ts';
 
 const PN = '@s.whatsapp.net';
 const digitsIn = (jid: string | null | undefined) => (jid?.endsWith(PN) ? jid.slice(0, -PN.length).replace(/\D/g, '') || null : null);
-const MINE = `a.user_id = $1 AND a.removed_at IS NULL AND ${visibleWaChatSql()} AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'`;
+/** Un chat que oculté en chaggu tampoco sale aquí, lo haya ocultado por su número o por su otra dirección: la misma regla del conector. */
+const MINE = `a.user_id = $1 AND a.removed_at IS NULL AND ${visibleWaChatSql()} AND ${mcpChatNotHidden} AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'`;
 /** Cuántos mensajes de atrás se miran para saber si falta responder: «¿me mandas la factura?» y después «gracias». */
 const TAIL = 8;
 /** Así empieza el enlace de una invitación, a un grupo o a una empresa: si se lo mandé, ya está invitada. */
@@ -147,7 +149,7 @@ async function findContacts(userId: string, q: string, limit: number): Promise<W
            AND (${FOLD("COALESCE(k.name, '') || ' ' || COALESCE(k.push_name, '')")} LIKE '%' || $2 || '%' OR ($3 <> '' AND length($3) >= 4 AND split_part(COALESCE(al.pn, k.jid), '@', 1) LIKE '%' || $3 || '%'))) k
        JOIN wa_accounts a ON a.id = k.account_id AND wa_account_visible(a.id) LEFT JOIN wa_chats c ON c.account_id = k.account_id AND c.jid = k.pn
       WHERE k.pn IS NOT NULL AND COALESCE(k.name, k.push_name) IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM wa_chats l WHERE l.account_id = k.account_id AND l.wa_locked IS TRUE AND (l.jid = k.pn OR l.jid IN (SELECT lid FROM wa_jid_alias x WHERE x.account_id = k.account_id AND x.pn = k.pn)))
+        AND NOT EXISTS (SELECT 1 FROM wa_chats l WHERE l.account_id = k.account_id AND (l.wa_locked IS TRUE OR l.hidden) AND (l.jid = k.pn OR l.jid IN (SELECT lid FROM wa_jid_alias x WHERE x.account_id = k.account_id AND x.pn = k.pn)))
       ORDER BY (k.name IS NOT NULL) DESC, c.last_message_at DESC NULLS LAST, name LIMIT $4`, [userId, text, digits, limit]);
   return rows.flatMap((r) => { const phone = digitsIn(r.pn); return phone ? [{ phone, name: r.name, accountLabel: r.label, lastAt: r.last_message_at ? new Date(r.last_message_at).toISOString() : null }] : []; });
 }

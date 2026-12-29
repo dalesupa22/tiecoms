@@ -51,6 +51,19 @@ describe('un hilo de correo como conversación', () => {
   it('«Cordial saludo» al empezar es un saludo, no la despedida', () => {
     expect(whatTheySaid('Estimada Ana:\n\nCordial saludo,\n\nLe comparto el informe del mes para su revisión.\n\nCordial saludo,\n\nRosa Vela\nAuxiliar')).toBe('Estimada Ana:\n\nCordial saludo,\n\nLe comparto el informe del mes para su revisión.');
   });
+  it('lo que alguien cuenta que le escribieron no es una cita', () => {
+    for (const x of ['Hola Leo,\n\nEl cliente me escribió: necesita la factura hoy.\n¿La puedes mandar?', 'El jueves 3 hablé con Ana y me escribió: listo', 'On Monday the client wrote: please send it.\n\nCan you?', 'El cliente me escribió:\n\nnecesita la factura']) expect(whatTheySaid(x)).toBe(x);
+    for (const head of ['El 2 dic 2026, a la(s) 12:54, Ana Torres <ana@norte.example> escribió:', 'On Wed, Dec 2, 2026 at 3:00 PM Ana Torres <\nana@norte.example> wrote:', 'Am Mi., 2. Dez. 2026 um 12:54 Uhr schrieb Ana <ana@norte.example>:\nAna schrieb: ']) expect(whatTheySaid(`Va hoy.\n\n${head}\n\n> Hola`)).toMatch(/^Va hoy\./);
+    expect(whatTheySaid('Va hoy.\n\nOn Wed, Dec 2, 2026 at 3:00 PM Ana Torres <\nana@norte.example> wrote:\n\n> Hola')).toBe('Va hoy.');
+  });
+  it('un correo corto que abre con «Cordial saludo» conserva lo que dice', () => {
+    expect(whatTheySaid('Estimada Ana,\n\nCordial saludo.\n\nAdjunto factura.\n\nPedro Ruiz', 'Pedro Ruiz')).toBe('Estimada Ana,\n\nCordial saludo.\n\nAdjunto factura.');
+    expect(whatTheySaid('Señora Ana Torres\n\nCordial saludo,\n\nPago realizado hoy.', 'Pedro Ruiz')).toContain('Pago realizado hoy.');
+    expect(whatTheySaid('Buen día\n\nCordial saludo,\n\nYa quedó listo.\n\nPedro Ruiz\nGerente', 'Pedro Ruiz')).toBe('Buen día\n\nCordial saludo,\n\nYa quedó listo.');
+    expect(whatTheySaid('Hola,\n\nQuedo atenta.\n\nAna Torres', 'Ana Torres')).toBe('Hola,\n\nQuedo atenta.');
+    // Con algo dicho antes sí es la despedida.
+    expect(whatTheySaid('Listo.\n\nCordial saludo,\n\nPedro Ruiz\nGerente', 'Pedro Ruiz')).toBe('Listo.');
+  });
   it('lo escrito debajo de un hilo muy largo no se pierde', () => {
     let quoted = '> Hola'; for (let i = 1; i <= 7; i++) quoted = `> El lun, ${i} dic 2026 a la(s) 9:0${i}, Ana (ana@norte.example)\n> escribió:\n>\n${quoted.replace(/^/gm, '> ')}`;
     expect(whatTheySaid(`El mar, 8 dic 2026 a la(s) 10:00, Ana (ana@norte.example)\nescribió:\n\n${quoted}\n\nVa firmado.`)).toContain('Va firmado.');

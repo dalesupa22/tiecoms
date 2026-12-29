@@ -82,8 +82,13 @@ const ROBOT = /^(?:no-?_?reply|do-?not-?reply|noresponder|no-?responder|notifica
 export const isRobot = (email: string): boolean => ROBOT.test(email);
 
 const DATED = String.raw`(?:\d{1,2}\s(?:de\s)?\p{L}{3,10}\.?(?:\sde)?|\p{L}{3,9}\.?\s\d{1,2},)(?:\s\d{4}|\s?$)`;
-/** Donde empieza lo citado en un resumen: «El mié, 2 dic 2026…», «On Wed, Dec 2, 2026…», «De: …», «----- Mensaje original». */
-const QUOTED = new RegExp(String.raw`(?:^|\s)(?:(?:El|On)\s(?:(?:lun|mar|mi[eé]|jue|vie|s[aá]b|dom|mon|tue|wed|thu|fri|sat|sun)\p{L}{0,8}[.,]{1,2}\s)?${DATED}|_{8,}|-{4,}|(?:De|From|Desde):\s\S)`, 'iu');
+const DAY = '(?:[Ll]un|[Mm]ar|[Mm]i[eé]|[Jj]ue|[Vv]ie|[Ss][aá]b|[Dd]om|[Mm]on|[Tt]ue|[Ww]ed|[Tt]hu|[Ff]ri|[Ss]at|[Ss]un)';
+/**
+ * Donde empieza lo citado en un resumen: «El mié, 2 dic 2026…», «On Wed, Dec 2, 2026…», «De: …», «----- Mensaje original». El día abreviado
+ * con su coma no lo escribe nadie en una frase; con la fecha en palabras tiene que decir quién escribió: «la audiencia es el 15 de enero de
+ * 2027, ¿puedes ir?» no es una cita.
+ */
+const QUOTED = new RegExp(String.raw`(?:^|\s)(?:(?:El|On)\s(?:${DAY}[.,]{1,2}\s${DATED}|(?:${DAY}\p{L}{0,8},\s)?${DATED}[^?!¿¡]{0,160}?(?:escribió|wrote|[<(]\S{1,80}@))|_{8,}|-{4,}|(?:De|DE|From|FROM|Desde):\s\S)`, 'u');
 const REACTED = /^\s{0,5}(\p{Extended_Pictographic}\S{0,12})\s.{0,200}?(?:reaccionó a través de|reacted via)\sGmail/su;
 /** Donde empieza la despedida con la firma: «Saludos, Ana Gómez · Directora…». Un «Cordial saludo» casi siempre abre el correo: no cuenta. */
 const SIGNED = /[\s.!)…](?:(?:Muchos\s)?[Ss]aludos|Un\ssaludo|Cordialmente|Atentamente|(?:Un\s(?:fuerte\s|gran\s)?a|A)brazos?|Qued(?:o|amos)\satent[oa]s?|(?:(?:Kind|Best|Warm)\s[Rr]|R)egards|(?:Yours\s)?[Ss]incerely|Cheers)[,:]?(?:\s{1,3}(?:[-*_]{1,2}\s?)?\p{Lu}|\s{0,3}$)/u;

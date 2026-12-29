@@ -557,9 +557,9 @@ export class TieComsClient {
       response.chats = response.chats.filter((chat) => this.isWaChatVisible(chat.accountId, chat.jid));
     }
     // Lo de una persona, un grupo o una relación: la misma regla. El servidor solo manda lo visible en este momento.
-    if (/^\/whatsapp\/with\/(?:person|chat)\/[^/]+$|^\/whatsapp\/with\/many$/.test(pathname)) this.acceptWaAround(result as import('@tiecoms/contracts').WaWithDTO & { people?: import('@tiecoms/contracts').WaPersonDTO[] });
+    if (/^\/whatsapp\/with\/(?:person|chat)\/[^/]+$|^\/whatsapp\/with\/many$/.test(pathname)) this.acceptWaAround(result as import('@tiecoms/contracts').WaWithDTO & Partial<Pick<import('@tiecoms/contracts').WaAroundDTO, 'people' | 'maybe' | 'outside'>>);
   }
-  private acceptWaAround(r: import('@tiecoms/contracts').WaWithDTO & { people?: import('@tiecoms/contracts').WaPersonDTO[] }) {
+  private acceptWaAround(r: import('@tiecoms/contracts').WaWithDTO & Partial<Pick<import('@tiecoms/contracts').WaAroundDTO, 'people' | 'maybe' | 'outside'>>) {
     if (!Array.isArray(r?.accounts)) return;
     for (const a of r.accounts) {
       const known = this.state.waPrivacy?.[a.id];
@@ -567,8 +567,10 @@ export class TieComsClient {
       else if (a.ready && known?.ready === false) this.set({ waPrivacy: { ...this.state.waPrivacy, [a.id]: { ...known, ready: true } } });
     }
     const see = (x: { accountId: string; jid: string } | null) => !!x && this.isWaChatVisible(x.accountId, x.jid);
-    this.authorizeWaChats([...(r.chats ?? []), ...(r.groups ?? [])]);
+    this.authorizeWaChats([...(r.chats ?? []), ...(r.groups ?? []), ...(r.outside ?? []), ...(r.maybe ?? [])]);
     r.chats = (r.chats ?? []).filter(see); r.groups = (r.groups ?? []).filter(see);
+    if (r.outside) r.outside = r.outside.filter(see);
+    if (r.maybe) r.maybe = r.maybe.filter(see);
     if (r.people) r.people = r.people.map((p) => ({ ...p, chat: see(p.chat) ? p.chat : null, said: see(p.said) ? p.said : null }));
   }
   private authorizeWaChats(chats: readonly { accountId: string; jid: string }[]) {

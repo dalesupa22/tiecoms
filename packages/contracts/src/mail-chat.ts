@@ -16,8 +16,11 @@ export interface MailBubble<F = string> {
   reactions: { emoji: string; by: string }[]; added: MailPerson[]; /** Ya estaba en el hilo y ahora aparece con otra dirección (`personKey`). */ again?: MailPerson[];
 }
 
-/** «El mié, 2 dic 2026 a la(s) 12:54, Fulano (correo)⏎escribió:» — Gmail parte la línea a los ~76 caracteres. */
-const GMAIL_HEAD = /^[> \t]{0,20}(?:El|On|Le|Am|Il|Em)[ \t](?:(?!\n[> \t]{0,20}\n)[\s\S]){4,260}?(?:escribió|wrote|a écrit|schrieb|ha scritto|escreveu)[ \t]{0,5}:/m;
+/**
+ * «El mié, 2 dic 2026 a la(s) 12:54, Fulano (correo)⏎escribió:» — Gmail parte la línea a los ~76 caracteres. Lleva la fecha al comienzo y
+ * nada después de los dos puntos: «El cliente me escribió: necesita la factura» es lo que cuenta alguien.
+ */
+const GMAIL_HEAD = /^[> \t]{0,20}(?:El|On|Le|Am|Il|Em)[ \t](?=[^\n]{0,60}\d)(?:(?!\n[> \t]{0,20}\n)[\s\S]){4,260}?(?:escribió|wrote|a écrit|schrieb|ha scritto|escreveu)[ \t]{0,5}:[ \t\u00a0*_]{0,5}$/m;
 const FORWARD = /^[> \t]{0,20}-{2,20}[ \t]{0,5}(?:Forwarded message|Mensaje reenviado)[ \t]{0,5}-{2,20}/im;
 const HEADS = [
   FORWARD,
@@ -29,7 +32,7 @@ const SIGNATURE = /^-- ?$/m;
 const REACTION = /^\s{0,20}(\p{Extended_Pictographic}[\p{Emoji_Modifier}\u{FE0F}\u{200D}\p{Extended_Pictographic}]{0,12})\s{1,10}(\S.{0,200}?)\s{1,10}(?:reaccionó a través de|reacted via)\s{1,5}Gmail/su;
 const CLOSING = /^[ \t*_]{0,10}(?:(?:muchas |mil )?gracias y )?(?:(?:muchos |mis |un |reciban? un )?(?:(?:cordial|atento|afectuoso)(?:e?s)? )?saludos?(?: cordial(?:es)?| a tod[oa]s)?|slds|atte|cordialmente|atentamente|(?:un (?:fuerte |gran )?)?abrazos?|feliz (?:día|tarde|noche)|qued(?:o|amos) atent[oa]s?|best(?: regards)?|kind regards|regards|thanks and regards)[ \t*_.,!]{0,10}$/i;
 const CORDIAL = /cordial(?:es)? saludo|saludos? cordial/i;
-const HELLO = /^[ \t*_]{0,10}(?:hola|buen[oa]s?|estimad[oa]s?|apreciad[oa]s?|respetad[oa]s?|querid[oa]s?|señor(?:a|es|as)?|dear|hi|hello|good)(?=[\s,.:;]|$)/i;
+const HELLO = /^[ \t*_]{0,10}(?:hola|buen(?:[oa]s?)?|estimad[oa]s?|apreciad[oa]s?|respetad[oa]s?|querid[oa]s?|señor(?:a|es|as)?|dear|hi|hello|good)(?=[\s,.:;]|$)/i;
 const POSTSCRIPT = /^[ \t*_]{0,10}(?:p\.? ?[ds]\.?|posdata)[ \t*_]{0,5}[:.]/i;
 /** ¿Es una frase? Varias palabras (un teléfono no cuenta) y casi todas en minúscula: un cargo, una dirección o un nombre van en mayúscula. */
 const talks = (s: string) => { const t = s.slice(0, 2000), w = t.match(/\p{L}{4,}/gu) ?? []; return wordsOf(t.replace(/\d+/g, ' ')).length >= 5 && w.filter((x) => /^\p{Lu}/u.test(x)).length * 2 <= w.length; };
@@ -87,15 +90,19 @@ function withoutNotices(lines: string[]): string[] {
 }
 /**
  * En qué renglón empieza la despedida con su firma, o -1: «Saludos,» o el nombre de quien escribe, con pocos renglones debajo. Si debajo
- * hay una frase, no era la despedida: «Cordial saludo,» casi siempre abre el correo.
+ * hay una frase, no era la despedida: «Cordial saludo,» casi siempre abre el correo. Y si encima no hay más que un saludo o un nombre, lo
+ * de abajo es el mensaje, por corto que sea: «Estimada Ana, / Cordial saludo. / Adjunto factura.».
  */
+const JUST_A_NAME = /^[ \t*_]{0,10}\p{Lu}[\p{L}.'’-]{0,30}(?: {1,3}(?:(?:de|del|la|las|los|y) )?\p{Lu}[\p{L}.'’-]{0,30}){0,6}[ \t*_]{0,5}[,:]?[ \t]{0,5}$/u;
 function signedAt(lines: string[], name: string | null): number {
   const said = lines.findIndex((l) => talks(l) && !HELLO.test(l)), first = wordsOf(name ?? '')[0];
+  const body = lines.findIndex((l) => !!l.trim() && !(l.length < 80 && !talks(l) && (HELLO.test(l) || CLOSING.test(l) || (JUST_A_NAME.test(l) && !/\.\s*$/.test(l)))));
   let at = -1;
   // De abajo hacia arriba y solo mientras quepa una firma: un correo con miles de «Saludos» no puede costar nada.
   for (let i = lines.length - 1, below = 0; i > 0 && below <= 8; i--) {
     const l = lines[i]!;
     if (!l.trim()) continue;
+    if (CLOSING.test(l) && (body < 0 || body > i)) { below++; continue; }
     if (inOneLine(l, name) || l.length < 80 && (CLOSING.test(l) || (name && wordsOf(l).length <= 6 && sameName(name, l)) || (!below && !!first && wordsOf(l).join(' ') === first))) {
       const after = lines.slice(i + 1).join('\n').split(/\n{2,}/).filter((p) => !POSTSCRIPT.test(p) && talks(p));
       if (!after.length || (!after.some((p) => /[.?!…]\s{0,5}$/.test(p)) && said >= 0 && said < i && !CORDIAL.test(l))) at = i;

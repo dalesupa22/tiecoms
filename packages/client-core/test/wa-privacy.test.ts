@@ -85,6 +85,8 @@ describe('WA privacy revocation races', () => {
       people: [{ phone: '1', name: 'Ana', chat: talk('account-a'), said: { ...talk('account-a'), at: '', text: 'x', group: null } }, { phone: '2', name: 'Eva', chat: talk('account-b'), said: null }] });
     const many = await client.waAround({ people: ['ana'] });
     expect(client.isWaChatVisible('account-a')).toBe(false); expect(many.chats.map((c: any) => c.accountId)).toEqual(['account-b']);
+    client.raw = async () => Response.json({ accounts: [account('account-a', false), account('account-b', true)], chats: [], groups: [], people: [], outside: [talk('account-a'), talk('account-b')], maybe: [talk('account-a'), talk('account-b')] });
+    const more = await client.waAround({ people: ['ana'] }); expect([more.outside, more.maybe].map((l: any) => l.map((c: any) => c.accountId))).toEqual([['account-b'], ['account-b']]);
     expect(many.people.map((p: any) => [p.phone, !!p.chat, !!p.said])).toEqual([['1', false, false], ['2', true, false]]);
     client.raw = async () => Response.json({ accounts: [account('account-a', true)], numbers: [], chats: [], groups: [] });
     await client.waWith('chat', 'dm'); expect(client.isWaChatVisible('account-a')).toBe(true);

@@ -61,8 +61,15 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
   let db:typeof import('../src/db.ts'),recover:typeof import('../src/modules/wa-exclusions.ts').recoverExclusions;
   let dir:string,path:string;
   const reply=vi.fn(async(query:USyncQuery)=>{
-    const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone || p.pn===query.users[0]?.id);
+    const pair=[a,b].find(p=>'+'+p.pn.split('@')[0]===query.users[0]?.phone?.replace(/@c\.us$/,'') || p.pn===query.users[0]?.id);
     if(!pair) throw new Error('unexpected lookup');
+    if(query.users[0]?.phone?.endsWith('@c.us')){
+      // Only the first directory response confirms both. The second needs an independent proof.
+      const attrs:Record<string,string>=pair===a?{jid:pair.lid,pn_jid:pair.pn}:{jid:pair.pn};
+      return query.parseUSyncQueryResult({tag:'iq',attrs:{type:'result',from:'@s.whatsapp.net'},content:[
+        {tag:'usync',attrs:{context:'interactive'},content:[{tag:'list',attrs:{},content:[{tag:'user',attrs,
+          content:[{tag:'contact',attrs:{type:'in'},content:query.users[0].phone}]}]}]}]});
+    }
     const devices={tag:'devices',attrs:{},content:[{tag:'device-list',attrs:{},content:[{tag:'device',attrs:{id:'0'}}]}]};
     return query.parseUSyncQueryResult({tag:'iq',attrs:{type:'result'},content:[
       {tag:'usync',attrs:{},content:[{tag:'list',attrs:{},content:[{tag:'user',attrs:{jid:pair.pn},
@@ -142,14 +149,15 @@ describe.skipIf(process.env.WA_SYNTHETIC_DB!=='1')('isolated exclusion transacti
     expect(reply).not.toHaveBeenCalled();
     expect(query).not.toHaveBeenCalled();
     expect((await db.pool.query('SELECT wa_account_visible($1) AS ok',[accountId])).rows[0].ok).toBe(false);
-    expect(await scoped()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0,snapshotVerified:false,snapshotMatches:0});
+    expect(await scoped()).toEqual({checked:2,confirmed:2,unavailable:0,mismatch:0,snapshotVerified:false,snapshotMatches:0,
+      issues:{noIdentity:1}});
     expect(await scoped()).toBeNull();
     expect(await invoke()).toBeNull();
     expect(query).toHaveBeenCalledOnce();
     expect(JSON.stringify(query.mock.calls)).toContain('"name":"regular"');
-    expect(reply).toHaveBeenCalledTimes(2);
-    expect(reply.mock.calls.every(([q])=>q.context==='message')).toBe(true);
-    expect(reply.mock.calls.map(([query])=>query.users[0]?.id)).toEqual([a.pn,b.pn]);
+    expect(reply).toHaveBeenCalledTimes(3);
+    expect(reply.mock.calls.map(([q])=>q.context)).toEqual(['interactive','interactive','message']);
+    expect(reply.mock.calls.map(([q])=>q.users[0])).toEqual([{phone:'+12025550150@c.us'},{phone:'+12025550151@c.us'},{id:b.pn}]);
     const check=await db.pool.query(`SELECT wa_account_visible($1) AS ok,wa_chat_visible($1,$2) AS ordinary,
       (SELECT count(*) FROM wa_chats WHERE account_id=$1 AND wa_locked AND NOT wa_chat_visible($1,jid)) AS excluded,
       (SELECT count(DISTINCT chat_jid) FROM wa_messages WHERE account_id=$1) AS untouched,

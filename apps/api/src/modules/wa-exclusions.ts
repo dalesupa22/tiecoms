@@ -127,18 +127,19 @@ export async function recoverExclusions(input:{
       await checkScope();
       if(!live() || issues.backoff) return 'unavailable';
       if(mapping?.get(lid)==='confirmed') return 'confirmed';
-      const method=input.mapping?'devices':input.scoped?'lid':'contact';
+      // Ask the directory for the exact pair before relying on device metadata.
+      const method=input.mapping?'directory':input.scoped?'lid':'contact';
       const notice=(issue:ProofIssue)=>{issues[issue]=(issues[issue]??0)+1;};
       let missing=false;
       const result=await verifyProviderPair(sock,pn,lid,live,issue=>{
-        if(issue==='idOnly' || issue==='emptyList' || issue==='missingPhone') missing=true;
+        if(issue==='noIdentity' || issue==='missingPhone' || issue==='unsupported') missing=true;
         notice(issue);
       },method);
-      // Only an empty roster response or a single incomplete identity permits
-      // an independent contact lookup. Never retry mismatches or errors.
-      if(method!=='devices' || !missing || result!=='unavailable' || issues.backoff || !live()) return result;
+      // A positive contact result without both identifiers or an unsupported
+      // protocol can use one independent proof. Never retry a negative result.
+      if(method!=='directory' || !missing || result!=='unavailable' || issues.backoff || !live()) return result;
       await checkScope();
-      return verifyProviderPair(sock,pn,lid,live,notice,'directory');
+      return verifyProviderPair(sock,pn,lid,live,notice,'devices');
     },
     allOrNothing:input.scoped,
     persist:async pairs=>{await eligible(pairs,true);}

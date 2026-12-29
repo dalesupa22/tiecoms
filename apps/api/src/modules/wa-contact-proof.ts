@@ -11,7 +11,8 @@ export type ProofIssue = 'invalidCandidate' | 'invalidEnvelope' | 'incomplete' |
   | 'missingPhone' | 'contactNotConfirmed' | 'protocolError' | 'unexpectedFields' | 'rowCount' | 'backoff'
   | 'invalidIq' | 'iqChildren' | 'syncChildren' | 'extraList' | 'morePages' | 'missingJid' | 'aliasAttributes'
   | 'noUserData' | 'idOnly' | 'wrongSync' | 'notParsed' | 'unknownProtocol' | 'badEcho' | 'nestedIdentity'
-  | 'wrongOrigin' | 'wrongMode' | 'wrongContext' | 'emptyList' | 'invalidRoster' | 'missingSync';
+  | 'wrongOrigin' | 'wrongMode' | 'wrongContext' | 'emptyList' | 'invalidRoster' | 'missingSync'
+  | 'directoryOut' | 'noRoster' | 'emptyDevices' | 'rosterExtension' | 'rosterEntry';
 type Notice = (reason: ProofIssue) => void;
 
 function limited(node: BinaryNode): boolean {
@@ -32,18 +33,23 @@ function clean(node: BinaryNode, devices: boolean): boolean {
 const noIdentity = (n: BinaryNode) =>
   !['jid', 'lid', 'pn', 'lid_jid', 'pn_jid', 'val'].some(key => n.attrs[key] !== undefined);
 
-function validDevices(node: BinaryNode): boolean {
-  if (!Array.isArray(node.content) || !node.content.some(n => n.tag === 'device-list')) return false;
+function validDevices(node: BinaryNode, notice?:Notice): boolean {
+  if (!Array.isArray(node.content) || !node.content.some(n => n.tag === 'device-list')) {
+    notice?.('noRoster'); return false;
+  }
   return noIdentity(node) && node.content.every(n => {
     if (!noIdentity(n)) return false;
     if (n.tag === 'key-index-list') return n.content instanceof Uint8Array && n.content.length > 0;
-    if (n.tag !== 'device-list' || !Array.isArray(n.content) || !n.content.length) return false;
-    return n.content.every(device => {
+    if (n.tag !== 'device-list') { notice?.('rosterExtension'); return false; }
+    if (!Array.isArray(n.content) || !n.content.length) { notice?.('emptyDevices'); return false; }
+    const valid=n.content.every(device => {
       const id = device.attrs.id;
       return device.tag === 'device' && noIdentity(device) &&
         typeof id === 'string' && /^(?:0|[1-9]\d{0,2})$/.test(id) && Number(id) <= 255 &&
         (device.content === undefined || device.content.length === 0);
     });
+    if(!valid) notice?.('rosterEntry');
+    return valid;
   });
 }
 
@@ -84,12 +90,16 @@ function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notic
     return;
   }
   const list = sync.content.find(n => n.tag === 'list');
-  if (devices && list && !Object.keys(list.attrs).length &&
+  if ((devices || method==='directory') && list && !Object.keys(list.attrs).length &&
       (list.content===undefined || Array.isArray(list.content) && !list.content.length)) {
     notice?.('emptyList'); return;
   }
   if (!Array.isArray(list?.content) || list.content.length !== 1) { notice?.('rowCount'); return; }
   const user = list.content[0];
+  if (method==='directory' && user?.tag==='user' && Array.isArray(user.content) &&
+      user.content.some(n=>n.tag==='contact' && n.attrs.type==='out')) {
+    notice?.('directoryOut'); return;
+  }
   if (user?.tag !== 'user' || !user.attrs.jid) { notice?.('missingJid'); return; }
   if (user.attrs.lid !== undefined || user.attrs.pn !== undefined || user.attrs.lid_jid !== undefined ||
       user.attrs.val !== undefined) {
@@ -103,7 +113,7 @@ function responseUser(iq: BinaryNode | undefined, method: Method, notice?: Notic
   const digits = (user.attrs.pn_jid ?? user.attrs.jid).split('@')[0];
   const ok = user.content.every(n => {
     if (devices && n.tag === 'devices') {
-      if(validDevices(n)) return true;
+      if(validDevices(n,notice)) return true;
       notice?.('invalidRoster'); return false;
     }
     if(method==='directory' && (n.tag!=='contact' || !noIdentity(n))) return false;

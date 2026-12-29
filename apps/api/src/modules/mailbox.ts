@@ -168,7 +168,8 @@ async function api(at: string, url: string, init: RequestInit = {}, ms?: number)
   const res = await request(url, { ...init, headers: { authorization: `Bearer ${at}`, ...(init.headers ?? {}) } }, ms);
   if (res.status === 202 || res.status === 204) return {};
   const j: any = await res.json().catch(() => ({}));
-  if (!res.ok) throw new ProviderError(res.status, j?.error?.code ?? j?.error?.status ?? 'provider_failed', `El proveedor respondió HTTP ${res.status}`);
+  // Google dice el motivo aparte del código (que es el mismo número del estado HTTP).
+  if (!res.ok) throw new ProviderError(res.status, j?.error?.details?.find?.((d: any) => d?.reason)?.reason ?? j?.error?.errors?.[0]?.reason ?? j?.error?.code ?? j?.error?.status ?? 'provider_failed', `El proveedor respondió HTTP ${res.status}`);
   return j;
 }
 function emailFromIdToken(idToken: unknown): string | null {
@@ -184,8 +185,11 @@ const ymd = (s: string) => s.replace(/-/g, '/');
 const nextDay = (s: string) => new Date(Date.parse(`${s}T00:00:00Z`) + 86_400_000).toISOString().slice(0, 10);
 const quoteQ = (s: string) => (/\s/.test(s) ? `"${s.replace(/"/g, '')}"` : s.replace(/"/g, ''));
 
-// Gmail: leer, enviar y borradores. gmail.readonly es un permiso restringido (verificación + CASA fuera de xertify.co).
-export const GOOGLE_MAIL_SCOPE = 'openid email https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.compose';
+// Gmail: leer y enviar, nada más (chaggu no guarda borradores allá). gmail.readonly es un permiso restringido: exige verificación y CASA.
+const GMAIL_NEEDS = ['readonly', 'send'].map((x) => `https://www.googleapis.com/auth/gmail.${x}`);
+export const GOOGLE_MAIL_SCOPE = ['openid', 'email', ...GMAIL_NEEDS].join(' ');
+/** Google pone una casilla por permiso y deja seguir sin marcarlas: la cuenta quedaría «conectada» y nada cargaría. Sin `scope`, dio todo lo pedido. */
+export const unticked = (provider: MailProvider, scope: string) => provider === 'google' && !!scope && !GMAIL_NEEDS.every((x) => scope.split(' ').includes(x));
 export const MS_MAIL_SCOPE = 'openid email offline_access https://graph.microsoft.com/Mail.ReadWrite https://graph.microsoft.com/Mail.Send';
 const gApi = () => base('MAIL_GOOGLE_API', 'https://gmail.googleapis.com/gmail/v1');
 const msApi = () => base('MAIL_MS_API', 'https://graph.microsoft.com/v1.0');
@@ -647,7 +651,9 @@ export const isMailState = (state: string | undefined) => !!state && state.start
 
 function backTo(platform: string, scheme: string | null, params: Record<string, string>) {
   const q = new URLSearchParams({ mail: '1', ...params });
-  if (platform === 'web' || platform === 'desktop') return `${config.publicOrigin}/correo?${q}`;
+  if (platform === 'web') return `${config.publicOrigin}/correo?${q}`;
+  // El escritorio da el permiso en el navegador y vuelve a su misma pantalla: ahí quedó la prueba de quien empezó.
+  if (platform === 'desktop') return `chaggu://correo?${q}`;
   return `${scheme || 'chaggu'}://mail/connected?${q}`;
 }
 
@@ -663,6 +669,7 @@ export async function finishConnect(query: Record<string, string | undefined>, p
   try {
     const tk = await PROVIDERS[provider].exchange(query.code, flow.verifier);
     if (!tk.access) return back({ error: 'failed' });
+    if (unticked(provider, tk.scope)) return back({ error: 'missing_permission' });
     const receipt = token(32);
     await pool.query('DELETE FROM mail_confirmations WHERE expires_at < now()');
     await pool.query(
@@ -750,6 +757,8 @@ export async function withProvider<T>(userId: string, provider: MailProvider, fn
     if (e instanceof ApiError) throw e;
     if (e instanceof ProviderError) {
       if (e.status === 401) { await pool.query("UPDATE mail_connections SET status = 'reconnect' WHERE id = $1", [account.id]); throw reconnect(provider); }
+      // Reconectar no lo arregla: falta prender la API en el proyecto de Google.
+      if (e.code === 'SERVICE_DISABLED' || e.code === 'accessNotConfigured') throw new ApiError(503, 'mail_api_off', 'Gmail todavía no está prendido en chaggu: falta activar la Gmail API en Google Cloud. No tienes que volver a conectar.');
       if (e.status === 403) throw new ApiError(403, 'mail_forbidden', `${PROVIDERS[provider].label} no dio permiso para esto. Vuelve a conectar y acepta todos los permisos.`);
       if (e.status === 404) throw notFound('Correo');
       if (e.status === 429) throw new ApiError(429, 'provider_busy', `${PROVIDERS[provider].label} pidió esperar un momento. Inténtalo de nuevo.`);

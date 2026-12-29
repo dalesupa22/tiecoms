@@ -54,7 +54,9 @@ MAILS.push(
 );
 if (process.env.FAKE_MAIL_THREADS) MAILS.push(...JSON.parse(readFileSync(process.env.FAKE_MAIL_THREADS, 'utf8')).map((m) => ({ ...m, live: true })));
 /** De qué buzón es cada token (también el de renovar). La próxima cuenta que se conecte es la que diga POST /__account. */
-const boxes = new Map(); let nextAccount = null;
+const boxes = new Map(); let nextAccount = null, nextScope = null;
+/** Google devuelve los permisos que la persona marcó, uno por casilla. */
+const ticked = (p) => (p === 'google' ? 'openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/gmail.readonly' : 'mock');
 /** Outlook: borradores que todavía no salen y archivos que se están subiendo por partes. */
 const drafts = new Map(), uploads = new Map();
 /** Lo que falla la próxima vez que se envíe: { status, at: 'send' | 'attach' } (POST /__fail). */
@@ -141,8 +143,9 @@ http.createServer(async (req, res) => {
   if (u.pathname === '/__llm' && req.method === 'POST') { const b = await body(req); llmNext = b.content ?? null; llmSticky = b.sticky === true; return send(res, 200, {}); }
   if (u.pathname === '/__llm' && req.method === 'GET') return send(res, 200, { last: llmLast });
   if (u.pathname === '/__fail' && req.method === 'POST') { const b = await body(req); failNext = b.status ? b : null; return send(res, 200, {}); }
-  const fails = (at) => { if (failNext?.at !== at) return false; const s = failNext.status; failNext = null; send(res, s, { error: { code: 'mock', message: 'mock' } }); return true; };
+  const fails = (at) => { if (failNext?.at !== at) return false; const how = failNext, s = how.status; failNext = null; send(res, s, { error: how.error ?? { code: 'mock', message: 'mock' } }); return true; };
   if (u.pathname === '/__account' && req.method === 'POST') { nextAccount = (await body(req)).email ?? null; return send(res, 200, {}); }
+  if (u.pathname === '/__scope' && req.method === 'POST') { nextScope = (await body(req)).scope ?? null; return send(res, 200, {}); }
   // Llega un correo nuevo: { id, thread, from, to, cc, subject, text, box }.
   if (u.pathname === '/__mail' && req.method === 'POST') { MAILS.push({ at: Date.now(), labels: ['INBOX'], live: true, ...(await body(req)) }); return send(res, 200, {}); }
   const box = boxes.get((req.headers.authorization ?? '').replace('Bearer ', ''));
@@ -171,10 +174,11 @@ http.createServer(async (req, res) => {
   if (parts[1] === 'token') {
     // Al renovar, el token nuevo sigue siendo del mismo buzón.
     const b = await body(req), renews = b.grant_type === 'refresh_token', at = `at-${parts[0]}-${randomUUID()}`, email = renews ? boxes.get(b.refresh_token) : nextAccount;
-    if (!renews) nextAccount = null;
-    if (email) { const rt = `rt-${randomUUID()}`; boxes.set(at, email); boxes.set(rt, email); return send(res, 200, { access_token: at, refresh_token: rt, expires_in: 3600, scope: 'mock', id_token: idToken(email) }); }
+    const scope = (!renews && nextScope) || ticked(parts[0]);
+    if (!renews) nextAccount = nextScope = null;
+    if (email) { const rt = `rt-${randomUUID()}`; boxes.set(at, email); boxes.set(rt, email); return send(res, 200, { access_token: at, refresh_token: rt, expires_in: 3600, scope, id_token: idToken(email) }); }
+    return send(res, 200, { access_token: at, refresh_token: `rt-${randomUUID()}`, expires_in: 3600, scope, id_token: idToken(`mock.${parts[0]}@example.com`) });
   }
-  if (parts[1] === 'token') return send(res, 200, { access_token: `at-${parts[0]}-${randomUUID()}`, refresh_token: `rt-${randomUUID()}`, expires_in: 3600, scope: 'mock', id_token: idToken(`mock.${parts[0]}@example.com`) });
   if (parts[1] === 'revoke') return send(res, 200, {});
   if (parts[0] === 'llm' && llmNext != null) { llmLast = await body(req).catch(() => null); const content = llmNext; if (!llmSticky) llmNext = null; return send(res, 200, { choices: [{ message: { content } }] }); }
   if (parts[0] === 'llm') return send(res, 200, { choices: [{ message: { content: 'Hola, Jorge. Te adjunto la presentación con los precios por volumen.\n\nSaludos, Danny' } }] });
@@ -222,6 +226,7 @@ http.createServer(async (req, res) => {
       return send(res, 200, gmailSent(Buffer.from(b.raw, 'base64url').toString('utf8'), b.threadId, false));
     }
     if (!id) {
+      if (fails('list')) return;
       stats.gmailList++;
       const q = u.searchParams.get('q') ?? '';
       const list = MINE.filter((m) => gmailMatch(m, q)).sort((a, b) => b.at - a.at);

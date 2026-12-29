@@ -41,7 +41,19 @@ describe('a quién le sale el correo', () => {
 });
 
 const box = (provider: 'google' | 'microsoft', more: object = {}) => ({ provider, label: provider === 'google' ? 'Gmail' : 'Outlook', available: true, unavailableReason: null, status: 'none', accountEmail: null, accounts: [], ...more }) as never;
-const cards = (list: never[], admin?: boolean) => renderToStaticMarkup(<ConnectCards list={list} admin={admin} reload={() => {}} />);
+const cards = (list: never[], admin?: boolean) => renderToStaticMarkup(<ConnectCards list={list} stuck={admin ? 'admin_consent' : null} reload={() => {}} />);
+
+describe('las casillas de Google', () => {
+  const missed = (list: never[]) => renderToStaticMarkup(<ConnectCards list={list} stuck="missing_permission" reload={() => {}} />);
+  it('se avisa antes, y si faltó una se dice en la tarjeta de Gmail', async () => {
+    expect(text(cards([box('google')]))).toContain('marca todas las casillas'); expect(text(cards([box('microsoft')]))).not.toContain('casillas');
+    const now = missed([box('google'), box('microsoft')]);
+    expect(now).toContain('role="alert"'); expect(now.match(/Faltó marcar una casilla/g)).toHaveLength(1); expect(text(now)).not.toContain('marca todas las casillas');
+    // Con Gmail ya conectado, la tarjeta sigue diciendo con qué cuenta.
+    expect(missed([box('google', { status: 'active', accountEmail: 'a@example.com' })])).not.toContain('Faltó');
+    await setLang('en'); expect(text(missed([box('google')]))).toContain('left unticked');
+  });
+});
 
 describe('cuando Microsoft pide un administrador', () => {
   it('en Outlook es una línea; si acaba de pasar, dice qué hacer y da el enlace', () => {

@@ -9,6 +9,7 @@ import { pool } from '../src/db.ts';
 import { bootstrap } from '../src/modules/bootstrap.ts';
 import { CLOSED, canUse, channelsOf, connectError } from '../src/modules/channel-access.ts';
 import * as mailbox from '../src/modules/mailbox.ts';
+import * as meetings from '../src/modules/meetings.ts';
 import * as teams from '../src/modules/teams.ts';
 
 const API = process.env.API_URL ?? 'http://localhost:3097', FAKE = process.env.FAKE_TEAMS ?? 'http://localhost:59398', run = randomUUID().slice(0, 8);
@@ -133,6 +134,15 @@ describe('Outlook y el calendario también lo dicen', () => {
     const why = { error: 'access_denied', error_description: 'AADSTS90094: The grant requires admin permission.' };
     const mail = new URL((await post('/mail/connect/microsoft')).url), back = to(await go(cbOf(mail, why)));
     expect([back.pathname, back.searchParams.get('provider'), back.searchParams.get('error')]).toEqual(['/correo', 'microsoft', 'admin_consent']);
+  });
+});
+describe('la app de escritorio', () => {
+  it('vuelve a la pantalla donde empezó, en correo, Teams y reuniones', async () => {
+    const a = await signup('Dario Mac'), from = { ...proof, platform: 'desktop' }, no = (url: string) => ({ state: new URL(url).searchParams.get('state')!, error: 'access_denied' });
+    process.env.MEETINGS_ENABLED = 'true';
+    expect(await mailbox.finishConnect(no((await mailbox.startConnect(a.id, 'microsoft', from)).url), 'microsoft')).toBe('chaggu://correo?mail=1&provider=microsoft&error=cancelled');
+    expect(await teams.finishConnect(no((await teams.startConnect(a.id, from)).url))).toBe('chaggu://teams?teams=1&error=cancelled');
+    expect(await meetings.finishConnect(no((await meetings.startConnect(a.id, 'microsoft', from)).url), 'microsoft')).toBe('chaggu://ajustes?provider=microsoft&error=cancelled');
   });
 });
 const cbOf = (u: URL, q: Record<string, string>) => `callback?${new URLSearchParams({ state: u.searchParams.get('state')!, ...q })}`;

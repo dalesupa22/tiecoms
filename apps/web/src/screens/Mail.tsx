@@ -15,6 +15,7 @@ import { Avatar, Modal, conversationTitle, initials, orgById, personById, person
 import { openDialog, quickTimes } from '../actions.tsx';
 import { mailParts, mailSnippet } from '../mail-text.ts';
 import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../meeting-oauth.ts';
+import { OAUTH_FROM, leaveTo, useOauthReturn } from '../oauth-return.ts';
 import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
@@ -68,13 +69,15 @@ export async function connectMail(p: MailProvider) {
     const userId = client.getState().data?.me.id;
     if (!userId) return;
     const proof = await prepareMeetingProof(sessionStorage, userId, p, () => client.getSessionIdentity() === session);
-    const { url } = await client.connectMailProvider(p, proof, 'web');
-    if (client.getSessionIdentity() === session) window.location.assign(url);
+    const { url } = await client.connectMailProvider(p, proof, OAUTH_FROM);
+    if (client.getSessionIdentity() === session) leaveTo(url);
   } catch (e) { clearMeetingProof(sessionStorage); toast(errorText(e)); }
 }
-/** Al volver del consentimiento a /correo?mail=1&provider=…&receipt=…: canjea el recibo con la prueba de este navegador. `onAdmin`: su empresa pide que un administrador lo apruebe primero. */
-function useConfirmReturn(onDone: () => void, onAdmin: () => void) {
-  useEffect(() => {
+/** Al volver del consentimiento a /correo?mail=1&provider=…&receipt=…: canjea el recibo con la prueba de este navegador.
+ *  `onStuck`: su empresa pide que un administrador lo apruebe primero, o en Google quedaron casillas sin marcar. */
+type Stuck = 'admin_consent' | 'missing_permission';
+function useConfirmReturn(onDone: () => void, onStuck: (why: Stuck) => void) {
+  useOauthReturn('/correo', () => {
     if (!queryParam('mail')) return;
     const p = queryParam('provider'); const receipt = queryParam('receipt'); const error = queryParam('error');
     history.replaceState(null, '', location.pathname);
@@ -86,15 +89,16 @@ function useConfirmReturn(onDone: () => void, onAdmin: () => void) {
       } catch (e) { toast(errorText(e)); }
     } else {
       clearMeetingProof(sessionStorage);
-      if (error === 'admin_consent') onAdmin();
+      if (error === 'admin_consent' || error === 'missing_permission') onStuck(error);
       else if (error) toast(error === 'cancelled' ? t('mail.cancelledToast') : t('mail.failedToast', { code: error }));
     }
-  }, []);
+  });
 }
 
 /** Ninguno está abierto todavía para su empresa: se dice una sola vez. */
 const closedFor = (list: MailConnectionDTO[]) => list.length > 0 && list.every((c) => c.closed);
-export function ConnectCards({ list, reload, admin }: { list: MailConnectionDTO[]; reload: () => void; admin?: boolean }) {
+export function ConnectCards({ list, reload, stuck }: { list: MailConnectionDTO[]; reload: () => void; stuck?: Stuck | null }) {
+  const admin = stuck === 'admin_consent', unticked = (c: MailConnectionDTO) => stuck === 'missing_permission' && c.provider === 'google' && c.status === 'none';
   const outlook = list.find((c) => c.provider === 'microsoft');
   const drop = (p: MailProvider, account?: string) => void changed(client.disconnectMailProvider(p, account)).then(reload).catch((e) => toast(errorText(e)));
   if (closedFor(list)) return <p className="muted">{t('err.provider_closed')}</p>;
@@ -105,8 +109,8 @@ export function ConnectCards({ list, reload, admin }: { list: MailConnectionDTO[
           <ProviderIcon provider={c.provider} size={26} />
           <span className="grow" style={{ minWidth: 0 }}>
             <b style={{ display: 'block' }}>{c.label}</b>
-            <span className={`small ${c.status === 'reconnect' || !c.available ? 'error' : 'muted'}`} style={{ display: 'block' }}>
-              {!c.available ? c.unavailableReason : c.status === 'active' ? t('mail.connectedAs', { email: c.accountEmail ?? '' }) : c.status === 'reconnect' ? t('mail.reconnectHint') : t('mail.connectHint')}
+            <span className={`small ${c.status === 'reconnect' || !c.available || unticked(c) ? 'error' : 'muted'}`} role={unticked(c) ? 'alert' : undefined} style={{ display: 'block' }}>
+              {!c.available ? c.unavailableReason : c.status === 'active' ? t('mail.connectedAs', { email: c.accountEmail ?? '' }) : c.status === 'reconnect' ? t('mail.reconnectHint') : unticked(c) ? t('mail.unticked') : `${t('mail.connectHint')}${c.provider === 'google' ? ` ${t('mail.tickAll')}` : ''}`}
             </span>
           </span>
           {c.available && c.status !== 'active' && <button className="btn small primary" onClick={() => void connectMail(c.provider)}>{c.status === 'reconnect' ? t('mail.reconnect') : t('mail.connect')}</button>}
@@ -485,8 +489,8 @@ function MailLinkDialog({ conversationId, onClose }: { conversationId: string; o
 /** Más › Correo: la lista en vivo, con búsqueda y filtros; «Llevar a un chat» en cada correo. */
 export function MailScreen() {
   const { list, error, reload } = useMailConnections();
-  const [admin, setAdmin] = useState(false);
-  useConfirmReturn(() => { setAdmin(false); void reload(); }, () => setAdmin(true));
+  const [stuck, setStuck] = useState<Stuck | null>(null);
+  useConfirmReturn(() => { setStuck(null); void reload(); }, setStuck);
   const ready = list?.some((c) => c.status === 'active');
   return (
     <div className="page mail-page">
@@ -494,12 +498,13 @@ export function MailScreen() {
         <h1 className="serif">{t('mail.title')}</h1>
         <PinToGrid payload={{ kind: 'section', section: 'inbox' }} name={t('nav.mail')} />
         <GridSideButton />
-        {ready && <button className="btn small ghost" onClick={() => openDialog((close) => <Modal title={t('mail.accounts')} onClose={close}><ConnectCards list={list!} admin={admin} reload={() => { close(); void reload(); }} /></Modal>)}>{t('mail.accounts')}</button>}
+        {ready && <button className="btn small ghost" onClick={() => openDialog((close) => <Modal title={t('mail.accounts')} onClose={close}><ConnectCards list={list!} stuck={stuck} reload={() => { close(); void reload(); }} /></Modal>)}>{t('mail.accounts')}</button>}
       </div>
       {error && <div className="error">{error}</div>}
       {!list && !error && <div className="muted">{t('common.loading')}</div>}
-      {list && !ready && <>{!closedFor(list) && <p className="muted" style={{ maxWidth: 560 }}>{t('mail.intro')}</p>}<ConnectCards list={list} admin={admin} reload={() => void reload()} /></>}
-      {admin && ready && list?.some((c) => c.provider === 'microsoft' && c.status !== 'active') && <MsAdmin asked />}
+      {list && !ready && <>{!closedFor(list) && <p className="muted" style={{ maxWidth: 560 }}>{t('mail.intro')}</p>}<ConnectCards list={list} stuck={stuck} reload={() => void reload()} /></>}
+      {ready && stuck === 'admin_consent' && list?.some((c) => c.provider === 'microsoft' && c.status !== 'active') && <MsAdmin asked />}
+      {ready && stuck === 'missing_permission' && <div className="error" role="alert">{t('mail.unticked')} <button type="button" className="link-btn" onClick={() => void connectMail('google')}>{t('mail.connect')}</button></div>}
       {list && ready && <MailBrowser connections={list} pickLabel={t('mail.bring')} onPick={(provider, item) => openDialog((close) => (
         <Modal title={t('mail.shareTitle')} onClose={close}><ShareStep provider={provider} item={item} onBack={close} onDone={(id) => { close(); navigate(`/c/${id}`); }} /></Modal>
       ))} />}

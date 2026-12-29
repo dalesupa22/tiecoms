@@ -26,16 +26,22 @@ Cuando llega un correo o un WhatsApp que hay que hablar con el equipo, se lleva 
 |---|---|---|
 | Lista, búsqueda, abrir, adjuntos | `gmail.readonly` | `Mail.ReadWrite` |
 | Responder y programar | `gmail.send` | `Mail.Send` |
-| Borradores | `gmail.compose` | `Mail.ReadWrite` |
+| Enviar con adjuntos pesados (borrador que sale enseguida) | — | `Mail.ReadWrite` |
 | Seguir conectado | refresh token (`access_type=offline`) | `offline_access` |
 
 La conexión es independiente de la de Reuniones: tiene su propia tabla `mail_connections` y su propio consentimiento. Usa las mismas redirect URI del login (`/api/v1/auth/{google|microsoft}/callback`), y el `state` con prefijo `mail_` distingue el flujo. Como en Reuniones, el callback no activa nada. Entrega un recibo de un solo uso, y ese recibo solo lo canjea el navegador que empezó el flujo, con su prueba PKCE (`POST /mail/connect/confirm`).
 
 Programar no necesita un permiso extra: chaggu guarda la respuesta en `mail_replies` y el worker la envía a la hora elegida. Al enviarla se borra el texto, porque la respuesta queda en los Enviados de la persona.
 
+**Desde la app de Mac o Windows** el permiso se da en el navegador, porque Google no lo deja dar en una ventana incrustada. Por eso la app manda `platform: 'desktop'` y el servidor devuelve a `chaggu://correo?…` (igual `chaggu://teams?…` y `chaggu://ajustes?…` en Teams y Reuniones): la prueba de quien empezó quedó en la ventana de la app, y el navegador no podría terminar. La web y las versiones viejas del escritorio siguen con `web` (`apps/web/src/oauth-return.ts`).
+
+Dos respuestas que no son un error de la persona:
+- `error=missing_permission`: Google pone una casilla por permiso y deja seguir sin marcarlas. No se conecta nada y la tarjeta de Gmail pide marcarlas todas. No se revoca lo que sí marcó: ese mismo permiso puede ser el de Reuniones.
+- `mail_api_off` (503): la Gmail API está apagada en Google Cloud. Al prenderla, el correo carga solo; no hay que reconectar.
+
 ### Lo que hay que configurar
 
-1. **Google Cloud (proyecto `tiecoms`):** activar la **Gmail API** y agregar los tres scopes de Gmail en la pantalla de consentimiento (Data Access). `gmail.readonly` y `gmail.compose` son permisos **restringidos**: exigen verificar la app y una evaluación de seguridad cada año (CASA). Mientras sale, Google muestra «app no verificada» y deja conectar a 100 personas en total.
+1. **Google Cloud (proyecto `tiecoms`):** activar la **Gmail API** y agregar `gmail.readonly` y `gmail.send` en la pantalla de consentimiento (Data Access). `gmail.readonly` es un permiso **restringido**: exige verificar la app y una evaluación de seguridad cada año (CASA). No pedir más de lo que se usa: cada permiso hay que justificarlo y mostrarlo en el video. Mientras sale, Google muestra «app no verificada» y deja conectar a 100 personas en total.
 2. **Microsoft Entra (app «Chaggu»):** permisos delegados `Mail.ReadWrite` y `Mail.Send` de Microsoft Graph. Ya están puestos (dic-2026), igual que `Chat.ReadWrite` y `Calendars.ReadWrite`.
 3. **Servidor** (`shared/api.env`):
    - `MAIL_ENABLED=true`. Opcional: `MAIL_TOKEN_KEY`, que si falta se deriva de `JWT_SECRET`; si cambia, hay que volver a conectar.

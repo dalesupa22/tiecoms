@@ -246,6 +246,7 @@ export const isMeetingState = (state: string | undefined) => !!state && state.st
 function backTo(platform: string, scheme: string | null, params: Record<string, string>) {
   const q = new URLSearchParams(params);
   if (platform === 'web') return `${config.publicOrigin}/ajustes?${q}#reuniones`;
+  if (platform === 'desktop') return `chaggu://ajustes?${q}`; // como en mailbox.ts
   return `${scheme || 'chaggu'}://meetings/connected?${q}`;
 }
 

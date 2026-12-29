@@ -12,6 +12,7 @@ import { errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { TeamsIcon } from '../mail-bits.tsx';
 import { clearMeetingProof, prepareMeetingProof, takeMeetingProof } from '../meeting-oauth.ts';
+import { OAUTH_FROM, leaveTo, useOauthReturn } from '../oauth-return.ts';
 import { toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { Avatar, conversationTitle, personById } from '../ui.tsx';
@@ -24,13 +25,13 @@ async function connect() {
   if (!me) return;
   try {
     const proof = await prepareMeetingProof(sessionStorage, me, 'teams', () => client.getSessionIdentity() === session);
-    const { url } = await client.connectTeams(proof, 'web');
-    if (client.getSessionIdentity() === session) location.assign(url);
+    const { url } = await client.connectTeams(proof, OAUTH_FROM);
+    if (client.getSessionIdentity() === session) leaveTo(url);
   } catch (e) { clearMeetingProof(sessionStorage); throw e; }
 }
 /** De vuelta de Microsoft: /teams?teams=1&receipt=… o &error=… */
 function useReturn(done: () => void, admin: () => void) {
-  useEffect(() => {
+  useOauthReturn('/teams', () => {
     const q = new URLSearchParams(location.search), receipt = q.get('receipt'), error = q.get('error'), me = client.getState().data?.me.id;
     if (!q.get('teams')) return;
     history.replaceState(null, '', location.pathname);
@@ -40,7 +41,7 @@ function useReturn(done: () => void, admin: () => void) {
     }
     clearMeetingProof(sessionStorage);
     if (error === 'admin_consent') admin(); else if (error) toast(t(error === 'cancelled' ? 'mail.cancelledToast' : 'teams.failed'));
-  }, []);
+  });
 }
 
 export function TeamsScreen() {
@@ -48,7 +49,7 @@ export function TeamsScreen() {
   const load = () => client.teamsConnection().then((c) => { setConn(c); setError(null); }, setError);
   useEffect(() => { void load(); void loadTeamsBook(); }, []);
   useReturn(() => { setAdmin(false); void load(); void dropTeams(); }, () => setAdmin(true));
-  const go = () => { setBusy(true); void connect().catch((e) => { setBusy(false); toast(errorText(e)); }); };
+  const go = () => { setBusy(true); void connect().then(() => setBusy(OAUTH_FROM === 'web'), (e) => { setBusy(false); toast(errorText(e)); }); };
   const off = () => onYes(t('teams.offAsk'), t('mail.disconnect'), () => client.disconnectTeams().then(() => { void load(); void dropTeams(); }, (e) => toast(errorText(e))));
   const on = conn?.status === 'active', there = !on || book?.status !== 'active' ? [] : [
     ...book.people.flatMap((id) => { const p = personById(d, id); return p ? [{ key: id, name: p.name, face: <Avatar person={p} org={null} size={34} />, open: () => void withDirect(id, (c) => { openTab(c, 'teams'); navigate(`/c/${c}`); }) }] : []; }),

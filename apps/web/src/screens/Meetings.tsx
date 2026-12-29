@@ -6,6 +6,7 @@ import { copyText, toast } from '../menu.tsx';
 import { Modal, conversationTitle } from '../ui.tsx';
 import { findMeetingAttempt, saveMeetingAttempt } from '../meeting-attempt.ts';
 import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../meeting-oauth.ts';
+import { OAUTH_FROM, leaveTo, useOauthReturn } from '../oauth-return.ts';
 import { queryParam } from '../router.ts';
 import { MsAdmin } from './MsAdmin.tsx';
 
@@ -29,7 +30,7 @@ function useConnections() {
   return { list, error, reload: load };
 }
 
-/** Abre el consentimiento del proveedor en otra pestaña; al volver, Ajustes › Reuniones confirma. */
+/** Va al consentimiento del proveedor; al volver, Ajustes › Reuniones confirma. */
 export async function connect(p: MeetingProvider) {
   const session = client.getSessionIdentity();
   try {
@@ -37,8 +38,8 @@ export async function connect(p: MeetingProvider) {
     if (!userId) return;
     const proofChallenge = await prepareMeetingProof(sessionStorage, userId, p, () => client.getSessionIdentity() === session);
     if (client.getSessionIdentity() !== session) { clearMeetingProof(sessionStorage); return; }
-    const { url } = await client.connectMeetingProvider(p, proofChallenge, 'web');
-    if (client.getSessionIdentity() === session) window.location.assign(url);
+    const { url } = await client.connectMeetingProvider(p, proofChallenge, OAUTH_FROM);
+    if (client.getSessionIdentity() === session) leaveTo(url);
   } catch (e) { if (client.getSessionIdentity() === session) { clearMeetingProof(sessionStorage); toast(errorText(e)); } }
 }
 
@@ -52,7 +53,7 @@ function statusText(c: MeetingConnectionDTO) {
 /** Ajustes › Reuniones: conectar, reconectar o desconectar cada proveedor. */
 export function MeetingsSettings() {
   const { list, error, reload } = useConnections(), [admin, setAdmin] = useState(false);
-  useEffect(() => {
+  useOauthReturn('/ajustes', () => {
     const p = queryParam('provider');
     const receipt = queryParam('receipt');
     const error = queryParam('error');
@@ -74,8 +75,7 @@ export function MeetingsSettings() {
       if (error === 'admin_consent') setAdmin(true);
       else if (error) toast(error === 'cancelled' ? t('meet.cancelledToast') : t('meet.failedToast', { code: error }));
     }
-
-  }, []);
+  });
   return (
     <div id="reuniones">
       <div className="muted small" style={{ marginBottom: 8 }}>{t('meet.settingsHint')}</div>

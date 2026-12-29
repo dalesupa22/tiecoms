@@ -114,7 +114,8 @@ export const isTeamsState = (state: string | undefined) => !!state && state.star
 
 function backTo(platform: string, scheme: string | null, params: Record<string, string>) {
   const q = new URLSearchParams({ teams: '1', ...params });
-  if (platform === 'web' || platform === 'desktop') return `${config.publicOrigin}/teams?${q}`;
+  if (platform === 'web') return `${config.publicOrigin}/teams?${q}`;
+  if (platform === 'desktop') return `chaggu://teams?${q}`; // como en mailbox.ts
   return `${scheme || 'chaggu'}://teams/connected?${q}`;
 }
 

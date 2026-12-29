@@ -53,6 +53,13 @@ async function connect(a: Actor, provider: 'google' | 'microsoft') {
   const r2 = new URL(cb2.headers.get('location')!).searchParams.get('receipt')!;
   expect((await post('/mail/connect/confirm', a.token, { receipt: r2, proofVerifier: verifier })).json).toEqual({ ok: true, provider });
 }
+const fake = (path: string, body: object) => fetch(`${FAKE}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
+/** Hasta la vuelta del proveedor, sin canjear el recibo. */
+async function there(a: Actor, provider: 'google' | 'microsoft', platform: string) {
+  const verifier = randomBytes(32).toString('base64url'), start = await post(`/mail/connect/${provider}`, a.token, { platform, proofChallenge: hash(verifier) });
+  const auth = await fetch(start.json.url, { redirect: 'manual' }), cb = await fetch(auth.headers.get('location')!, { redirect: 'manual' });
+  return { asked: new URL(start.json.url).searchParams.get('scope'), back: cb.headers.get('location')!, verifier };
+}
 const stats = async () => (await (await fetch(`${FAKE}/stats`)).json()) as { batch: number; gmailGet: number; gmailList: number; graphGet: number; graphAttachments: number };
 const sentOut = async (): Promise<any[]> => (await (await fetch(`${FAKE}/sent`)).json()) as any[];
 const sysOf = async (a: Actor, conv: string, k: string) => ((await call(`/conversations/${conv}/messages?limit=100`, { token: a.token })).json.messages as any[])
@@ -304,6 +311,39 @@ describe('correo en el chat (API + proveedor falso)', () => {
   it('WhatsApp: solo el dueño de la cuenta comparte sus mensajes', async () => {
     const r = await post('/whatsapp/share', beto.token, { accountId: randomUUID(), jid: '573001234567@s.whatsapp.net', messageId: 'x', conversationId: chat });
     expect(r.status).toBe(404);
+  });
+
+  it('desde la app de escritorio se vuelve a la app, a la misma pantalla, y se termina de conectar', async () => {
+    const dora = await signup('Dora');
+    for (const provider of ['google', 'microsoft'] as const) {
+      const { back, verifier } = await there(dora, provider, 'desktop');
+      expect(back).toMatch(new RegExp(`^chaggu://correo\\?mail=1&provider=${provider}&receipt=[\\w-]{43}$`));
+      expect((await post('/mail/connect/confirm', dora.token, { receipt: new URL(back).searchParams.get('receipt'), proofVerifier: verifier })).json).toEqual({ ok: true, provider });
+    }
+    expect((await there(dora, 'google', 'ios')).back).toMatch(/^chaggu:\/\/mail\/connected\?mail=1&/);
+  });
+  it('a Gmail se le pide solo leer y enviar; si queda una casilla sin marcar no se conecta y se dice', async () => {
+    const eli = await signup('Eli'), gmail = 'https://www.googleapis.com/auth/gmail.', list = async () => (await call('/mail/connections', { token: eli.token })).json.connections.find((c: any) => c.provider === 'google').status;
+    for (const scope of [`openid ${gmail}send`, `openid ${gmail}readonly`, 'openid https://www.googleapis.com/auth/userinfo.email']) {
+      await fake('/__scope', { scope });
+      const { asked, back } = await there(eli, 'google', 'web');
+      expect(asked).toBe(`openid email ${gmail}readonly ${gmail}send`);
+      expect([new URL(back).pathname, new URL(back).searchParams.get('error'), new URL(back).searchParams.get('receipt')]).toEqual(['/correo', 'missing_permission', null]);
+    }
+    expect(await list()).toBe('none');
+    await connect(eli, 'google'); expect(await list()).toBe('active');
+  });
+  it('con la Gmail API apagada en Google Cloud no se manda a reconectar', async () => {
+    const fer = await signup('Fer'); await connect(fer, 'google');
+    const off = { code: 403, status: 'PERMISSION_DENIED', message: 'Gmail API has not been used in project 1 before or it is disabled.', errors: [{ domain: 'usageLimits', reason: 'accessNotConfigured' }] };
+    for (const error of [off, { ...off, details: [{ '@type': 'type.googleapis.com/google.rpc.ErrorInfo', reason: 'SERVICE_DISABLED' }] }]) {
+      await fake('/__fail', { at: 'list', status: 403, error });
+      expect(await call('/mail/messages?provider=google&q=apagada', { token: fer.token })).toMatchObject({ status: 503, json: { error: { code: 'mail_api_off' } } });
+    }
+    await fake('/__fail', { at: 'list', status: 403, error: { ...off, errors: [{ reason: 'insufficientPermissions' }] } });
+    expect((await call('/mail/messages?provider=google&q=apagada', { token: fer.token })).json.error.code).toBe('mail_forbidden');
+    // Al prenderla, carga sola.
+    expect((await call('/mail/messages?provider=google&q=apagada', { token: fer.token })).status).toBe(200);
   });
 
   it('desconectar corta la lista', async () => {

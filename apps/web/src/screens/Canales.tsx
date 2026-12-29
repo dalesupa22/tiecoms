@@ -376,7 +376,7 @@ function ThreadTurn({ th }: { th: MailThreadFullDTO }) {
 /** Los buzones que no contestaron: lo que se ve puede estar incompleto, y hay que decirlo. */
 export function Failed({ list, retry }: { list: Pick<MailThreadListDTO, 'failed'>; retry: () => void }) {
   return <>{list.failed.map((f) => { const again = /reconnect|not_connected|revoked/.test(f.code); return (
-    <div key={`${f.provider}${f.email}`} className="ch-note" role="status"><ProviderIcon provider={f.provider} size={15} /><span className="grow">{t(again ? 'ch.reconnect' : 'ch.failed', { email: f.email ?? '' })}</span>
+    <div key={`${f.provider}${f.email}`} className="ch-note" role="status"><ProviderIcon provider={f.provider} size={15} /><span className="grow">{f.code === 'mail_api_off' ? t('err.mail_api_off') : t(again ? 'ch.reconnect' : 'ch.failed', { email: f.email ?? '' })}</span>
       <button type="button" className="link-btn" onClick={again ? () => navigate('/correo') : retry}>{t(again ? 'mail.reconnect' : 'ch.retry')}</button></div>); })}</>;
 }
 export function Oops({ error, retry }: { error: unknown; retry: () => void }) {

@@ -360,6 +360,10 @@ mod tests {
   fn enlaces() {
     assert_eq!(p("chaggu://auth/callback?code=abc&next=%2Fc%2F1").as_deref(), Some("/auth/sso?code=abc&next=%2Fc%2F1"));
     assert_eq!(p("chaggu://c/0f3a-11").as_deref(), Some("/c/0f3a-11"));
+    // Conectar una cuenta: el permiso se da en el navegador y vuelve a la misma pantalla.
+    assert_eq!(p("chaggu://correo?mail=1&provider=google&receipt=Ab-1_").as_deref(), Some("/correo?mail=1&provider=google&receipt=Ab-1_"));
+    assert_eq!(p("chaggu://teams?teams=1&error=cancelled").as_deref(), Some("/teams?teams=1&error=cancelled"));
+    assert_eq!(p("chaggu://ajustes?provider=zoom&receipt=x").as_deref(), Some("/ajustes?provider=zoom&receipt=x"));
     assert_eq!(p("chaggu://").as_deref(), Some("/"));
     assert_eq!(p("https://evil.com/c/1"), None);
   }

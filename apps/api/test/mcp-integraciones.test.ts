@@ -4,6 +4,7 @@
  * Necesita el API (API_URL) con INTEGRATIONS_ALLOW_LOCAL=true y la misma base (DATABASE_URL).
  */
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { pool } from '../src/db.ts';
 import { storeAliases, storeGroupMembers, storeMessages, upsertChats, type MsgRow, type Session } from '../src/modules/wa-sync.ts';
@@ -92,6 +93,9 @@ describe('permisos por token', () => {
     const r = await tool(t, 'send_whatsapp', { chat: 'Coopcentral', text: 'hola' });
     expect(r.isError).toBe(true);
     expect(r.structuredContent.error.code).toBe('forbidden_scope');
+    expect((await tool(t, 'list_whatsapp_numbers')).structuredContent.numbers).toEqual([
+      expect.objectContaining({ account: biz.id, connected: true, privacyReady: true, canSend: false }),
+    ]);
   });
 
   it('un token vencido da 401', async () => {
@@ -207,6 +211,77 @@ describe('datos completos', () => {
   });
 });
 
+describe('lectura directa de WhatsApp por teléfono', () => {
+  const phone = '+57 300 111 0001';
+  let t: string;
+  beforeAll(async () => {
+    t = await mkToken(danny, { name: 'Lectura directa', scopes: ['whatsapp:read'], waAccountIds: [biz.id] });
+  });
+  const read = (args: object) => tool(t, 'read_whatsapp', args);
+
+  it('devuelve las mismas páginas por ID o etiqueta de cuenta y conserva los mensajes sin leer', async () => {
+    const unread = async () => (await pool.query('SELECT unread FROM wa_chats WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT])).rows[0].unread;
+    const setUnread = (n: number) => pool.query('UPDATE wa_chats SET unread = $3 WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT, n]);
+    const previous = await unread();
+    await setUnread(3);
+    try {
+      const chat = `${biz.id}|${BIZ_CLIENT}`;
+      const byChat = (await read({ chat, limit: 1 })).structuredContent;
+      const first = (await read({ phone, account: biz.id, limit: 1 })).structuredContent;
+      expect(first).toEqual(byChat);
+      expect(first.hasMore).toBe(true);
+      const next = (await read({ phone, account: 'Xertify', limit: 1, cursor: first.nextCursor })).structuredContent;
+      expect(next).toEqual((await read({ chat, limit: 1, cursor: byChat.nextCursor })).structuredContent);
+      expect(next.messages[0].id).not.toBe(first.messages[0].id);
+      expect(await unread()).toBe(3);
+    } finally {
+      await setUnread(previous);
+    }
+  });
+
+  it('no revela cuentas ajenas o no autorizadas ni crea chats para números desconocidos', async () => {
+    const chats = async () => (await pool.query(
+      'SELECT account_id, jid FROM wa_chats WHERE account_id = ANY($1) ORDER BY account_id, jid',
+      [[biz.id, personal.id, evaBiz.id]])).rows;
+    const before = await chats();
+    for (const args of [
+      { account: evaBiz.id, phone: '573005550000' },
+      { account: personal.id, phone: '573009990000' },
+      { account: personal.id, phone },
+      { account: biz.id, phone: '573100001236' },
+    ]) {
+      expect(await read(args)).toMatchObject({ isError: true, structuredContent: { error: { code: 'not_found' } } });
+    }
+    expect(await chats()).toEqual(before);
+  });
+
+  it('distingue privacidad pendiente de un contacto inexistente', async () => {
+    await pool.query('UPDATE wa_accounts SET privacy_synced_at = NULL WHERE id = $1', [biz.id]);
+    try {
+      expect(await read({ phone, account: biz.id })).toMatchObject({
+        isError: true, structuredContent: { error: { code: 'privacy_syncing' } },
+      });
+    } finally {
+      await pool.query('UPDATE wa_accounts SET privacy_synced_at = now() WHERE id = $1', [biz.id]);
+    }
+  });
+
+  it('rechaza chat y phone juntos y pide cuenta si dos cuentas autorizadas tienen el mismo contacto', async () => {
+    const both = await mkToken(danny, { name: 'Lectura en dos cuentas', scopes: ['whatsapp:read'], waAccountIds: [biz.id, personal.id] });
+    const badRequest = { isError: true, structuredContent: { error: { code: 'bad_request' } } };
+    expect(await read({ chat: 'Coopcentral', phone })).toMatchObject(badRequest);
+    await pool.query('INSERT INTO wa_chats (account_id, jid, is_group) VALUES ($1, $2, false)', [personal.id, BIZ_CLIENT]);
+    try {
+      expect(await tool(both, 'read_whatsapp', { phone })).toMatchObject(badRequest);
+      expect((await tool(both, 'read_whatsapp', { phone, account: personal.id })).structuredContent.messages).toEqual([]);
+      // Para el token de una sola cuenta el contacto sigue siendo inequívoco.
+      expect((await read({ phone })).structuredContent.chat.chat).toBe(`${biz.id}|${BIZ_CLIENT}`);
+    } finally {
+      await pool.query('DELETE FROM wa_chats WHERE account_id = $1 AND jid = $2', [personal.id, BIZ_CLIENT]);
+    }
+  });
+});
+
 describe('enviar mejor', () => {
   it('send_whatsapp a un número nuevo con idempotency_key envía una sola vez', async () => {
     const t = await mkToken(danny, { name: 'ChatGPT ferreterías', waAccountIds: [personal.id] });
@@ -280,5 +355,152 @@ describe('enviar mejor', () => {
     expect(JSON.stringify(act)).not.toContain('cemento');
     const list = (await call('/api/v1/me/mcp-tokens', { token: danny.token })).json.tokens;
     expect(list.find((x: any) => x.name === 'ChatGPT ferreterías').whatsapp).toEqual({ mode: 'chosen', numbers: ['Personal'] });
+  });
+});
+
+describe('envío directo de WhatsApp', () => {
+  let t: string;
+  beforeAll(async () => {
+    t = await mkToken(danny, { name: 'Envío directo', waAccountIds: [personal.id, biz.id], scopes: ['whatsapp:read', 'whatsapp:send'] });
+  });
+
+  const setReady = (ready: boolean) => pool.query(
+    'UPDATE wa_accounts SET privacy_synced_at = CASE WHEN $2 THEN now() END WHERE id = $1', [personal.id, ready]);
+  const effects = async (jid: string) => (await pool.query(
+    `SELECT (SELECT count(*) FROM wa_chats WHERE account_id = ANY($1) AND jid = $2) AS chats,
+            (SELECT count(*) FROM wa_outbox WHERE account_id = ANY($1) AND jid = $2) AS sends,
+            (SELECT count(*) FROM wa_drafts WHERE account_id = ANY($1) AND jid = $2) AS drafts`,
+    [[personal.id, biz.id], jid])).rows[0];
+
+  it('distingue la conexión de la sincronización de privacidad en los dos números', async () => {
+    await setReady(false);
+    try {
+      const { numbers } = (await tool(t, 'list_whatsapp_numbers')).structuredContent;
+      expect(numbers).toEqual(expect.arrayContaining([
+        expect.objectContaining({ account: personal.id, connected: true, privacyReady: false, canSend: false }),
+        expect.objectContaining({ account: biz.id, connected: true, privacyReady: true, canSend: true }),
+      ]));
+    } finally {
+      await setReady(true);
+    }
+  });
+
+  it('espera la privacidad del número elegido, libera la llave al fallar y actualiza el recibo sin duplicar', async () => {
+    const jid = '573100001235@s.whatsapp.net';
+    const args = { phone: '+57 310 000 1235', account: personal.id, text: `cotización ${run}`, idempotency_key: `directo-${run}` };
+    const send = () => tool(t, 'send_whatsapp', args);
+    await setReady(false);
+    try {
+      const initial = Date.now();
+      expect(await send()).toMatchObject({ isError: true, structuredContent: { error: { code: 'privacy_syncing' } } });
+      expect(Date.now() - initial).toBeLessThan(8_000);
+      expect(await effects(jid)).toEqual({ chats: 0, sends: 0, drafts: 0 });
+
+      // El puente recupera la privacidad durante el reintento. Dos llamadas simultáneas comparten llave.
+      const started = Date.now();
+      const [a, b] = await Promise.all([send(), send(), delay(350).then(() => setReady(true))]);
+      expect(Date.now() - started).toBeLessThan(5_000);
+      const [first, second] = a.isError || a.structuredContent.duplicate ? [b, a] : [a, b];
+      expect(first.structuredContent).toMatchObject({
+        chat: `${personal.id}|${jid}`, account: 'Personal', status: 'queued', outboxId: expect.any(String),
+      });
+      expect(first.structuredContent.messageId).toBeUndefined();
+      const { outboxId } = first.structuredContent;
+      if (second.isError) expect(second.structuredContent.error.code).toBe('in_progress');
+      else expect(second.structuredContent).toMatchObject({ outboxId, duplicate: true });
+      expect(await effects(jid)).toEqual({ chats: 1, sends: 1, drafts: 0 });
+
+      // Solo la cola local de la cuenta correcta recibe la confirmación del puente simulado.
+      const messageId = `FAKE-${run}`;
+      const sent = await pool.query(
+        `UPDATE wa_outbox SET status = 'sent', sent_at = now(), body = '', wa_message_id = $2
+         WHERE id = $1 AND account_id = $3 AND jid = $4 AND status = 'queued' AND body = $5`,
+        [outboxId, messageId, personal.id, jid, args.text]);
+      expect(sent.rowCount).toBe(1);
+      expect((await send()).structuredContent).toMatchObject({ status: 'sent', outboxId, messageId, duplicate: true });
+      await setReady(false);
+      const hidden = await send();
+      expect(hidden.structuredContent.error.code).toBe('receipt_unavailable');
+      expect(JSON.stringify(hidden)).not.toContain(messageId);
+      expect(await effects(jid)).toEqual({ chats: 1, sends: 1, drafts: 0 });
+    } finally {
+      await setReady(true);
+    }
+  }, 20_000);
+
+  it('un chat bloqueado queda oculto aunque la cuenta esté lista y exista otro emisor', async () => {
+    // El alias ya está resuelto, por lo que el bloqueo afecta solo a este chat.
+    const jid = `${LID_PHONE}@s.whatsapp.net`;
+    const lock = (on: boolean) => pool.query('UPDATE wa_chats SET wa_locked = $3 WHERE account_id = $1 AND jid = $2', [biz.id, jid, on]);
+    const { rowCount } = await lock(true);
+    try {
+      expect(rowCount).toBe(1);
+      expect((await tool(t, 'list_whatsapp_numbers')).structuredContent.numbers).toContainEqual(
+        expect.objectContaining({ account: biz.id, privacyReady: true, canSend: true }));
+      const r = await tool(t, 'send_whatsapp', { phone: LID_PHONE, account: biz.id, text: `bloqueado ${run}` });
+      expect(r).toMatchObject({ isError: true, structuredContent: { error: { code: 'not_found' } } });
+      expect(await effects(jid)).toEqual({ chats: 1, sends: 0, drafts: 0 });
+    } finally {
+      await lock(false);
+    }
+  });
+
+  it('rechaza chat y phone juntos antes de elegir un destino', async () => {
+    const r = await tool(t, 'send_whatsapp', { chat: `${biz.id}|${BIZ_CLIENT}`, phone: LID_PHONE, text: `ambiguo ${run}` });
+    expect(r).toMatchObject({ isError: true, structuredContent: { error: { code: 'bad_request' } } });
+    expect((await pool.query('SELECT id FROM wa_outbox WHERE user_id = $1 AND body = $2', [danny.id, `ambiguo ${run}`])).rowCount).toBe(0);
+  });
+});
+
+describe('chats ocultos de WhatsApp en MCP', () => {
+  let t: string;
+  beforeAll(async () => {
+    t = await mkToken(danny, { name: 'Visibilidad', waAccountIds: [biz.id], scopes: ['whatsapp:read', 'whatsapp:send', 'whatsapp:draft'] });
+  });
+  const state = async () => (await pool.query(
+    `SELECT (SELECT count(*) FROM wa_outbox WHERE user_id = $1) AS sends,
+            (SELECT count(*) FROM wa_drafts WHERE user_id = $1) AS drafts,
+            (SELECT jsonb_agg(jsonb_build_array(jid,hidden) ORDER BY jid) FROM wa_chats WHERE account_id = $2) AS chats`,
+    [danny.id, biz.id])).rows[0];
+
+  async function expectHidden(phone: string, query: string, ...aliases: string[]) {
+    const before = await state();
+    const refs = [`${phone}@s.whatsapp.net`, ...aliases].map(jid => `${biz.id}|${jid}`);
+    const list = (await tool(t, 'list_whatsapp_chats')).structuredContent.chats;
+    expect(list).toContainEqual(expect.objectContaining({ chat: `${biz.id}|${GROUP}` }));
+    const denied = { isError: true, structuredContent: { error: { code: 'not_found' } } };
+    for (const chat of refs) {
+      expect(list).not.toContainEqual(expect.objectContaining({ chat }));
+      expect(await tool(t, 'read_whatsapp', { chat })).toMatchObject(denied);
+    }
+    expect((await tool(t, 'find_whatsapp_chat', { phone })).structuredContent.chats).toEqual([]);
+    expect((await tool(t, 'search_whatsapp', { query })).structuredContent.results).toEqual([]);
+    const target = { phone, account: biz.id };
+    expect(await tool(t, 'read_whatsapp', target)).toMatchObject(denied);
+    for (const name of ['create_whatsapp_draft', 'send_whatsapp']) {
+      expect(await tool(t, name, { ...target, text: `no entregar ${run}` })).toMatchObject(denied);
+    }
+    expect(await state()).toEqual(before);
+  }
+
+  it('ocultar un chat lo excluye de consultas, borradores y envíos aunque la cuenta esté compartida', async () => {
+    const hide = (hidden: boolean) => pool.query('UPDATE wa_chats SET hidden = $3 WHERE account_id = $1 AND jid = $2', [biz.id, BIZ_CLIENT, hidden]);
+    await hide(true);
+    try {
+      await expectHidden('573001110001', 'convenio secretaria');
+    } finally {
+      await hide(false);
+    }
+  });
+
+  it('un LID oculto excluye al contacto completo aunque el chat del número siga visible', async () => {
+    // El fixture ya conoce la equivalencia. Recreamos la fila LID que coexistiría antes de la fusión.
+    expect((await tool(t, 'read_whatsapp', { account: biz.id, phone: LID_PHONE })).structuredContent.messages).toHaveLength(1);
+    await pool.query('INSERT INTO wa_chats (account_id, jid, is_group, hidden) VALUES ($1, $2, false, true)', [biz.id, LID_CLIENT]);
+    try {
+      await expectHidden(LID_PHONE, 'me interesa', LID_CLIENT);
+    } finally {
+      await pool.query('DELETE FROM wa_chats WHERE account_id = $1 AND jid = $2', [biz.id, LID_CLIENT]);
+    }
   });
 });

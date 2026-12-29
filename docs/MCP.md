@@ -111,7 +111,16 @@ Pruebas: `apps/api/test/mcp-wa-history.test.ts`, con una base local aislada y un
 - **Transcripción:** las notas de voz descargadas (`media_info.kind = voice`) de números o chats compartidos se transcriben solas (job `wa.transcribe`, escaneo cada minuto, últimos 3 días, tope `WA_TRANSCRIBE_DAILY_MAX`=300/día por cuenta y `WA_TRANSCRIBE_MAX_MS`=10 min). `read_whatsapp` también encola las que lea. Mismo proveedor que las notas de chaggu (Inworld + resumen DeepSeek).
 - **Avisos al instante:** `set_whatsapp_webhook {url, chats, events}` por token, firmado como las integraciones (`x-chaggu-signature: t=…,v1=hmac`). Eventos `whatsapp.message.received|sent|transcribed`, `whatsapp.draft.sent|discarded`. Solo chats listados y aún compartidos (se revisa al entregar). Reintentos con backoff (job `mcp.webhook`, 8 intentos).
 - **Borradores:** `create_whatsapp_draft` → WhatsApp › «Por enviar» (web) con push agrupado `wa.drafts`; Enviar (editable) o Descartar. Falta la pantalla en iOS/Android (el push llega, pero abre la app sin la lista).
-- **Envío idempotente:** `idempotency_key` única por token 24 h (`mcp_idempotency`). `phone` crea el chat si no existe.
+### Lectura y envío directos de WhatsApp (EVY067)
+
+Para leer por teléfono llama a `read_whatsapp` con `phone` y `account` (ID o etiqueta). También puedes usar `chat` con la referencia que devuelve el envío. Se necesita el permiso `whatsapp:read`. Si el mismo teléfono aparece en dos cuentas, elige la cuenta antes de leer. El MCP excluye los chats ocultos y bloqueados, incluyendo los alias conocidos de cada contacto en la misma cuenta. La lectura mantiene la paginación y los filtros de historial y nunca crea un chat ni lo marca como leído. Para leer únicamente respuestas recientes usa `since` y selecciona los mensajes con `fromMe: false`.
+
+1. Consulta `list_whatsapp_numbers`. `connected` indica conexión al proveedor, `privacyReady` confirma la sincronización de privacidad y `canSend` incluye la capacidad del token. Un chat individual puede seguir bloqueado.
+2. Muestra al usuario el destinatario, el número de origen elegido, el canal y el texto exacto. Con su sí, llama a `send_whatsapp` con `account` (preferiblemente su ID), `text`, una `idempotency_key` por mensaje y **exactamente uno** de `chat` o `phone`. El teléfono lleva indicativo y puede ser nuevo. El envío directo no necesita abrir la interfaz ni crear un borrador.
+3. La llave se conserva por token durante 24 horas. Se guardan juntos el recibo, la salida y el chat si era nuevo. La respuesta inicial espera hasta 1,5 s en pausas por el puente. Si el estado es `queued`, repite la misma llamada con idénticos argumentos y llave dentro de ese plazo de 24 horas para consultar la misma salida. Solo `sent` confirma envío. La entrega al dispositivo es independiente. Ante `failed` o `receipt_unavailable`, evita reenviar a ciegas.
+4. Si la cuenta sigue sincronizando, el servidor espera y vuelve a comprobar permisos antes de encolar, con cuatro pausas de hasta 4,5 s en total. `privacy_syncing` indica que esa llamada no encoló nada. Espera a que la cuenta esté disponible y usa la misma llave. No cambies de emisor. Un chat restringido conserva la respuesta genérica de recurso no disponible.
+
+El puente vuelve a intentar la sincronización del dispositivo vinculado con pausas de 15, 45 y 120 segundos ante fallos transitorios. Verifica la sesión y su titularidad antes de reiniciar la conexión. Una sincronización incompleta mantiene cerrada la cuenta. El puente no reenvía mensajes cuyo resultado sea incierto.
 
 ## Conectar
 

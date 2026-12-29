@@ -1,3 +1,4 @@
+import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 /** Durable, permission-bound one-shot schedules for MCP. All queue mutations are local DB transactions. */
 import { createHash, randomUUID } from 'node:crypto';
 import { conversationAccess } from '../access.ts';
@@ -5,7 +6,10 @@ import { enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { ApiError, badRequest, conflict, forbidden, notFound } from '../errors.ts';
 import { type McpCtx, target, chatRef, allowedAccounts } from './mcp-wa.ts';
 import { sendMessage } from './messages.ts';
+import { currentMcpContext as currentScheduleContext } from './mcp-authorization.ts';
 import { parseScheduleTime } from './mcp-schedule-time.ts';
+
+export { currentScheduleContext };
 
 export type ScheduleChannel = 'chaggu' | 'whatsapp';
 type When = { text: string; sendAt: string; timezone: string; idempotencyKey: string };
@@ -15,16 +19,6 @@ const fingerprint = (value: unknown) => createHash('sha256').update(JSON.stringi
 const iso = (d: any) => d ? new Date(d).toISOString() : null;
 const errorText = (e: any) => String(e?.message ?? 'No se pudo enviar').slice(0, 300);
 function textBody(body: string) { if (!body?.trim() || body.length > 8000) throw badRequest('text debe contener entre 1 y 8000 caracteres'); return body; }
-
-/** Never trust the authorization snapshot captured when the schedule was created. Share locks serialize revocation. */
-export async function currentScheduleContext(db: Db, userId: string, tokenId: string, requiredScope: string, lock = true): Promise<McpCtx> {
-  const r = (await db.query(`SELECT t.id, t.user_id, t.scopes, t.wa_account_ids, COALESCE(t.client_name,t.name) AS app
-    FROM mcp_tokens t JOIN users u ON u.id=t.user_id WHERE t.id=$1 AND t.user_id=$2
-      AND t.revoked_at IS NULL AND (t.expires_at IS NULL OR t.expires_at>now()) AND u.disabled_at IS NULL
-      AND (t.scopes IS NULL OR $3=ANY(t.scopes)) ${lock ? 'FOR SHARE OF t,u' : ''}`, [tokenId, userId, requiredScope])).rows[0];
-  if (!r) throw forbidden('La autorización MCP venció, fue revocada o ya no permite esta operación');
-  return { userId: r.user_id, tokenId: r.id, scopes: r.scopes, waAccountIds: r.wa_account_ids, clientName: r.app };
-}
 
 async function nativeAccess(db: Db, ctx: McpCtx, conversationId: string, read = false) {
   // Lock membership rows as well as the conversation so access changes cannot race a native append.
@@ -37,7 +31,7 @@ async function nativeAccess(db: Db, ctx: McpCtx, conversationId: string, read = 
 
 async function whatsappAccess(db: Db, ctx: McpCtx, accountId: string | null, jid: string, lock = true, ready = true) {
   const r = (await db.query(`SELECT a.id, a.label FROM wa_accounts a JOIN wa_chats c ON c.account_id=a.id
-    WHERE a.id=$3 AND c.jid=$4 AND a.user_id=$1 AND a.removed_at IS NULL ${ready ? "AND a.send_enabled AND a.status='connected'" : ''} AND wa_chat_visible(a.id,c.jid)
+    WHERE a.id=$3 AND c.jid=$4 AND a.user_id=$1 AND a.removed_at IS NULL ${ready ? "AND a.send_enabled AND a.status='connected'" : ''} AND wa_chat_visible(a.id,c.jid) AND ${mcpChatNotHidden}
       AND c.jid NOT LIKE '%@broadcast' AND c.jid NOT LIKE '%@newsletter'
       AND (c.integrations_shared OR CASE WHEN $2::uuid[] IS NULL THEN a.integrations_enabled ELSE a.id=ANY($2) END)
     ${lock ? 'FOR SHARE OF a,c' : ''}`, [ctx.userId, ctx.waAccountIds, accountId, jid])).rows[0];

@@ -7,7 +7,7 @@ import { phoneText, type ConversationDTO } from '@tiecoms/contracts';
 import { openDialog } from '../actions.tsx';
 import { cachedLink, inviteCall, inviteGroups, kindFor, linkKey, rememberLink, type InviteHow, type InviteKind } from '../add-invite.ts';
 import { client, useClient } from '../app-client.ts';
-import { noteInvited } from '../canales.ts';
+import { canMail, noteInvited } from '../canales.ts';
 import { errorText, getLang, locale, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { openNewMail } from '../later.tsx';
@@ -73,7 +73,9 @@ function InviteOne({ who, chats, onClose }: { who: Guest; chats: readonly string
     });
   };
   const copy = () => void run('copy', async () => { if (await copyText(await words())) { toast(t(conv ? 'iv.copied' : 'iv.copiedAny')); onClose(); } });
-  const wa = who.phones.map((x) => ({ key: x, icon: <WaIcon size={24} />, title: 'WhatsApp', sub: phoneText(x), act: t('iv.open'), go: () => byWa(x) })), mail = who.mails.map((x) => ({ key: x, icon: <Icon name="mail" size={21} />, title: t('ch.mail'), sub: x, act: t('ch.send'), go: () => byMail(x) }));
+  // A un grupo la manda chaggu; sin grupo sale de mi propio correo, si puedo conectarlo.
+  const mails = conv || canMail(d) ? who.mails : [];
+  const wa = who.phones.map((x) => ({ key: x, icon: <WaIcon size={24} />, title: 'WhatsApp', sub: phoneText(x), act: t('iv.open'), go: () => byWa(x) })), mail = mails.map((x) => ({ key: x, icon: <Icon name="mail" size={21} />, title: t('ch.mail'), sub: x, act: t('ch.send'), go: () => byMail(x) }));
   const ways: { key: string; icon: ReactNode; title: string; sub: string; act: string; go: () => void }[] = [...(who.by === 'mail' ? [...mail, ...wa] : [...wa, ...mail]), { key: 'copy', icon: <Icon name="link" size={20} />, title: t('add.copyLink'), sub: t('iv.linkHow'), act: t('common.copy'), go: copy }];
   return (
     <Modal title={t('iv.title', { name })} onClose={onClose}>

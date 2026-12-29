@@ -12,7 +12,7 @@ import { openCard, openDialog } from '../actions.tsx';
 import type { Kind, Owner } from '../add-contact.ts';
 import { groupsWith, inviteGroups } from '../add-invite.ts';
 import { client, useClient } from '../app-client.ts';
-import { canales, changed, loadBook, loadInvited, loadMailAround, loadMarks, loadSaid, loadTeamsAround, loadTeamsBook, loadThread, loadWaAround, loadWaBook, moreAround, openTab, partOf, personOf, setWaOrg, sidesOf, signsRead, talkKey, threadKey, useCanales, useReal, type TalkRef, type ThreadRef } from '../canales.ts';
+import { canMail, canales, changed, loadBook, loadInvited, loadMailAround, loadMarks, loadSaid, loadTeamsAround, loadTeamsBook, loadThread, loadWaAround, loadWaBook, moreAround, openTab, partOf, personOf, setWaOrg, sidesOf, signsRead, talkKey, threadKey, useCanales, useReal, type TalkRef, type ThreadRef } from '../canales.ts';
 import { companiesIn, shortCompany, type Company } from '../companies.ts';
 import { CompanyLogo, CompanyStack } from '../companies-ui.tsx';
 import { goChaggu, withDirect } from '../direct.ts';
@@ -221,7 +221,7 @@ export function PeopleAround({ id }: { id: string }) {
         {reading && <p className="ch-sys" role="status">{t('ch.load')}</p>}
         {x.mail?.data?.next && <button type="button" className="btn small" disabled={x.mail.busy} onClick={() => void moreAround(place.key, x.q!)}>{x.mail.busy ? t('common.loading') : t('pp.older')}</button>}
         {x.waBook && !x.waBook.accounts && <Connect kind="whatsapp" text={t('pp.connectWa')} />}
-        {d.features?.mail === true && x.book && !x.book.accounts && <Connect kind="mail" text={t('pp.connectMail')} />}
+        {canMail(d) && x.book && !x.book.accounts && <Connect kind="mail" text={t('pp.connectMail')} />}
       </footer>
     </div>
   );
@@ -386,7 +386,7 @@ function Outsider({ start, place, about, onClose }: { start: Folk; place: Place 
   // Se lee de nuevo mientras está abierta: puede llegar algo suyo, agregársele un número o bloquearse su chat.
   const { d, folks, wa, mail } = useAround(place), marks = useCanales((s) => s.marks), both = (a: string[], b: string[]) => a.some((x) => b.includes(x));
   const f = folks.find((y) => y.key === start.key) ?? folks.find((y) => !y.personId && (both(y.mails, start.mails) || both(y.phones, start.phones))) ?? start;
-  const name = firstName(f.name), who = { emails: f.mails, phones: f.phones }, mark = marks ? markOf(marks, who) : null, [firstMail] = f.mails, [phone] = f.phones, mailOn = d.features?.mail === true;
+  const name = firstName(f.name), who = { emails: f.mails, phones: f.phones }, mark = marks ? markOf(marks, who) : null, [firstMail] = f.mails, [phone] = f.phones, mailOn = canMail(d);
   const owner: Owner = { id: null, name: f.name, orgId: f.firm?.org?.id ?? null, outside: f.key, mails: f.mails, phones: f.phones };
   const x: One = { who, name: f.name, firm: f.firm?.name ?? null, left: mark?.state === 'gone' ? { at: mark.at, by: 'me' } : null };
   const hint = f.maybe && (!mark || f.maybe.at > mark.at) ? f.maybe : hintOf([], (mail?.data?.bounced ?? []).filter((b) => f.mails.includes(b.email)), mark);
@@ -508,7 +508,7 @@ export function FirmChannels({ id, onClose }: { id: string; onClose: () => void 
       <span className="pp-faces">{here.slice(0, 5).map((f) => <Avatar key={f.key} person={face(x.d, f)} org={null} size={34} />)}</span>
       <span className="grow"><b>{t('pp.title', { name })}</b><span>{n ? `${tn(n, 'cm.person', 'cm.persons')} · ${waiting.length ? waits(waiting.length) : t('pp.openHow')}` : t('pp.openHow')}</span></span><Icon name="next" size={18} /></button></div></section>
     {waiting.length > 0 && <Section title={t('pp.waiting')} n={waiting.length}><Some list={waiting} n={3}>{({ f, s }) => <DueRow key={f.key} icon={<>{viaIcon(s.via, 18, s.thread?.provider)}</>} name={firstName(f.name)} showName where={s.where ?? viaName(s.via)} at={s.at} text={s.text} due={s.due} go={() => answer(f, s, onClose)} />}</Some></Section>}
-    {x.d.features?.mail === true && <Section title={t('ch.mail')} n={threads.length > 1 && !x.mail?.data?.next ? threads.length : undefined}>
+    {canMail(x.d) && <Section title={t('ch.mail')} n={threads.length > 1 && !x.mail?.data?.next ? threads.length : undefined}>
       {x.book && !x.book.accounts ? <Connect kind="mail" /> : <>
         {!!x.mail?.error && <Oops error={x.mail.error} retry={x.again} />}
         {x.mail?.data && <Failed list={x.mail.data} retry={x.again} />}

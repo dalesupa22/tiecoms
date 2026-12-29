@@ -66,6 +66,7 @@ import { listLeft, setLeft } from './modules/left.ts';
 import * as people from './modules/people-said.ts';
 import * as waPeople from './modules/wa-people.ts';
 import * as teams from './modules/teams.ts';
+import * as approval from './modules/ms-approval.ts';
 import * as teamsPeople from './modules/teams-people.ts';
 import { registerGifMediaRoute, registerGifRoutes } from './modules/gifs.ts';
 import * as storageUsage from './modules/storage-usage.ts';
@@ -250,6 +251,14 @@ export async function buildHttp() {
     return sendAuth(req, reply, await auth.refresh(token));
   });
 
+  // El enlace que recibe el administrador de una empresa (docs/CORREO.md): sin sesión. Va antes de `:provider/start` y no choca con él.
+  app.get('/api/v1/auth/microsoft/approve', authLimit, async (_req, reply) => {
+    const { url, state } = approval.startApproval();
+    if (state) reply.setCookie(approval.APPROVAL_COOKIE, state, { httpOnly: true, secure: config.cookieSecure, sameSite: 'lax', path: COOKIE_PATH, maxAge: approval.APPROVAL_TTL_SECONDS });
+    reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
+    return reply.redirect(url, 302);
+  });
+
   // ---------- Google / Microsoft ----------
   // El navegador del sistema abre /start; la cookie ata el vuelo a ese navegador (Lax: vuelve en la navegación del proveedor).
   app.get<{ Params: { provider: string } }>('/api/v1/auth/:provider/start', ssoLimit, async (req, reply) => {
@@ -273,6 +282,12 @@ export async function buildHttp() {
     if (meetings.isMeetingState(req.query.state)) {
       reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
       return reply.redirect(await meetings.finishConnect(req.query, MeetingProvider.parse(req.params.provider)), 302);
+    }
+    // El administrador que aprueba chaggu por su empresa: state `admin_`.
+    if (approval.isApprovalState(req.query.state) && req.params.provider === 'microsoft') {
+      reply.clearCookie(approval.APPROVAL_COOKIE, { path: COOKIE_PATH });
+      reply.header('cache-control', 'no-store'); reply.header('referrer-policy', 'no-referrer');
+      return reply.redirect(await approval.finishApproval(req.query, req.cookies[approval.APPROVAL_COOKIE]), 302);
     }
     const target = await sso.callback(sso.parseProvider(req.params.provider), req.query, req.cookies[SSO_COOKIE]);
     reply.clearCookie(SSO_COOKIE, { path: COOKIE_PATH });

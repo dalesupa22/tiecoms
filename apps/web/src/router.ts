@@ -33,7 +33,7 @@ export type Route =
   | { name: 'today' } | { name: 'inbox' } | { name: 'people' } | { name: 'settings' } | { name: 'spaces' } | { name: 'issues' } | { name: 'trazo' } | { name: 'agenda' } | { name: 'share' } | { name: 'whatsapp' } | { name: 'files' } | { name: 'groups' } | { name: 'dms' } | { name: 'saved'; tab: 'messages' | 'links' } | { name: 'scheduled' } | { name: 'signed' } | { name: 'calls' } | { name: 'mail' } | { name: 'teams' } | { name: 'grid' } | { name: 'notes' } | { name: 'alerts' } | { name: 'community'; id: string | null; tab: CommunityTab; item: string | null; post: string | null } | { name: 'organize' } | { name: 'agents' } | { name: 'announcements' }
   | { name: 'around'; id: string } | { name: 'oversight'; id: string } | { name: 'readonly'; id: string } | { name: 'companyAdmin'; id: string }
   | { name: 'conversation'; id: string } | { name: 'workspace'; id: string } | { name: 'waChat'; accountId: string; jid: string }
-  | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string } | { name: 'password'; token: string | null };
+  | { name: 'login' } | { name: 'mcpAuthorize' } | { name: 'signup' } | { name: 'sso' } | { name: 'invite'; token: string } | { name: 'guestCall'; token: string } | { name: 'fileLink'; token: string } | { name: 'microsoft' } | { name: 'room'; code: string } | { name: 'booking'; slug: string } | { name: 'bookingManage'; token: string } | { name: 'bookingHome' } | { name: 'confirmSignup'; token: string } | { name: 'password'; token: string | null };
 
 /** cita.chaggu.com (o book.): la ruta es directa, /<nombre> abre la página de citas y /r/<clave> administra una cita. */
 const vanityHost = typeof location !== 'undefined' && /^(calendar|cita|book)\./.test(location.hostname);
@@ -57,6 +57,8 @@ export function parse(path: string): Route {
   if (a === 'invite' && b) return { name: 'invite', token: decodeURIComponent(b) };
   if (a === 'llamada' && b) return { name: 'guestCall', token: decodeURIComponent(b) };
   if (a === 'archivo' && b) return { name: 'fileLink', token: decodeURIComponent(b) };
+  // Quien administra Microsoft en una empresa aprueba chaggu por toda su gente: sin cuenta (screens/Microsoft.tsx).
+  if (a === 'microsoft') return { name: 'microsoft' };
   if (a === 'confirmar' && b) return { name: 'confirmSignup', token: decodeURIComponent(b) };
   // Contraseña olvidada: /clave la pide y /clave/:token pone la nueva.
   if (a === 'clave') return { name: 'password', token: b || null };

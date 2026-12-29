@@ -6,6 +6,7 @@ import { TeamsIcon } from '../mail-bits.tsx';
 import { useEffect, useMemo, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { ConversationDTO, StorageUsageDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { canMail } from '../canales-base.ts';
 import { errorText, getLang, langPreference, locale, setLang, t, tn, useLang, type Lang } from '../i18n.ts';
 import { navigate } from '../router.ts';
 import { openProfile } from './Profile.tsx';
@@ -251,7 +252,7 @@ function InviteColleague({ orgId, orgName }: { orgId: string; orgName: string })
 
 export function SettingsScreen() {
   const d = useClient((s) => s.data)!;
-  const mailOn = d?.features?.mail === true, teamsOn = d?.features?.teams === true;
+  const mailOn = canMail(d), teamsOn = d?.features?.teams === true;
   useLang();
   const [sessions, setSessions] = useState<Awaited<ReturnType<typeof client.sessions>> | null>(null);
   const load = () => client.sessions().then(setSessions).catch(() => {});

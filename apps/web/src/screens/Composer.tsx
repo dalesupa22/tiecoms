@@ -5,6 +5,7 @@ import { openDialog } from '../actions.tsx';
 import { leakIn } from '../anon.ts';
 import { anonDraft, catchUpAnon, keepAnonDraft, sendOnce, setWritesAnon, told, unsent, useOutgoing, writesAnon } from '../anon-mode.ts';
 import { answerFor, askKinds, owedIn } from '../asks.ts';
+import { canMail } from '../canales-base.ts';
 import { backspaceRef, refsFor, viewOnceAllowed, type RefToken } from '../chat17.ts';
 import { clipboardFiles } from '../file-drop.ts';
 import { parseGifCommand } from '../gifs.ts';
@@ -456,7 +457,8 @@ export function Composer({ conv, title, input, handle, embedded, isSide, ggDm, c
     ...(conv.sideIssueId ? [{ label: t('task.addHere'), icon: '☑', onSelect: () => openDialog((close) => <TasksDialog parentId={conv.sideIssueId!} conversationId={id} onClose={close} />) }] : []),
     { divider: true },
     { label: t('imp.action'), icon: '⤓', onSelect: () => openDialog((close) => <BringDialog conversationId={id} onClose={close} />) },
-    ...(d.features?.mail ? [{ label: t('mail.fromChat'), icon: '✉', onSelect: () => openDialog((close) => <MailPickDialog conversationId={id} onClose={close} />) }, { label: t('wa.fromChat'), icon: '✆', onSelect: () => navigate('/whatsapp') }] : []),
+    ...(canMail(d) ? [{ label: t('mail.fromChat'), icon: '✉', onSelect: () => openDialog((close) => <MailPickDialog conversationId={id} onClose={close} />) }] : []),
+    ...(d.features?.mail ? [{ label: t('wa.fromChat'), icon: '✆', onSelect: () => navigate('/whatsapp') }] : []),
   ];
 
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {

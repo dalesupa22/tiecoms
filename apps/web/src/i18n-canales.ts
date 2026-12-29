@@ -379,7 +379,6 @@ export const canales = {
   'teams.on': 'Conectada. Se actualiza al abrir cada chat.',
   'teams.done': 'Teams conectado',
   'teams.failed': 'No se pudo conectar Teams. Intenta otra vez.',
-  'teams.admin': 'Tu empresa pide que alguien de sistemas apruebe chaggu en Microsoft, una sola vez. Pídele que entre aquí, conecte su Teams y acepte por toda la empresa.',
   'teams.offAsk': '¿Desconectar Teams? Tus chats dejan de verse aquí. En Teams no se borra nada.',
   'teams.there': 'Ya lo ves en estos chats',
   'teams.nobody': 'Todavía no reconocemos a nadie de tus chats de Teams. En la ficha de cada persona puedes buscar el suyo.',

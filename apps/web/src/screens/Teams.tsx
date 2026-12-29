@@ -15,6 +15,7 @@ import { clearMeetingProof, prepareMeetingProof, takeMeetingProof } from '../mee
 import { toast } from '../menu.tsx';
 import { navigate } from '../router.ts';
 import { Avatar, conversationTitle, personById } from '../ui.tsx';
+import { MsAdmin } from './MsAdmin.tsx';
 import '../canales.css';
 
 /** Se va a Microsoft y vuelve a /teams. La prueba queda en este navegador: el regreso no sirve en ningún otro. */
@@ -62,11 +63,11 @@ export function TeamsScreen() {
       {conn && <div className="mail-connect"><div className="card conv-card">
         <TeamsIcon size={30} />
         <span className="grow teams-who"><b className="ellipsis">{(conn.status !== 'none' && (conn.accountEmail ?? conn.displayName)) || t('teams.yours')}</b>
-          <span className={`small ${conn.status === 'reconnect' || !conn.available ? 'error' : 'muted'}`}>{!conn.available ? conn.unavailableReason : on ? t('teams.on') : conn.status === 'reconnect' ? t('mail.reconnectHint') : t('teams.work')}</span></span>
+          <span className={`small ${!conn.closed && (conn.status === 'reconnect' || !conn.available) ? 'error' : 'muted'}`}>{conn.closed ? t('err.provider_closed') : !conn.available ? conn.unavailableReason : on ? t('teams.on') : conn.status === 'reconnect' ? t('mail.reconnectHint') : t('teams.work')}</span></span>
         {conn.available && !on && <button type="button" className="btn small primary" disabled={busy} onClick={go}>{t(conn.status === 'reconnect' ? 'mail.reconnect' : 'mail.connect')}</button>}
         {conn.status !== 'none' && <button type="button" className="btn small ghost" onClick={off}>{t('mail.disconnect')}</button>}
       </div></div>}
-      {admin && !on && <div className="ch-note teams-admin" role="alert"><Icon name="lock" size={16} /><span className="grow">{t('teams.admin')}</span></div>}
+      {conn?.available && !on && (admin || conn.status === 'none') && <MsAdmin asked={admin} />}
       {there.length > 0 && <section className="teams-there" aria-labelledby="teams-there"><h2 id="teams-there">{t('teams.there')}</h2>
         <div>{there.map((x) => <button key={x.key} type="button" onClick={x.open}>{x.face}<span className="ellipsis">{x.name}</span></button>)}</div></section>}
       {on && book?.status === 'active' && !there.length && <p className="hint">{t('teams.nobody')}</p>}

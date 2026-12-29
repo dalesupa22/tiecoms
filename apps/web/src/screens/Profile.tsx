@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { UserDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { askYes } from '../asking.tsx';
+import { canMail } from '../canales-base.ts';
 import { dndMenu, openDialog } from '../actions.tsx';
 import { setSoundEnabled, soundEnabled } from '../sound.ts';
 import { errorText, getLang, langPreference, setLang, t, type Lang } from '../i18n.ts';
@@ -123,7 +124,7 @@ export function openAccountMenu(anchor: HTMLElement) {
     { divider: true },
     { label: t('nav.signed'), icon: '✍️', onSelect: () => navigate('/firmas') },
     { label: t('nav.files'), icon: '📁', onSelect: () => navigate('/archivos') },
-    ...(client.getState().data?.features?.mail ? [{ label: t('nav.mail'), icon: '✉', onSelect: () => navigate('/correo') }] : []),
+    ...(canMail(client.getState().data) ? [{ label: t('nav.mail'), icon: '✉', onSelect: () => navigate('/correo') }] : []),
     { label: t('nav.whatsapp'), icon: '✆', onSelect: () => navigate('/whatsapp') },
     ...(client.getState().data?.features?.teams ? [{ label: 'Teams', face: <TeamsIcon size={18} />, onSelect: () => navigate('/teams') }] : []),
     { label: t('settings.language'), icon: '🌐', hint: pref ? (pref === 'es' ? 'ES' : 'EN') : getLang().toUpperCase(),

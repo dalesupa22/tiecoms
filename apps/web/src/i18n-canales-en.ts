@@ -379,7 +379,6 @@ export const canalesEn: Record<keyof typeof canales, string> = {
   'teams.on': 'Connected. It refreshes when you open each chat.',
   'teams.done': 'Teams connected',
   'teams.failed': 'Teams could not be connected. Try again.',
-  'teams.admin': 'Your company asks for someone in IT to approve chaggu in Microsoft, just once. Ask them to come here, connect their Teams and accept for the whole company.',
   'teams.offAsk': 'Disconnect Teams? Your chats stop showing here. Nothing is deleted in Teams.',
   'teams.there': 'You already see it in these chats',
   'teams.nobody': 'We don’t recognize anyone from your Teams chats yet. You can find theirs in each person’s profile.',

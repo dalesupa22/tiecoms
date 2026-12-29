@@ -17,7 +17,8 @@ import { badRequest, conflict, notFound } from '../errors.ts';
 import { LETS_ANON } from './anon-rooms.ts';
 import { atDomain, companyDomains, everyone, known, knownAmong, learnMails, learnTeams, mailsOf, reachOf, setTeams, teamsOwners, teamsRejected, whoSigns, type Known } from './contact-book.ts';
 import { answeredIn, doneIn } from './owed.ts';
-import { api, connection, domainTenant, graph, onTeamsChange, teamsEnabled, withTeams, type Session } from './teams.ts';
+import { domainTenant } from './channel-access.ts';
+import { api, connection, graph, onTeamsChange, teamsEnabled, withTeams, type Session } from './teams.ts';
 
 /** Cuántos chats se miran (200 alcanza para meses) y cada cuánto se vuelve a leer la lista completa; mientras tanto, solo lo más reciente. */
 const PAGE = 50, PAGES = 4, WHOLE = 15 * 60_000, SOON = 20_000;

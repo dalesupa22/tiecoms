@@ -3,6 +3,7 @@ import type { TeamsConnectionDTO } from '@tiecoms/contracts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Tx } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
+import { CLOSED, canUse, connectError } from './channel-access.ts';
 
 /**
  * La cuenta de Microsoft Teams de cada quien (docs/TEAMS.md): conectarla, renovar su permiso y pedirle cosas a Microsoft Graph. Qué se
@@ -84,33 +85,17 @@ async function fetchMe(at: string): Promise<Me> {
   return { id: String(m.id), displayName: m.displayName ?? null, email: String(m.mail ?? m.userPrincipalName ?? '').toLowerCase() || null };
 }
 
-/**
- * De qué organización de Microsoft es un dominio de correo. Lo responde Microsoft sin cuenta ni permisos, y solo lo tiene la que probó que
- * es suyo: así se sabe si el correo que trae una cuenta de afuera es de verdad o lo escribió cualquiera.
- */
-const tenants = new Map<string, { at: number; id: Promise<string | null> }>();
-export function domainTenant(domain: string): Promise<string | null> {
-  if (!/^[a-z0-9][a-z0-9.-]{0,250}\.[a-z]{2,24}$/.test(domain)) return Promise.resolve(null);
-  const had = tenants.get(domain);
-  if (had && Date.now() - had.at < 86_400_000) return had.id;
-  if (tenants.size >= 5000) tenants.clear();
-  const id = request(`${base('TEAMS_MS_LOGIN', 'https://login.microsoftonline.com')}/${domain}/v2.0/.well-known/openid-configuration`, {}, 5_000)
-    .then(async (r) => (r.ok ? /\/([0-9a-f-]{36})\/v2\.0\/?$/.exec(String(((await r.json()) as any)?.issuer ?? ''))?.[1] ?? null : null))
-    .catch(() => { tenants.delete(domain); return null; });
-  tenants.set(domain, { at: Date.now(), id });
-  return id;
-}
-
 // ---------- Conexión ----------
 export async function connection(userId: string): Promise<TeamsConnectionDTO> {
-  const why = missing();
+  const off = missing(), closed = !off && !(await canUse(userId, 'teams'));
   const r = (await pool.query('SELECT account_email, display_name, status FROM teams_connections WHERE user_id = $1', [userId])).rows[0];
-  return { available: !why, unavailableReason: why, status: r ? r.status : 'none', accountEmail: r?.account_email ?? null, displayName: r?.display_name ?? null };
+  return { available: !off && !closed, unavailableReason: off ?? (closed ? CLOSED : null), ...(closed ? { closed: true as const } : {}), status: r ? r.status : 'none', accountEmail: r?.account_email ?? null, displayName: r?.display_name ?? null };
 }
 
 export async function startConnect(userId: string, opts: { platform: string; redirectScheme?: string | null; proofChallenge: string }) {
   const why = missing();
   if (why) throw new ApiError(503, 'provider_unavailable', why);
+  if (!(await canUse(userId, 'teams'))) throw new ApiError(403, 'provider_closed', CLOSED);
   const state = `teams_${token(32)}`;
   const verifier = token(48);
   await pool.query('DELETE FROM teams_flows WHERE expires_at < now()');
@@ -140,11 +125,7 @@ export async function finishConnect(query: Record<string, string | undefined>): 
   const flow = rows[0];
   if (!flow || new Date(flow.expires_at) < new Date()) return backTo('web', null, { error: 'expired' });
   const back = (p: Record<string, string>) => backTo(flow.platform, flow.native_scheme, p);
-  if (query.error) {
-    // AADSTS65001/90094: la organización exige que un administrador apruebe la app.
-    const admin = /AADSTS(65001|90094|90095)/.test(query.error_description ?? '') || query.error === 'consent_required';
-    return back({ error: query.error === 'access_denied' && !admin ? 'cancelled' : admin ? 'admin_consent' : 'denied' });
-  }
+  if (query.error) return back({ error: connectError(query) });
   if (!query.code) return back({ error: 'no_code' });
   try {
     const tk = toTokens(await form({

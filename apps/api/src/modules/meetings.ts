@@ -5,6 +5,7 @@ import { config } from '../config.ts';
 import { pool, tx, type Db } from '../db.ts';
 import { ApiError, badRequest, notFound } from '../errors.ts';
 import { createEvent } from './calendar.ts';
+import { connectError } from './channel-access.ts';
 import { sendMessage } from './messages.ts';
 
 /**
@@ -96,7 +97,7 @@ const toTokens = (j: any, prevRefresh: string | null = null): Tokens => ({
 });
 
 const GOOGLE_SCOPE = 'openid email https://www.googleapis.com/auth/calendar.events.owned';
-const MS_SCOPE = 'openid email offline_access https://graph.microsoft.com/Calendars.ReadWrite';
+export const MS_SCOPE = 'openid email offline_access https://graph.microsoft.com/Calendars.ReadWrite';
 
 const PROVIDERS: Record<MeetingProvider, Provider> = {
   google: {
@@ -256,7 +257,7 @@ export async function finishConnect(query: Record<string, string | undefined>, p
   const flow = rows[0];
   if (!flow || !flow.proof_challenge || new Date(flow.expires_at) < new Date()) return backTo('web', null, { error: 'expired' });
   const back = (p: Record<string, string>) => backTo(flow.platform, flow.native_scheme, { provider: flow.provider, ...p });
-  if (query.error) return back({ error: query.error === 'access_denied' ? 'cancelled' : 'denied' });
+  if (query.error) return back({ error: connectError(query) });
   if (!query.code) return back({ error: 'no_code' });
   try {
     const tk = await PROVIDERS[provider].exchange(query.code, flow.verifier);

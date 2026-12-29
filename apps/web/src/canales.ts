@@ -12,7 +12,7 @@ import type { Addr } from './correo-nuevo.ts';
 import { firmOfMail, signOf, type Firm } from './gente.ts';
 import { holding as leaving } from './leaving.ts';
 
-export { canales, enough, hasMail, hasTeams, hasWa, isTeams, listKey, loadBook, loadTeamsBook, loadWaBook, mailOn, openTab, talkKey, threadKey, useCanales, useReal, withoutMail, type Loaded, type Tab, type Talk, type TalkRef, type ThreadRef, type Where } from './canales-base.ts';
+export { canMail, canales, enough, hasMail, hasTeams, hasWa, isTeams, listKey, loadBook, loadTeamsBook, loadWaBook, mailOn, openTab, talkKey, threadKey, useCanales, useReal, withoutMail, type Loaded, type Tab, type Talk, type TalkRef, type ThreadRef, type Where } from './canales-base.ts';
 /** De qué chat es una clave. Las de los hilos empiezan por su proveedor (`google:`, `microsoft:`). */
 const talkOf = (key: string): TalkRef | null => { const at = key.indexOf('|'); return at < 0 || /^(?:google|microsoft):/.test(key) ? null : { accountId: key.slice(0, at), jid: key.slice(at + 1) }; };
 const NONE: Loaded<never> = { data: null, error: null, busy: false, at: 0 };

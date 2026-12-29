@@ -1,0 +1,9 @@
+/* «Falta que tu empresa lo apruebe»: en Correo, en Teams y en Ajustes › Reuniones (MsAdmin.tsx). */
+.ms-ask { align-self: flex-start; display: inline-block; margin: 2px 0 2px 2px; padding: 4px 0; font-weight: 500; color: var(--ink-2); text-align: left; text-decoration: underline; text-decoration-color: rgb(var(--ink-rgb) / .3); text-underline-offset: 3px; }
+.ms-admin { display: flex; gap: 11px; max-width: 560px; padding: 14px 16px; border: 1px solid var(--line); border-radius: 14px; background: rgb(var(--ink-rgb) / .035); }
+.ms-admin > svg { flex: none; margin-top: 2px; }
+.ms-admin > div { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
+.ms-admin p { margin: 0; font-size: 14px; line-height: 1.45; color: var(--ink-2); }
+.ms-admin-do { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin-top: 6px; }
+.ms-admin-do a { text-decoration: none; } .ms-admin-do a:hover { text-decoration: underline; }
+.teams-page > :is(.ms-admin, .ms-ask) { margin-top: 12px; }

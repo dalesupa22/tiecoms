@@ -580,6 +580,7 @@ const es = {
   'err.unauthorized': 'Correo o contraseña incorrectos', 'err.conflict': 'Ya existe o ya no es válido', 'err.forbidden': 'No tienes permiso para esto',
   'err.not_found': 'No encontrado o fuera de tu alcance', 'err.rate_limited': 'Demasiados intentos. Espera un momento.', 'err.bad_request': 'Revisa los datos',
   'err.internal': 'Error interno. Intenta de nuevo.', 'err.storage_unavailable': 'Subir archivos aún no está habilitado en el servidor.', 'err.network': 'Sin conexión con el servidor',
+  'err.provider_closed': 'Todavía estamos probando esto con pocas empresas y aún no está abierto para la tuya.',
   'err.domain_claimed': 'Tu empresa ya está en chaggu. Pide a su administrador que te invite.',
   'err.signup_paused': 'Por ahora se entra con invitación. Pide a alguien que ya esté en chaggu que te invite.',
   'err.work_email_needed': 'Para abrir tu cuenta usa el correo de tu empresa. Con uno personal se entra por invitación.',

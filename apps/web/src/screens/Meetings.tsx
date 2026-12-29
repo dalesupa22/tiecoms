@@ -7,6 +7,7 @@ import { Modal, conversationTitle } from '../ui.tsx';
 import { findMeetingAttempt, saveMeetingAttempt } from '../meeting-attempt.ts';
 import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../meeting-oauth.ts';
 import { queryParam } from '../router.ts';
+import { MsAdmin } from './MsAdmin.tsx';
 
 /**
  * Reuniones reales con Google Meet, Microsoft Teams o Zoom (docs/TANDA-LECTURA-REUNIONES.md › 4).
@@ -50,7 +51,7 @@ function statusText(c: MeetingConnectionDTO) {
 
 /** Ajustes › Reuniones: conectar, reconectar o desconectar cada proveedor. */
 export function MeetingsSettings() {
-  const { list, error, reload } = useConnections();
+  const { list, error, reload } = useConnections(), [admin, setAdmin] = useState(false);
   useEffect(() => {
     const p = queryParam('provider');
     const receipt = queryParam('receipt');
@@ -70,7 +71,8 @@ export function MeetingsSettings() {
       } catch (e) { toast(errorText(e)); }
     } else {
       clearMeetingProof(sessionStorage);
-      if (error) toast(error === 'cancelled' ? t('meet.cancelledToast') : t('meet.failedToast', { code: error }));
+      if (error === 'admin_consent') setAdmin(true);
+      else if (error) toast(error === 'cancelled' ? t('meet.cancelledToast') : t('meet.failedToast', { code: error }));
     }
 
   }, []);
@@ -90,6 +92,7 @@ export function MeetingsSettings() {
           {c.status !== 'none' && <button className="btn small ghost" onClick={() => void client.disconnectMeetingProvider(c.provider).then(reload).catch((e) => toast(errorText(e)))}>{t('meet.disconnect')}</button>}
         </div>
       ))}
+      {admin && list?.some((c) => c.provider === 'microsoft' && c.status !== 'active') && <MsAdmin asked />}
     </div>
   );
 }

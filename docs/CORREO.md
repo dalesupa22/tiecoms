@@ -33,11 +33,31 @@ La conexión es independiente de la de Reuniones: tiene su propia tabla `mail_co
 
 Programar no necesita un permiso extra: chaggu guarda la respuesta en `mail_replies` y el worker la envía a la hora elegida. Al enviarla se borra el texto, porque la respuesta queda en los Enviados de la persona.
 
-### Lo que falta configurar (lo hace Danny)
+### Lo que hay que configurar
 
-1. **Google Cloud (proyecto `tiecoms`):** activar la **Gmail API** y agregar los tres scopes de Gmail en la pantalla de consentimiento (Data Access). `gmail.readonly` es un permiso **restringido**. Fuera de xertify.co exige verificar la app y una evaluación de seguridad anual (CASA). Mientras sale, Google muestra «app no verificada» y limita a 100 usuarios.
-2. **Microsoft Entra (app TieComs):** agregar los permisos delegados `Mail.ReadWrite` y `Mail.Send` de Microsoft Graph. Algunas empresas exigen consentimiento del administrador.
-3. **Servidor:** `MAIL_ENABLED=true` en `/opt/tiecoms/shared/api.env`. Opcional: `MAIL_TOKEN_KEY`, que si falta se deriva de `JWT_SECRET`; si cambia, hay que volver a conectar.
+1. **Google Cloud (proyecto `tiecoms`):** activar la **Gmail API** y agregar los tres scopes de Gmail en la pantalla de consentimiento (Data Access). `gmail.readonly` y `gmail.compose` son permisos **restringidos**: exigen verificar la app y una evaluación de seguridad cada año (CASA). Mientras sale, Google muestra «app no verificada» y deja conectar a 100 personas en total.
+2. **Microsoft Entra (app «Chaggu»):** permisos delegados `Mail.ReadWrite` y `Mail.Send` de Microsoft Graph. Ya están puestos (dic-2026), igual que `Chat.ReadWrite` y `Calendars.ReadWrite`.
+3. **Servidor** (`shared/api.env`):
+   - `MAIL_ENABLED=true`. Opcional: `MAIL_TOKEN_KEY`, que si falta se deriva de `JWT_SECRET`; si cambia, hay que volver a conectar.
+   - `CHANNELS_ORGS`: a quién le sale (abajo).
+
+### A quién le sale
+
+`CHANNELS_ORGS` son ids de empresa separados por comas: Gmail, Outlook y Teams solo le salen a la gente activa de esas empresas. Vacía, le salen a todo el mundo; mal escrita, a nadie. Está puesta mientras Google y Microsoft verifican la app: a los demás, Google les muestra un aviso que asusta y Microsoft casi nunca los deja pasar. Dos excepciones (`apps/api/src/modules/channel-access.ts`):
+
+- A la gente de una empresa cuyo administrador ya aprobó chaggu en Microsoft se le abren Outlook y Teams, no Gmail.
+- Quien ya tenía una cuenta conectada la conserva.
+
+A quien no le sale, el servidor también le niega conectar (`provider_closed`). Los correos que alguien lleva a un chat los sigue viendo todo el grupo: eso depende de `features.mail`, y poder conectar, de `features.mailbox` y `features.teams`. Las apps de iPhone y Android todavía no conocen `mailbox`: ahí la entrada a Correo les sale a todos, y adentro dice que aún no está abierto para su empresa.
+
+### Que lo apruebe el administrador
+
+Muchas empresas no dejan que su gente conecte Outlook o Teams hasta que un administrador apruebe la app en Microsoft. Para eso está **app.chaggu.com/microsoft**, que se abre sin cuenta: explica qué se pide y lleva a Microsoft (`GET /auth/microsoft/approve` → `adminconsent`). Aprueba de una vez correo, Teams y calendario para toda la empresa, y no conecta a nadie.
+
+- A la persona se lo dice la tarjeta de Outlook, la de Teams y Ajustes › Reuniones, con el enlace para copiar. Si Microsoft la devuelve por eso (AADSTS65001, 90094 o 90095), sale abierto.
+- Al volver se guarda qué organización aprobó (`ms_approvals`) y de qué organización es cada dominio de correo (`ms_domains`, lo responde Microsoft). Solo sirve para mostrarle los botones a su gente; el permiso lo da Microsoft cada vez.
+- Quien aprueba tiene que ser administrador global, de aplicaciones o de aplicaciones en la nube. Se quita en Entra › Aplicaciones empresariales › Chaggu.
+- Microsoft muestra la app como no verificada. Para verificarla hay que registrarla otra vez desde la organización de la empresa: una app registrada con una cuenta personal no se puede verificar.
 
 ## API
 
@@ -129,4 +149,4 @@ Es un Gmail y un Outlook **falsos**: pasar con ellos no demuestra que OAuth ni l
 ## Pendiente
 
 - Paridad en iOS y Android: la tarjeta, el panel, el ＋ › Correo y el menú de WhatsApp. Las apps publicadas hoy mostrarían solo el texto de `sys.mail.*`.
-- La verificación de Google para `gmail.readonly` (CASA).
+- La verificación de Google para los permisos de Gmail (CASA) y la de Microsoft. Al terminar, vaciar `CHANNELS_ORGS`.

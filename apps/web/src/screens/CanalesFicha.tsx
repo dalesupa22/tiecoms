@@ -11,7 +11,7 @@ import { openDialog } from '../actions.tsx';
 import { isTheirs, likely, offersOf, signPhones, type Kind, type Offer, type Owner } from '../add-contact.ts';
 import { client, useClient } from '../app-client.ts';
 import { onYes } from '../asking.tsx';
-import { canales, changed, enough, hasMail, justSent, lastWith, listKey, loadBook, loadList, loadMarks, loadMaybe, loadSaid, loadTeams, loadTeamsBook, loadWa, loadWaBook, mailOf, openTab, phoneLines, settleMaybe, signsRead, talkKey, threadKey, useCanales, withoutMail, type Due, type PhoneLine, type Staged, type TalkRef, type ThreadRef } from '../canales.ts';
+import { canMail, canales, changed, enough, hasMail, justSent, lastWith, listKey, loadBook, loadList, loadMarks, loadMaybe, loadSaid, loadTeams, loadTeamsBook, loadWa, loadWaBook, mailOf, openTab, phoneLines, settleMaybe, signsRead, talkKey, threadKey, useCanales, withoutMail, type Due, type PhoneLine, type Staged, type TalkRef, type ThreadRef } from '../canales.ts';
 import { namesIn, type Addr } from '../correo-nuevo.ts';
 import { goChaggu, goTab } from '../direct.ts';
 import { hintOf, signOf, type Hint } from '../gente.ts';
@@ -65,7 +65,7 @@ const lineName = (x: PhoneLine) => (x.number ? phoneText(x.number.address) : x.t
 const lineTag = (x: PhoneLine, all: readonly PhoneLine[]) => [x.number && all.some((y) => y.number !== x.number) && labelOf(x.number.label), x.talk && x.number && all.filter((y) => y.number === x.number).length > 1 && t('ch.inMine', { account: x.talk.accountLabel })].filter(Boolean).join(' · ');
 /** WhatsApp y Correo, después de chaggu: hacen lo que se pueda con lo que ya se sabe, y si falta el dato llevan a la casilla donde se pone. Teams, solo si ya hablamos por ahí. */
 export function useWriteTo(p: PersonDTO, onClose: () => void, off: boolean): ActionItem[] {
-  const w = useWaOf(listKey('person', p.id))?.data, book = useCanales((s) => s.book), mailOn = useClient((s) => s.data?.features?.mail === true), teams = useCanales((s) => s.teamsBook?.status === 'active' && s.teamsBook.people.includes(p.id));
+  const w = useWaOf(listKey('person', p.id))?.data, book = useCanales((s) => s.book), mailOn = useClient((s) => canMail(s.data)), teams = useCanales((s) => s.teamsBook?.status === 'active' && s.teamsBook.people.includes(p.id));
   if (off) return [];
   const lines = w ? phoneLines(w) : [], mails = (book?.contacts ?? []).filter((c) => c.channel === 'mail' && c.personId === p.id);
   const whatsapp = (el: HTMLElement) => {
@@ -194,7 +194,7 @@ function TeamsBox({ p, onClose }: { p: PersonDTO; onClose: () => void }) {
   );
 }
 function MailBox({ p, onClose }: { p: PersonDTO; onClose: () => void }) {
-  const mailOn = useClient((s) => s.data?.features?.mail === true), book = useCanales((s) => s.book), bad = useCanales((s) => s.bookError), key = listKey('person', p.id), list = useList(key), name = firstName(p.name);
+  const mailOn = useClient((s) => canMail(s.data)), book = useCanales((s) => s.book), bad = useCanales((s) => s.bookError), key = listKey('person', p.id), list = useList(key), name = firstName(p.name);
   const mine = (book?.contacts ?? []).filter((c) => c.channel === 'mail' && c.personId === p.id), n = mine.length, on = !!book?.accounts;
   const passing = useContext(Passing);
   useEffect(() => { void loadBook(); }, []);
@@ -267,7 +267,7 @@ function GroupTeams({ conv, onClose }: { conv: ConversationDTO; onClose: () => v
   );
 }
 function GroupMail({ d, conv, onClose }: { d: BootstrapDTO; conv: ConversationDTO; onClose: () => void }) {
-  const mailOn = d.features?.mail === true, book = useCanales((s) => s.book), bad = useCanales((s) => s.bookError), list = useList(listKey('chat', conv.id)), on = hasMail(d, book, conv), again = () => loadList('chat', conv.id, true), passing = useContext(Passing);
+  const mailOn = canMail(d), book = useCanales((s) => s.book), bad = useCanales((s) => s.bookError), list = useList(listKey('chat', conv.id)), on = hasMail(d, book, conv), again = () => loadList('chat', conv.id, true), passing = useContext(Passing);
   useEffect(() => { void loadBook(); }, []);
   useEffect(() => { if (on && !passing) loadList('chat', conv.id); }, [on, conv.id, passing, list?.at === 0]);
   if (!mailOn) return null;

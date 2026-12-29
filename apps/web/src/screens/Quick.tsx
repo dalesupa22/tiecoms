@@ -3,6 +3,7 @@ import { MailPickDialog, NewIssueDialog, newEvent, newRoomDialog, openCompany, o
 import type { BootstrapDTO, ChatSearchResultDTO, ConversationDTO, PersonDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { openDialog } from '../actions.tsx';
+import { canMail } from '../canales-base.ts';
 import { CompanyLogo } from '../companies-ui.tsx';
 import { errorText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
@@ -35,7 +36,7 @@ export function createMenuItems(): MenuItem[] {
       { label: t('quick.roomNow'), icon: '🎥', onSelect: () => void startMeetingNow() },
     ] : []),
     { label: d?.features?.calls ? t('quick.schedule') : t('cal.newTitle'), icon: '📅', onSelect: () => newEvent() },
-    ...(d?.features?.mail ? [{ label: t('mail.bringOne'), icon: '✉', onSelect: () => openDialog((close) => <MailPickDialog onClose={close} />) }] : []),
+    ...(canMail(d) ? [{ label: t('mail.bringOne'), icon: '✉', onSelect: () => openDialog((close) => <MailPickDialog onClose={close} />) }] : []),
     { divider: true },
     { label: t('join.title'), icon: '⌗', onSelect: () => openDialog((close) => <JoinWithCodeDialog onClose={close} />) },
   ];

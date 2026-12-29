@@ -21,11 +21,11 @@ Microsoft no permite consultar en bucle. chaggu pide lo nuevo al abrir el chat o
 
 ## Lo que hay que configurar
 
-1. **Microsoft Entra (la misma app «Chaggu» del inicio de sesión):** agregar los permisos delegados `User.Read` y `Chat.ReadWrite` de Microsoft Graph. La dirección de vuelta es la que ya existe (`/api/v1/auth/microsoft/callback`); el `state` con prefijo `teams_` distingue el flujo.
-2. **Servidor:** `TEAMS_ENABLED=true`. Opcional: `TEAMS_TOKEN_KEY`, que si falta se deriva de `JWT_SECRET`; si cambia, hay que volver a conectar.
-3. **Base de datos:** migración `145_teams.sql`.
+1. **Microsoft Entra (la misma app «Chaggu» del inicio de sesión):** permisos delegados `User.Read` y `Chat.ReadWrite` de Microsoft Graph. Ya están puestos (dic-2026). La dirección de vuelta es la que ya existe (`/api/v1/auth/microsoft/callback`); el `state` con prefijo `teams_` distingue el flujo.
+2. **Servidor:** `TEAMS_ENABLED=true`. Opcional: `TEAMS_TOKEN_KEY`, que si falta se deriva de `JWT_SECRET`; si cambia, hay que volver a conectar. `CHANNELS_ORGS` decide a quién le sale, igual que el correo (docs/CORREO.md › A quién le sale).
+3. **Base de datos:** migraciones `145_teams.sql` y `146_aprobacion_microsoft.sql`.
 
-**Para que las personas puedan conectarse:** solo sirven cuentas de trabajo o de estudio; las personales (hotmail, outlook.com) no tienen esa parte en Microsoft. En muchas empresas, un administrador tiene que aprobar la app una vez antes de que alguien la pueda usar.
+**Para que las personas puedan conectarse:** solo sirven cuentas de trabajo o de estudio; las personales (hotmail, outlook.com) no tienen esa parte en Microsoft. En muchas empresas, un administrador tiene que aprobar la app una vez antes de que alguien la pueda usar: se le manda app.chaggu.com/microsoft (docs/CORREO.md › Que lo apruebe el administrador).
 
 ## API
 

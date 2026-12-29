@@ -1034,6 +1034,8 @@ export interface MailConnectionDTO {
   status: 'none' | 'active' | 'reconnect'; accountEmail: string | null;
   /** Todas las cuentas de ese proveedor, de la más antigua a la más nueva. status y accountEmail son los de la que se usa por defecto. */
   accounts?: { id: string; email: string | null; status: 'active' | 'reconnect' }[];
+  /** Sirve, pero todavía no está abierto para su empresa (docs/CORREO.md › A quién le sale). Cada app lo dice en su idioma. */
+  closed?: true;
 }
 export interface MailAddressDTO { name: string | null; email: string }
 export interface MailAttachmentInfoDTO { id: string; name: string; size: number; contentType: string; /** Una imagen pegada en el texto, no un archivo adjunto. */ inline?: true; /** Su puesto en el correo, para pedirlo. Solo viene en los hilos. */ n?: number }
@@ -1216,7 +1218,7 @@ export type WaOrgQuery = z.input<typeof WaOrgInput>;
 // Microsoft Teams como un canal más (CH140, docs/TEAMS.md). Se lee en vivo de la cuenta de trabajo de cada quien y no se guarda.
 /** Sus chats se entregan como los de WhatsApp (WaTalkDTO) y esta es su «cuenta»: hay una sola por persona. `jid` es el id del chat. */
 export const TEAMS = 'teams';
-export interface TeamsConnectionDTO { available: boolean; unavailableReason: string | null; status: 'none' | 'active' | 'reconnect'; accountEmail: string | null; displayName: string | null }
+export interface TeamsConnectionDTO { available: boolean; unavailableReason: string | null; /** Como en MailConnectionDTO. */ closed?: true; status: 'none' | 'active' | 'reconnect'; accountEmail: string | null; displayName: string | null }
 /** Si tengo Teams, con quién tengo chat y en qué chats de chaggu puse alguno. */
 export interface TeamsBookDTO { available: boolean; status: TeamsConnectionDTO['status']; email: string | null; people: string[]; chats: string[] }
 /** Una cuenta de Teams que parece de alguien: se pregunta. `loose`: no se pudo comprobar que ese correo sea de su organización. */
@@ -1507,8 +1509,12 @@ export interface BootstrapDTO {
   people: PersonDTO[];
   /** Compartían algo conmigo y su empresa les cerró la cuenta: su nombre y su cara siguen en lo que escribieron, pero ya no se les puede escribir ni sumar a nada. */
   former?: PersonDTO[];
-  /** Funciones que el servidor tiene prendidas (aditivo: clientes viejos lo ignoran). */
-  features?: { calls: boolean; mail?: boolean; teams?: boolean };
+  /**
+   * Funciones que el servidor tiene prendidas (aditivo: clientes viejos lo ignoran). `mail`: el correo está prendido, y se ven las tarjetas de
+   * lo que alguien llevó a un chat. `mailbox` (CH140) y `teams`: si esta persona puede conectar su buzón y su Teams. Sin `mailbox` (servidor
+   * anterior), lo mismo que `mail`.
+   */
+  features?: { calls: boolean; mail?: boolean; mailbox?: boolean; teams?: boolean };
   /** Id de gg (participante bot): su chat es el directo con este id; «Tú» es el directo con uno mismo. */
   assistantId?: string;
   /** 1.7.1: la llamada en la que estoy desde algún dispositivo (con myDevices), o null. Ausente = servidor anterior. */

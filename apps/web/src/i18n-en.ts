@@ -544,6 +544,7 @@ export const en: Record<Key, string> = {
   'err.unauthorized': 'Wrong email or password', 'err.conflict': 'Already exists or is no longer valid', 'err.forbidden': 'You do not have permission to do this',
   'err.not_found': 'Not found or outside your scope', 'err.rate_limited': 'Too many attempts. Please wait a moment.', 'err.bad_request': 'Please check the details',
   'err.storage_unavailable': 'File uploads are not enabled on the server yet.', 'err.internal': 'Internal error. Please try again.', 'err.network': 'Cannot reach the server',
+  'err.provider_closed': 'We are still trying this out with a few companies, and it is not open to yours yet.',
   'err.domain_claimed': 'Your company is already on chaggu. Ask its administrator to invite you.',
   'err.signup_paused': 'You need an invitation for now. Ask someone who is already on chaggu to invite you.',
   'err.work_email_needed': 'Use your work email to open your account. Personal emails join by invitation.',

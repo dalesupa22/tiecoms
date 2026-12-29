@@ -18,9 +18,10 @@ import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../mee
 import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
-import { byThread, changed, loadBook, type MailRow } from '../canales.ts';
+import { byThread, canMail, changed, loadBook, type MailRow } from '../canales.ts';
 import { openWaDialog } from '../wa-privacy-ui.tsx';
 import { MailOrThread, ThreadInCard, ThreadPane } from './Canales.tsx';
+import { MsAdmin } from './MsAdmin.tsx';
 import { FilesIn } from './Escribir.tsx';
 import { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, openRemoteFile, type CardActions, type WaShared } from '../mail-bits.tsx';
 export { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared };
@@ -71,8 +72,8 @@ export async function connectMail(p: MailProvider) {
     if (client.getSessionIdentity() === session) window.location.assign(url);
   } catch (e) { clearMeetingProof(sessionStorage); toast(errorText(e)); }
 }
-/** Al volver del consentimiento a /correo?mail=1&provider=…&receipt=…: canjea el recibo con la prueba de este navegador. */
-function useConfirmReturn(onDone: () => void) {
+/** Al volver del consentimiento a /correo?mail=1&provider=…&receipt=…: canjea el recibo con la prueba de este navegador. `onAdmin`: su empresa pide que un administrador lo apruebe primero. */
+function useConfirmReturn(onDone: () => void, onAdmin: () => void) {
   useEffect(() => {
     if (!queryParam('mail')) return;
     const p = queryParam('provider'); const receipt = queryParam('receipt'); const error = queryParam('error');
@@ -85,13 +86,18 @@ function useConfirmReturn(onDone: () => void) {
       } catch (e) { toast(errorText(e)); }
     } else {
       clearMeetingProof(sessionStorage);
-      if (error) toast(error === 'cancelled' ? t('mail.cancelledToast') : t('mail.failedToast', { code: error }));
+      if (error === 'admin_consent') onAdmin();
+      else if (error) toast(error === 'cancelled' ? t('mail.cancelledToast') : t('mail.failedToast', { code: error }));
     }
   }, []);
 }
 
-export function ConnectCards({ list, reload }: { list: MailConnectionDTO[]; reload: () => void }) {
+/** Ninguno está abierto todavía para su empresa: se dice una sola vez. */
+const closedFor = (list: MailConnectionDTO[]) => list.length > 0 && list.every((c) => c.closed);
+export function ConnectCards({ list, reload, admin }: { list: MailConnectionDTO[]; reload: () => void; admin?: boolean }) {
+  const outlook = list.find((c) => c.provider === 'microsoft');
   const drop = (p: MailProvider, account?: string) => void changed(client.disconnectMailProvider(p, account)).then(reload).catch((e) => toast(errorText(e)));
+  if (closedFor(list)) return <p className="muted">{t('err.provider_closed')}</p>;
   return (
     <div className="mail-connect">
       {list.map((c) => (
@@ -109,6 +115,7 @@ export function ConnectCards({ list, reload }: { list: MailConnectionDTO[]; relo
           {c.available && c.status === 'active' && <button className="link-btn small mail-other" onClick={() => void connectMail(c.provider)}>{t('ch.otherAccount', { name: c.label })}</button>}
         </div>
       ))}
+      {outlook?.available && (outlook.status === 'none' || (admin && outlook.status !== 'active')) && <MsAdmin asked={admin} />}
       <div className="hint">{t('mail.privacyHint')}</div>
     </div>
   );
@@ -478,7 +485,8 @@ function MailLinkDialog({ conversationId, onClose }: { conversationId: string; o
 /** Más › Correo: la lista en vivo, con búsqueda y filtros; «Llevar a un chat» en cada correo. */
 export function MailScreen() {
   const { list, error, reload } = useMailConnections();
-  useConfirmReturn(() => void reload());
+  const [admin, setAdmin] = useState(false);
+  useConfirmReturn(() => { setAdmin(false); void reload(); }, () => setAdmin(true));
   const ready = list?.some((c) => c.status === 'active');
   return (
     <div className="page mail-page">
@@ -486,11 +494,12 @@ export function MailScreen() {
         <h1 className="serif">{t('mail.title')}</h1>
         <PinToGrid payload={{ kind: 'section', section: 'inbox' }} name={t('nav.mail')} />
         <GridSideButton />
-        {ready && <button className="btn small ghost" onClick={() => openDialog((close) => <Modal title={t('mail.accounts')} onClose={close}><ConnectCards list={list!} reload={() => { close(); void reload(); }} /></Modal>)}>{t('mail.accounts')}</button>}
+        {ready && <button className="btn small ghost" onClick={() => openDialog((close) => <Modal title={t('mail.accounts')} onClose={close}><ConnectCards list={list!} admin={admin} reload={() => { close(); void reload(); }} /></Modal>)}>{t('mail.accounts')}</button>}
       </div>
       {error && <div className="error">{error}</div>}
       {!list && !error && <div className="muted">{t('common.loading')}</div>}
-      {list && !ready && <><p className="muted" style={{ maxWidth: 560 }}>{t('mail.intro')}</p><ConnectCards list={list} reload={() => void reload()} /></>}
+      {list && !ready && <>{!closedFor(list) && <p className="muted" style={{ maxWidth: 560 }}>{t('mail.intro')}</p>}<ConnectCards list={list} admin={admin} reload={() => void reload()} /></>}
+      {admin && ready && list?.some((c) => c.provider === 'microsoft' && c.status !== 'active') && <MsAdmin asked />}
       {list && ready && <MailBrowser connections={list} pickLabel={t('mail.bring')} onPick={(provider, item) => openDialog((close) => (
         <Modal title={t('mail.shareTitle')} onClose={close}><ShareStep provider={provider} item={item} onBack={close} onDone={(id) => { close(); navigate(`/c/${id}`); }} /></Modal>
       ))} />}
@@ -1121,7 +1130,7 @@ export const openWaShare = (p: { accountId: string; jid: string; name: string; i
 /** Hoy: invitación a conectar el correo. Solo si nadie está conectado; se cierra con ✕ y no vuelve. */
 const NUDGE_KEY = 'chaggu:mail-nudge-off';
 export function MailConnectNudge() {
-  const on = useClient((s) => s.data?.features?.mail === true);
+  const on = useClient((s) => canMail(s.data));
   const [off, setOff] = useState(() => { try { return localStorage.getItem(NUDGE_KEY) === '1'; } catch { return false; } });
   const [list, setList] = useState<MailConnectionDTO[] | null>(null);
   useEffect(() => { if (on && !off) client.mailConnections().then(setList).catch(() => {}); }, [on, off]);

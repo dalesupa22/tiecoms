@@ -23,6 +23,7 @@ import { ByteLru } from '../lru.ts';
 import { appendEvent, appendMessage } from './messages.ts';
 import { bumpCommentNotice } from './chat-notices.ts';
 import { createIssue, updateIssue } from './issues.ts';
+import { CLOSED, canUse, channelsOf, connectError } from './channel-access.ts';
 
 /**
  * Correo en el chat (docs/CORREO.md).
@@ -586,11 +587,13 @@ const missing = (p: MailProvider) => (!mailEnabled() ? OFF_REASON : PROVIDERS[p]
 
 // ---------- Conexiones ----------
 export async function listConnections(userId: string): Promise<MailConnectionDTO[]> {
-  const { rows } = await pool.query('SELECT id, provider, account_email, status FROM mail_connections WHERE user_id = $1 ORDER BY created_at, id', [userId]);
-  return (['google', 'microsoft'] as const).map((p) => {
+  const [{ rows }, may] = await Promise.all([pool.query('SELECT id, provider, account_email, status FROM mail_connections WHERE user_id = $1 ORDER BY created_at, id', [userId]), channelsOf(userId)]);
+  // Si solo se le abrió uno de los dos, el otro ni se nombra.
+  const open = (['google', 'microsoft'] as const).filter((p) => may[p]);
+  return (open.length ? open : ['google', 'microsoft'] as const).map((p) => {
     const mine = rows.filter((x) => x.provider === p), r = mine.find((x) => x.status === 'active') ?? mine[0];
-    const why = missing(p);
-    return { provider: p, label: PROVIDERS[p].label, available: !why, unavailableReason: why, status: r ? r.status : 'none', accountEmail: r?.account_email ?? null,
+    const off = missing(p), closed = !off && !may[p];
+    return { provider: p, label: PROVIDERS[p].label, available: !off && !closed, unavailableReason: off ?? (closed ? CLOSED : null), ...(closed ? { closed: true as const } : {}), status: r ? r.status : 'none', accountEmail: r?.account_email ?? null,
       accounts: mine.map((x) => ({ id: x.id, email: x.account_email, status: x.status })) };
   });
 }
@@ -630,6 +633,7 @@ export async function unwrapId(userId: string, provider: MailProvider, id: strin
 export async function startConnect(userId: string, provider: MailProvider, opts: { platform: string; redirectScheme?: string | null; proofChallenge: string }) {
   const why = missing(provider);
   if (why) throw new ApiError(503, 'provider_unavailable', why);
+  if (!(await canUse(userId, provider))) throw new ApiError(403, 'provider_closed', CLOSED);
   const state = `mail_${token(32)}`;
   const verifier = token(48);
   await pool.query(
@@ -654,7 +658,7 @@ export async function finishConnect(query: Record<string, string | undefined>, p
   const flow = rows[0];
   if (!flow || new Date(flow.expires_at) < new Date()) return backTo('web', null, { error: 'expired' });
   const back = (p: Record<string, string>) => backTo(flow.platform, flow.native_scheme, { provider: flow.provider, ...p });
-  if (query.error) return back({ error: query.error === 'access_denied' ? 'cancelled' : 'denied' });
+  if (query.error) return back({ error: connectError(query) });
   if (!query.code) return back({ error: 'no_code' });
   try {
     const tk = await PROVIDERS[provider].exchange(query.code, flow.verifier);

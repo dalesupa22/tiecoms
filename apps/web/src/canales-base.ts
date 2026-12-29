@@ -70,7 +70,12 @@ export function loadOne<K extends 'book' | 'waBook' | 'teamsBook' | 'marks'>(slo
   asking.set(slot, job);
   return job;
 }
-export const mailOn = () => client.getState().data?.features?.mail === true;
+/**
+ * ¿Esta persona puede conectar su buzón? No es lo mismo que `features.mail`, con el que cualquiera ve los correos que alguien llevó a un chat.
+ * Un servidor de antes no lo dice: ahí es para todos.
+ */
+export const canMail = (d: BootstrapDTO | null | undefined) => d?.features?.mail === true && d.features.mailbox !== false;
+export const mailOn = () => canMail(client.getState().data);
 export const loadBook = (again = false): Promise<void> => (mailOn() ? loadOne('book', 'bookError', () => client.mailBook(), again) : Promise.resolve());
 export const loadWaBook = (again = false): Promise<void> => loadOne('waBook', 'waError', () => client.waBook(), again);
 /** A quien no tiene Teams conectado no se le vuelve a preguntar: para esa persona Teams no existe en ningún chat. */

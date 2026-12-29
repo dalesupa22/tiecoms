@@ -29,6 +29,8 @@ const SignedScreen = lazy(() => import('./screens/Signed.tsx'));
 /** /llamada/:token: invitados por enlace, sin cuenta. Se carga aparte. */
 const GuestCallScreen = lazy(() => import('./screens/GuestCall.tsx'));
 const FileLinkScreen = lazy(() => import('./screens/FileLink.tsx'));
+/** /microsoft: el administrador de una empresa aprueba chaggu, sin cuenta. */
+const MicrosoftScreen = lazy(() => import('./screens/Microsoft.tsx'));
 /** Citas por enlace (cita.chaggu.com): públicas, sin cuenta. Se cargan aparte. */
 const BookingScreen = lazy(() => import('./screens/Booking.tsx'));
 
@@ -60,7 +62,7 @@ export function App() {
   const ann = useAnnouncement(status);
 
   useEffect(() => {
-    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup', 'password'].includes(route.name)) {
+    if (status === 'anonymous' && !['login', 'signup', 'invite', 'sso', 'guestCall', 'fileLink', 'microsoft', 'room', 'booking', 'bookingManage', 'bookingHome', 'confirmSignup', 'password'].includes(route.name)) {
       const next = route.name === 'mcpAuthorize' ? path + location.search : sharedPath(path, location.search) ?? path;
       navigate(path === '/' ? '/login' : `/login?next=${encodeURIComponent(next)}`, true);
     }
@@ -76,6 +78,7 @@ export function App() {
   if (status === 'ready') markOnce('chaggu:ready');
   // Invitado por enlace: no necesita sesión, ni esperar a que cargue la de chaggu.
   if (route.name === 'fileLink') return <Suspense fallback={null}><FileLinkScreen key={lang} token={route.token} /></Suspense>;
+  if (route.name === 'microsoft') return <Suspense fallback={null}><MicrosoftScreen key={lang} /><ToastHost /></Suspense>;
   if (route.name === 'guestCall') return <Suspense fallback={null}><GuestCallScreen key={lang} token={route.token} /><ToastHost /></Suspense>;
   if (route.name === 'room') return <Suspense fallback={null}><GuestCallScreen key={lang} room={route.code} /><ToastHost /></Suspense>;
   if (route.name === 'booking' || route.name === 'bookingManage' || route.name === 'bookingHome') return <Suspense fallback={null}><BookingScreen key={lang} route={route} /><ToastHost /></Suspense>;

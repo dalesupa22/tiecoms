@@ -1,6 +1,7 @@
 import { callsEnabled, missedCount, myActiveCall } from './calls.ts';
 import { mailEnabled } from './mailbox.ts';
 import { teamsEnabled } from './teams.ts';
+import { channelsOf } from './channel-access.ts';
 import { ANON_USER_ID, CONTRACT_VERSION, openAccess, type BootstrapDTO, type ConversationDTO, type OrganizationDTO, type PersonDTO, type WorkspaceDTO } from '@tiecoms/contracts';
 import { closedBot } from '../access.ts';
 import { pool } from '../db.ts';
@@ -198,9 +199,9 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
   // de las 3 grandes para no ocupar más conexiones del pool a la vez.
   const extras = Promise.all([
     myActiveCall(userId).catch(() => null), missedCount(userId).catch(() => 0),
-    inboxChats(userId).catch(() => []), listPins(userId).catch(() => []),
+    inboxChats(userId).catch(() => []), listPins(userId).catch(() => []), channelsOf(userId).catch(() => null),
   ]);
-  const [orgs, verified, [activeCall, missedCalls, waInbox, mailPins]] = await Promise.all([
+  const [orgs, verified, [activeCall, missedCalls, waInbox, mailPins, may]] = await Promise.all([
     pool.query(
       `SELECT o.id, o.name, o.mark, o.color_bg, o.color_fg, o.join_policy, o.reaction_actions, o.logo_file_id, om.role AS my_role,
               CASE WHEN o.solo THEN (SELECT x.user_id FROM organization_memberships x WHERE x.org_id = o.id ORDER BY (x.role = 'owner') DESC, x.joined_at LIMIT 1) END AS person_id FROM organizations o
@@ -217,7 +218,7 @@ export async function bootstrap(userId: string): Promise<BootstrapDTO> {
     ...(r.my_role ? { reactionActions: r.reaction_actions } : {}),
   }));
 
-  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, ...(former.length ? { former } : {}), features: { calls: callsEnabled(), mail: mailEnabled(), teams: teamsEnabled() }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
+  return { contract: CONTRACT_VERSION, serverTime: new Date().toISOString(), me, organizations, workspaces, conversations, people: personList, ...(former.length ? { former } : {}), features: { calls: callsEnabled(), mail: mailEnabled(), mailbox: mailEnabled() && !!(may?.google || may?.microsoft), teams: teamsEnabled() && !!may?.teams }, assistantId: '0a9a9a9a-0000-4000-8000-000000000066', myActiveCall: activeCall, missedCalls, waInbox, mailPins };
 }
 
 function legacyAttachmentPreview(list: { contentType: string; name: string }[]) {

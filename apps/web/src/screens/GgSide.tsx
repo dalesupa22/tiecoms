@@ -6,6 +6,7 @@ import { RichText } from './RichText.tsx';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react';
 import type { GgSideDraft, GgSideMessageDTO, GgSideSuggestion } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
+import { canMail } from '../canales-base.ts';
 import { errorText, t } from '../i18n.ts';
 import { openMenuAt, toast } from '../menu.tsx';
 import { asset } from '../router.ts';
@@ -200,7 +201,7 @@ export function GgSidePanel({ source, chatName, quoted, onClearQuote, host, onCl
       <div className="gg-side-foot">
         <div className="gg-side-actions">
           <button className="link-btn" onClick={() => setCalendar(true)}>▦ {locale().startsWith('en') ? 'Schedule' : 'Agendar'}</button>
-          <button className="link-btn" onClick={() => setMail(true)}>✉ {locale().startsWith('en') ? 'Write email' : 'Redactar correo'}</button>
+          {canMail(client.getState().data) && <button className="link-btn" onClick={() => setMail(true)}>✉ {locale().startsWith('en') ? 'Write email' : 'Redactar correo'}</button>}
         </div>
         <div className="gg-chips">
           {(starters ? [t('ggs.chipReply'), t('ggs.chipSummary'), t('ggs.chipMissing'), t('ggs.chipAgreed')] : chips).map((c) => (
@@ -438,7 +439,7 @@ export function SuggestDialog({ source, messageIds, host, onAsk, onClose }: { so
       {mail && <GgMailDialog source={source} messageIds={messageIds} onClose={() => setMail(false)} />}
       <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
         <button className="btn small" onClick={() => setCalendar(true)}>▦ {locale().startsWith('en') ? 'Find available times and schedule' : 'Buscar horarios libres y agendar'}</button>
-        <button className="btn small" onClick={() => setMail(true)}>✉ {locale().startsWith('en') ? 'Write an email about this' : 'Redactar un correo con esto'}</button>
+        {canMail(client.getState().data) && <button className="btn small" onClick={() => setMail(true)}>✉ {locale().startsWith('en') ? 'Write an email about this' : 'Redactar un correo con esto'}</button>}
       </div>
       {needConsent && <GgConsentBanner />}
       {list === null && <div className="small muted">✨ {t('ggs.thinking')}</div>}

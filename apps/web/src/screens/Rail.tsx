@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { client, useClient } from '../app-client.ts';
+import { canMail } from '../canales-base.ts';
 import { t } from '../i18n.ts';
 import { Glyph } from '../icons.tsx';
 import { openMenuAt, type MenuItem } from '../menu.tsx';
@@ -129,7 +130,7 @@ export function Rail({ route }: { route: Route }) {
   const d = useClient((s) => s.data)!;
   const mode = useSideMode();
   const callsOn = d.features?.calls === true;
-  const mailOn = d.features?.mail === true;
+  const mailOn = canMail(d);
   const wa = useWaUnread();
   const mail = useMailUnread(mailOn);
   // Chats por leer, no mensajes: el mismo número que vas a encontrar en la lista. Naranja solo si te mencionaron.

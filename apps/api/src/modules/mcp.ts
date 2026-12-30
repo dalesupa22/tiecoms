@@ -748,12 +748,12 @@ const tools: Tool[] = [
   },
   {
     name: 'reply_email', scope: 'email',
-    description: 'Responde un correo de mi buzón en el mismo hilo (Re:), desde mi cuenta, a quien lo escribió. Confirma antes con la persona.',
+    description: 'Responde un correo de mi buzón en el mismo hilo (Re:), desde mi cuenta. Le llega solo a quien lo escribió (si lo mandé yo, a quienes se lo mandé); los demás del correo no la reciben, salvo los que vayan en cc (read_email dice quiénes están). Confirma antes con la persona el texto y a quiénes les llega.',
     schema: z.object({ email: z.string().min(3).max(500), text: z.string().trim().min(1).max(20000), cc: z.array(z.string().email()).max(20).optional() }),
     run: async (userId, a) => {
       const { provider, id } = mailRef(a.email);
       const r = await mailbox.replyLive(userId, provider, id, { body: a.text, ...(a.cc ? { cc: a.cc } : {}) });
-      return { sent: true, to: r.to };
+      return { sent: true, to: r.to, cc: r.cc };
     },
   },
   // ---------- Tareas y tickets (asuntos; los de la mesa de ayuda llegan por integración) ----------

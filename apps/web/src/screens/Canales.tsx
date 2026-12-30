@@ -647,18 +647,25 @@ export function ChannelEmpty({ conv, ch }: { conv: ConversationDTO; ch: Channel 
   );
 }
 
+/** Con quiénes se sigue cuando se llegó por un correo: con los que lo recibieron. */
+const useHere = (mail: string | undefined, full: MailThreadFullDTO | null | undefined) => useMemo(() => { const i = mail && full?.items.find((x) => x.id === mail); return i ? [i.aside ?? null] : undefined; }, [mail, full]);
+/** La caja de un hilo suelto: dice a quiénes les llega y, al lado, cómo seguir por chaggu con quien espera. */
+function ThreadBox({ r, mail, calm, onSent }: { r: ThreadRef; mail?: string; calm?: boolean; onSent?: () => void }) {
+  const d = useClient((s) => s.data)!, book = useCanales((s) => s.book), key = threadKey(r), full = useCanales((s) => s.threads[key]?.data), here = useHere(mail, full), aim = useAim(boxId(key), full, here);
+  useEffect(() => { void loadBook(); }, []);
+  // Quien escribió de último al otro lado, entre los que van a recibir lo que se conteste: si está en chaggu se le puede contestar por ahí y,
+  // si no, se le invita (cuando es alguien con quien de verdad me escribo, no un boletín).
+  const asker = full?.items.findLast((i) => (i.aside ?? null) === (aim?.on ?? null) && !i.mine && !i.ours && !isMailer(i.from.email))?.from, who = asker && personById(d, personOf(book, asker.email)), firm = asker && !who ? firmOfMail(d, asker.email)?.org : null;
+  const side = !asker || unsaved(r) ? null : who ? who.left?.by !== 'company' && <ToChaggu onClick={() => goChaggu(who.id, r, () => {})} />
+    : full!.items.some((i) => i.mine || i.ours) && <button type="button" className="ch-go is-chaggu" onClick={() => openInvite({ name: nameOf(asker), mails: [asker.email], phones: [], orgId: firm?.id, by: 'mail' }, groupsWith(d, firm?.id))}><ChagguIcon size={16} /><span>{t('ch.invite')}</span></button>;
+  return <MailComposer key={key} th={r} full={full ?? null} here={here} calm={calm} side={side} onSent={onSent} />;
+}
 /** Un hilo suelto, como conversación y con su caja: en Correo y en la gente de una relación. */
-export function ThreadPane({ r, mail, bare, calm }: { r: ThreadRef; /** El correo por el que se llegó: se contesta a los que lo recibieron. */ mail?: string; /** Sin caja de escribir. */ bare?: boolean; /** No se lleva el cursor: hay más cosas abiertas al lado. */ calm?: boolean }) {
+export function ThreadPane({ r, mail, bare, calm, onSent }: { r: ThreadRef; /** El correo por el que se llegó: se contesta a los que lo recibieron. */ mail?: string; /** Sin caja de escribir. */ bare?: boolean; /** No se lleva el cursor: hay más cosas abiertas al lado. */ calm?: boolean; onSent?: () => void }) {
   const d = useClient((s) => s.data)!, book = useCanales((s) => s.book), one = useCanales((s) => s.threads[threadKey(r)]), going = useCanales((s) => s.going), key = threadKey(r);
   useEffect(() => { void loadBook(); void loadThread(r); }, [key]);
   const shown = useMemo(() => (one?.data ? [...mailItems(one.data, book, d), ...goingItems(going, key, d.me, { channel: 'mail', thread: { ...r, subject: one.data.subject, lastId: '' } })] : []), [one?.data, book, going, key]), waiting = !one?.data && !one?.error;
-  const here = useMemo(() => { const i = mail && one?.data?.items.find((x) => x.id === mail); return i ? [i.aside ?? null] : undefined; }, [mail, one?.data]), aim = useAim(boxId(key), one?.data, here);
-  // Quien escribió de último al otro lado, entre los que van a recibir lo que se conteste: si está en chaggu se le puede contestar por ahí y,
-  // si no, se le invita (cuando es alguien con quien de verdad me escribo, no un boletín).
-  const asker = one?.data?.items.findLast((i) => (i.aside ?? null) === (aim?.on ?? null) && !i.mine && !i.ours && !isMailer(i.from.email))?.from, who = asker && personById(d, personOf(book, asker.email)), firm = asker && !who ? firmOfMail(d, asker.email)?.org : null;
-  const side = !asker || unsaved(r) ? null : who ? who.left?.by !== 'company' && <ToChaggu onClick={() => goChaggu(who.id, r, () => {})} />
-    : one!.data!.items.some((i) => i.mine || i.ours) && <button type="button" className="ch-go is-chaggu" onClick={() => openInvite({ name: nameOf(asker), mails: [asker.email], phones: [], orgId: firm?.id, by: 'mail' }, groupsWith(d, firm?.id))}><ChagguIcon size={16} /><span>{t('ch.invite')}</span></button>;
-  const box = useBottom(key, { first: shown[0]?.id, last: shown.at(-1), n: shown.length, waiting });
+  const here = useHere(mail, one?.data), box = useBottom(key, { first: shown[0]?.id, last: shown.at(-1), n: shown.length, waiting });
   return (
     <div className="ch-pane" {...takesFiles((l) => sinks.get(boxId(key))?.(l))}>
       <div className="ch-msgs" ref={box.ref} role="log" onScroll={box.onScroll}>
@@ -669,7 +676,7 @@ export function ThreadPane({ r, mail, bare, calm }: { r: ThreadRef; /** El corre
         {one?.data && !going.some((g) => g.place === key && g.state !== 'failed') && <ThreadTurn th={one.data} here={here} />}
         {waiting && <p className="ch-sys" role="status">{t('ch.load')}</p>}
       </div>
-      {!bare && <MailComposer key={key} th={r} full={one?.data ?? null} here={here} calm={calm} side={side} />}
+      {!bare && <ThreadBox r={r} mail={mail} calm={calm} onSent={onSent} />}
     </div>
   );
 }
@@ -699,18 +706,21 @@ export function TalkPane({ r, side }: { r: TalkRef & { name: string; isGroup: bo
 const VIEW = 'chaggu:mail-view', savedView = (): 'chat' | 'mail' => { try { return localStorage.getItem(VIEW) === 'mail' ? 'mail' : 'chat'; } catch { return 'chat'; } };
 /**
  * Al abrir un correo se ve la conversación completa de la que hace parte; el correo como llegó queda a un toque, y se recuerda cómo le
- * gusta a cada quien. Si es uno solo (un boletín, un aviso) o la conversación no se pudo leer, se ve como llegó.
+ * gusta a cada quien. Si es uno solo (un boletín, un aviso) o la conversación no se pudo leer, se ve como llegó. De las dos maneras se
+ * contesta con la misma caja: dice a quiénes les llega y, al enviar, lo que se contestó queda a la vista en la conversación.
  */
-export function MailOrThread({ r, mail, calm, children }: { r: ThreadRef | null; /** El correo que se abrió. */ mail?: string; calm?: boolean; children: ReactNode }) {
-  const key = r && threadKey(r), one = useCanales((s) => (key ? s.threads[key] : undefined)), [view, setView] = useState(savedView);
+export function MailOrThread({ r, mail, calm, onSent, children }: { r: ThreadRef | null; /** El correo que se abrió. */ mail?: string; calm?: boolean; onSent?: () => void; children: ReactNode }) {
+  const key = r && threadKey(r), one = useCanales((s) => (key ? s.threads[key] : undefined)), out = useCanales((s) => s.going.some((g) => g.place === key)), [view, setView] = useState(savedView);
   useEffect(() => { if (r) void loadThread(r); }, [key]);
-  if (r && view === 'chat' && !one?.data && !one?.error) return <p className="hint" role="status">{t('ch.load')}</p>;
-  if (!r || (one?.data?.mails ?? 0) < 2) return <>{children}</>;
-  const pick = (v: typeof view) => { setView(v); try { localStorage.setItem(VIEW, v); } catch { /* sin almacenamiento */ } };
+  if (!r) return <>{children}</>;
+  if (view === 'chat' && !one?.data && !one?.error) return <p className="hint" role="status">{t('ch.load')}</p>;
+  const pick = (v: typeof view) => { setView(v); try { localStorage.setItem(VIEW, v); } catch { /* sin almacenamiento */ } }, sent = () => { setView('chat'); onSent?.(); };
+  const asCame = <>{children}<div className="ch-answer">{one?.error && !one.data ? <Oops error={one.error} retry={() => void loadThread(r, true)} /> : <ThreadBox r={r} mail={mail} calm onSent={sent} />}</div></>;
+  if ((one?.data?.mails ?? 0) < 2 && !out) return asCame;
   return (
     <>
       <div className="ch-view-row"><div className="seg ch-view" role="radiogroup" aria-label={t('ch.viewAs')}>{(['chat', 'mail'] as const).map((v) => <button key={v} type="button" role="radio" aria-checked={view === v} className={view === v ? 'on' : ''} onClick={() => pick(v)}>{t(v === 'chat' ? 'ch.asChat' : 'ch.asMail')}</button>)}</div><Crowd r={r} /></div>
-      {view === 'chat' ? <ThreadPane r={r} mail={mail} calm={calm} /> : children}
+      {view === 'chat' ? <ThreadPane r={r} mail={mail} calm={calm} onSent={sent} /> : asCame}
     </>
   );
 }

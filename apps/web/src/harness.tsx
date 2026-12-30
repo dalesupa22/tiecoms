@@ -397,7 +397,6 @@ const mailHtml: Record<string, string> = {
 (client as any).shareMail = async (input: unknown) => { (window as any).__shared.push(['mail', input]); return {}; };
 (client as any).shareWhatsApp = async (input: unknown) => { (window as any).__shared.push(['wa', input]); return {}; };
 (waAccounts as any[]).forEach((a) => { a.sendEnabled = false; });
-(client as any).replyLiveMail = async (p: string, id: string, input: unknown) => { (window as any).__shared.push(['mail-reply', p, id, input]); return { ok: true, to: [] }; };
 (client as any).sendWhatsApp = async (a: string, j: string, text: string) => { (window as any).__shared.push(['wa-send', a, j, text]); return { id: 'o1', status: 'sent' }; };
 // GIFs y memes de ejemplo (sin backend): cuadros de colores como imágenes.
 const gifImg = (bg: string, label: string, w = 300, h = 220) => `data:image/svg+xml;utf8,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><rect width="100%" height="100%" fill="${bg}"/><text x="50%" y="50%" font-size="34" font-family="sans-serif" fill="#fff" text-anchor="middle" dominant-baseline="middle">${label}</text></svg>`)}`;

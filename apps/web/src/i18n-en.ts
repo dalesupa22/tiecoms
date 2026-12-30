@@ -595,7 +595,7 @@ export const en: Record<Key, string> = {
   'wa.sendConfirm': 'With “Reply from chaggu”, what you write in chaggu goes out from your WhatsApp ({name}), as if you typed it on your phone.\n\nWhatsApp does not officially allow third-party apps and may suspend numbers that use them abusively. Use it to answer, not for mass sending.\n\nYou can turn it off anytime. Turn it on?',
   'wa.sendOnToast': 'You can now reply from chaggu', 'wa.sendOffToast': 'This account is read-only again',
   'grid.allChats': 'All conversations', 'grid.railDrag': 'Drag it to the grid',
-  'grid.replyOpen': 'Reply', 'grid.replyPh': 'Write your reply…', 'grid.replySend': 'Send', 'grid.replySending': 'Sending…', 'grid.replySent': 'Reply sent', 'grid.replyTo': 'To {to}',
+  'grid.replySend': 'Send', 'grid.replySending': 'Sending…',
   'grid.waReplyPh': 'Write on WhatsApp… (Enter sends)', 'grid.waSent': 'Sent on WhatsApp', 'grid.waQueued': 'Queued: it goes out as soon as WhatsApp is ready', 'grid.waFailed': 'Could not send',
   'grid.waReadOnly': 'This account is read-only.', 'grid.waEnable': 'Turn on “Reply from chaggu”', 'grid.waDisconnected': 'The WhatsApp account is not connected right now.',
   'grid.backInbox': '← Inbox', 'grid.backChats': '← Conversations', 'grid.noWa': 'You have not connected WhatsApp yet.', 'grid.connectWa': 'Connect WhatsApp', 'grid.waSearch': 'Search chat or group', 'grid.groupsOnly': 'Groups', 'grid.allKinds': 'All chats', 'grid.noChats': 'No chats with that name.',

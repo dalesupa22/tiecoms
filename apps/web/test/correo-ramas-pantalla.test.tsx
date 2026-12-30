@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import type { BootstrapDTO, MailThreadDTO, MailThreadFullDTO } from '@tiecoms/contracts';
@@ -14,7 +15,7 @@ vi.mock('../src/minute-clock.ts', () => ({ useMinuteClock: () => 0 }));
 
 const { put } = await import('../src/canales-base.ts');
 const { threadKey } = await import('../src/canales.ts');
-const { ThreadPane, ThreadRow, snip } = await import('../src/screens/Canales.tsx');
+const { MailOrThread, ThreadPane, ThreadRow, snip } = await import('../src/screens/Canales.tsx');
 const { ThreadSees } = await import('../src/screens/Mail.tsx');
 const { setLang } = await import('../src/i18n.ts');
 await setLang('es');
@@ -86,6 +87,40 @@ describe('a quiénes les llega', () => {
   it('un hilo de siempre queda igual', () => { const html = draw(thread([all('1', 1)])); expect([route(html), ph(html)]).toEqual(['para Ana + 1 en copia + 1', 'Responde; sale como correo']); expect(lines(html)).toEqual(['1']); });
   it('si alguien más espera respuesta en otra parte del hilo, se dice y se puede ir a contestarle', () => {
     const t = text(draw(once())); expect(t).toContain('Te toca responder: Ana escribió'); expect(t).toMatch(/Responder .*Ya está/);
+  });
+});
+
+describe('el correo como llegó', () => {
+  /** Lo que se ve al abrir un correo. `more`: lo que va saliendo, o por qué no se pudo leer el hilo. */
+  const open = (th: MailThreadFullDTO | null, mail: string, more: { going?: object[]; error?: unknown; r?: null } = {}) => {
+    put({ threads: { [threadKey(REF)]: { data: th, error: more.error ?? null, busy: false, at: 1 } }, going: more.going ?? [] } as never);
+    return renderToStaticMarkup(<MailOrThread r={more.r === null ? null : REF} mail={mail}><p>Tal como llegó</p></MailOrThread>);
+  };
+  const boxes = (html: string) => html.match(/<textarea/g)?.length ?? 0;
+  it('uno solo dice a todos los que les llega la respuesta, no solo quien lo escribió', () => {
+    const html = open(thread([['1', 1, ana, [yo, luz], [leo, eva], '¿Lo aprueban?']]), '1');
+    expect(html).toContain('Tal como llegó'); expect(html).not.toContain('ch-pane'); expect(boxes(html)).toBe(1);
+    expect(route(html)).toBe('para Ana + 3 en copia + 3'); expect(ph(html)).toBe('Responde; sale como correo');
+    expect(route(open(thread([['1', 1, ana, [yo], [], '¿Lo aprueban?']]), '1'))).toBe('para Ana');
+  });
+  it('si no se sabe quiénes están en el hilo no hay dónde escribir: se vuelve a intentar', () => {
+    const html = open(null, '1', { error: new Error('Sin conexión') });
+    expect(html).toContain('Tal como llegó'); expect(boxes(html)).toBe(0); expect(text(html)).toContain('Reintentar');
+    expect(boxes(open(null, '1', { r: null }))).toBe(0);
+  });
+  it('al contestarlo ya es una conversación, con lo que se escribió a la vista', () => {
+    const html = open(thread([all('1', 1)]), '1', { going: [{ key: 'go1', place: threadKey(REF), at: T(2), text: 'Sí, va.', files: [], state: 'sending', had: new Set(), again() {}, edit() {}, look() {} }] });
+    expect(html).not.toContain('Tal como llegó'); expect(text(html)).toContain('Sí, va.'); expect(boxes(html)).toBe(1);
+  });
+  it('en «Correo original» se contesta a los que recibieron ese correo', () => {
+    vi.stubGlobal('localStorage', { getItem: () => 'mail', setItem() {} });
+    try {
+      for (const [id, to] of [['3', 'a todos: Leo y Ana'], ['4', 'solo a Eva']] as const) { const html = open(mixed(), id); expect(html).toContain('Tal como llegó'); expect(boxes(html)).toBe(1); expect(route(html)).toBe(to); }
+    } finally { vi.stubGlobal('localStorage', undefined); }
+  });
+  it('a cuántos más les llega se ve también en un celular angosto', () => {
+    const css = readFileSync(new URL('../src/canales.css', import.meta.url), 'utf8');
+    expect(css.lastIndexOf('@media (max-width: 460px) { .ch-few { display: inline; } }')).toBeGreaterThan(css.indexOf('.ch-few { display: none; }'));
   });
 });
 

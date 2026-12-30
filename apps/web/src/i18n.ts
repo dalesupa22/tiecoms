@@ -632,7 +632,7 @@ const es = {
   'wa.sendConfirm': 'Con «Responder desde chaggu» lo que escribas en chaggu saldrá desde tu WhatsApp ({name}), como si lo escribieras en el teléfono.\n\nWhatsApp no permite oficialmente aplicaciones de terceros y puede suspender números que las usan de forma abusiva. Úsalo para contestar, no para envíos masivos.\n\nPuedes apagarlo cuando quieras. ¿Activarlo?',
   'wa.sendOnToast': 'Ahora puedes responder desde chaggu', 'wa.sendOffToast': 'Esta cuenta vuelve a ser de solo lectura',
   'grid.allChats': 'Todas las conversaciones', 'grid.railDrag': 'Arrástralo a la cuadrícula',
-  'grid.replyOpen': 'Responder', 'grid.replyPh': 'Escribe tu respuesta…', 'grid.replySend': 'Enviar', 'grid.replySending': 'Enviando…', 'grid.replySent': 'Respuesta enviada', 'grid.replyTo': 'Para {to}',
+  'grid.replySend': 'Enviar', 'grid.replySending': 'Enviando…',
   'grid.waReplyPh': 'Escribe en WhatsApp… (Enter envía)', 'grid.waSent': 'Enviado por WhatsApp', 'grid.waQueued': 'En cola: sale en cuanto WhatsApp esté listo', 'grid.waFailed': 'No se pudo enviar',
   'grid.waReadOnly': 'Esta cuenta está en solo lectura.', 'grid.waEnable': 'Activar «Responder desde chaggu»', 'grid.waDisconnected': 'La cuenta de WhatsApp no está conectada ahora.',
   'grid.backInbox': '← Bandeja', 'grid.backChats': '← Conversaciones', 'grid.noWa': 'Aún no conectas WhatsApp.', 'grid.connectWa': 'Conectar WhatsApp', 'grid.waSearch': 'Buscar chat o grupo', 'grid.groupsOnly': 'Grupos', 'grid.allKinds': 'Todos los chats', 'grid.noChats': 'No hay chats con ese nombre.',

@@ -2108,10 +2108,6 @@ export class TieComsClient {
   async loadSharedMailFull(id: string) { return this.putMail(await this.sharedGet<import('@tiecoms/contracts').SharedMailDTO>(`/mail/shared/${id}?full=1`)); }
   /** El correo tal como está en el buzón (con historial citado y firma), en vivo y sin guardar. */
   mailOriginal(id: string) { return this.request<{ body: string }>(`/mail/shared/${id}/original`); }
-  /** Responder un correo de tu buzón en vivo (panel de la cuadrícula): sale ya, en su mismo hilo. */
-  replyLiveMail(provider: import('@tiecoms/contracts').MailProvider, id: string, input: { body: string; cc?: string[] }) {
-    return this.request<{ ok: true; to: import('@tiecoms/contracts').MailAddressDTO[] }>(`/mail/messages/${provider}/${encodeURIComponent(id)}/reply`, { method: 'POST', json: input });
-  }
   /** Pone o quita una fila de WhatsApp de la bandeja (bootstrap.waInbox). Sale si inboxPlace es null o está oculto. */
   putWaInbox(chat: import('@tiecoms/contracts').WaChatDTO) {
     const d = this.state.data;

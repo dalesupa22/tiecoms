@@ -1176,22 +1176,23 @@ export async function reply(userId: string, id: string, input: z.infer<typeof Ma
 }
 
 /**
- * Responder un correo de tu buzón en vivo, sin traerlo antes a un chat (paneles de la cuadrícula). Sale ya, desde tu cuenta
- * (Gmail u Outlook), en el mismo hilo y con «Re:». A quien le escribiste y con copia: lo mismo que al responder una tarjeta.
+ * Responder un correo de tu buzón en vivo, sin traerlo antes a un chat. Sale ya, desde tu cuenta (Gmail u Outlook), en el mismo hilo y con
+ * «Re:». Lo usan el conector (MCP) y las apps sin actualizar, y las dos dicen solo a quién se le contesta: si no piden copias no se manda
+ * ninguna, y en `cc` se devuelve a quiénes sí. La caja de la app contesta por el hilo (mail-threads.ts › replyThread).
  */
 export async function replyLive(userId: string, provider: MailProvider, id: string, input: { body: string; cc?: string[] }) {
   const { account, raw } = await unwrapId(userId, provider, id);
   const f = await fullFrom(userId, account, raw);
-  let to: MailAddressDTO[] = [];
+  let sent: { to: MailAddressDTO[]; cc: MailAddressDTO[] } = { to: [], cc: [] };
   await withProvider(userId, provider, async (at, mine) => {
-    const r = recipients({ from_email: f.from?.email ?? null, from_name: f.from?.name ?? null, to_list: f.to, cc_list: f.cc, direction: f.box === 'sent' ? 'out' : 'in' }, mine?.toLowerCase() ?? null, input.cc);
+    const r = recipients({ from_email: f.from?.email ?? null, from_name: f.from?.name ?? null, to_list: f.to, cc_list: f.cc, direction: f.box === 'sent' ? 'out' : 'in' }, mine?.toLowerCase() ?? null, input.cc ?? []);
     if (!r.to.length) throw new ApiError(400, 'no_recipient', 'Este correo no tiene a quién responder');
-    to = r.to;
+    sent = r;
     await PROVIDERS[provider].reply(at, { externalId: f.id, threadId: f.threadId, internetId: f.internetId, references: f.references },
       { to: r.to, cc: r.cc, subject: reSubject(f.subject || ''), body: input.body, files: [] });
   }, account);
   bumpUser(userId); // la carpeta Enviados cambió
-  return { ok: true as const, to };
+  return { ok: true as const, ...sent };
 }
 
 /** Lo que falla al enviar se explica distinto a lo que falla al buscar. Si no alcanzó a contestar, pudo haber salido: no se dice «inténtalo de nuevo». */

@@ -1,5 +1,4 @@
 import { AttachmentsView } from './Attachments.tsx';
-import { MailLiveReply } from './MailLiveReply.tsx';
 import { useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { cleanSnippet, cleanSubject, isMailer, pathTo } from '@tiecoms/contracts';
 import type { MailConnectionDTO, MailListItemDTO, MailMessageDTO, MailProvider, MessageDTO, SharedMailDTO, SharedMailCommentDTO, WaSharedItemDTO, AttachmentDTO } from '@tiecoms/contracts';
@@ -330,13 +329,12 @@ function MailPreview({ provider, item, pickLabel, pin, onPick, onClose }: { prov
   }, [item.id]);
   return (
     <Modal title={cleanSubject(item.subject) || t('mail.noSubject')} onClose={onClose} className="mail-open">
-      <MailOrThread mail={item.id} r={item.threadId ? { provider, id: item.threadId } : null}>
+      <MailOrThread mail={item.id} r={item.threadId ? { provider, id: item.threadId } : null} onSent={() => LIST_CACHE.clear()}>
       <MailMeta from={item.from} to={m?.to ?? item.to} cc={m?.cc ?? []} date={item.date} provider={provider} about={item.threadId ? { provider, id: item.threadId } : null} />
       {error && <div className="error">{error}</div>}
       {html && !asText ? <MailHtml html={html} maxHeight={560} /> : <div className="mail-body" aria-busy={!m || html === undefined}>{m ? m.body || t('mail.noBody') : t('common.loading')}</div>}
       {html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
       {!!m?.attachments.length && <div className="att-chips">{m.attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name} · {kb(a.size)}</span>)}</div>}
-      {m && <MailLiveReply provider={provider} id={item.id} m={m} onSent={() => LIST_CACHE.clear()} />}
       </MailOrThread>
       <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t('common.close')}</button>{pin && <PinToGrid payload={pin} name={item.subject || t('mail.noSubject')} className="is-lg" />}<button className="btn primary" onClick={onPick}>{pickLabel}</button></div>
     </Modal>

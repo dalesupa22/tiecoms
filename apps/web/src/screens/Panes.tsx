@@ -68,34 +68,6 @@ function PaneHead({ icon, title, sub, frame, extra }: { icon: ReactNode; title: 
   );
 }
 
-// ---------- Responder un correo, directo ----------
-function MailReply({ provider, id, m }: { provider: MailProvider; id: string; m: MailMessageDTO }) {
-  const [open, setOpen] = useState(false);
-  const [text, setText] = useState('');
-  const [busy, setBusy] = useState(false);
-  const other = m.box === 'sent' ? m.to : m.from ? [m.from] : [];
-  const names = other.map((a) => a.name || a.email).join(', ');
-  const send = async () => {
-    const body = text.trim();
-    if (!body || busy) return;
-    setBusy(true);
-    try { await client.replyLiveMail(provider, id, { body }); toast(t('grid.replySent')); setText(''); setOpen(false); }
-    catch (e) { toast(errorText(e)); } finally { setBusy(false); }
-  };
-  if (!open) return <button className="btn small primary" style={{ alignSelf: 'flex-start' }} onClick={() => setOpen(true)}>{t('grid.replyOpen')}</button>;
-  return (
-    <div className="reply-box">
-      {names && <div className="small muted">{t('grid.replyTo', { to: names })}</div>}
-      <textarea className="input" autoFocus rows={5} maxLength={20000} placeholder={t('grid.replyPh')} value={text} onChange={(e) => setText(e.target.value)}
-        onKeyDown={(e) => { if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') void send(); }} />
-      <div className="row" style={{ gap: 8, justifyContent: 'flex-end' }}>
-        <button className="btn small ghost" onClick={() => { setOpen(false); setText(''); }}>{t('common.cancel')}</button>
-        <button className="btn small primary" disabled={!text.trim() || busy} onClick={() => void send()}>{busy ? t('grid.replySending') : t('grid.replySend')}</button>
-      </div>
-    </div>
-  );
-}
-
 /** Un correo completo con su diseño, para llevarlo a un chat o responderlo. Lo usan el panel de correo y la bandeja. */
 function MailView({ paneKey, provider, id, preserveWorkspace }: { preserveWorkspace?: boolean; paneKey?: string; provider: MailProvider; id: string }) {
   const [m, setM] = useState<MailMessageDTO | null>(null);
@@ -122,7 +94,6 @@ function MailView({ paneKey, provider, id, preserveWorkspace }: { preserveWorksp
       {m && (html && !asText ? <MailHtml html={html} /> : <div className="mail-body" aria-busy={html === undefined}>{m.body || t('mail.noBody')}</div>)}
       {m && html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
       {!!m?.attachments.length && <div className="att-chips">{m.attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name} · {kb(a.size)}</span>)}</div>}
-      {m && <MailReply provider={provider} id={id} m={m} />}
       </MailOrThread>}
       {m && (
         <div className="grid-carry" draggable title={t('grid.carryMailHint')}

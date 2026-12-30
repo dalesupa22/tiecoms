@@ -244,15 +244,30 @@ describe('correo en el chat (API + proveedor falso)', () => {
     const out = (await sentOut()).slice(before);
     expect(out).toHaveLength(1);
     expect(out[0]).toMatchObject({ provider: 'google', threadId: 't1', inReplyTo: '<g1@mock>' });
-    expect(out[0].cc).toContain('oscar@uniandes.edu.co');
-    expect(out[0].cc).not.toContain('mock.google@example.com');
+    expect(out[0].to).toContain('jorge.ramirez@uniandes.edu.co');
+    // Óscar iba en copia, pero quien contesta por aquí solo ve «Para Jorge»: sin pedirlo no le llega a nadie más.
+    expect(r.json.cc).toEqual([]);
+    expect(out[0].cc).toBeFalsy();
     // Con copia a quien tú elijas, y solo desde tu propio buzón (Carla no tiene el correo conectado).
     const cc = await post('/mail/messages/google/g1/reply', ana.token, { body: 'Con copia', cc: ['nuevo@uniandes.edu.co'] });
     expect(cc.status).toBe(200);
     const last = (await sentOut()).slice(-1)[0];
     expect(last.cc).toContain('nuevo@uniandes.edu.co');
     expect(last.cc).not.toContain('oscar@uniandes.edu.co');
+    expect(cc.json.cc.map((x: any) => x.email)).toEqual(['nuevo@uniandes.edu.co']);
     expect((await post('/mail/messages/google/g1/reply', carla.token, { body: 'hola' })).status).not.toBe(200);
+  });
+
+  it('por el conector (MCP) le llega solo a quien lo escribió, y la respuesta dice a quiénes', async () => {
+    const mcp = (await post('/me/mcp-tokens', ana.token, { name: 'Correo', scopes: ['email'] })).json.token as string;
+    const rpc = async (method: string, params: unknown) => ((await (await fetch(`${API}/api/mcp`, { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${mcp}` }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) })).json()) as any).result;
+    const reply = async (args: object) => { const n = (await sentOut()).length, r = await rpc('tools/call', { name: 'reply_email', arguments: { email: 'google|g1', text: 'Listo, Jorge.', ...args } }); expect(r.isError).toBeFalsy(); return { said: r.structuredContent, out: (await sentOut()).slice(n) }; };
+    const one = await reply({});
+    expect(one.said).toMatchObject({ sent: true, to: [{ email: 'jorge.ramirez@uniandes.edu.co' }], cc: [] });
+    expect(one.out).toHaveLength(1); expect(one.out[0].cc).toBeFalsy();
+    const two = await reply({ cc: ['oscar@uniandes.edu.co'] });
+    expect(two.said.cc.map((x: any) => x.email)).toEqual(['oscar@uniandes.edu.co']); expect(two.out[0].cc).toContain('oscar@uniandes.edu.co');
+    expect((await rpc('tools/list', {})).tools.find((x: any) => x.name === 'reply_email').description).toMatch(/solo a quien lo escribió.*los demás del correo no la reciben/);
   });
 
   it('Outlook: Prioritarios, compartir y responder por Graph', async () => {

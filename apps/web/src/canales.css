@@ -95,7 +95,7 @@
 @media (min-width: 861px) { .shell:has(.conv-bottom > .ch-ask) > .ai-bubble.in-conv { bottom: calc(166px + var(--lift, 0px) + var(--safe-b)); } }
 @media (max-width: 460px) { .ch-way .ch-by { display: none; } }
 /* Con poco espacio en la conversación (también en escritorio), «+ 4 en copia» queda en «+ 4» y se recorta el nombre: a cuántos más les llega se ve siempre. */
-.ch-route .ch-rest { flex: none; } .ch-few { display: none; } @container (max-width: 600px) { .ch-rest .ch-by { display: none; } .ch-few { display: inline; } }
+.ch-route .ch-rest { flex: none; } .ch-few { display: none; } @container (max-width: 600px) { .ch-rest .ch-by { display: none; } .ch-few { display: inline; } } @media (max-width: 460px) { .ch-few { display: inline; } }
 .ch-ask { display: flex; align-items: center; gap: 8px; margin: 0 18px 6px; padding: 3px 7px 3px 12px; border-radius: 16px; background: color-mix(in srgb, var(--card) 92%, transparent); -webkit-backdrop-filter: blur(14px) saturate(1.6); backdrop-filter: blur(14px) saturate(1.6); box-shadow: 0 0 0 1px var(--line); }
 .ch-ask::before { content: ''; flex: none; align-self: stretch; width: 3px; margin: 6px 0; border-radius: 3px; background: var(--accent); }
 .ch-ask-main { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 5px 2px; border: 0; background: none; color: var(--ink); font: inherit; font-size: 13.5px; text-align: left; cursor: pointer; } .ch-ask-main > svg { flex: none; } .ch-ask-main > .grow { display: flex; flex-direction: column; min-width: 0; }
@@ -188,7 +188,10 @@ button.ch-file { width: calc(100% + 6px); border: 0; } :is(button, a).ch-file { 
 
 /* Un hilo suelto (Correo y la gente de una relación). */
 .ch-pane { display: flex; flex-direction: column; min-height: 0; flex: 1; } .ch-pane > .ch-msgs { flex: 1; min-height: 120px; padding: 4px 2px 10px; }
-.ch-pane .ch-composer { padding: 8px 0 0; background: none; }
+.ch-pane .ch-composer, .ch-answer .ch-composer { padding: 8px 0 0; background: none; }
+/* La misma caja, debajo de un correo como llegó. Ahí hay lugar para «+ 3 en copia» completo desde más angosto. */
+.ch-answer { flex: none; min-width: 0; container: answer / inline-size; } .ch-answer .ch-composer { padding-top: 0; border-top: 0; }
+@container answer (min-width: 440px) { .ch-rest .ch-by { display: inline; } .ch-few { display: none; } }
 
 /* ---------- En las fichas ---------- */
 .ch-reach { display: flex; align-items: center; min-height: 56px; }

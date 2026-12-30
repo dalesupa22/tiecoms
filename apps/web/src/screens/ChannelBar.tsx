@@ -38,7 +38,7 @@ export function ChannelTabs({ conv, ch, dock, add }: { conv: ConversationDTO; ch
   if (!ch.on) return dock ? <div className="chat-header-topics">{dock}</div> : null;
   // Un punto donde falta contestar, de lo que ya se trajo: por un punto no se va a buscar nada.
   const waits = (x?: Loaded<WaWithDTO>) => !!x?.data?.chats.some((y) => y.unread > 0 || (y.owed && y.owed.at > gone));
-  const news = { all: false, chaggu: ch.tab !== 'all' && conv.unread > 0, whatsapp: waits(seenWa), teams: waits(seenTeams), mail: !!seen?.data?.threads.some((x) => x.owed && x.last.at > gone) };
+  const news = { all: false, chaggu: ch.tab !== 'all' && conv.unread > 0, whatsapp: waits(seenWa), teams: waits(seenTeams), mail: !!seen?.data?.threads.some((x) => x.owed && (x.ask ?? x.last).at > gone) };
   const mail = !!opened(ch, list), spot = ch.tab === 'chaggu' ? dock : (mail || openedTalk(ch, wa, teams)) && <ChannelSpot conv={conv} ch={ch} />;
   const all: Tab[] = ['chaggu', 'all', ...(ch.wa ? ['whatsapp' as const] : []), ...(ch.teams ? ['teams' as const] : []), ...(ch.mail ? ['mail' as const] : [])], dot = <i className="ch-dot" role="img" aria-label={t('ch.owed')} title={t('ch.owed')} />;
   if (!spot) return (

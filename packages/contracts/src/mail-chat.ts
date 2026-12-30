@@ -1,7 +1,6 @@
 /**
- * Un hilo de correo leído como conversación (CH140, docs/CORREO.md › Hilos como chat). Entra cada correo tal como llega del buzón y
- * sale lo que esa persona escribió de nuevo: sin historial citado, sin firma ni enlaces de redes. Una reacción de Gmail se vuelve
- * reacción sobre el mensaje, y quien aparece por primera vez en copia sale en `added`.
+ * Lo que alguien escribió en un correo (CH140, docs/CORREO.md › Hilos como chat). Entra tal como llega del buzón y sale lo nuevo: sin
+ * historial citado, sin firma ni enlaces de redes. Lo citado lo lee mail-quote.ts, y el hilo entero, mail-tree.ts.
  *
  * El texto lo escribe cualquiera de afuera: ninguna expresión puede releer el correo entero por cada renglón (nada de `\s*` sin
  * tope al empezar una línea), o abrirlo deja el servidor sin contestarle a nadie.
@@ -10,26 +9,35 @@ import { emailDomain, isPersonalDomain, mainDomain } from './mail-domains.ts';
 import { sameName, wordsOf } from './people.ts';
 
 export interface MailPerson { email: string; name: string | null }
-export interface RawMail<F = string> { id: string; at: string; from: MailPerson; to: MailPerson[]; cc: MailPerson[]; subject: string; body: string; files?: F[] }
-export interface MailBubble<F = string> {
-  id: string; at: string; from: MailPerson; to: MailPerson[]; cc: MailPerson[]; text: string; /** Se quitó algo: el correo completo se ve aparte. */ trimmed: boolean; files: F[];
-  reactions: { emoji: string; by: string }[]; added: MailPerson[]; /** Ya estaba en el hilo y ahora aparece con otra dirección (`personKey`). */ again?: MailPerson[];
-}
 
 /**
  * «El mié, 2 dic 2026 a la(s) 12:54, Fulano (correo)⏎escribió:» — Gmail parte la línea a los ~76 caracteres. Lleva la fecha al comienzo y
  * nada después de los dos puntos: «El cliente me escribió: necesita la factura» es lo que cuenta alguien.
  */
 const GMAIL_HEAD = /^[> \t]{0,20}(?:El|On|Le|Am|Il|Em)[ \t](?=[^\n]{0,60}\d)(?:(?!\n[> \t]{0,20}\n)[\s\S]){4,260}?(?:escribió|wrote|a écrit|schrieb|ha scritto|escreveu)[ \t]{0,5}:[ \t\u00a0*_]{0,5}$/m;
-const FORWARD = /^[> \t]{0,20}-{2,20}[ \t]{0,5}(?:Forwarded message|Mensaje reenviado)[ \t]{0,5}-{2,20}/im;
+const FORWARD = /^[> \t]{0,20}(?:[-=]{2,20}[ \t]{0,5}(?:Forwarded message|Mensaje reenviado)[ \t]{0,5}[-=]{2,20}|(?:Begin forwarded message|Inicio del mensaje reenviado)[ \t]{0,3}:)/im;
 const HEADS = [
   FORWARD,
   /^[> \t]{0,20}-{2,20}[ \t]{0,5}(?:Mensaje original|Original Message)[ \t]{0,5}-{2,20}/im,
   /^[ \t]{0,20}_{10,200}[ \t]{0,20}$/m,
-  /^[> \t]{0,20}\*?(?:De|From)[ \t]{0,3}:\*?.{1,400}\n[> \t]{0,20}\*?(?:Enviado|Enviado el|Sent|Fecha|Date)[ \t]{0,3}:/im,
+  /^[> \t]{0,20}\*?(?:De|From)[ \t]{0,3}:\*?.{1,400}\n(?:[> \t]{0,20}\n){0,2}[> \t]{0,20}\*?(?:Enviado|Enviado el|Sent|Fecha|Date)[ \t]{0,3}:/im,
+  // La fecha de tercera o cuarta (Apple): con el correo de quien lo manda, para no confundirlo con «De: Bogotá / Para: Cali / Fecha: …».
+  /^[> \t]{0,20}\*?(?:De|From)[ \t]{0,3}:[^\n]{0,200}@[^\n]{1,200}\n(?:[> \t]{0,20}\*?(?:Para|To|Cc|Asunto|Subject|Reply-To|Responder a)[ \t]{0,3}:[^\n]{0,600}\n){1,4}[> \t]{0,20}\*?(?:Enviado|Enviado el|Sent|Fecha|Date)[ \t]{0,3}:/im,
 ];
+/** Donde empieza lo citado: «… escribió:» (`said`, ese renglón) o el encabezado del correo que trae adentro. */
+export function quoteAt(text: string): { at: number; end: number; said: string | null } | null {
+  const g = GMAIL_HEAD.exec(text), o = HEADS.reduce<RegExpExecArray | null>((first, re) => { const m = re.exec(text); return m && (!first || m.index < first.index) ? m : first; }, null);
+  return g && (!o || g.index < o.index) ? { at: g.index, end: g.index + g[0].length, said: g[0] } : o && { at: o.index, end: o.index + o[0].length, said: null };
+}
+/** Alguien lo reenvía: lo dice el asunto («RV: …»; en «RE: RV: …» ya están contestando) o la raya que pone su buzón encima de lo reenviado. */
+export function isForward(subject: string, body = ''): boolean {
+  if (/^\s{0,20}(?:fwd?|rv|enc|reenv|tr|wg)\s{0,3}:/i.test(subject)) return true;
+  const m = FORWARD.exec(body);
+  return !!m && !m[0].includes('>') && quoteAt(body)?.at === m.index;
+}
 const SIGNATURE = /^-- ?$/m;
-const REACTION = /^\s{0,20}(\p{Extended_Pictographic}[\p{Emoji_Modifier}\u{FE0F}\u{200D}\p{Extended_Pictographic}]{0,12})\s{1,10}(\S.{0,200}?)\s{1,10}(?:reaccionó a través de|reacted via)\s{1,5}Gmail/su;
+/** Una reacción de Gmail llega como un correo más. */
+export const REACTION = /^\s{0,20}(\p{Extended_Pictographic}[\p{Emoji_Modifier}\u{FE0F}\u{200D}\p{Extended_Pictographic}]{0,12})\s{1,10}(\S.{0,200}?)\s{1,10}(?:reaccionó a través de|reacted via)\s{1,5}Gmail/su;
 const CLOSING = /^[ \t*_]{0,10}(?:(?:muchas |mil )?gracias y )?(?:(?:muchos |mis |un |reciban? un )?(?:(?:cordial|atento|afectuoso)(?:e?s)? )?saludos?(?: cordial(?:es)?| a tod[oa]s)?|slds|atte|cordialmente|atentamente|(?:un (?:fuerte |gran )?)?abrazos?|feliz (?:día|tarde|noche)|qued(?:o|amos) atent[oa]s?|best(?: regards)?|kind regards|regards|thanks and regards)[ \t*_.,!]{0,10}$/i;
 const CORDIAL = /cordial(?:es)? saludo|saludos? cordial/i;
 const HELLO = /^[ \t*_]{0,10}(?:hola|buen(?:[oa]s?)?|estimad[oa]s?|apreciad[oa]s?|respetad[oa]s?|querid[oa]s?|señor(?:a|es|as)?|dear|hi|hello|good)(?=[\s,.:;]|$)/i;
@@ -59,16 +67,10 @@ function ownPart(body: string): string {
   let rest = body.replace(/\r\n?/g, '\n'), done = false;
   const kept: string[] = [];
   for (let n = 0; n < 5; n++) {
-    const g = GMAIL_HEAD.exec(rest), other = HEADS.reduce((min, re) => Math.min(min, re.exec(rest)?.index ?? Infinity), Infinity);
-    if (g && g.index < other) {
-      kept.push(rest.slice(0, g.index));
-      const after = rest.slice(g.index + g[0].length), first = after.split('\n', 6).find((l) => l.trim());
-      if (!first?.trimStart().startsWith('>')) { done = true; break; }
-      rest = after; // Lo citado va marcado con «>»: lo que no lo lleve lo escribió esta persona.
-      continue;
-    }
-    kept.push(other < Infinity ? rest.slice(0, other) : rest); done = true;
-    break;
+    const q = quoteAt(rest), after = q?.said ? rest.slice(q.end) : '';
+    kept.push(q ? rest.slice(0, q.at) : rest);
+    if (!after.split('\n', 6).find((l) => l.trim())?.trimStart().startsWith('>')) { done = true; break; }
+    rest = after; // Lo citado va marcado con «>»: lo que no lo lleve lo escribió esta persona.
   }
   if (!done) kept.push(rest); // Citas dentro de citas: las de más adentro también van con «>», y debajo puede estar la respuesta.
   return kept.join('\n').split('\n').filter((l) => !l.trimStart().startsWith('>')).join('\n');
@@ -182,36 +184,8 @@ export function personKey(p: MailPerson): string {
   const name = p.name && !p.name.includes('@') ? p.name : p.email.split('@')[0]!.split('+')[0]!, words = wordsOf(name.slice(0, 200).replace(/\d+/g, ' ')).filter((w) => w.length > 1);
   return words.length > 1 && !words.some((w) => DESK.has(w)) ? [...words.join('')].sort().join('') : norm(p.email);
 }
-export function mailToChat<F = string>(mails: readonly RawMail<F>[]): MailBubble<F>[] {
-  const list = [...mails].sort((a, b) => a.at.localeCompare(b.at));
-  const seen = new Set<string>(), known = new Map<string, MailPerson>(), out: MailBubble<F>[] = [];
-  const late: { mail: RawMail<F>; emoji: string; by: string; quoted: string }[] = [];
-  for (const m of list) {
-    const people = [m.from, ...m.to, ...m.cc];
-    const fresh = seen.size ? people.filter((p, i) => !seen.has(norm(p.email)) && people.findIndex((x) => norm(x.email) === norm(p.email)) === i) : [];
-    const again = fresh.flatMap((p) => { const was = known.get(personKey(p)); return was ? [{ email: p.email, name: p.name ?? was.name }] : []; });
-    const added = fresh.filter((p) => norm(p.email) !== norm(m.from.email) && !known.has(personKey(p)));
-    for (const p of people) { const k = personKey(p); seen.add(norm(p.email)); if (!known.get(k)?.name) known.set(k, p); }
-    const r = REACTION.exec(m.body.slice(0, 600));
-    if (r) { late.push({ mail: m, emoji: r[1]!, by: m.from.name ?? m.from.email, quoted: m.body.slice(r[0].length) }); continue; }
-    // Un reenvío sin comentario no trae nada propio: ahí lo reenviado es el mensaje.
-    const own = whatTheySaid(m.body, m.from.name), text = own || (FORWARD.test(m.body) ? m.body.trim() : '');
-    out.push({ id: m.id, at: m.at, from: m.from, to: m.to, cc: m.cc, text, trimmed: text.length < m.body.trim().length, files: m.files ?? [], reactions: [], added, ...(again.length ? { again } : {}) });
-  }
-  // La reacción cita el mensaje al que responde: el primer texto citado dice cuál es.
-  for (const r of late) {
-    const said = r.quoted.slice(0, 20_000).replace(/^[> \t]+/gm, '').replace(/<[^>]{0,400}>|\*/g, '').replace(/\s+/g, ' ');
-    let best: MailBubble<F> | null = null, where = Infinity;
-    for (const b of out) {
-      const key = b.text.replace(/\s+/g, ' ').slice(0, 36), i = key.length > 5 ? said.indexOf(key) : -1;
-      if (i >= 0 && i < where) { best = b; where = i; }
-    }
-    if (best) best.reactions.push({ emoji: r.emoji, by: r.by });
-    else out.push({ id: r.mail.id, at: r.mail.at, from: r.mail.from, to: r.mail.to, cc: r.mail.cc, text: r.emoji, trimmed: true, files: [], reactions: [], added: [] });
-  }
-  return out.sort((a, b) => a.at.localeCompare(b.at));
-}
-const lettersIn = (s: string) => s.slice(0, 400).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+/** Solo letras y números: para reconocer un mismo texto que cada buzón partió a su modo. */
+export const lettersIn = (s: string) => s.slice(0, 400).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
 interface Seen { email: string; at: string; snippet: string }
 /**
  * ¿El mismo correo, visto desde dos cuentas mías? Mismo remitente, con segundos de diferencia y el mismo texto: dos facturas distintas

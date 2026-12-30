@@ -1,7 +1,7 @@
 import { AttachmentsView } from './Attachments.tsx';
 import { MailLiveReply } from './MailLiveReply.tsx';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { cleanSnippet, cleanSubject, isMailer } from '@tiecoms/contracts';
+import { useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { cleanSnippet, cleanSubject, isMailer, pathTo } from '@tiecoms/contracts';
 import type { MailConnectionDTO, MailListItemDTO, MailMessageDTO, MailProvider, MessageDTO, SharedMailDTO, SharedMailCommentDTO, WaSharedItemDTO, AttachmentDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { errorText, locale, t } from '../i18n.ts';
@@ -11,8 +11,9 @@ import { MailPinButton, MailPinRows, mailPinItems } from './MailPins.tsx';
 /** Los pines al momento de abrir el menú (sin suscribirse). */
 const pinsNow = () => client.getState().data?.mailPins ?? [];
 import { navigate, queryParam } from '../router.ts';
-import { Avatar, Modal, conversationTitle, initials, orgById, personById, personColor } from '../ui.tsx';
-import { openDialog, quickTimes } from '../actions.tsx';
+import { Avatar, DialogBack, Modal, conversationTitle, initials, orgById, personById, personColor } from '../ui.tsx';
+import { openCard, openDialog, quickTimes } from '../actions.tsx';
+import { IssueDrawer } from '../later.tsx';
 import { mailParts, mailSnippet } from '../mail-text.ts';
 import { prepareMeetingProof, takeMeetingProof, clearMeetingProof } from '../meeting-oauth.ts';
 import { OAUTH_FROM, leaveTo, useOauthReturn } from '../oauth-return.ts';
@@ -20,13 +21,15 @@ import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
 import { GgConsentBanner } from './Assistant.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
-import { byThread, canMail, changed, loadBook, type MailRow } from '../canales.ts';
+import { byThread, canMail, changed, loadBook, loadThread, threadKey, useCanales, type MailRow, type ThreadRef } from '../canales.ts';
+import { notMe } from '../correo-ramas.ts';
 import { openWaDialog } from '../wa-privacy-ui.tsx';
-import { MailOrThread, ThreadInCard, ThreadPane } from './Canales.tsx';
+import { MailOrThread, ThreadInCard, ThreadPane, names, snip } from './Canales.tsx';
 import { MsAdmin } from './MsAdmin.tsx';
 import { FilesIn } from './Escribir.tsx';
+import { MailMeta } from './MailHead.tsx';
 import { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, openRemoteFile, type CardActions, type WaShared } from '../mail-bits.tsx';
-export { CommentsNoticeLine, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared };
+export { CommentsNoticeLine, MailMeta, ProviderIcon, WaIcon, cardQuote, type CardActions, type WaShared };
 import './MailReader.css';
 
 /**
@@ -284,7 +287,7 @@ export function MailBrowser({ connections, onPick, pickLabel, compact, inPane, o
                 <span className="grow" style={{ minWidth: 0 }}>
                   <span className="row" style={{ gap: 6 }}>{f.box !== 'inbox' && <DirBadge out={m.box === 'sent'} />}<b className="ellipsis grow">{m.box === 'sent' ? `${t('mail.toShort')} ${who(other)}` : from.length > 1 ? from.map((p) => who(p).split(' ')[0]).join(', ') : who(other)}{n > 1 && <span className="mail-many" title={t('ch.inList', { n })}>{n}</span>}</b><span className="small muted mail-date">{fmtDate(m.date)}</span></span>
                   <span className="ellipsis mail-subj" style={{ display: 'block' }}><Highlight text={m.subject || t('mail.noSubject')} q={f.q} /></span>
-                  <span className="small muted ellipsis" style={{ display: 'block' }}>{m.hasAttachments ? '📎 ' : ''}{lost ? t('ch.bouncedSome') : <Highlight text={f.q ? m.snippet : cleanSnippet(m.snippet)} q={f.q} />}</span>
+                  <span className="small muted ellipsis" style={{ display: 'block' }}>{m.hasAttachments ? '📎 ' : ''}{lost ? t('ch.bouncedSome') : <Highlight text={f.q ? m.snippet : snip(cleanSnippet(m.snippet))} q={f.q} />}</span>
                 </span>
               </button>
               {!compact && !inPane && <PinToGrid payload={{ kind: 'mail', provider: provider!, id: m.id, subject: m.subject, from: who(other) }} name={m.subject || t('mail.noSubject')} />}
@@ -327,8 +330,8 @@ function MailPreview({ provider, item, pickLabel, pin, onPick, onClose }: { prov
   }, [item.id]);
   return (
     <Modal title={cleanSubject(item.subject) || t('mail.noSubject')} onClose={onClose} className="mail-open">
-      <MailOrThread r={item.threadId ? { provider, id: item.threadId } : null}>
-      <MailMeta from={item.from} to={m?.to ?? item.to} cc={m?.cc ?? []} date={item.date} provider={provider} />
+      <MailOrThread mail={item.id} r={item.threadId ? { provider, id: item.threadId } : null}>
+      <MailMeta from={item.from} to={m?.to ?? item.to} cc={m?.cc ?? []} date={item.date} provider={provider} about={item.threadId ? { provider, id: item.threadId } : null} />
       {error && <div className="error">{error}</div>}
       {html && !asText ? <MailHtml html={html} maxHeight={560} /> : <div className="mail-body" aria-busy={!m || html === undefined}>{m ? m.body || t('mail.noBody') : t('common.loading')}</div>}
       {html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
@@ -337,25 +340,6 @@ function MailPreview({ provider, item, pickLabel, pin, onPick, onClose }: { prov
       </MailOrThread>
       <div className="modal-actions"><button className="btn ghost" onClick={onClose}>{t('common.close')}</button>{pin && <PinToGrid payload={pin} name={item.subject || t('mail.noSubject')} className="is-lg" />}<button className="btn primary" onClick={onPick}>{pickLabel}</button></div>
     </Modal>
-  );
-}
-
-export function MailMeta({ from, to, cc, bcc = [], date, provider }: { from: SharedMailDTO['from']; to: SharedMailDTO['to']; cc: SharedMailDTO['cc']; /** Solo en los que mandé yo. */ bcc?: SharedMailDTO['cc']; date: string | null; provider: MailProvider | 'whatsapp' }) {
-  const list = (l: SharedMailDTO['to']) => l.map((a) => (a.name ? `${a.name} <${a.email}>` : a.email)).join(', ');
-  const sender = from ? (from.name ? `${from.name} <${from.email}>` : from.email) : '—';
-  return (
-    <div className="mail-meta-compact">
-      <div className="mail-meta-sender"><span className="muted">{t('mail.meta.from')}</span> <span className="mail-sender-address" title={sender}>{sender}</span></div>
-      <div className="mail-meta-date small muted">{date && <time dateTime={date}>{new Date(date).toLocaleString(locale(), { dateStyle: 'medium', timeStyle: 'short' })}</time>}<span><SrcIcon provider={provider} size={12} /> {LABEL[provider]}</span></div>
-      {to.length + cc.length + bcc.length > 0 && <details className="mail-recipients">
-        <summary>{[to.length ? `${t('mail.meta.to')} ${to.length}` : '', cc.length ? `CC ${cc.length}` : '', bcc.length ? `${t('ch.bcc').toUpperCase()} ${bcc.length}` : ''].filter(Boolean).join(' · ')}</summary>
-        <dl className="mail-meta">
-          {!!to.length && <><dt>{t('mail.meta.to')}</dt><dd>{list(to)}</dd></>}
-          {!!cc.length && <><dt>CC</dt><dd>{list(cc)}</dd></>}
-          {!!bcc.length && <><dt>{t('ch.bcc').toUpperCase()}</dt><dd>{list(bcc)}</dd></>}
-        </dl>
-      </details>}
-    </div>
   );
 }
 
@@ -395,6 +379,16 @@ const shareLabel = (d: NonNullable<ReturnType<typeof client.getState>['data']>, 
   return picked.length > 1 ? t('mail.shareInMany', { n: picked.length }) : t('mail.share');
 };
 
+/** Lo que verán en el chat. De un hilo que se abrió en varios se dice además qué de lo hablado aparte va con ese correo y qué no, con las mismas reglas del servidor (`pathTo`). */
+function ThreadSees({ r, id }: { r: ThreadRef; id: string }) {
+  const th = useCanales((s) => s.threads[threadKey(r)]?.data);
+  useEffect(() => { void loadThread(r); }, [threadKey(r)]);
+  const [, ...asides] = th?.circles ?? [];
+  if (!th || !asides.length) return <p className="hint">{t('ch.threadSees')}</p>;
+  const goes = new Set(pathTo(th.items, new Map(asides.map((c) => [c.id!, c.of])), id));
+  const [yes, no] = [true, false].map((x) => names(notMe(th, asides.filter((c) => goes.has(c.id!) === x).flatMap((c) => c.people)), th.people));
+  return <p className="hint">{t('ch.threadSeesAll')}{yes && <> <b>{t('ch.sharesApart', { names: yes })}</b></>}{no && ` ${t('ch.sharesMain', { names: no })}`}</p>;
+}
 export function ShareStep({ provider, item, conversationId, whole: all, onDone, onBack }: { provider: MailProvider; item: MailListItemDTO; conversationId?: string; /** Se llega desde el hilo entero: no se pregunta cuánto llevar. */ whole?: boolean; onDone: (convId: string) => void; onBack: () => void }) {
   const d = useClient((s) => s.data)!;
   const [picked, setPicked] = useState<string[]>(conversationId ? [conversationId] : []);
@@ -419,7 +413,7 @@ export function ShareStep({ provider, item, conversationId, whole: all, onDone, 
       {!all && item.threadId && <div className="ch-seg" role="radiogroup">
         {[false, true].map((x) => <button key={String(x)} type="button" role="radio" aria-checked={whole === x} className={whole === x ? 'is-on' : ''} onClick={() => setWhole(x)}>{t(x ? 'ch.untilHere' : 'ch.justThis')}</button>)}
       </div>}
-      {whole && <p className="hint">{t('ch.threadSees')}</p>}
+      {whole && item.threadId && <ThreadSees r={{ provider, id: item.threadId }} id={item.id} />}
       <ChatPicker picked={picked} setPicked={setPicked} />
       <textarea className="input" rows={3} maxLength={4000} placeholder={t('mail.commentPh')} value={comment} onChange={(e) => setComment(e.target.value)} />
       <WhoSees picked={picked} />
@@ -462,7 +456,7 @@ function MailOriginal({ provider, id, subject, onClose }: { provider: MailProvid
   const files = useMemo(() => (m?.attachments ?? []).flatMap((f, n) => (f.inline && html ? [] : [{ name: f.name, type: f.contentType, size: f.size, path: client.mailFilePath(provider, id, n) }])), [m, html]);
   return (
     <Modal title={m?.subject || subject || t('mail.noSubject')} onClose={onClose}>
-      {m && <MailMeta from={m.from} to={m.to} cc={m.cc} bcc={m.bcc} date={m.date} provider={provider} />}
+      {m && <MailMeta from={m.from} to={m.to} cc={m.cc} bcc={m.bcc} date={m.date} provider={provider} about={m.threadId ? { provider, id: m.threadId } : null} />}
       {error && <div className="error">{error}</div>}
       {!error && (html ? <MailHtml html={html} maxHeight={560} /> : <div className="mail-body" aria-busy={!m || html === undefined}>{m && html !== undefined ? <MailText text={m.body || t('mail.noBody')} /> : t('common.loading')}</div>)}
       {files.length > 0 && <FilesIn id={id} files={files} />}
@@ -831,50 +825,73 @@ export function MailSharedRow({ m, p, onIssue, actions }: { m: MessageDTO; p: { 
 
 // ---------- Panel del correo: leer, comentar, responder o programar ----------
 type DrawerMode = 'read' | 'comments' | 'reply';
-export const openMailDrawer = (id: string, mode: DrawerMode = 'read') => openDialog((close) => <MailDrawer id={id} mode={mode} onClose={close} />);
+/** Se abre como una ficha: lo que se abra desde el correo (una persona, su tarea) queda encima, y «‹» vuelve aquí. */
+export const openMailDrawer = (id: string, mode: DrawerMode = 'read') => openCard((close) => <MailDrawer id={id} mode={mode} onClose={close} />);
 
 function MailDrawer({ id, mode, onClose }: { id: string; mode: DrawerMode; onClose: () => void }) {
-  const d = useClient((s) => s.data)!;
+  const d = useClient((s) => s.data)!, back = useContext(DialogBack);
   const { email, missing } = useSharedMail(id);
-  const [tab, setTab] = useState<'comment' | 'reply'>(mode === 'reply' ? 'reply' : 'comment');
-  const [bodyOpen, setBodyOpen] = useState(mode === 'read');
+  // Para leer, abajo solo están los botones: el correo tiene todo el espacio y en el celular no salta el teclado.
+  const [tab, setTab] = useState<'comment' | 'reply' | null>(mode === 'reply' ? 'reply' : mode === 'comments' ? 'comment' : null);
+  const [note, setNote] = useState('');
+  /** La respuesta empezada sigue viva aunque se oculte: su texto, el CC y los adjuntos escogidos. */
+  const [began, setBegan] = useState(mode === 'reply'), reply = () => { setBegan(true); setTab('reply'); };
+  // Siempre entero; solo si se vino a leer los comentarios sale recortado, para llegar a ellos de una.
+  const [bodyOpen, setBodyOpen] = useState(mode !== 'comments');
   const [orig, setOrig] = useState<string | null>(null);
   const [origBusy, setOrigBusy] = useState(false);
   const [asText, setAsText] = useState(false);
+  /** El asunto ya salió por arriba: pasa a la barra. */
+  const [past, setPast] = useState(false);
   const html = useMailHtml(id, !!email && email.provider !== 'whatsapp');
-  const commentsRef = useRef<HTMLDivElement>(null);
+  const box = useRef<HTMLElement>(null), page = useRef<HTMLDivElement>(null), title = useRef<HTMLHeadingElement>(null), commentsRef = useRef<HTMLDivElement>(null);
   // La tarjeta llega sin cuerpo: se pide al abrir el panel.
   useEffect(() => { if (email && !email.full) client.loadSharedMailFull(id).catch(() => {}); }, [id, !!email, email?.full]);
   const showOriginal = async () => {
     setOrigBusy(true);
     try { setOrig((await client.mailOriginal(id)).body); setBodyOpen(true); } catch (e) { toast(errorText(e)); } finally { setOrigBusy(false); }
   };
-  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
-  useEffect(() => { if (mode === 'comments') commentsRef.current?.scrollIntoView({ block: 'start' }); }, [!!email]);
-  const mine = email?.sharedBy === d.me.id;
+  // Con una ficha o un menú encima, Esc es de ellos.
+  useEffect(() => { const k = (e: KeyboardEvent) => { if (e.key === 'Escape' && !e.defaultPrevented && !box.current?.closest('[hidden]') && !document.querySelector('.ctx-menu')) (back ?? onClose)(); }; addEventListener('keydown', k); return () => removeEventListener('keydown', k); }, []);
+  // El foco entra al correo: se puede bajar con las flechas.
+  useEffect(() => { if (mode === 'comments') commentsRef.current?.scrollIntoView({ block: 'start' }); if (!box.current?.contains(document.activeElement)) page.current?.focus({ preventScroll: true }); }, [!!email]);
+  useEffect(() => { if (tab === 'reply') box.current?.querySelector<HTMLElement>('.mail-reply-text')?.focus({ preventScroll: true }); }, [tab]);
+  const mine = email?.sharedBy === d.me.id, isWa = email?.provider === 'whatsapp';
   const conv = email ? d.conversations.find((c) => c.id === email.conversationId) : null;
   const other = email ? (email.direction === 'out' ? email.to[0] : email.from) : null;
   const gmailLink = mine ? email?.webLink ?? null : null;
+  // Un WhatsApp se responde en WhatsApp: el API da 400 a /reply (docs/CORREO.md).
+  const canReply = mine && !isWa && !!conv?.canPost, due = canReply && email!.status === 'pending' && email!.direction === 'in';
+  const subject = email ? (isWa ? email.subject : cleanSubject(email.subject)) || t('mail.noSubject') : t('mail.title');
+  const kind = !email ? t('mail.title') : isWa ? 'WhatsApp' : email.thread ? t('ch.threadKind', { name: LABEL[email.provider] }) : t(email.direction === 'out' ? 'mail.kind.out' : 'mail.kind.in', { name: LABEL[email.provider] });
+  const long = !!email && (email.body.length > 400 || email.body.split('\n').length > 6);
+  const replyTo = t('mail.replyTo', { name: who(other).split(' ')[0] || '…' });
   return (
     <div className="drawer-shade" onClick={onClose}>
-      <aside className="mail-drawer" role="dialog" aria-label={email?.subject ?? t('mail.title')} onClick={(e) => e.stopPropagation()}>
+      <aside ref={box} className="mail-drawer" role="dialog" aria-label={subject} onClick={(e) => e.stopPropagation()}>
         <header className="mail-drawer-h">
-          {email && <span className={`src-ico ${email.provider === 'whatsapp' ? 'wa' : ''}`}><SrcIcon provider={email.provider} size={20} /></span>}
-          <b className="grow ellipsis">{email ? email.subject || t('mail.noSubject') : t('mail.title')}</b>
-          {gmailLink && <a className="btn small ghost" href={gmailLink} target="_blank" rel="noopener noreferrer">{t('mail.openIn', { name: LABEL[email!.provider] })} ↗</a>}
-          <button className="icon-btn" onClick={onClose} aria-label={t('common.close')}>×</button>
+          {back && <button type="button" className="icon-btn" onClick={back} aria-label={t('common.back')} title={t('common.back')}><Icon name="back" size={19} /></button>}
+          {email && <span className={`src-ico ${isWa ? 'wa' : ''}`}><SrcIcon provider={email.provider} size={20} /></span>}
+          <span className="grow ellipsis">{past ? <b>{subject}</b> : kind}</span>
+          {gmailLink && <a className="mail-act" href={gmailLink} target="_blank" rel="noopener noreferrer" aria-label={t('mail.openIn', { name: LABEL[email!.provider] })} title={t('mail.openIn', { name: LABEL[email!.provider] })}><span>{t('mail.openIn', { name: LABEL[email!.provider] })}</span><Icon name="open" size={16} /></a>}
+          <button type="button" className="icon-btn" onClick={onClose} aria-label={t('common.close')} title={t('common.close')}><Icon name="close" size={20} /></button>
         </header>
         {!email && <div className="hint" style={{ padding: 16 }}>{missing ? t('mail.unavailable') : t('common.loading')}</div>}
         {email && (
-          <div className="mail-drawer-b">
+          <div ref={page} className="mail-drawer-b" tabIndex={-1} onScroll={(e) => setPast(!!title.current && title.current.getBoundingClientRect().bottom < e.currentTarget.getBoundingClientRect().top)}>
             <NamedHere id={email.conversationId} />
-            <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}><MailStatus email={email} />{email.issueId && <span className="pill-state muted">◆ {t('mail.hasTask')}</span>}
-              {email.scheduledReply && <button className="btn small ghost" onClick={() => void client.cancelMailReply(email.id).then(() => toast(t('mail.scheduleCancelled'))).catch((e) => toast(errorText(e)))}>{t('mail.cancelSchedule')}</button>}</div>
-            <MailMeta from={email.from} to={email.to} cc={email.cc} date={email.sentAt} provider={email.provider} />
-            {html && !asText && !orig ? <MailHtml html={html} /> : <div className={`mail-body ${bodyOpen || orig ? '' : 'is-clamped'}`} aria-busy={!email.full}>{orig != null ? <MailText text={orig} /> : email.full ? (email.body ? <MailText text={email.body} /> : t('mail.noBody')) : `${mailSnippet(email.snippet)}…`}</div>}
+            <h2 ref={title} className="mail-subject">{subject}</h2>
+            <MailMeta from={email.from} to={email.to} cc={email.cc} date={email.sentAt} provider={email.provider} owner={{ email: email.accountEmail, id: email.sharedBy }} />
+            <div className="mail-acts">
+              {due ? <button type="button" className="mail-act is-due" onClick={reply}><Icon name="reply" size={16} />{t('mail.pending')}</button> : <MailStatus email={email} />}
+              {email.scheduledReply && <button type="button" className="mail-act" onClick={() => void client.cancelMailReply(email.id).then(() => toast(t('mail.scheduleCancelled'))).catch((e) => toast(errorText(e)))}>{t('mail.cancelSchedule')}</button>}
+              {email.issueId ? <button type="button" className="mail-act" onClick={() => openCard((close) => <IssueDrawer id={email.issueId!} onClose={close} />)}><Icon name="task" size={16} />{t('mail.seeTask')}</button>
+                : conv?.canPost && <button type="button" className="mail-act" onClick={() => openDialog((close) => <MailTaskDialog email={email} onClose={close} />)}><Icon name="task" size={16} />{t('mail.taskCreate')}</button>}
+            </div>
+            {html && !asText && !orig ? <MailHtml html={html} /> : <div className={`mail-body ${bodyOpen || orig || !long ? '' : 'is-clamped'}`} aria-busy={!email.full}>{orig != null ? <MailText text={orig} /> : email.full ? (email.body ? <MailText text={email.body} /> : t('mail.noBody')) : `${mailSnippet(email.snippet)}…`}</div>}
             <div className="row" style={{ gap: 12, flexWrap: 'wrap' }}>
               {html && !orig && <button className="link-btn" onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
-              {(!html || asText) && email.full && !orig && email.body.length > 400 && <button className="link-btn" onClick={() => setBodyOpen((v) => !v)}>{bodyOpen ? t('mail.less') : t('mail.moreBody')}</button>}
+              {(!html || asText) && email.full && !orig && long && mode === 'comments' && <button className="link-btn" onClick={() => setBodyOpen((v) => !v)}>{bodyOpen ? t('mail.less') : t('mail.moreBody')}</button>}
               {(!html || asText) && email.full && email.trimmed && !orig && <button className="link-btn" disabled={origBusy} onClick={() => void showOriginal()}>{origBusy ? t('common.loading') : t('mail.showHistory')}</button>}
               {orig && <button className="link-btn" onClick={() => setOrig(null)}>{t('mail.hideHistory')}</button>}
             </div>
@@ -890,18 +907,28 @@ function MailDrawer({ id, mode, onClose }: { id: string; mode: DrawerMode; onClo
                 ))}
               </>
             )}
-            <div ref={commentsRef} className="eyebrow" style={{ marginTop: 6 }}>{t('mail.thread')}{email.commentCount ? ` · ${email.commentCount}` : ''}</div>
-            <MailComments email={email} />
+            {(email.comment || email.commentCount > 0 || tab === 'comment') && <>
+              <div ref={commentsRef} className="eyebrow" style={{ marginTop: 6 }}>{t('comments.title')}{email.commentCount ? ` · ${email.commentCount}` : ''}</div>
+              <MailComments email={email} />
+            </>}
           </div>
         )}
         {email && conv?.canPost && (
-          <div className="mail-composer">
-            <div className="seg mail-seg" role="tablist">
-              <button className={tab === 'comment' ? 'on' : ''} onClick={() => setTab('comment')}>💬 {t('mail.toTeam')}</button>
-              {/* Un WhatsApp se responde en WhatsApp: el API da 400 a /reply (docs/CORREO.md). */}
-              {mine && email.provider !== 'whatsapp' && <button className={tab === 'reply' ? 'on' : ''} onClick={() => setTab('reply')}>✉ {t('mail.replyTo', { name: who(other).split(' ')[0] || '…' })}</button>}
-            </div>
-            {tab === 'comment' || email.provider === 'whatsapp' ? <CommentBox email={email} /> : <ReplyBox email={email} onSent={onClose} />}
+          <div className={`mail-composer ${tab ? '' : 'is-shut'}`}>
+            {tab ? (
+              <div className="row">
+                <div className="seg mail-seg grow" role="tablist">
+                  <button role="tab" aria-selected={tab === 'comment'} className={tab === 'comment' ? 'on' : ''} onClick={() => setTab('comment')}>{t('mail.toTeam')}</button>
+                  {canReply && <button role="tab" aria-selected={tab === 'reply'} className={tab === 'reply' ? 'on' : ''} onClick={reply}>{replyTo}</button>}
+                </div>
+                <button type="button" className="icon-btn" onClick={() => setTab(null)} aria-label={t('wa.hide')} title={t('wa.hide')}><Icon name="down" size={18} /></button>
+              </div>
+            ) : <>
+              {canReply && <button type="button" className={`btn ${due ? 'primary' : ''}`} onClick={reply}><Icon name="reply" size={18} /><span className="ellipsis">{replyTo}</span></button>}
+              <button type="button" className="btn" onClick={() => setTab('comment')}><Icon name="people" size={18} /><span className="ellipsis">{t('mail.toTeam')}</span></button>
+            </>}
+            {canReply && began && <div className="mail-replying" hidden={tab !== 'reply'}><ReplyBox email={email} onSent={onClose} /></div>}
+            {tab === 'comment' && <CommentBox email={email} text={note} setText={setNote} />}
           </div>
         )}
       </aside>
@@ -934,8 +961,8 @@ function MailComments({ email }: { email: SharedMailDTO }) {
   );
 }
 
-function CommentBox({ email }: { email: SharedMailDTO }) {
-  const [text, setText] = useState('');
+/** Lo escrito vive en el panel: no se pierde al pasar a responder ni al ocultar la caja. */
+function CommentBox({ email, text, setText }: { email: SharedMailDTO; text: string; setText: (v: string) => void }) {
   const [busy, setBusy] = useState(false);
   const send = async () => {
     const body = text.trim(); if (!body || busy) return;

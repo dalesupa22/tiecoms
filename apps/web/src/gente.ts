@@ -152,7 +152,7 @@ export function gather(d: Dir, place: { people: readonly string[]; chats: readon
     if (w.said) says(f, { via: 'whatsapp', at: w.said.at, text: w.said.text, where: w.said.group, talk: { accountId: w.said.accountId, jid: w.said.jid } });
   };
   const waiting = new Map<string, MailThreadDTO[]>();
-  for (const th of got.mail?.threads ?? []) if (th.owed && th.last.from) waiting.set(th.last.from.email, [...(waiting.get(th.last.from.email) ?? []), th]);
+  for (const th of got.mail?.threads ?? []) { const from = th.owed && (th.ask ?? th.last).from; if (from) waiting.set(from.email, [...(waiting.get(from.email) ?? []), th]); }
   const viaMail = (m: MailPersonDTO) => {
     const firm = firmOfMail(d, m.email), key = lead.get(`m:${m.email}`) ?? `m:${m.email}`;
     const f = (m.personId && person(m.personId)) || byKey.get(key) || namesake(m.name, m.ours) || nameless(m.name, m.email, m.ours) || add({ key, name: m.name ?? m.email, firm, ours: m.ours });
@@ -160,7 +160,7 @@ export function gather(d: Dir, place: { people: readonly string[]; chats: readon
     f.firm ??= firm;
     if (m.name && f.name.includes('@')) f.name = m.name;
     if (m.said) says(f, { via: 'mail', at: m.said.at, text: m.said.snippet, where: cleanSubject(m.said.subject), thread: { provider: m.said.provider, id: m.said.threadId } });
-    for (const th of waiting.get(m.email) ?? []) { const thread = { provider: th.provider, id: th.id }; f.owed.push({ via: 'mail', at: th.last.at, text: th.last.snippet, where: cleanSubject(th.subject), thread, due: { via: 'mail', at: th.last.at, thread } }); }
+    for (const th of waiting.get(m.email) ?? []) { const thread = { provider: th.provider, id: th.id }, { at, snippet } = th.ask ?? th.last; f.owed.push({ via: 'mail', at, text: snippet, where: cleanSubject(th.subject), thread, due: { via: 'mail', at, thread } }); }
   };
   /**
    * El correo solo llega si Microsoft confirma que es de esa organización: con él se sabe quién es. Sin él, el nombre lo pudo escribir

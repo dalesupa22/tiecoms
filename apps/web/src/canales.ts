@@ -4,11 +4,12 @@
  * al chat si no lo llevo yo. Un chat de Teams llega con la misma forma que uno de WhatsApp, con la cuenta «teams» (`isTeams`).
  * No se guarda en el equipo. Un chat con bloqueo de WhatsApp desaparece de aquí en el momento en que se bloquea.
  */
-import type { AroundQuery, AttachmentDTO, BootstrapDTO, ConversationDTO, LeftMarkDTO, LeftWho, MailAddressDTO, MailAroundDTO, MailBookDTO, MailListItemDTO, MailPerson, MailProvider, MailSign, MailThreadDTO, MailThreadFullDTO, MailThreadItemDTO, MailThreadListDTO, MessageDTO, PersonSaidDTO, SaidDTO, TeamsAroundDTO, WaAroundDTO, WaBookDTO, WaMessageDTO, WaNumberDTO, WaTalkDTO, WaWithDTO } from '@tiecoms/contracts';
+import type { AroundQuery, AttachmentDTO, BootstrapDTO, ConversationDTO, LeftMarkDTO, LeftWho, MailAddressDTO, MailAroundDTO, MailBookDTO, MailListItemDTO, MailPerson, MailProvider, MailSign, MailThreadDTO, MailThreadFullDTO, MailThreadItemDTO, MailThreadListDTO, MessageDTO, PersonSaidDTO, QuotedMail, SaidDTO, TeamsAroundDTO, WaAroundDTO, WaBookDTO, WaMessageDTO, WaNumberDTO, WaTalkDTO, WaWithDTO } from '@tiecoms/contracts';
 import { TEAMS, bouncedIn, cleanSubject, emailDomain, isMailer, leftKeys, mainDomain, personKey, reSubject, sameMail, waSame, wordsOf } from '@tiecoms/contracts';
 import { client } from './app-client.ts';
 import { canales, humans, isTeams, listKey, loadBook, loadOne, loadTeamsBook, loadWaBook, now, put, steady, talkKey, threadKey, type Kinds, type Maybe, type Loaded, type State, type Talk, type TalkRef, type ThreadRef, type Where } from './canales-base.ts';
 import type { Addr } from './correo-nuevo.ts';
+import { apartIn, asksIn, notMe, owedIs } from './correo-ramas.ts';
 import { firmOfMail, signOf, type Firm } from './gente.ts';
 import { holding as leaving } from './leaving.ts';
 
@@ -136,9 +137,12 @@ const local = new Map<string, Blob>();
 const old = <T,>(all: Record<string, Loaded<T>>, which: (d: T) => boolean = () => true) => Object.fromEntries(Object.entries(all).map(([k, v]) => [k, !v.data || which(v.data) ? { ...v, at: 0 } : v]));
 /** El renglón de un hilo recién abierto: si adentro hay algo más nuevo (lo que acabo de contestar), la lista también lo dice. */
 export function rowOf(row: MailThreadDTO, th: MailThreadFullDTO): MailThreadDTO {
-  const i = th.items.at(-1);
-  if (!i || i.at <= row.last.at) return row.owed === th.owed ? row : { ...row, owed: th.owed };
-  return { ...row, owed: th.owed, mails: th.mails, unread: row.unread && !i.mine, last: { from: i.from, mine: i.mine, ours: i.ours, at: i.at, snippet: i.text.replace(/\s+/g, ' ').trim().slice(0, 200) } };
+  // Con apartes, el renglón es de los que tocan en esa lista: lo que le reenvié a otra persona no es lo último que hablé con esta.
+  const here = th.circles && (row.here ?? [null]), i = th.items.findLast((x) => !here || here.includes(x.aside ?? null)), said = (x: MailThreadItemDTO) => squash(x.text).slice(0, 200);
+  const last = i && i.at > row.last.at ? { from: i.from, mine: i.mine, ours: i.ours, at: i.at, snippet: said(i) } : row.last, waits = here && asksIn(th, here)[0]?.item, owed = here ? !!waits : th.owed, ask = waits && waits.at !== last.at ? { from: waits.from, snippet: said(waits), at: waits.at } : undefined;
+  if (last === row.last && row.owed === owed && row.ask?.at === ask?.at) return row;
+  const { ask: _was, ...x } = row;
+  return { ...x, owed, ...(ask ? { ask } : {}), ...(last === row.last ? {} : { mails: th.mails, unread: row.unread && !last.mine, last }) };
 }
 
 // ---------- Lo que va saliendo ----------
@@ -150,6 +154,7 @@ export interface Staged { key: string; name: string; type: string; size: number;
  */
 export interface Going {
   key: string; /** Dónde: la clave del hilo o del chat. */ place: string; at: string; text: string; files: readonly Staged[]; /** Copia oculta: nada más la veo yo. */ bcc?: readonly MailAddressDTO[];
+  /** En un hilo: en cuál aparte (vacío, uno que empieza con esto) y a quiénes, si no va para todos. */ aside?: string; only?: readonly MailAddressDTO[];
   state: 'sending' | 'sent' | 'queued' | 'failed'; /** Cuánto ha subido, de 0 a 1. */ part?: number; error?: unknown;
   /** Cuál quedó siendo, si lo dijeron. Si no, es el mío que no estaba (`had`). */
   real?: string; had: ReadonlySet<string>;
@@ -182,7 +187,7 @@ export const forget = (key: string) => put({ going: now().going.filter((g) => g.
  * Manda algo y lo va mostrando. `run` dice cuál quedó siendo, si se sabe. `lost`: no salió; si devuelve `true` vuelve a la caja en vez de
  * quedarse ahí (antes de reintentar hay que mirar algo).
  */
-export function goOut(x: Pick<Going, 'place' | 'text' | 'files' | 'bcc' | 'edit' | 'look'>, run: (part: (p: number) => void) => Promise<{ id?: string; queued?: boolean } | void>, on: { done: () => void; lost: (e: unknown) => boolean }) {
+export function goOut(x: Pick<Going, 'place' | 'text' | 'files' | 'bcc' | 'aside' | 'only' | 'edit' | 'look'>, run: (part: (p: number) => void) => Promise<{ id?: string; queued?: boolean } | void>, on: { done: () => void; lost: (e: unknown) => boolean }) {
   const key = `go${++goNo}`, keep = (p: Partial<Going>) => put({ going: now().going.map((g) => (g.key === key ? { ...g, ...p } : g)) });
   const go = async () => {
     keep({ state: 'sending', error: undefined, part: undefined, at: new Date().toISOString(), had: new Set(mineAt(x.place).map((m) => m.id)) });
@@ -201,7 +206,7 @@ export function withGoing(rows: readonly MailThreadDTO[], going: readonly Going[
   return rows.map((th): ThreadLine => {
     const g = going.findLast((x) => x.place === threadKey(th)), bad = g?.state === 'failed';
     // Escribieron después de lo que no salió: el renglón es de ellos, y sigue diciendo que falta lo mío.
-    if (!g || (bad && g.at < th.last.at)) return bad ? { ...th, going: 'failed' } : th;
+    if (!g || (th.here && g.aside && !th.here.includes(g.aside)) || (bad && g.at < th.last.at)) return bad ? { ...th, going: 'failed' } : th;
     return { ...th, going: g.state, owed: bad && th.owed, last: { ...th.last, mine: true, ours: true, at: g.at > th.last.at ? g.at : th.last.at, snippet: g.text || g.files.map((f) => f.name).join(', ') } };
   }).sort(newest);
 }
@@ -332,7 +337,7 @@ function flag(x: Due, on: boolean) {
   const s = now();
   if (x.via === 'mail') {
     const key = threadKey(x.thread), fix = <T extends { threads: MailThreadDTO[] }>(d: T): T => (d.threads.some((t) => threadKey(t) === key && t.owed !== on) ? { ...d, threads: d.threads.map((t) => (threadKey(t) === key ? { ...t, owed: on } : t)) } : d);
-    return put({ lists: each(s.lists, fix), mailAround: each(s.mailAround, fix), threads: each(s.threads, (t) => (threadKey(t) === key && t.owed !== on ? { ...t, owed: on } : t)) });
+    return put({ lists: each(s.lists, fix), mailAround: each(s.mailAround, fix), threads: each(s.threads, (t) => (threadKey(t) === key && t.owed !== on ? owedIs(t, on) : t)) });
   }
   if (x.via === 'chaggu') return put({ said: each(s.said, (l) => (l.some((p) => p.personId === x.personId) ? l.map((p) => (p.personId === x.personId ? { ...p, owed: on ? x.owed : null } : p)) : l)) });
   const key = talkKey(x.talk), fix = <T extends { chats: WaTalkDTO[] }>(d: T): T => (d.chats.some((t) => talkKey(t) === key && (on || t.owed)) ? { ...d, chats: d.chats.map((t) => (talkKey(t) === key ? { ...t, owed: on ? x.owed : null } : t)) } : d);
@@ -411,7 +416,9 @@ export interface Item {
   bcc?: readonly MailAddressDTO[];
   /** Va saliendo por otro canal, o no salió. */
   going?: Going;
-  /** Venía hablando con más gente y esto me lo mandó solo a mí. */ alone?: boolean;
+  /** De un hilo que se abrió en varios (correo-ramas.ts): en cuál aparte va, y a quiénes les llegó además de quien lo escribió y de mí. */ aside?: string; only?: readonly MailAddressDTO[];
+  /** Desde este correo siguen sin ellos. */ left?: readonly MailAddressDTO[]; /** El correo del hilo al que contesta. */ re?: string;
+  /** Lo que trae adentro: el correo que reenvía (`fwd`) o lo que venían hablando antes de que me llegara. */ quoted?: readonly QuotedMail[]; fwd?: boolean;
   /** El aviso de que un correo no llegó, y a qué direcciones (vacío: no se sabe). */
   failed?: string[];
   thread?: ThreadRef & { subject: string; lastId: string }; talk?: TalkRef & { name: string; isGroup: boolean };
@@ -425,7 +432,7 @@ export interface Item {
 }
 /** Lo que va saliendo de un sitio, como si ya estuviera. */
 export const goingItems = (going: readonly Going[], place: string, me: { id: string; name: string }, of: Pick<Item, 'channel' | 'thread' | 'talk'>): Item[] => going.flatMap((g) => (g.place !== place ? [] : [{
-  id: g.key, at: g.at, mine: true, ours: true, author: { key: me.id, name: me.name, personId: me.id }, text: g.text, files: g.files.map((f) => ({ name: f.name, type: f.type, size: f.size, path: null, blob: f.blob })), reactions: [], bcc: g.bcc, going: g, ...of }]));
+  id: g.key, at: g.at, mine: true, ours: true, author: { key: me.id, name: me.name, personId: me.id }, text: g.text, files: g.files.map((f) => ({ name: f.name, type: f.type, size: f.size, path: null, blob: f.blob })), reactions: [], bcc: g.bcc, going: g, ...(g.aside === undefined ? {} : { aside: g.aside || g.key, only: g.only }), ...of }]));
 export interface Attendee { key: string; name: string; personId?: string; /** Más de una: es quien aparece con dos direcciones. */ emails: string[]; firm: Firm | null; mine: boolean }
 /** `ends`: en qué terminan los dominios de esa empresa. Con más de uno se dicen: «Andina .co .pe». Sin `name`, no se sabe de qué empresa son. */
 export interface Side { /** Dónde se ve a toda su gente (`peoplePath`). null: son los míos, o no se sabe de qué empresa. */ key: string | null; name: string; mine: boolean; ends: string[]; list: Attendee[] }
@@ -453,17 +460,17 @@ export interface Part {
   /** Cuántas veces ha escrito, y la última. */ wrote: number; last: string | null; /** Siempre en copia: ni le han escrito ni ha escrito. */ copied: boolean;
   /** No venía desde el comienzo: quién le sumó (null: yo) y cuándo. */ added: { by: MailPerson | null; at: string } | null;
   /** Ahora aparece con una dirección de otro dominio: puede ser que cambió de empresa, o que no es quien dice. */ moved: { email: string; at: string } | null;
-  /** Lo que se conteste ahora no le llega. */ out: boolean; sign: MailSign | null;
+  /** Lo que se les conteste a todos no le llega: ya no está, o solo está en un aparte (`apart`). */ out: boolean; apart: boolean; sign: MailSign | null;
 }
 const domainOf = (email: string) => mainDomain(emailDomain(email));
-export function partOf(t: Pick<MailThreadFullDTO, 'items' | 'reply' | 'cut' | 'signs'>, emails: readonly string[]): Part {
+export function partOf(t: Pick<MailThreadFullDTO, 'items' | 'reply' | 'cut' | 'signs' | 'circles'>, emails: readonly string[]): Part {
   const is = (p: MailPerson) => emails.includes(p.email), wrote = t.items.filter((i) => is(i.from)), turn = t.items.findLast((i) => i.again?.some(is)), now = turn?.again!.find(is)!.email;
   // De un hilo cortado no se sabe quién estaba antes.
-  const came = t.cut ? undefined : t.items.find((i) => i.added.some(is));
+  const came = t.cut ? undefined : t.items.find((i) => i.added.some(is)), reply = t.circles ? t.circles[0]!.reply : t.reply, side = apartIn(t), apart = emails.every((e) => side.has(e));
   return {
     wrote: wrote.length, last: wrote.at(-1)?.at ?? null, copied: !wrote.length && !t.items.some((i) => i.to.some(is)) && t.items.some((i) => i.cc.some(is)),
     added: came ? { by: came.mine ? null : came.from, at: came.at } : null, moved: now && emails.length > 1 && emails.every((e) => e === now || domainOf(e) !== domainOf(now)) ? { email: now, at: turn!.at } : null,
-    out: t.items.length > 1 && !!t.reply && ![...t.reply.to, ...t.reply.cc].some(is), sign: signOf(t.signs, emails),
+    out: !apart && t.items.length > 1 && !!reply && ![...reply.to, ...reply.cc].some(is), apart, sign: signOf(t.signs, emails),
   };
 }
 /** Las firmas de los hilos que ya se abrieron: de ahí sale el cargo de quien no está en chaggu. De dos, la del más reciente. */
@@ -471,25 +478,16 @@ export function signsRead(threads: Record<string, Loaded<MailThreadFullDTO>>): R
   const end = (t: MailThreadFullDTO) => t.items.at(-1)?.at ?? '', all = Object.values(threads).flatMap((x) => (x.data?.signs ? [x.data] : [])).sort((a, b) => end(a).localeCompare(end(b)));
   return Object.assign({}, ...all.map((t) => t.signs));
 }
-/** De los que no son míos, cuáles me llegaron solo a mí habiendo más gente en el hilo: contestar a todos ahí sería un error. */
-function aloneIn(t: MailThreadFullDTO): Set<string> {
-  const others = new Set(t.people.map((p) => p.email)), seen = new Set<string>(), out = new Set<string>();
-  for (const i of t.items) {
-    const to = [...i.to, ...i.cc], more = [...seen].some((e) => e !== i.from.email);
-    if (more && !i.mine && to.length && !to.some((p) => others.has(p.email) && p.email !== i.from.email)) out.add(i.id);
-    for (const p of [i.from, ...to]) if (others.has(p.email)) seen.add(p.email);
-  }
-  return out;
-}
 export function mailItems(t: MailThreadFullDTO, book: MailBookDTO | null, d: Pick<BootstrapDTO, 'me' | 'organizations'>): Item[] {
-  const firms = new Map<string, string | undefined>(), from = (email: string) => { if (!firms.has(email)) firms.set(email, firmOfMail(d, email)?.name); return firms.get(email); }, alone = aloneIn(t);
+  const firms = new Map<string, string | undefined>(), from = (email: string) => { if (!firms.has(email)) firms.set(email, firmOfMail(d, email)?.name); return firms.get(email); }, who = new Map((t.circles ?? []).map((c) => [c.id, c.people]));
   return t.items.map((i): Item => ({
-    id: i.id, channel: 'mail', at: i.at, mine: i.mine, ours: i.mine || i.ours, text: i.text, reactions: i.reactions, ...(isMailer(i.from.email) ? {} : { added: i.added, again: i.again }),
+    // Un reenvío sin nada escrito trae todo adentro: eso es lo que se lee.
+    id: i.id, channel: 'mail', at: i.at, mine: i.mine, ours: i.mine || i.ours, text: i.bare ? '' : i.text, reactions: i.reactions, ...(isMailer(i.from.email) ? {} : { added: i.added, again: i.again }),
     ...(isMailer(i.from.email) ? { failed: bouncedIn(i.from.email, i.text) } : {}),
     author: i.mine ? { key: i.from.email, name: d.me.name, personId: d.me.id } : { key: i.from.email, name: i.from.name ?? i.from.email, personId: personOf(book, i.from.email), ...(i.ours ? {} : { from: from(i.from.email) }) },
     // Lo que acabo de mandar todavía no está en el buzón: se ve el archivo de aquí.
     files: i.files.map((f, k) => { const blob = i.id === t.id ? local.get(`${t.id}/${f.name}/${f.size}`) : undefined; return { name: f.name, type: f.contentType, size: f.size, path: blob ? null : client.mailFilePath(t.provider, i.id, f.n ?? k), ...(blob ? { blob } : {}) }; }),
-    ...(i.bcc?.length ? { bcc: i.bcc } : {}), ...(alone.has(i.id) ? { alone: true } : {}),
+    ...(i.bcc?.length ? { bcc: i.bcc } : {}), ...(i.aside ? { aside: i.aside, only: notMe(t, who.get(i.aside) ?? []).filter((p) => personKey(p) !== personKey(i.from)) } : {}), ...(i.left ? { left: i.left } : {}), ...(i.re ? { re: i.re } : {}), ...(i.quoted ? { quoted: i.quoted, fwd: !!i.fwd } : {}),
     thread: { provider: t.provider, id: t.id, subject: t.subject, lastId: t.lastId },
   }));
 }

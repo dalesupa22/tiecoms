@@ -24,7 +24,7 @@ import { copyText, menuProps, toast, type MenuItem } from '../menu.tsx';
 import { navigate, onScreen } from '../router.ts';
 import { Modal, conversationTitle, personById, previewText } from '../ui.tsx';
 import { captureWaPrivacy, guardWaMenu } from '../wa-privacy-ui.tsx';
-import { Failed, Oops, Owed, TeamsAgain, TeamsOops, ThreadRow, Tick, ago, firstName, flat, linkTalk, openInTeams, openWaApp, short, subjectOf, talkLast, talkSub, talkTitle, useList, useTeamsOf, useWaOf } from './Canales.tsx';
+import { Failed, Oops, Owed, TeamsAgain, TeamsOops, ThreadRow, Tick, ago, firstName, flat, linkTalk, openInTeams, openWaApp, short, snip, subjectOf, talkLast, talkSub, talkTitle, useList, useTeamsOf, useWaOf } from './Canales.tsx';
 import { AddressRow, FileTray, openPreview, takesFiles, useFiles, useKnownMails } from './Escribir.tsx';
 import { Line, Section, Some, under, type ActionItem } from './Info.tsx';
 import { openMailLink, openTalk, openThread } from '../later.tsx';
@@ -89,7 +89,7 @@ export function useHint(p: PersonDTO): Hint | null {
   return useMemo(() => {
     if (p.left) return null;
     const mine = new Set((book?.contacts ?? []).filter((c) => c.channel === 'mail' && c.personId === p.id).map((c) => c.address));
-    return hintOf([...(said ? [{ at: said.createdAt, text: saidText(said) }] : []), ...[...(w?.chats ?? []), ...(tm?.chats ?? [])].flatMap((x) => (x.heard ? [x.heard] : [])), ...(list?.threads ?? []).flatMap((th) => (th.last.from && mine.has(th.last.from.email) ? [{ at: th.last.at, text: th.last.snippet }] : []))],
+    return hintOf([...(said ? [{ at: said.createdAt, text: saidText(said) }] : []), ...[...(w?.chats ?? []), ...(tm?.chats ?? [])].flatMap((x) => (x.heard ? [x.heard] : [])), ...(list?.threads ?? []).flatMap((th) => (th.last.from && mine.has(th.last.from.email) ? [{ at: th.last.at, text: snip(th.last.snippet) }] : []))],
       (list?.bounced ?? []).filter((b) => mine.has(b.email)), marks && markOf(marks, { personId: p.id }));
   }, [p, said, w, tm, list, book, marks]);
 }
@@ -106,7 +106,7 @@ function Waiting({ p, onClose }: { p: PersonDTO; onClose: () => void }) {
     if (due && due.createdAt > gone && !asked.has(due.conversationId)) out.push({ key: due.messageId, icon: <ChagguIcon size={20} />, at: due.createdAt, text: saidText(due), where: 'chaggu', due: { via: 'chaggu', at: due.createdAt, personId: p.id, owed: due }, go: chat(due.conversationId) });
     for (const x of w?.chats ?? []) if (x.owed) out.push({ key: talkKey(x), icon: <WaIcon size={18} />, ...x.owed, where: 'WhatsApp', due: { via: 'whatsapp', at: x.owed.at, talk: x, owed: x.owed }, go: reply('whatsapp', x) });
     for (const x of tm?.chats ?? []) if (x.owed) out.push({ key: talkKey(x), icon: <TeamsIcon size={18} />, ...x.owed, where: 'Teams', due: { via: 'teams', at: x.owed.at, talk: x, owed: x.owed }, go: reply('teams', x) });
-    for (const th of list?.threads ?? []) if (th.owed) out.push({ key: threadKey(th), icon: <ProviderIcon provider={th.provider} size={18} />, at: th.last.at, text: th.last.snippet, where: subjectOf(th.subject), due: { via: 'mail', at: th.last.at, thread: th }, go: reply('mail', th) });
+    for (const th of list?.threads ?? []) if (th.owed) { const { at, snippet } = th.ask ?? th.last; out.push({ key: threadKey(th), icon: <ProviderIcon provider={th.provider} size={18} />, at, text: snip(snippet), where: subjectOf(th.subject), due: { via: 'mail', at, thread: th }, go: reply('mail', th) }); }
     return out.sort((a, b) => b.at.localeCompare(a.at));
   }, [d.conversations, w, tm, list, said, p.id, p.left]);
   if (!all.length) return null;

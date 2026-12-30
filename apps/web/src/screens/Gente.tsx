@@ -27,7 +27,7 @@ import { copyText, menuProps, toast, type MenuItem } from '../menu.tsx';
 import { navigate, peoplePath } from '../router.ts';
 import { Avatar, Modal, conversationTitle, faceById, goneFrom, orgById, personById } from '../ui.tsx';
 import { useInbox } from '../use-inbox.ts';
-import { Crowd, Failed, Oops, TalkPane, TeamsAgain, TeamsOops, ThreadPane, ToChaggu, ThreadRow, Tick, ago, factsOf, firstName, flat, movedText, openInTeams, openTheirPeople, openWaApp, resolve, stranger, subjectOf, talkLast } from './Canales.tsx';
+import { Crowd, Failed, Oops, TalkPane, TeamsAgain, TeamsOops, ThreadPane, ToChaggu, ThreadRow, Tick, ago, factsOf, firstName, flat, movedText, openInTeams, openTheirPeople, openWaApp, resolve, snip, stranger, subjectOf, talkLast } from './Canales.tsx';
 import { AddRow, Connect, DueRow, FromSign, Reach, askFor, openNewMail, saidText } from './CanalesFicha.tsx';
 import { Actions, Line, Section, Some } from './Info.tsx';
 import { useRowData } from './InboxList.tsx';
@@ -249,7 +249,7 @@ function Queue({ d, list, all: every }: { d: BootstrapDTO; list: ReturnType<type
           <button type="button" className="pp-due-main" onClick={() => answer(f, s)}>
             <span className="pp-due-top"><Avatar person={face(d, f)} org={null} size={38} /><span className="grow"><b className="ellipsis">{f.name}</b><span className="ellipsis">{f.role ?? f.firm?.name ?? t('pp.outside')}</span></span><span className="pp-when">{viaIcon(s.via, 15, s.thread?.provider)}{ago(s.at)}</span></span>
             {(s.where || more > 0) && <span className="pp-due-where">{s.where && <span className="ellipsis">{s.where}</span>}{more > 0 && <small>{t('pp.moreDue', { n: more })}</small>}</span>}
-            <span className="pp-due-text">{flat(s.text) || '…'}</span>
+            <span className="pp-due-text">{flat(snip(s.text)) || '…'}</span>
           </button>
           {s.due && <Tick list={dues(f)} name={firstName(f.name)} />}
         </article>))}</div>
@@ -349,7 +349,7 @@ function Tile({ d, f, place }: { d: BootstrapDTO; f: Folk; place: Place }) {
     <article className={`pp-tile ${out ? 'is-out' : ''}`} {...menuProps(menu)}>
       <button type="button" className="pp-face" aria-label={t('pp.profile', { name: f.name })} title={t('pp.profile', { name })} onClick={() => openFolk(f, place)}><Avatar person={face(d, f)} org={null} size={46} /></button>
       <button type="button" className="pp-name" title={t('co.write', { name })} onClick={() => writeTo(f, place)}><b>{f.name}</b><span>{role && <span className="ellipsis">{role}</span>}{s && <time className={owed ? 'is-owed' : ''} dateTime={s.at} title={owed ? t('ch.owed') : undefined}>{ago(s.at)}</time>}</span></button>
-      {s ? <button type="button" className="pp-said" title={t('pp.seeSaid')} onClick={() => goTo(f, s)}>{flat(s.text) || '…'}</button> : <span className="pp-said is-none">{t('pp.quiet')}</span>}
+      {s ? <button type="button" className="pp-said" title={t('pp.seeSaid')} onClick={() => goTo(f, s)}>{flat(snip(s.text)) || '…'}</button> : <span className="pp-said is-none">{t('pp.quiet')}</span>}
       <span className="pp-vias"><small className="ellipsis">{s && (s.where ? t('pp.in', { where: s.where }) : t('pp.toYou'))}</small>
         {out && <button type="button" className={`pp-invite ${sent ? 'is-sent' : ''}`} title={sent ? t('pp.sentAt', { when: ago(sent) }) : t('iv.title', { name })} onClick={() => inviteThem(f, place)}>{sent ? t('pp.sent') : t('pp.invite')}</button>}
         {VIAS.filter((v) => f.via.has(v)).map((v) => { const label = `${viaName(v)}: ${t('co.write', { name: f.name })}`; return <button key={v} type="button" className={`icon-btn ${s?.via === v ? 'is-last' : ''}`} aria-label={label} title={viaName(v)} onClick={() => through(f, v)}>{viaIcon(v, 16)}</button>; })}</span>

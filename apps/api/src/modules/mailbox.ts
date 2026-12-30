@@ -8,13 +8,14 @@ import type { z } from 'zod';
 import type {
   MailAddressDTO, MailAttachmentInfoDTO, MailConnectionDTO, MailListDTO, MailListItemDTO, MailListQuery, MailMessageDTO, MailProvider,
   ForwardSharedInput, MailReplyInput, MailTaskInput, MessageDTO, ShareMailInput, ShareWaInput, SharedMailCommentDTO, SharedMailDTO,
-  AttachmentDTO, MailThreadItemDTO, SharedThreadItemDTO, WaSharedItemDTO,
+  AttachmentDTO, MailThreadItemDTO, MailTree, RawMail, SharedThreadItemDTO, WaSharedItemDTO,
 } from '@tiecoms/contracts';
-import { MAX_MAIL_FILES, MAX_MAIL_FILES_BYTES, WA_SHARE_MAX_FILES, emailDomain, isMailer, isPersonalDomain, mailToChat, mainDomain, reSubject, withoutQuote } from '@tiecoms/contracts';
+import { MAX_MAIL_FILES, MAX_MAIL_FILES_BYTES, WA_SHARE_MAX_FILES, emailDomain, isMailer, isPersonalDomain, mainDomain, pathTo, quotedIn, reSubject, readThread, withoutQuote } from '@tiecoms/contracts';
 import { conversationAccess, ifAllowed } from '../access.ts';
 import { config } from '../config.ts';
 import { audit, pool, tx, type Db, type Tx } from '../db.ts';
 import { decodeWords, flat, htmlToText, parseAddress, safeHtml } from './mail-html.ts';
+import { byHeaders, byIndex, type Parent } from './mail-parents.ts';
 export { htmlToText, parseAddress };
 import { safeGet, sniffImage } from './link-preview.ts';
 import { ApiError, badRequest, forbidden, notFound } from '../errors.ts';
@@ -117,7 +118,8 @@ const encodeHeader = (v: string) => (/^[\x20-\x7e]*$/.test(v) && /[",<>@;:()[\]\
 
 // ---------- Proveedores ----------
 interface Tokens { access: string; refresh: string | null; expiresIn: number; email: string | null; scope: string }
-export interface Full extends MailMessageDTO { internetId: string | null; references: string | null; html?: string | null }
+/** `parent` y `orphan` (mail-parents.ts) solo vienen cuando se lee el hilo. */
+export interface Full extends MailMessageDTO, Partial<Parent> { internetId: string | null; references: string | null; html?: string | null }
 export interface OutFile { name: string; contentType: string; bytes: Buffer }
 interface ReplyOut { to: MailAddressDTO[]; cc: MailAddressDTO[]; bcc?: MailAddressDTO[]; subject: string; body: string; files: OutFile[] }
 /** A quién se busca: cada persona con sus direcciones. together: el hilo es de un grupo y deben aparecer al menos dos. */
@@ -125,6 +127,8 @@ export interface Who { people: string[][]; together: boolean }
 /** Un hilo en resumen. count = null: el proveedor no dice cuántos correos tiene sin abrirlo. */
 export interface ThreadHead {
   id: string; subject: string; count: number | null; people: MailAddressDTO[]; last: MailListItemDTO; unread: boolean;
+  /** Los correos que se conocen sin abrirlo, para saber cuáles van aparte. */
+  mails: (MailListItemDTO & { cc: MailAddressDTO[]; parent: string | null })[];
   /** Lo último que escribió cada quien. */
   says: { email: string; at: string; snippet: string }[];
   /** Publicidad, según el buzón, y nadie de aquí ha escrito en él. Solo lo dice Gmail. */
@@ -142,7 +146,8 @@ interface Provider {
   list(at: string, q: z.infer<typeof MailListQuery>): Promise<{ items: MailListItemDTO[]; nextPage: string | null }>;
   get(at: string, id: string): Promise<Full>;
   attachment(at: string, messageId: string, attachmentId: string): Promise<{ bytes: Buffer }>;
-  reply(at: string, original: { externalId: string; threadId: string | null; internetId: string | null; references: string | null }, out: ReplyOut): Promise<void>;
+  /** `quote`: lo que venían hablando, para quien entra ahora. Outlook lo pone solo. */
+  reply(at: string, original: { externalId: string; threadId: string | null; internetId: string | null; references: string | null; quote?: string }, out: ReplyOut): Promise<void>;
   /** Un correo nuevo (no una respuesta). Lo usa gg, siempre después de que la persona lo confirma (gg-actions.ts). threadId: en qué hilo quedó. */
   send(at: string, out: ReplyOut): Promise<{ threadId: string | null }>;
   /** Hilos donde aparece alguna de estas direcciones, o juntas de a dos (`pairs`), del más reciente al más antiguo. */
@@ -285,13 +290,14 @@ export const gmailWho = (who: Who) => `${whoQuery(who, (e) => `{from:${quoteQ(e)
 const kOr = (x: string[]) => (x.length === 1 ? x[0]! : `(${x.join(' OR ')})`);
 export const graphWho = (who: Who) => whoQuery(who, (e) => `participants:${e.replace(/["'\s()]/g, '')}`, kOr, (a, b) => `(${a} AND ${b})`);
 const G_GONE = ['DRAFT', 'TRASH', 'SPAM'];
-const G_HEAD = `format=metadata&${['From', 'To', 'Cc', 'Subject', 'Date'].map((h) => `metadataHeaders=${h}`).join('&')}&fields=${encodeURIComponent('id,messages(id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers,parts(filename)))')}`;
+const G_HEAD = `format=metadata&${['From', 'To', 'Cc', 'Subject', 'Date', 'Message-ID', 'In-Reply-To'].map((h) => `metadataHeaders=${h}`).join('&')}&fields=${encodeURIComponent('id,messages(id,threadId,labelIds,snippet,internalDate,payload(mimeType,headers,parts(filename)))')}`;
 const gHeadUrl = (id: string) => `/users/me/threads/${encodeURIComponent(id)}?${G_HEAD}`;
+const gKin = (m: any) => ({ id: m.id, internetId: gHeader(m.payload, 'Message-ID'), inReplyTo: gHeader(m.payload, 'In-Reply-To'), references: gHeader(m.payload, 'References') });
 function gHead(t: any): ThreadHead | null {
   const live = (t?.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l)));
   if (!live.length) return null;
-  const items = live.map((m: any) => ({ ...gItem(m), cc: parseAddressList(gHeader(m.payload, 'Cc')) }));
-  return { id: t.id, subject: items[0].subject, count: live.length, people: everyone(items), last: items.at(-1), unread: items.some((i: MailListItemDTO) => i.unread), says: saysOf(items),
+  const kin = byHeaders(live.map(gKin)), items: ThreadHead['mails'] = live.map((m: any) => ({ ...gItem(m), cc: parseAddressList(gHeader(m.payload, 'Cc')), parent: kin.get(m.id)!.parent }));
+  return { id: t.id, subject: items[0]!.subject, count: live.length, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), mails: items, says: saysOf(items),
     ...(live.every((m: any) => (m.labelIds ?? []).includes('CATEGORY_PROMOTIONS')) ? { promo: true } : {}) };
 }
 /** Un hilo que ya no está (404) no vuelve; cualquier otra falla sí se cuenta: no se muestra una lista a medias como si fuera todo. */
@@ -312,8 +318,28 @@ function gFull(m: any): Full {
   const body = acc.plain.length ? acc.plain.join('\n\n').trim() : htmlToText(html);
   return {
     ...gItem(m), hasAttachments: files.length > 0, cc: parseAddressList(gHeader(m.payload, 'Cc')), ...hidden(parseAddressList(gHeader(m.payload, 'Bcc'))), body: clip(body, MAX_BODY), attachments: files, html: html || null,
-    internetId: gHeader(m.payload, 'Message-ID') ?? gHeader(m.payload, 'Message-Id'), references: gHeader(m.payload, 'References'),
+    internetId: gHeader(m.payload, 'Message-ID'), references: gHeader(m.payload, 'References'),
   };
+}
+/** El correo que se contesta, citado como lo hace Gmail. */
+export function quoteBelow(m: { from: MailAddressDTO | null; date: string | null; body: string }, lang: 'es' | 'en' = 'es', timezone?: string): string {
+  const say = (o: Intl.DateTimeFormatOptions) => { const at = (timeZone: string) => new Intl.DateTimeFormat(lang === 'en' ? 'en-US' : 'es-CO', { timeZone, ...o }).format(new Date(m.date!)); try { return at(timezone || 'America/Bogota'); } catch { return at('America/Bogota'); } };
+  const en = lang === 'en', when = !m.date ? '' : `${en ? 'On' : 'El'} ${say({ weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })} ${en ? 'at' : 'a las'} ${say({ hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })}, `;
+  const who = (m.from?.name ? `${m.from.name} <${m.from.email}>` : m.from?.email ?? '').replace(/\s+/g, ' ');
+  return `${when}${who} ${en ? 'wrote' : 'escribió'}:\n${m.body.trim().split('\n').map((l) => (l.startsWith('>') ? `>${l}` : `> ${l}`)).join('\n')}`;
+}
+const MAX_TRAIL = 60_000;
+/** Lo que venían hablando, uno dentro de otro como lo hace Gmail: del último hacia atrás, hasta uno que ya traiga citado lo anterior. Lo que sale de chaggu no cita nada: con solo el último, quien entra no sabría de qué se habla. */
+export function trailBelow(said: readonly Full[], lang?: 'es' | 'en', timezone?: string): string {
+  const list: Full[] = [];
+  for (let i = said.length - 1, room = MAX_TRAIL; i >= 0 && list.length < 12; i--) {
+    const m = said[i]!;
+    // El que se contesta va siempre; de los de antes, los que quepan.
+    if (list.length && m.body.length > room) break;
+    list.unshift(m); room -= m.body.length;
+    if (quotedIn(m.body, 1).length) break;
+  }
+  return list.reduce((older, m) => quoteBelow({ ...m, body: [m.body.trim(), older].filter(Boolean).join('\n\n') }, lang, timezone), '');
 }
 function mime(out: ReplyOut, headers: Record<string, string | null>): string {
   const b = `chaggu_${token(12)}`;
@@ -385,7 +411,8 @@ function msItem(m: any, box: 'inbox' | 'sent'): MailListItemDTO {
     snippet: flat(m.bodyPreview ?? ''), date: m.receivedDateTime ?? m.sentDateTime ?? null, unread: m.isRead === false, hasAttachments: !!m.hasAttachments, box,
   };
 }
-const MS_ITEM = 'id,conversationId,subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,parentFolderId,internetMessageId';
+const MS_ITEM = 'id,conversationId,subject,bodyPreview,from,toRecipients,ccRecipients,receivedDateTime,sentDateTime,isRead,isDraft,hasAttachments,parentFolderId,internetMessageId,conversationIndex';
+const msKin = (list: any[]) => byIndex(list.map((m) => ({ id: m.id, index: m.conversationIndex })));
 /** La papelera del buzón: lo que está ahí no se muestra. Si no se puede saber cuál es, no se esconde nada. */
 const msTrash = (at: string): Promise<string | null> => api(at, `${msApi()}/me/mailFolders/deleteditems?$select=id`).then((f) => f.id ?? null, (e) => { if (e instanceof ProviderError && e.status === 401) throw e; return null; });
 const msLive = (list: any[], trash: string | null) => list.filter((m) => !m.isDraft && !(trash && m.parentFolderId === trash));
@@ -394,8 +421,8 @@ const msFiles = (list: any[]): MailAttachmentInfoDTO[] => list.filter((a: any) =
   .map((a: any): MailAttachmentInfoDTO => ({ id: a.id, name: a.name ?? 'adjunto', size: Number(a.size ?? 0), contentType: a.contentType ?? 'application/octet-stream', ...(a.isInline ? { inline: true as const } : {}) })).filter(isContent);
 const byConversation = (id: string) => `conversationId eq '${id.replace(/'/g, "''")}'`;
 function msHead(id: string, list: any[], count: number | null): ThreadHead {
-  const items = list.map((m) => ({ ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients) })).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
-  return { id, subject: items[0]!.subject, count, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), says: saysOf(items) };
+  const kin = msKin(list), items = list.map((m) => ({ ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), parent: kin.get(m.id)!.parent })).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
+  return { id, subject: items[0]!.subject, count, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), mails: items, says: saysOf(items) };
 }
 const msRecip = (a: MailAddressDTO) => ({ emailAddress: { address: a.email, ...(a.name ? { name: a.name } : {}) } });
 const escapeHtml = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
@@ -466,8 +493,8 @@ export const PROVIDERS: Record<MailProvider, Provider> = {
     heads: (at, ids) => gHeads(at, ids),
     async thread(at, id) {
       const t = await api(at, `${gApi()}/users/me/threads/${encodeURIComponent(id)}?format=full`);
-      const live = (t.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l)));
-      return { mails: live.slice(-THREAD_MAX).map(gFull), cut: live.length > THREAD_MAX };
+      const live = (t.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l))), kin = byHeaders(live.map(gKin));
+      return { mails: live.slice(-THREAD_MAX).map((m: any): Full => ({ ...gFull(m), ...kin.get(m.id) })), cut: live.length > THREAD_MAX };
     },
     async attachment(at, messageId, attachmentId) {
       const j = await api(at, `${gApi()}/users/me/messages/${encodeURIComponent(messageId)}/attachments/${encodeURIComponent(attachmentId)}`);
@@ -478,7 +505,7 @@ export const PROVIDERS: Record<MailProvider, Provider> = {
       return ((await api(at, `${gApi()}/users/me/messages?${p}`)).messages ?? []).length;
     },
     send: (at, out) => gSend(at, mime(out, {}), null),
-    async reply(at, o, out) { await gSend(at, mime(out, { 'In-Reply-To': o.internetId, References: [o.references, o.internetId].filter(Boolean).join(' ') || null }), o.threadId); },
+    async reply(at, o, out) { await gSend(at, mime({ ...out, body: [out.body, o.quote].filter(Boolean).join('\n\n') }, { 'In-Reply-To': o.internetId, References: [o.references, o.internetId].filter(Boolean).join(' ') || null }), o.threadId); },
   },
   microsoft: {
     label: 'Outlook',
@@ -560,8 +587,8 @@ export const PROVIDERS: Record<MailProvider, Provider> = {
       const live = msLive(all, trash).sort((a, b) => String(a.receivedDateTime).localeCompare(String(b.receivedDateTime)))
         // Un correo que me copié a mí está en Enviados y en Recibidos.
         .filter((m) => !m.internetMessageId || (!seen.has(m.internetMessageId) && !!seen.add(m.internetMessageId)));
-      const mails = await inBatches(live.slice(-THREAD_MAX), 4, async (m): Promise<Full> => ({
-        ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), ...hidden(msAddrs(m.bccRecipients)), body: clip(msBody(m), MAX_BODY), internetId: m.internetMessageId ?? null, references: null,
+      const kin = msKin(live), mails = await inBatches(live.slice(-THREAD_MAX), 4, async (m): Promise<Full> => ({
+        ...msItem(m, 'inbox'), ...kin.get(m.id), cc: msAddrs(m.ccRecipients), ...hidden(msAddrs(m.bccRecipients)), body: clip(msBody(m), MAX_BODY), internetId: m.internetMessageId ?? null, references: null,
         attachments: m.hasAttachments ? msFiles((await api(at, `${msApi()}/me/messages/${encodeURIComponent(m.id)}/attachments?$select=id,name,size,contentType,isInline`)).value ?? []) : [],
       }));
       return { mails, cut: !!url || live.length > THREAD_MAX };
@@ -895,7 +922,7 @@ async function loadMany(db: Db, ids: string[], viewerId?: string, full = false):
       : `https://outlook.office.com/mail/deeplink/read/${encodeURIComponent(r.external_id)}`) : null,
     lastComments: (r.last_comments ?? []).map(commentDTO), createdAt: iso(r.created_at)!,
     // En vivo (sin viewerId) va sin texto, como el cuerpo.
-    thread: r.thread ? { mails: r.thread.mails, people: r.thread.people, count: r.thread.items.length, ...(full ? { items: r.thread.items } : viewerId ? { last: r.thread.items.slice(-2).map((i: SharedThreadItemDTO) => ({ ...i, text: clip(i.text, 800) })) } : {}) } : null,
+    thread: r.thread ? { mails: r.thread.mails, people: r.thread.people, count: r.thread.items.length, ...(full ? { items: r.thread.items } : viewerId ? { last: r.thread.items.slice(-2).map((i: SharedThreadItemDTO) => ({ ...i, text: clip(i.text, 800), ...(i.quoted ? { quoted: i.quoted.slice(-1).map((q) => ({ ...q, text: clip(q.text, 400) })) } : {}) })) } : {}) } : null,
   }));
 }
 const commentDTO = (r: any): SharedMailCommentDTO => ({ id: r.id, emailId: r.email_id, authorId: r.author_id, body: r.body, createdAt: iso(r.created_at)! });
@@ -912,38 +939,44 @@ async function readable(db: Db, userId: string, id: string, need: 'read' | 'post
 }
 
 // ---------- Hilos ----------
-/** Quién escribió cada correo de un hilo, visto desde esa cuenta. */
 /** El dominio de mi empresa en esa cuenta. null: es un correo personal. */
 export const homeOf = (account: Account): string | null => { const me = account.email?.toLowerCase(); return me && !isPersonalDomain(emailDomain(me)) ? mainDomain(emailDomain(me)) : null; };
-export function threadItems(account: Account, mails: Full[], mineToo: ReadonlySet<string> = new Set()): MailThreadItemDTO[] {
-  const me = account.email?.toLowerCase() ?? '', home = homeOf(account);
+/** El hilo como conversación, visto desde esa cuenta, y separado por quién vio cada correo (contracts/mail-tree.ts). */
+export function threadItems(account: Account, mails: Full[], mineToo: ReadonlySet<string> = new Set()): { items: MailThreadItemDTO[]; tree: MailTree<RawMail<MailAttachmentInfoDTO>> } {
+  const me = account.email?.toLowerCase() ?? '', home = homeOf(account), isMine = (e: string) => e === me || mineToo.has(e);
   const nobody = { name: null, email: '' };
   // El banner de una firma también viene pegado y sí es grande: se conoce porque se repite en varios correos del hilo.
   const key = (f: MailAttachmentInfoDTO) => `${f.name}:${f.size}`, times = new Map<string, number>();
   for (const m of mails) for (const k of new Set(m.attachments.filter((f) => f.inline).map(key))) times.set(k, (times.get(k) ?? 0) + 1);
   const filesOf = (m: Full) => m.attachments.map((f, n) => ({ ...f, n })).filter((f) => !f.inline || times.get(key(f)) === 1);
-  return mailToChat(mails.map((m) => ({ id: m.id, at: m.date ?? new Date(0).toISOString(), from: m.from ?? nobody, to: m.to, cc: m.cc, subject: m.subject, body: m.body, files: filesOf(m) })))
-    .map((b): MailThreadItemDTO => {
-      const mine = b.from.email === me || mineToo.has(b.from.email), bcc = mine && mails.find((m) => m.id === b.id)?.bcc;
-      return { ...b, mine, ours: !mine && !!home && mainDomain(emailDomain(b.from.email)) === home, ...(bcc ? { bcc } : {}) };
-    });
+  const { items, tree } = readThread(mails.map((m) => ({ id: m.id, at: m.date ?? new Date(0).toISOString(), from: m.from ?? nobody, to: m.to, cc: m.cc, subject: m.subject, body: m.body, files: filesOf(m), parent: m.parent ?? null, ...(m.orphan ? { orphan: true } : {}) })), isMine);
+  return { tree, items: items.map((b): MailThreadItemDTO => {
+    const mine = isMine(b.from.email), bcc = mine && mails.find((m) => m.id === b.id)?.bcc;
+    return { ...b, mine, ours: !mine && !!home && mainDomain(emailDomain(b.from.email)) === home, ...(bcc ? { bcc } : {}) };
+  }) };
 }
 export const threadPeople = (mails: Full[]) => everyone(mails).filter((p) => !isMailer(p.email));
 /** Lo que se guarda de un hilo entero, en total. Lo más viejo se queda afuera antes que cortar lo reciente. */
 const MAX_THREAD_TEXT = 400_000;
 interface StoredThread { mails: number; people: MailAddressDTO[]; items: SharedThreadItemDTO[] }
-/** El hilo hasta el último correo que la persona vio: lo que haya llegado mientras escogía el chat no se comparte sin que lo sepa. */
+/** Lo de adentro de un correo que se guarda con su texto. */
+const roomOf = (b: { text: string; quoted?: { text: string }[] }) => b.text.length + (b.quoted ?? []).reduce((n, q) => n + q.text.length, 0);
+/**
+ * El hilo hasta el último correo que la persona vio: lo que haya llegado mientras escogía el chat no se comparte sin que lo sepa. Tampoco lo
+ * que en ese hilo va aparte: quien me escribió solo a mí no le escribió a ese chat. Un aparte se lleva solo si se escogió uno de sus correos.
+ */
 async function threadToShare(userId: string, account: Account, provider: MailProvider, threadId: string, lastId: string): Promise<{ full: Full; thread: StoredThread }> {
   const t = await unwrapId(userId, provider, threadId);
   if (t.account.id !== account.id) throw badRequest('Ese correo no es de ese hilo');
-  const { mails } = await fullThread(userId, account, t.raw);
-  const at = mails.findIndex((m) => m.id === lastId);
-  if (at < 0) throw notFound('Correo');
-  const seen = mails.slice(0, at + 1);
+  const [{ mails }, accounts] = await Promise.all([fullThread(userId, account, t.raw), accountsOf(userId)]), mine = new Set(accounts.map((a) => a.email?.toLowerCase() ?? ''));
+  const full = mails.find((m) => m.id === lastId);
+  if (!full) throw notFound('Correo');
+  const { place, asides } = threadItems(account, mails, mine).tree, all = mails.map((m) => ({ id: m.id, ...(place.get(m.id)!.aside ? { aside: place.get(m.id)!.aside! } : {}) }));
+  const path = new Set(pathTo(all, new Map(asides.map((c) => [c.id!, c.of])), lastId)), seen = mails.filter((m) => path.has(m.id));
   let room = MAX_THREAD_TEXT;
-  const items = threadItems(account, seen).reverse().map((b): SharedThreadItemDTO => { const { mine, ours, bcc: _secret, ...i } = b; return { ...i, text: clip(b.text, MAX_STORED), trimmed: b.trimmed || b.text.length > MAX_STORED, out: mine || ours }; })
-    .filter((b) => (room -= b.text.length) >= 0).reverse();
-  return { full: seen[at]!, thread: { mails: seen.length, people: threadPeople(seen), items } };
+  const items = threadItems(account, seen, mine).items.reverse().map((b): SharedThreadItemDTO => { const { mine: me, ours, bcc: _secret, aside: _a, re: _r, ...i } = b; return { ...i, text: clip(b.text, MAX_STORED), trimmed: b.trimmed || b.text.length > MAX_STORED, out: me || ours }; })
+    .filter((b) => (room -= roomOf(b)) >= 0).reverse();
+  return { full, thread: { mails: seen.length, people: threadPeople(seen), items } };
 }
 
 /** Llevar un correo (o su hilo entero) a uno o varios chats (hasta 10). Se pide al proveedor una sola vez; cada chat tiene su tarjeta e hilo. */

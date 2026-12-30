@@ -262,7 +262,7 @@ describe('qué ha hecho cada quien en un hilo de correo', () => {
   const t = () => thread([item('1', 1, ana, [yo], [leo, rosa]), item('2', 2, yo, [ana], [leo, rosa]), item('3', 3, ana, [yo], [rosa2], { added: [leo], again: [rosa2] }), item('4', 4, ana, [yo], [rosa2])], { signs: { [ana.email]: { role: 'Tesorera', phones: ['300 555 0101'] } } });
 
   it('cuántas veces ha escrito, quién solo va en copia y a quién ya no le llega', () => {
-    expect(C.partOf(t(), [ana.email])).toEqual({ wrote: 3, last: T(4), copied: false, added: null, moved: null, out: false, sign: { role: 'Tesorera', phones: ['300 555 0101'] } });
+    expect(C.partOf(t(), [ana.email])).toEqual({ wrote: 3, last: T(4), copied: false, added: null, moved: null, out: false, apart: false, sign: { role: 'Tesorera', phones: ['300 555 0101'] } });
     expect(C.partOf(t(), [leo.email])).toMatchObject({ wrote: 0, last: null, copied: true, out: true, sign: null });
     // A quien le escriben directo no «solo va en copia», aunque no haya contestado.
     expect(C.partOf(thread([item('1', 1, ana, [yo, leo])]), [leo.email])).toMatchObject({ wrote: 0, copied: false, out: false });
@@ -277,11 +277,11 @@ describe('qué ha hecho cada quien en un hilo de correo', () => {
     const same = p('rosa.vela@mail.sur.example', 'Rosa Vela'), th = thread([item('1', 1, ana, [yo], [rosa]), item('2', 2, ana, [yo], [same], { again: [same] })]);
     expect(C.partOf(th, [rosa.email, same.email]).moved).toBeNull();
   });
-  it('un correo que vino solo a mí, habiendo más gente en el hilo, se dice: contestarles a todos sería un error', () => {
-    const alone = (items: object[]) => C.mailItems(thread(items), book(), data.now).map((i) => !!i.alone);
-    expect(alone([item('1', 1, ana, [yo], [leo]), item('2', 2, ana, [yo]), item('3', 3, yo, [ana]), item('4', 4, ana, [yo], [leo])])).toEqual([false, true, false, false]);
-    // Entre dos no hay a quién más contarle, y si apenas empieza tampoco.
-    expect(alone([item('1', 1, ana, [yo]), item('2', 2, yo, [ana]), item('3', 3, ana, [yo])])).toEqual([false, false, false]);
+  it('un correo que no vieron todos dice a quiénes les llegó: contestarles a todos sería un error', () => {
+    const c = (id: string | null, people: (typeof ana)[], lastId: string) => ({ id, people, of: id && '1', reply: null, owed: false, lastId }), circles = [c(null, [ana, leo], '4'), c('2', [ana, { email: 'yo.casa@gmail.com', name: yo.name }], '3')];
+    const got = C.mailItems(thread([item('1', 1, ana, [yo], [leo]), item('2', 2, ana, [yo], [], { aside: '2' }), item('3', 3, yo, [ana], [], { aside: '2' }), item('4', 4, ana, [yo], [leo])], { circles }), book(), data.now);
+    // Ni quien lo escribió ni yo, aunque salga con otra dirección, se nombran.
+    expect(got.map((i) => [i.aside, i.only?.map((p) => p.email)])).toEqual([[undefined, undefined], ['2', []], ['2', [ana.email]], [undefined, undefined]]);
   });
   it('de dos firmas de la misma persona vale la del hilo más reciente', () => {
     const at = (day: number, role: string) => ({ data: thread([item('1', day, ana, [yo])], { signs: { [ana.email]: { role, phones: [] } } }), error: null, busy: false, at: 1 });

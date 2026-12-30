@@ -4,16 +4,33 @@
 .mail-reader .pane-subject { margin: 0; line-height: 1.35; overflow-wrap: anywhere; }
 .mail-reader .mail-body { max-height: none; overflow: visible; }
 .mail-html { flex-shrink: 0; min-width: 0; }
-.mail-meta-compact { min-width: 0; display: flex; flex-direction: column; gap: 5px; font-size: 12.5px; }
-.mail-meta-sender { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
-.mail-meta-sender > .muted { flex: none; }
-.mail-sender-address { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
-.mail-meta-date { display: flex; flex-wrap: wrap; gap: 5px 10px; align-items: baseline; }
-.mail-meta-date > span { display: inline-flex; align-items: center; gap: 4px; }
-.mail-recipients { min-width: 0; }
-.mail-recipients > summary { cursor: pointer; color: var(--muted); width: fit-content; padding-block: 2px; }
-.mail-recipients .mail-meta { margin: 7px 0 0; }
-.mail-recipients > summary:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; border-radius: 3px; }
+/* El encabezado de un correo: quién, cuándo y a quiénes les llegó, con cada persona a un toque de su ficha. */
+.mail-head { container-type: inline-size; flex: none; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.mail-head-top { display: flex; align-items: center; gap: 10px; min-width: 0; } .mail-head-top > time { flex: none; margin-left: auto; color: var(--muted); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.mail-from { display: flex; align-items: center; gap: 11px; min-width: 0; padding: 0; border: 0; background: none; color: var(--ink); font: inherit; text-align: left; }
+button.mail-from { margin: -6px; padding: 6px 12px 6px 6px; border-radius: 99px; cursor: pointer; transition: background .15s; } button.mail-from:hover { background: rgb(var(--ink-rgb) / .06); }
+button.mail-from > svg { flex: none; color: var(--muted); rotate: -90deg; transition: translate .15s; } button.mail-from:hover > svg { translate: 3px 0; color: var(--ink); }
+.mail-who { min-width: 0; display: flex; flex-direction: column; gap: 1px; line-height: 1.35; } .mail-who > b { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: 15.5px; font-weight: 680; } .mail-who > b svg, .mail-who > b img { display: block; flex: none; } .mail-who > small { color: var(--muted); font-size: 12.5px; }
+.mail-tos { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; } .mail-to { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; } .mail-to-l { color: var(--muted); font-size: 12.5px; }
+.mail-chip { display: inline-flex; align-items: center; gap: 6px; max-width: min(230px, 100%); min-height: 28px; padding: 2px 11px 2px 3px; border: 0; border-radius: 99px; background: none; box-shadow: 0 0 0 1px var(--line); color: var(--ink-2); font: 550 13px/1.3 var(--sans); }
+button.mail-chip { background: var(--surface); color: var(--ink); cursor: pointer; transition: box-shadow .15s, scale .12s; } button.mail-chip:hover { box-shadow: 0 0 0 1.5px var(--line-strong); }
+.mail-act { flex: none; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 13px; border: 0; border-radius: 99px; background: var(--surface); box-shadow: 0 0 0 1px var(--line); color: var(--ink); font: 600 13px/1.3 var(--sans); text-decoration: none; white-space: nowrap; cursor: pointer; transition: box-shadow .15s, scale .12s; }
+.mail-act:hover { box-shadow: 0 0 0 1.5px var(--line-strong); color: var(--ink); } .mail-act.is-due { background: var(--amber-bg); box-shadow: 0 0 0 1px var(--amber-line); color: var(--amber-strong); }
+button.mail-chip:active, .mail-act:active { scale: .97; }
+.mail-from:focus-visible, .mail-chip:focus-visible, .mail-act:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+@container (max-width: 400px) { .mail-head-top { flex-wrap: wrap; } .mail-head-top > time { flex-basis: 100%; margin: -6px 0 0; padding-left: 55px; } }
+@media (pointer: coarse) { .mail-chip { min-height: 34px; padding-left: 6px; } .mail-act { min-height: 38px; } }
+
+/* La ventana del correo: se lee entero y baja todo junto, sin una ventanita adentro de otra. */
+.mail-drawer { width: min(700px, 100%); container-type: inline-size; animation: chat-push .2s ease-out; }
+.mail-drawer-h { flex: none; padding: 10px 12px 10px 16px; font-size: 13.5px; color: var(--ink-2); } .mail-drawer-h b { color: var(--ink); font-size: 14.5px; }
+.mail-drawer-b { padding: 20px 20px 24px; gap: 16px; } .mail-drawer-b > * { flex-shrink: 0; } .mail-drawer-b:focus { outline: none; }
+.mail-subject { margin: 0; font: 680 22px/1.28 var(--sans); letter-spacing: -.012em; overflow-wrap: anywhere; }
+.mail-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.mail-drawer .mail-body { padding: 18px 20px; border-radius: 16px; font-size: 16px; } .mail-drawer .mail-body:not(.is-clamped) { max-height: none; overflow: visible; } .mail-drawer .mail-html { border-radius: 16px; }
+.mail-composer { flex: none; max-height: 74%; overflow-y: auto; } .mail-replying:not([hidden]) { display: contents; } .mail-composer .mail-seg { flex: 1 1 0; min-width: 0; } .mail-composer .mail-seg button { flex: 1 1 auto; min-width: 0; } .mail-composer.is-shut { flex-direction: row; } .mail-composer.is-shut > .btn { flex: 1 1 0; min-width: 0; min-height: 44px; border-radius: 99px; }
+@container (max-width: 460px) { .mail-drawer-h .mail-act > span { display: none; } .mail-drawer-h .mail-act { width: 38px; padding: 0; justify-content: center; } .mail-drawer-b { padding: 16px 14px 20px; } .mail-subject { font-size: 20px; } .mail-drawer .mail-body { padding: 15px 16px; } .mail-composer.is-shut > .btn { padding-inline: 10px; } .mail-composer.is-shut svg { display: none; } }
+@media (prefers-reduced-motion: reduce) { .mail-drawer { animation: none; } button.mail-from > svg, button.mail-chip, .mail-act { transition: none; } }
 /* In a narrow inbox, sharing must not float over the button used to read. */
 .mail-browser.is-pane .mail-row { flex-wrap: wrap; gap: 4px; padding: 0 12px 8px 0; }
 .mail-browser.is-pane .mail-row-main { flex-basis: 100%; padding-bottom: 4px; }

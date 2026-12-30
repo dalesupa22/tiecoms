@@ -1,0 +1,89 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { renderToStaticMarkup } from 'react-dom/server';
+import type { BootstrapDTO, MailThreadDTO, MailThreadFullDTO } from '@tiecoms/contracts';
+import { T, all, alone, ana, eva, forwarded, leo, luz, mixed, once, thread, yo } from './hilo-ramas.ts';
+
+/** Cómo se ve un hilo que se abre en varios y a quiénes dice la caja que les llega (docs/CORREO.md › Un hilo es un árbol). Todo inventado. */
+const state = vi.hoisted(() => {
+  const nothing = { addEventListener() {}, removeEventListener() {}, matchMedia: () => ({ matches: false, addEventListener() {} }), location: { pathname: '/', search: '', href: 'http://localhost/', origin: 'http://localhost' } };
+  vi.stubGlobal('document', { documentElement: { dataset: {} }, addEventListener() {}, visibilityState: 'visible' }); vi.stubGlobal('window', nothing); for (const [k, v] of Object.entries(nothing)) vi.stubGlobal(k, v);
+  return { data: null as unknown as BootstrapDTO, conversations: {}, topics: {}, waRevision: 0 };
+});
+vi.mock('../src/app-client.ts', async (real) => ({ ...(await real<object>()), client: { getSessionIdentity: () => 'yo', getState: () => state, subscribeWaPrivacy() {}, isWaChatVisible: () => true, mailFilePath: () => '/x', subscribe: () => () => {} }, useClient: (pick: (s: unknown) => unknown) => pick(state) }));
+vi.mock('../src/minute-clock.ts', () => ({ useMinuteClock: () => 0 }));
+
+const { put } = await import('../src/canales-base.ts');
+const { threadKey } = await import('../src/canales.ts');
+const { ThreadPane, ThreadRow, snip } = await import('../src/screens/Canales.tsx');
+const { setLang } = await import('../src/i18n.ts');
+await setLang('es');
+
+const REF = { provider: 'google' as const, id: 't1' };
+beforeEach(() => {
+  state.data = { me: { id: 'yo', name: yo.name, email: yo.email }, organizations: [], conversations: [], people: [], features: { mail: true, mailbox: true } } as unknown as BootstrapDTO;
+  put({ book: { contacts: [], chats: [], accounts: 1 }, threads: {}, going: [] } as never);
+});
+const text = (html: string) => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const draw = (th: MailThreadFullDTO, mail?: string) => { put({ threads: { [threadKey(REF)]: { data: th, error: null, busy: false, at: 1 } } } as never); return renderToStaticMarkup(<ThreadPane r={REF} mail={mail} />); };
+/** Lo que se lee, en orden: cada correo por su número, y los avisos y apartes por lo que dicen. */
+const lines = (html: string) => html.split(/(?=<(?:div|section|button)[^>]*(?:data-mail=|class="ch-sys (?:is-note|ch-split)|class="ch-apart ))/).slice(1).map((x) => /^<div[^>]*data-mail="([^"]+)"/.exec(x)?.[1] ?? text(x.startsWith('<section') ? /<b class="ellipsis">.*?<\/b>/.exec(x)![0] : x.slice(0, x.indexOf(x.startsWith('<div') ? '</div>' : '</button>'))));
+const route = (html: string) => text(/class="ch-route"[^>]*>(.*?)<\/button>/.exec(html)![1]!), ph = (html: string) => /<textarea[^>]*placeholder="([^"]*)"/.exec(html)![1];
+const bubble = (html: string, id: string) => html.split('data-mail="').slice(1).find((x) => x.startsWith(`${id}"`))!;
+
+describe('un hilo que se abre en varios', () => {
+  it('lo hablado aparte va junto y cerrado, con quién y lo último que se dijo', () => {
+    const html = draw(mixed());
+    expect(lines(html)).toEqual(['1', '3', 'Aparte con Eva', '5']);
+    expect(html).toContain('Eva: Lo veo bien.'); expect(html).not.toContain('¿cómo lo ves?');
+  });
+  it('si siguió solo entre dos se dice una vez, donde empieza', () => {
+    const html = draw(alone());
+    expect(lines(html)).toEqual(['1', '2', 'Desde aquí, solo Ana y tú', '3', '4', '5']); expect(html).not.toContain('ch-alone');
+  });
+  it('un correo suelto dice a quién le llegó', () => {
+    const html = draw(once());
+    expect(lines(html)).toEqual(['1', '2', '3']); expect(text(bubble(html, '2'))).toContain('solo a ti'); expect(text(bubble(html, '3'))).not.toContain('solo a');
+  });
+  it('a quien dejaron por fuera se le nombra en el correo donde pasó', () => {
+    const t = thread([all('1', 1), ['2', 2, ana, [yo, luz], [leo], 'Sumo a Luz.', '1'], ['3', 3, yo, [ana], [luz], 'Seguimos por aquí.', '2'], ['4', 4, luz, [yo], [ana], 'Listo.', '3']]);
+    expect(lines(draw(t)).filter((x) => x.length > 1)).toEqual(['Ana sumó a Luz', 'Desde aquí, sin Leo']);
+  });
+  it('contestar a uno de más atrás lo muestra encima', () => {
+    const html = draw(thread([all('1', 1, 'La fecha es el jueves.'), ['2', 2, leo, [yo], [ana], 'Dato aparte.', '1'], ['3', 3, ana, [yo], [leo], 'Otra cosa.', '2'], ['4', 4, leo, [yo], [ana], 'Me sirve.', '1']]));
+    expect(bubble(html, '4')).toContain('class="ch-re"'); expect(text(bubble(html, '4'))).toContain('Ana La fecha es el jueves.'); expect(html.match(/class="ch-re"/g)).toHaveLength(1);
+  });
+});
+
+describe('lo que un correo trae adentro', () => {
+  const body = 'Les mando la factura del mes con los dos ajustes que pidieron.';
+  it('un reenvío de algo que ya está en el hilo lleva hasta allá, sin repetirlo', () => {
+    const html = draw(thread([all('1', 1, body), ['2', 2, yo, [eva], [], `Eva, ¿la revisas?\n\n${forwarded(ana, 1, body)}`, '1'], ['3', 3, eva, [yo], [], 'Está bien.', '2']]), '3');
+    const b = bubble(html, '2'); expect(text(b)).toContain('Eva, ¿la revisas? Reenviado Ana Torres'); expect(b).toContain('class="ch-q is-there"');
+  });
+  it('un reenvío sin comentario muestra lo que reenvía', () => {
+    const b = bubble(draw(thread([['1', 2, eva, [yo], [], forwarded(luz, 1, body)]])), '1');
+    expect(text(b)).toContain('Reenviado Luz Sáenz'); expect(b).toContain(body); expect(b).not.toContain('is-there'); expect(b).not.toContain('No tiene texto');
+  });
+  it('si me sumaron después, lo de antes queda a un toque', () => {
+    const html = draw(thread([['1', 2, ana, [yo], [leo], `Sumo a mi colega.\n\nEl lun, 30 de nov de 2026 a las 9:00, Leo Rey <${leo.email}> escribió:\n> ${body}`, 'fuera']]));
+    expect(text(bubble(html, '1'))).toContain('Sumo a mi colega. Lo que venían hablando 1 correo'); expect(html).not.toContain(body);
+  });
+  it('en las listas, un reenvío sin comentario dice de quién es', () => {
+    expect(snip(forwarded(luz, 1, body))).toBe('Reenvío del correo de Luz Sáenz'); expect(snip('Hola, Ana.')).toBe('Hola, Ana.');
+    const th = { ...REF, accountEmail: yo.email, subject: 'Cobro', mails: 1, people: [eva], unread: false, owed: false, last: { from: eva, mine: false, ours: false, snippet: forwarded(luz, 1, body), at: T(2) } } as MailThreadDTO;
+    expect(text(renderToStaticMarkup(<ThreadRow th={th} onOpen={() => {}} />))).toContain('Eva: Reenvío del correo de Luz Sáenz');
+  });
+});
+
+describe('a quiénes les llega', () => {
+  it('siempre se lee antes de escribir', () => {
+    expect([route(draw(once())), ph(draw(once()))]).toEqual(['a todos: Leo y Ana', 'Responde a todos; sale como correo']);
+    expect([route(draw(alone())), ph(draw(alone()))]).toEqual(['solo a Ana', 'Solo a Ana; sale como correo']);
+    // Se llegó por ese correo: se contesta a quienes lo recibieron.
+    expect(route(draw(once(), '2'))).toBe('solo a Ana'); expect(route(draw(mixed(), '4'))).toBe('solo a Eva');
+  });
+  it('un hilo de siempre queda igual', () => { const html = draw(thread([all('1', 1)])); expect([route(html), ph(html)]).toEqual(['para Ana + 1 en copia + 1', 'Responde; sale como correo']); expect(lines(html)).toEqual(['1']); });
+  it('si alguien más espera respuesta en otra parte del hilo, se dice y se puede ir a contestarle', () => {
+    const t = text(draw(once())); expect(t).toContain('Te toca responder: Ana escribió'); expect(t).toMatch(/Responder .*Ya está/);
+  });
+});

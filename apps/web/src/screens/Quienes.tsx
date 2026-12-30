@@ -20,8 +20,8 @@ import { Section, Some } from './Info.tsx';
 /** Cuántos salen de una vez por empresa: en un correo masivo van cien. */
 const MANY = 12;
 const isAuto = (p: Attendee) => p.emails.every(isRobot);
-/** Primero quien lleva la conversación; al final, quien solo ha estado en copia. */
-const byPart = (a: Part, b: Part) => (b.last ?? '').localeCompare(a.last ?? '') || Number(a.copied) - Number(b.copied);
+/** Primero quien lleva la conversación; después, quien solo ha estado en copia, y de últimos los que solo están en un aparte. */
+const byPart = (a: Part, b: Part) => Number(a.apart) - Number(b.apart) || (b.last ?? '').localeCompare(a.last ?? '') || Number(a.copied) - Number(b.copied);
 /** Qué hace: lo que dice en chaggu o, si no está, su firma. El buzón de una empresa no es de nadie en particular. */
 const roleOf = (d: BootstrapDTO, p: Attendee, sign: Part['sign']) => { const x = faceById(d, p.personId); return x?.title ?? x?.area ?? sign?.role ?? (!x && p.emails.every((email) => isDesk({ email, name: p.name })) ? t('ch.desk') : null); };
 

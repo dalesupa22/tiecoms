@@ -2077,8 +2077,8 @@ export class TieComsClient {
     for (const f of files) form.append('file', f.blob, f.name);
     return this.postWithProgress<T>(path, form, {}, { onProgress });
   }
-  /** Responder en el hilo. `to` y `cc` solo van si cambié a quién le llega; `bcc` no lo ve nadie más. */
-  async replyMailThread(provider: import('@tiecoms/contracts').MailProvider, id: string, input: { body: string; recipients: string[]; to?: string[]; cc?: string[]; bcc?: string[]; /** Con qué nombre va cada correo. */ names?: Record<string, string> }, files?: readonly { name: string; blob: Blob }[], onProgress?: (p: number) => void) { await this.postMail(`/mail/threads/${provider}/${encodeURIComponent(id)}/reply`, input, files, onProgress); }
+  /** Responder en el hilo. `on`, en cuál parte si se abrió en varias (null, a todos). `to` y `cc` solo van si cambié a quién le llega; `bcc` no lo ve nadie más. */
+  async replyMailThread(provider: import('@tiecoms/contracts').MailProvider, id: string, input: { body: string; on?: string | null; lang?: 'es' | 'en'; timezone?: string; recipients: string[]; to?: string[]; cc?: string[]; bcc?: string[]; /** Con qué nombre va cada correo. */ names?: Record<string, string> }, files?: readonly { name: string; blob: Blob }[], onProgress?: (p: number) => void) { await this.postMail(`/mail/threads/${provider}/${encodeURIComponent(id)}/reply`, input, files, onProgress); }
   /** Un correo nuevo, que sale ya: antes se le muestra a la persona a quién le llega. */
   async sendNewMail(input: { provider: import('@tiecoms/contracts').MailProvider; account?: string; to: string[]; cc?: string[]; bcc?: string[]; names?: Record<string, string>; subject: string; body: string }, files?: readonly { name: string; blob: Blob }[], onProgress?: (p: number) => void): Promise<{ ok: true; /** En qué hilo quedó. */ threadId?: string }> { return this.postMail('/mail/send', input, files, onProgress); }
   mailFilePath(provider: import('@tiecoms/contracts').MailProvider, messageId: string, n: number) { return `/mail/messages/${provider}/${encodeURIComponent(messageId)}/files/${n}`; }

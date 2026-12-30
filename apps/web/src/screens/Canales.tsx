@@ -15,7 +15,7 @@
  * Todo es privado de quien mira hasta que lo lleva al chat. La ficha está en CanalesFicha.tsx y la gente de una relación en Gente.tsx.
  */
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
-import { TEAMS, asksFor, bouncedIn, cleanSubject, isDesk, isMailer, isRecent, isRobot, mayAsk, personKey, phoneText, waSame, type BootstrapDTO, type ConversationDTO, type MailAddressDTO, type MailThreadDTO, type MailThreadFullDTO, type MailThreadListDTO, type MessageDTO, type PersonDTO, type SharedMailDTO, type WaTalkDTO, type WaWithDTO } from '@tiecoms/contracts';
+import { TEAMS, asksFor, bouncedIn, cleanSubject, forwardedFrom, isDesk, isMailer, isRecent, isRobot, mayAsk, personKey, phoneText, waSame, type BootstrapDTO, type ConversationDTO, type MailAddressDTO, type MailThreadDTO, type MailThreadFullDTO, type MailThreadListDTO, type MessageDTO, type PersonDTO, type QuotedMail, type SharedMailDTO, type WaTalkDTO, type WaWithDTO } from '@tiecoms/contracts';
 import { client, useClient } from '../app-client.ts';
 import { liftBubble } from '../bubble-lift.ts';
 import { opened, openedTalk, type Channel } from '../canales-base.ts';
@@ -24,9 +24,10 @@ import { isTaskActivity } from '../chat-activity.ts';
 import { isReadTransparentMessage, readThroughVisible, visibleMessageSeqs } from '../chat-nav.ts';
 import { groupsWith } from '../add-invite.ts';
 import { onYes } from '../asking.tsx';
-import { NO_EDITS, editList, listsOf, namesIn, sameEdits, type Edits, type Field } from '../correo-nuevo.ts';
+import { NO_EDITS, editList, listsOf, namesIn, sameEdits, type Field } from '../correo-nuevo.ts';
+import { aimOf, aimed, answersBack, apartIn, asksIn, branches, circlesOf, everyoneIn, justTo, notMe, reaches, type Aim, type Aimed, type Branch } from '../correo-ramas.ts';
 import { firmOfMail } from '../gente.ts';
-import { errorText, locale, systemText, t } from '../i18n.ts';
+import { errorText, getLang, locale, systemText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
 import { openAttendees, openCompany, openInvite, openMailOriginal, openMailPerson, openMailShare, openNewMail, openPersonProfile, openRecipients, openWaPerson, openWaShare, turnOnWaSend } from '../later.tsx';
 import { ChagguIcon, ProviderIcon, TeamsIcon, WaIcon, openRemoteFile } from '../mail-bits.tsx';
@@ -67,7 +68,9 @@ export const ago = (iso: string) => { const n = daysAgo(iso); return n <= 0 ? ho
 const inPhrase = (iso: string, key: 'ch.wroteAt' | 'ch.sinceAt') => (daysAgo(iso) > 0 ? ago(iso) : t(new Date(iso).getHours() % 12 === 1 ? `${key}One` : key, { h: hour(iso) }));
 export const nMails = (n: number) => (n === 1 ? t('ch.oneMail') : t('ch.nMails', { n }));
 export const flat = (s: string) => s.replace(/\s+/g, ' ').trim();
-const names = (list: readonly MailAddressDTO[], among = list) => { const n = [...new Map(list.map((p) => [personKey(p), callOf(p, among)])).values()]; return n.length > 3 ? `${n.slice(0, 2).join(', ')} +${n.length - 2}` : listed(n); };
+/** El resumen de un correo en una lista. De uno reenviado sin comentario solo llega el encabezado: se dice qué es. */
+export const snip = (s: string) => { const by = forwardedFrom(s); return by ? t('ch.fwdOf', { name: by }) : s; };
+export const names = (list: readonly MailAddressDTO[], among = list) => { const n = [...new Map(list.map((p) => [personKey(p), callOf(p, among)])).values()]; return n.length > 3 ? `${n.slice(0, 2).join(', ')} +${n.length - 2}` : listed(n); };
 /** «Ana, Luz e Inés». */
 const listed = (n: string[]) => (Intl.ListFormat ? new Intl.ListFormat(locale(), { type: 'conjunction' }).format(n) : n.join(', '));
 const at = (el: HTMLElement, items: MenuItem[], wide = 200) => { const r = el.getBoundingClientRect(); openMenuAt(r.right - wide, r.bottom + 4, items); };
@@ -101,7 +104,8 @@ export function useList(key: string): Loaded<Threads> | undefined {
   return useMemo(() => {
     if (!x?.data) return x as Loaded<Threads> | undefined;
     const threads = withGoing(x.data.threads, going);
-    return gone && threads.some((th) => th.owed && th.last.at <= gone) ? { ...x, data: { ...x.data, threads: threads.map((th) => (th.last.at <= gone ? { ...th, owed: false } : th)) } } : threads === x.data.threads ? x : { ...x, data: { ...x.data, threads } };
+    const past = (th: ThreadLine) => !!gone && th.owed && (th.ask ?? th.last).at <= gone;
+    return threads.some(past) ? { ...x, data: { ...x.data, threads: threads.map((th) => (past(th) ? { ...th, owed: false } : th)) } } : threads === x.data.threads ? x : { ...x, data: { ...x.data, threads } };
   }, [x, going, gone]);
 }
 function useTalks(kind: 'wa' | 'teams', key: string): Loaded<WaWithDTO> | undefined {
@@ -117,7 +121,7 @@ export const factsOf = (th: MailThreadFullDTO, p: Part): string[] => [
   // De un hilo muy largo solo se leen los últimos: no se puede decir cuántas veces.
   p.last ? (p.wrote > 1 && !th.cut ? t('ch.wroteN', { n: p.wrote, when: onDay(p.last) }) : t(th.cut ? 'ch.wroteLast' : 'ch.wroteOnce', { when: onDay(p.last) })) : t(p.copied ? 'ch.onlyCopy' : 'ch.wroteNone'),
   ...(p.added ? [p.added.by ? t('ch.cameBy', { when: onDay(p.added.at), who: callOf(p.added.by, th.people) }) : t('ch.cameByMe', { when: onDay(p.added.at) })] : []),
-  ...(p.out ? [t('ch.notInLast')] : []),
+  ...(p.out ? [t('ch.notInLast')] : p.apart ? [t('ch.onlyApart')] : []),
 ];
 /** Lo mismo, de lo mío. */
 export function iWrote(th: MailThreadFullDTO): string {
@@ -131,24 +135,26 @@ export const openTheirPeople = (key: string) => { const to = peoplePath(key); if
 /** El nombre de una empresa lleva a su ficha; de una que no está en chaggu, lo que hay es su gente. */
 export const openFirm = (key: string) => (key.startsWith('org:') ? openCompany(key) : openTheirPeople(key));
 const useSides = (r: ThreadRef | null, th: MailThreadFullDTO | null | undefined) => { const d = useClient((s) => s.data)!, book = useCanales((s) => s.book); return useMemo(() => (r && th ? sidesOf(d, book, th) : []), [d.people, d.organizations, th, book]); };
-/** Cuántos son en un hilo, con sus caras: un toque dice quién es quién. Si es con una sola persona no hace falta. */
+/** Cuántos son en un hilo, con sus caras: un toque dice quién es quién. Si es con una sola persona no hace falta. Quien solo está en un aparte no cuenta: los demás no saben que está. */
 export function Crowd({ r }: { r: ThreadRef }) {
-  const d = useClient((s) => s.data)!, th = useCanales((s) => s.threads[threadKey(r)]?.data), all = useSides(r, th).flatMap((s) => s.list).filter((p) => !p.emails.every(isRobot)), n = all.length + 1;
-  if (all.length < 2) return null;
+  const d = useClient((s) => s.data)!, th = useCanales((s) => s.threads[threadKey(r)]?.data), apart = useMemo(() => (th ? apartIn(th) : new Set<string>()), [th]);
+  const every = useSides(r, th).flatMap((s) => s.list).filter((p) => !p.emails.every(isRobot)), all = every.filter((p) => !p.emails.every((e) => apart.has(e))), n = all.length + 1;
+  if (every.length < 2) return null;
   return <button type="button" className="ch-crowd" aria-label={t('ch.whoHereN', { n })} title={t('ch.whoHere')} onClick={() => openAttendees(r)}><span className="ch-faces" aria-hidden="true">{all.slice(0, 3).map((p) => <Avatar key={p.key} person={faceById(d, p.personId) ?? stranger(p.name, p.emails.at(-1)!)} org={null} size={22} />)}</span><Icon name="people" size={16} /><span>{n}</span></button>;
 }
 /** La cara de quien no está en chaggu: sus iniciales, siempre del mismo color aunque escriba desde dos correos. */
 export const stranger = (name: string, address: string) => ({ id: personKey({ name, email: address }), name, kind: 'human' }) as PersonDTO;
+const rowFor = (list: Loaded<Threads> | undefined, r: ThreadRef) => list?.data?.threads.find((x) => threadKey(x) === threadKey(r));
 /** En la fila de canales, después de la raya: el correo abierto, o el chat de WhatsApp o de Teams que se ve. */
 export function ChannelSpot({ conv, ch }: { conv: ConversationDTO; ch: Channel }) {
   const key = listKey('chat', conv.id), list = useList(key), wa = useWaOf(key), teams = useTeamsOf(key), ref = opened(ch, list), talk = openedTalk(ch, wa, teams), w = (ch.tab === 'teams' ? teams : wa)?.data, full = useCanales((s) => (ref ? s.threads[threadKey(ref)]?.data : null));
   if (!ref) return talk && w ? <TalkSpot conv={conv} talk={talk} w={w} /> : null;
-  const head = list?.data?.threads.find((x) => threadKey(x) === threadKey(ref)), only = list?.data?.threads.length === 1 && !list.data.next, subject = subjectOf(full?.subject || head?.subject);
+  const head = rowFor(list, ref), only = list?.data?.threads.length === 1 && !list.data.next, subject = subjectOf(full?.subject || head?.subject);
   return (
     <>
       {!!ch.thread && !only && <button type="button" className="icon-btn" aria-label={t('ch.back')} title={t('ch.back')} onClick={() => openTab(conv.id, 'mail')}><Icon name="back" size={18} /></button>}
       <b className="ellipsis" title={subject}>{subject}</b><OnlyMe /><span className="grow" /><Crowd r={ref} />
-      {full?.lastId && <button type="button" className="btn small" aria-label={t('ch.bring')} title={t('ch.bring')} onClick={() => shareThread(conv.id, full)}><Icon name="share" size={15} /><span>{t('ch.bring')}</span></button>}
+      {full?.lastId && <button type="button" className="btn small" aria-label={t('ch.bring')} title={t('ch.bring')} onClick={() => shareThread(conv.id, full, conv.kind === 'direct' ? head?.here : undefined)}><Icon name="share" size={15} /><span>{t('ch.bring')}</span></button>}
       {!unsaved(ref) && <button type="button" className="icon-btn" aria-label={t('ch.moreMenu')} onClick={(e) => at(e.currentTarget, [unlinkItem(conv, ref, !!head?.linked)])}><Icon name="more" size={18} /></button>}
     </>
   );
@@ -192,9 +198,10 @@ const talkMenu = (conv: ConversationDTO, x: WaTalkDTO): MenuItem[] => (isTeams(x
   ...(x.phone && !x.isGroup ? [{ label: t('ch.openBy', { by: 'WhatsApp' }), icon: '✆', onSelect: () => { openWaApp(x.phone!); } }, { label: t('ch.copyPhone'), icon: '⧉', onSelect: () => void copyText(phoneText(x.phone!)).then(() => toast(t('ch.copied'), undefined, 1500)) }] : []),
   { divider: true }, unlinkTalk(conv, x),
 ]);
-export const shareThread = (conversationId: string | undefined, th: MailThreadFullDTO) => {
-  const last = th.items.at(-1)!;
-  openMailShare({ provider: th.provider, conversationId, whole: true, item: { provider: th.provider, id: th.lastId, threadId: th.id, from: last.from, to: last.to, subject: th.subject, snippet: '', date: last.at, unread: false, hasAttachments: th.items.some((i) => i.files.length > 0), box: last.mine ? 'sent' : 'inbox' } });
+/** A un grupo se lleva solo lo que vieron todos los del hilo. En el chat entre dos (`here`), también lo que se habló aparte con esa persona. */
+export const shareThread = (conversationId: string | undefined, th: MailThreadFullDTO, here?: MailThreadDTO['here']) => {
+  const on = here ? aimOf(th, here).on : null, { lastId } = circlesOf(th).find((c) => c.id === on)!, last = th.items.find((i) => i.id === lastId) ?? th.items.at(-1)!;
+  openMailShare({ provider: th.provider, conversationId, whole: true, item: { provider: th.provider, id: lastId, threadId: th.id, from: last.from, to: last.to, subject: th.subject, snippet: '', date: last.at, unread: false, hasAttachments: th.items.some((i) => i.files.length > 0), box: last.mine ? 'sent' : 'inbox' } });
 };
 
 // ---------- Una burbuja ----------
@@ -225,22 +232,50 @@ function Sent({ i, look }: { i: Item; look: () => void }) {
   if (g && g.state !== 'sent') return <div className="ch-under" role="status">{g.state === 'queued' ? t('grid.waQueued') : g.part && g.files.length ? t('ch.sendingPart', { p: Math.round(g.part * 100) }) : t('ch.sending')}</div>;
   return <div className="ch-under" role="status"><Icon name="check" size={13} /><span>{i.talk ? t('ch.sentBy', { by: byName(i.talk) }) : t('ch.sentByMail')}</span> <button type="button" className="link-btn" onClick={look}>{t('ch.seeLook')}</button></div>;
 }
-export function Bubble({ d, i, cont, showChannel, id, menu, look, chips }: { d: BootstrapDTO; i: Item; cont: boolean; showChannel?: boolean; id?: string; menu?: () => MenuItem[]; /** Decir debajo por dónde salió, y esto al querer ver cómo llegó. */ look?: () => void; /** En la tarjeta que ve todo el chat: los archivos sin bajarlos hasta que los abran, y los nombres sin su ficha. */ chips?: boolean }) {
+/** A quiénes les llegó un correo que no vieron los demás. */
+const aloneText = (i: Item) => { const who = i.only ?? []; return !who.length ? t('ch.alone') : t(i.mine ? 'ch.aloneTo' : 'ch.aloneWith', { names: names(who) }); };
+/** Lleva a otro correo del mismo hilo y lo señala. Si no está a la vista, se abre como llegó. */
+function jumpTo(from: Element, id: string, thread: Item['thread']) {
+  const el = from.closest('.ch-msgs')?.querySelector<HTMLElement>(`[data-mail="${CSS.escape(id)}"]`);
+  if (!el) return thread && openMailOriginal(thread.provider, id, thread.subject);
+  el.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
+  el.classList.remove('is-flash'); void el.offsetWidth; el.classList.add('is-flash'); setTimeout(() => el.classList.remove('is-flash'), 1800);
+}
+/** Lo que un correo trae adentro: el que reenvía o, si me sumaron después, lo que venían hablando. Lo que ya se lee en el hilo no se repite: se va hasta allá. */
+function Inside({ i, known }: { i: Item; known?: ReadonlyMap<string, Item> }) {
+  const [all, setAll] = useState(false), list = i.quoted!, shown = all ? list : i.fwd ? list.slice(-1) : [], more = list.length - shown.length;
+  return (
+    <div className="ch-inside">
+      {i.fwd ? <span className="ch-inside-top"><Icon name="forward" size={13} />{t('ch.forwarded')}</span> : <button type="button" className="ch-inside-top" aria-expanded={all} onClick={() => setAll(!all)}><Icon name="thread" size={13} />{t('ch.before')}<small>{nMails(list.length)}</small><Icon name="down" size={13} /></button>}
+      {i.fwd && more > 0 && <button type="button" className="link-btn" onClick={() => setAll(true)}>{t('ch.earlier', { n: more })}</button>}
+      {shown.map((q, n) => <Quoted key={n} q={q} there={q.id ? known?.get(q.id) : undefined} thread={i.thread} />)}
+    </div>
+  );
+}
+function Quoted({ q, there, thread }: { q: QuotedMail; there?: Item; thread: Item['thread'] }) {
+  const [full, setFull] = useState(false), long = q.text.length > LONG + 120, day = there?.at ?? q.at, who = q.from ? nameOf(q.from) : there?.author.name;
+  const top = <span className="ch-q-top">{who && <b>{who}</b>}{day && <small>{daysAgo(day) > 0 ? `${short(day)}, ${hour(day)}` : hour(day)}</small>}</span>;
+  if (q.id) return <button type="button" className="ch-q is-there" title={t('ch.seeThat')} onClick={(e) => jumpTo(e.currentTarget, q.id!, thread)}>{top}{there && <span className="ellipsis">{flat(there.text)}</span>}</button>;
+  return <div className="ch-q">{top}{(long && !full ? `${q.text.slice(0, LONG).replace(/\s+\S*$/, '')}…` : q.text).split(/\n{2,}/).map((x, n) => <p key={n}>{linkify(x)}</p>)}{long && <button type="button" className="link-btn" aria-expanded={full} onClick={() => setFull(!full)}>{t(full ? 'ch.less' : 'ch.more')}</button>}</div>;
+}
+export function Bubble({ d, i, cont, showChannel, id, menu, look, chips, alone, back, known }: { d: BootstrapDTO; i: Item; cont: boolean; showChannel?: boolean; id?: string; menu?: () => MenuItem[]; /** Decir debajo por dónde salió, y esto al querer ver cómo llegó. */ look?: () => void; /** No lo vieron todos, y aquí hay que decirlo. */ alone?: boolean; /** Contesta a uno de más atrás. */ back?: Item; /** Los demás de ese hilo. */ known?: ReadonlyMap<string, Item>; /** En la tarjeta que ve todo el chat: los archivos sin bajarlos hasta que los abran, y los nombres sin su ficha. */ chips?: boolean }) {
   const [full, setFull] = useState(false), long = i.text.length > LONG + 120, right = i.mine || i.ours, topic = useClient((s) => (i.topicId && i.conv ? s.topics[i.conv]?.find((x) => x.id === i.topicId) : undefined));
   const text = long && !full ? `${i.text.slice(0, LONG).replace(/\s+\S*$/, '')}…` : i.text;
-  const items = (): MenuItem[] => [...(menu?.() ?? []), ...(i.text ? [{ label: t('common.copy'), icon: '⧉', onSelect: () => void copyText(i.text) }] : [])];
+  const words = i.text || (i.fwd && i.quoted?.at(-1)?.text) || '', items = (): MenuItem[] => [...(menu?.() ?? []), ...(words ? [{ label: t('common.copy'), icon: '⧉', onSelect: () => void copyText(words) }] : [])];
   const card = cont || i.mine || chips ? undefined : cardOf(d, i), see = t('pp.profile', { name: i.author.name });
   return (
-    <div id={id} className={`ch-msg ${right ? 'is-right' : ''} ${i.mine ? 'is-mine' : ''} ${cont ? 'is-cont' : ''} ${i.going ? `is-${i.going.state}` : ''}`} {...menuProps(items)}>
+    <div id={id} data-mail={i.thread && !i.going ? i.id : undefined} className={`ch-msg ${right ? 'is-right' : ''} ${i.mine ? 'is-mine' : ''} ${cont ? 'is-cont' : ''} ${i.going ? `is-${i.going.state}` : ''}`} {...menuProps(items)}>
       <span className="ch-face">{!cont && !i.mine && (card ? <button type="button" tabIndex={-1} aria-hidden="true" title={see} onClick={card}><Face d={d} i={i} /></button> : <Face d={d} i={i} />)}</span>
       <div className="ch-main">
-        {!cont && !i.mine && <div className="ch-who" style={{ color: personInk(i.author.personId ?? stranger(i.author.name, i.author.key).id) }}>{card ? <button type="button" className="ch-name" title={see} onClick={card}>{i.author.name}</button> : i.author.name}{i.author.from && <span> · {i.author.from}</span>}{i.alone && <span className="ch-alone" title={t('ch.aloneHow')}><Icon name="lock" size={10} />{t('ch.alone')}</span>}</div>}
+        {(alone || (!cont && !i.mine)) && <div className="ch-who" style={i.mine ? undefined : { color: personInk(i.author.personId ?? stranger(i.author.name, i.author.key).id) }}>{!i.mine && <>{card ? <button type="button" className="ch-name" title={see} onClick={card}>{i.author.name}</button> : i.author.name}{i.author.from && <span> · {i.author.from}</span>}</>}{alone && <span className="ch-alone" title={t('ch.aloneHow')}><Icon name="lock" size={10} />{aloneText(i)}</span>}</div>}
         <div className="ch-row">
           <div className="ch-bubble">
+            {back && <button type="button" className="ch-re" title={t('ch.answering', { name: back.author.name })} onClick={(e) => jumpTo(e.currentTarget, back.id, i.thread)}><b>{back.mine ? t('ch.youSaid') : firstName(back.author.name)}</b> {flat(back.text) || t('ch.forwarded')}</button>}
             {i.attachments && <AttachmentsView list={i.attachments} plain />}
             {i.text && <div className="ch-text">{i.channel === 'mail' ? text.split(/\n{2,}/).map((x, n) => <p key={n}>{linkify(x)}</p>) : <RichText text={text} plain={(a, b) => linkify(text.slice(a, b))} />}{long && <button type="button" className="link-btn" aria-expanded={full} onClick={() => setFull(!full)}>{t(full ? 'ch.less' : 'ch.more')}</button>}</div>}
             {i.media && <div className="ch-text muted" role="status">{t(i.media === 'pending' ? 'ch.mediaWait' : 'ch.mediaNone')}</div>}
-            {!i.text && !i.files.length && !i.attachments && !i.media && <div className="ch-text muted">{t(i.card ? 'ch.teamsCard' : 'mail.noBody')}</div>}
+            {!!i.quoted?.length && <Inside i={i} known={known} />}
+            {!i.text && !i.files.length && !i.attachments && !i.media && !i.quoted?.length && <div className="ch-text muted">{t(i.card ? 'ch.teamsCard' : 'mail.noBody')}</div>}
             {i.files.length > 0 && (chips ? i.files.map((f, n) => <FileChip key={n} f={f} />) : <FilesIn id={i.id} files={i.files} />)}
             {!!i.bcc?.length && <div className="ch-bcc" title={t('ch.bccHow')}><Icon name="lock" size={11} /> {t('ch.bccLine', { who: names(i.bcc) })}</div>}
             <span className="ch-time">{topic && <TopicTag topic={topic} />}{showChannel && (i.thread || i.talk) && <Via i={i} size={12} />}{hour(i.at)}</span>
@@ -258,7 +293,7 @@ function FileChip({ f }: { f: Pick<Item['files'][number], 'name' | 'type' | 'pat
   const inside = <><Icon name="clip" size={15} /><span className="ellipsis">{f.name}</span></>;
   return f.path ? <button type="button" className="ch-file" title={t('mail.openAttachment')} onClick={() => void openRemoteFile(f.path!, f.name, f.type)}>{inside}</button> : <span className="ch-file">{inside}</span>;
 }
-const joined = (prev: Item | undefined, i: Item) => !!prev && prev.author.key === i.author.key && prev.mine === i.mine && !i.added?.length && !i.again?.length && !prev.alone === !i.alone && Date.parse(i.at) - Date.parse(prev.at) < 10 * 60_000;
+const joined = (prev: Item | undefined, i: Item) => !!prev && prev.author.key === i.author.key && prev.mine === i.mine && !i.added?.length && !i.again?.length && !i.left?.length && prev.aside === i.aside && Date.parse(i.at) - Date.parse(prev.at) < 10 * 60_000;
 const placeOf = (i: Item) => (i.thread ? threadKey(i.thread) : i.talk ? talkKey(i.talk) : 'chaggu');
 
 /** Un correo que no llegó, y a quién. */
@@ -273,30 +308,61 @@ function MailRun({ rows, onOpen }: { rows: readonly ThreadLine[]; onOpen: (th: T
     </div>
   );
 }
-/** Las burbujas en orden, con su día. `onHop`: al cambiar de canal, un botón que lleva a ese sitio. `onRow`: abrir un hilo de correo. */
-function Stream({ d, items, menu, look, onHop, onRow, rowId }: { d: BootstrapDTO; items: Item[]; menu: (i: Item) => MenuItem[]; look: (i: Item) => void; onHop?: (i: Item) => void; onRow?: (th: ThreadLine) => void; /** Cómo se llama la fila de un mensaje de chaggu. */ rowId?: (seq: number) => string }) {
+interface Flow {
+  d: BootstrapDTO; items: Item[]; menu: (i: Item) => MenuItem[]; look: (i: Item) => void; /** Al cambiar de canal, un botón que lleva a ese sitio. */ onHop?: (i: Item) => void; /** Abrir un hilo de correo. */ onRow?: (th: ThreadLine) => void; /** Cómo se llama la fila de un mensaje de chaggu. */ rowId?: (seq: number) => string;
+  /** El hilo que se ve: por él se sabe qué va aparte. */ th?: MailThreadFullDTO | null; /** Ya se está dentro de un aparte, y estos son los demás correos del hilo. */ among?: ReadonlyMap<string, Item>;
+}
+/** Quiénes están en un aparte, sin contarme. */
+const whoIn = (b: Branch) => { const end = b.items.at(-1)!; return [...(end.mine ? [] : [writer(end)]), ...(end.only ?? [])]; };
+/** Lo que se habló aparte mientras los demás seguían con lo suyo: junto, donde quedó, y cerrado si después el hilo siguió. */
+function Apart({ b, last, flow }: { b: Branch; last: boolean; flow: Flow }) {
+  const [open, setOpen] = useState(last), end = b.items.at(-1)!, who = whoIn(b), called = who.length ? names(who) : t('ch.you'), th = flow.th, waits = !!th && asksIn(th, [b.branch]).length > 0, from = short(b.items[0]!.at), to = short(end.at);
+  return (
+    <section className={`ch-apart ${open ? 'is-open' : ''}`}>
+      <button type="button" className="ch-apart-top" aria-expanded={open} onClick={() => setOpen(!open)}>
+        <Icon name="lock" size={15} />
+        <span className="grow"><span className="ch-l1"><b className="ellipsis">{t('ch.apart', { names: called })}</b>{waits && <Owed />}<small className="ch-at">{from === to ? to : `${from} – ${to}`}</small></span>
+          <span className="ellipsis muted">{open ? nMails(b.items.length) : `${end.mine ? t('ch.youSaid') : firstName(end.author.name)}: ${flat(end.text) || t('ch.forwarded')}`}</span></span>
+        {!open && <span className="ch-n">{b.items.length}</span>}<Icon name="down" size={16} />
+      </button>
+      {open && <div className="ch-apart-in"><Stream {...flow} items={b.items} />{th && circlesOf(th).some((c) => c.id === b.branch && c.reply) && <button type="button" className="ch-go" onClick={() => aimAt(th, { on: b.branch, edits: NO_EDITS })}><Icon name="reply" size={14} />{t('ch.replyOnly', { names: called })}</button>}</div>}
+    </section>
+  );
+}
+/** Las burbujas en orden, con su día. */
+function Stream(flow: Flow) {
+  const { d, items, menu, look, onHop, onRow, rowId, th, among } = flow, known = among ?? (th ? new Map(items.map((i) => [i.id, i])) : undefined);
+  // Lo que se habló aparte se separa; si el hilo siguió solo así, se lee de corrido y se dice una vez, al empezar.
+  const tail = new Map<Item, Branch>(), said = new Set<Item>(), steps = among ? items : branches(items, th?.front ?? null).flatMap((x) => { if (!('branch' in x) || !x.tail) return [x]; tail.set(x.items[0]!, x); x.items.forEach((i) => said.add(i)); return x.items; });
   // Lo último que se dijo, si es mío y salió por otro canal: ahí se dice por dónde.
-  const end = items.findLast((i) => !i.note && !i.failed && !i.row && i.going?.state !== 'failed'), tells = end?.mine && end.channel !== 'chaggu' ? end : null, out: ReactNode[] = [];
-  let told: Item | undefined, prev: Item | undefined, day = '';
-  for (let n = 0; n < items.length; n++) {
-    const i = items[n]!;
+  const end = items.findLast((i) => !i.note && !i.failed && !i.row && i.going?.state !== 'failed'), tells = end?.mine && end.channel !== 'chaggu' ? end : null, out: ReactNode[] = [], before = new Map<string | undefined, Item>(), dayAt = (i: Item) => new Date(i.at).toDateString();
+  // Un aparte de un solo día ya lo dice arriba.
+  let told: Item | undefined, prev: Item | undefined, day = among && items.every((i) => dayAt(i) === dayAt(items[0]!)) ? dayAt(items[0]!) : '';
+  for (let n = 0; n < steps.length; n++) {
+    const i = steps[n]!;
+    if ('branch' in i) { out.push(<Apart key={i.branch} b={i} last={n === steps.length - 1} flow={{ ...flow, among: known }} />); prev = undefined; continue; }
     if (i.row) {
       // Cada renglón ya dice su fecha: no abre día ni cambia de quién se venía hablando.
-      const run = [i.row]; while (items[n + 1]?.row) run.push(items[++n]!.row!);
+      const run = [i.row]; for (let x = steps[n + 1]; x && 'row' in x && x.row; x = steps[++n + 1]) run.push(x.row);
       out.push(<MailRun key={`run${threadKey(run.at(-1)!)}`} rows={run} onOpen={(th) => onRow?.(th)} />); prev = undefined; continue;
     }
     // Un aviso no es de ningún canal: ni abre tramo ni corta el de quien venía hablando.
-    const id = i.seq && rowId ? rowId(i.seq) : undefined, on = new Date(i.at).toDateString(), newDay = on !== day, hop = !!onHop && !i.note && (told ? placeOf(told) !== placeOf(i) : !!(i.thread || i.talk));
+    const id = i.seq && rowId ? rowId(i.seq) : undefined, on = dayAt(i), newDay = on !== day, hop = !!onHop && !i.note && (told ? placeOf(told) !== placeOf(i) : !!(i.thread || i.talk));
     if (!i.note) told = i;
+    // Con cuál se compara: el anterior de esa misma conversación y no el de un aparte que quedó en medio.
+    const past = before.get(i.aside) ?? (i.aside ? prev : undefined), back = known && answersBack(i, past), aside = tail.get(i);
+    before.set(i.aside, i);
     out.push(
       <Fragment key={`${i.channel}${i.id}`}>
         {newDay && <div className="day"><span>{dayOf(i.at)}</span></div>}
         {hop && <button type="button" className="ch-hop" onClick={() => onHop!(i)}><Via i={i} size={13} /><span className="ellipsis">{i.thread ? subjectOf(i.thread.subject) : i.talk ? (i.talk.isGroup ? i.talk.name : byName(i.talk)) : 'chaggu'}</span></button>}
+        {aside && <div className="ch-sys ch-split"><span><Icon name="lock" size={12} />{t('ch.onlyNow', { names: names(whoIn(aside)) || t('ch.you') })}</span></div>}
         {!!i.added?.length && <button type="button" className="ch-sys is-note" title={i.added.length > 1 ? t('ch.whoHere') : t('pp.profile', { name: nameOf(i.added[0]!) })} onClick={() => whoCame(i, i.added!)}>{i.mine ? t('ch.youAdded', { names: names(i.added) }) : t('ch.added', { who: callOf(writer(i), i.added), names: names(i.added, [...i.added, writer(i)]) })}</button>}
         {i.again?.map((p) => <button key={p.email} type="button" className="ch-sys is-note" title={t('pp.profile', { name: nameOf(p) })} onClick={() => whoCame(i, [p])}>{t('ch.again', { name: nameOf(p), email: p.email })}</button>)}
+        {!!i.left?.length && <button type="button" className="ch-sys is-note" title={i.left.length > 1 ? t('ch.whoHere') : t('pp.profile', { name: nameOf(i.left[0]!) })} onClick={() => whoCame(i, i.left!)}>{t('ch.leftOut', { names: names(i.left) })}</button>}
         {i.note ? <button type="button" id={id} className="ch-sys is-note" title={t('ch.openIn')} onClick={() => onHop?.(i)}>{i.text}</button>
         : i.failed ? <button type="button" className="ch-sys is-failed" title={t('ch.original')} onClick={() => openMailOriginal(i.thread!.provider, i.id, i.thread!.subject)}>{lost(i.failed)}</button>
-        : <Bubble d={d} i={i} showChannel={!!onHop} cont={!newDay && !hop && !prev?.note && joined(prev, i)} id={id} menu={() => (i.going ? goingMenu(i.going) : menu(i))} look={i === tells || (i.going && i.going.state !== 'sent') ? () => look(i) : undefined} />}
+        : <Bubble d={d} i={i} showChannel={!!onHop} cont={!newDay && !hop && !prev?.note && !back && joined(prev, i)} alone={!!i.aside && !among && !said.has(i)} back={back ? known.get(back) : undefined} known={known} id={id} menu={() => (i.going ? goingMenu(i.going) : menu(i))} look={i === tells || (i.going && i.going.state !== 'sent') ? () => look(i) : undefined} />}
       </Fragment>);
     prev = i; day = on;
   }
@@ -321,10 +387,19 @@ function lookAt(d: BootstrapDTO, i: Item, full?: MailThreadFullDTO | null) {
   if (!m || full!.lastId) return openMailOriginal(i.thread!.provider, i.id, i.thread!.subject);
   openPreview({ via: 'mail', provider: full!.provider, from: { name: m.from.name ?? '', sub: m.from.email }, to: m.to, cc: m.cc, bcc: m.bcc, subject: full!.subject, text: m.text, files: i.files.flatMap((f, n): Staged[] => (f.blob ? [{ key: `${n}`, name: f.name, type: f.type, size: f.size ?? f.blob.size, blob: f.blob }] : [])) }, 'sent');
 }
+/** Con quiénes seguir desde ese correo: con los que lo recibieron, o solo con quien lo escribió. Entre dos no hay nada que escoger. */
+function answers(th: MailThreadFullDTO, i: Item): MenuItem[] {
+  const all = circlesOf(th), c = all.find((x) => x.id === (i.aside ?? null)), who = notMe(th, everyoneIn(c)), from = !i.mine && !isRobot(i.author.key) && !isMailer(i.author.key) ? th.items.find((x) => x.id === i.id)?.from : undefined;
+  return [
+    ...(all.length > 1 && c?.reply ? [{ label: c.id ? t('ch.replyOnly', { names: names(who) || t('ch.you') }) : t('ch.replyAll'), icon: '↩', onSelect: () => aimAt(th, { on: c.id, edits: NO_EDITS }) }] : []),
+    ...(from && who.length > 1 ? [{ label: t('ch.replyOnly', { names: callOf(from, th.people) }), icon: '↩', onSelect: () => aimAt(th, justTo(th, [from])) }] : []),
+  ];
+}
 const mailMenu = (i: Item, conversationId: string | undefined, th?: MailThreadFullDTO | null): MenuItem[] => {
   const m = th?.items.find((x) => x.id === i.id), of = i.thread!;
   // Lo que acabo de mandar y todavía no se ha leído del buzón.
   return !of.lastId ? [] : [
+    ...(th && m ? answers(th, i) : []),
     { label: t('ch.bring'), icon: '↪', onSelect: () => openMailShare({ provider: of.provider, conversationId, item: { provider: of.provider, id: i.id, threadId: of.id, from: m?.from ?? null, to: m?.to ?? [], subject: of.subject, snippet: '', date: i.at, unread: false, hasAttachments: i.files.length > 0, box: i.mine ? 'sent' : 'inbox' } }) },
     ...(m ? [{ label: t('ch.whoGot'), icon: '👥', onSelect: () => openRecipients(of, i.id) }] : []),
     { label: t('ch.original'), icon: '✉', onSelect: () => openMailOriginal(of.provider, i.id, of.subject) },
@@ -340,7 +415,7 @@ const waMenu = (i: Item, conversationId: string): MenuItem[] => (client.getState
 // ---------- Un hilo, para que se lea de una ----------
 /** Quiénes están, por empresa, y los archivos de todo el hilo: es lo que uno busca en un hilo largo. Cada nombre lleva a su ficha. */
 function ThreadBrief({ th }: { th: MailThreadFullDTO }) {
-  const sides = useSides(th, th);
+  const sides = useSides(th, th), apart = useMemo(() => apartIn(th), [th]);
   // En un hilo corto los archivos ya se ven en su mensaje.
   const files = th.items.length < 4 ? [] : th.items.flatMap((i) => i.files.map((f, k) => ({ key: `${i.id}${k}`, name: f.name, type: f.contentType, size: f.size, path: client.mailFilePath(th.provider, i.id, f.n ?? k) }))).reverse();
   const [all, setAll] = useState(false);
@@ -348,7 +423,7 @@ function ThreadBrief({ th }: { th: MailThreadFullDTO }) {
   return (
     <div className="ch-brief">
       {th.people.length > 1 && sides.map((s, n) => (
-        <div key={n} className="ch-side"><span className="ch-firm">{s.key ? <button type="button" className="ch-name ellipsis" title={t(s.key.startsWith('org:') ? 'co.view' : 'pp.title', { name: s.name })} onClick={() => openFirm(s.key!)}><b>{s.name}</b></button> : <b className="ellipsis">{s.name || t('pp.noFirm')}</b>}{s.ends.length > 1 && <small>{s.ends.join(' ')}</small>}</span><span>{s.mine && t('ch.you')}{s.list.map((p, k) => <Fragment key={p.key}>{(k > 0 || s.mine) && ', '}{p.emails.every(isRobot) ? <span title={p.emails.join(', ')}>{p.name}</span> : <button type="button" className="ch-name" title={p.emails.join(', ')} onClick={() => openMailPerson({ email: p.emails.at(-1)!, name: p.name }, th)}>{p.name}</button>}{p.emails.length > 1 && <small title={p.emails.join(', ')}> · {t('ch.nAddresses', { n: p.emails.length })}</small>}</Fragment>)}</span></div>
+        <div key={n} className="ch-side"><span className="ch-firm">{s.key ? <button type="button" className="ch-name ellipsis" title={t(s.key.startsWith('org:') ? 'co.view' : 'pp.title', { name: s.name })} onClick={() => openFirm(s.key!)}><b>{s.name}</b></button> : <b className="ellipsis">{s.name || t('pp.noFirm')}</b>}{s.ends.length > 1 && <small>{s.ends.join(' ')}</small>}</span><span>{s.mine && t('ch.you')}{s.list.map((p, k) => <Fragment key={p.key}>{(k > 0 || s.mine) && ', '}{p.emails.every(isRobot) ? <span title={p.emails.join(', ')}>{p.name}</span> : <button type="button" className="ch-name" title={p.emails.join(', ')} onClick={() => openMailPerson({ email: p.emails.at(-1)!, name: p.name }, th)}>{p.name}</button>}{p.emails.every((e) => apart.has(e)) ? <small title={t('ch.onlyApart')}> · {t('ch.apartTag')}</small> : p.emails.length > 1 && <small title={p.emails.join(', ')}> · {t('ch.nAddresses', { n: p.emails.length })}</small>}</Fragment>)}</span></div>
       ))}
       {files.length > 0 && <div className="ch-brief-files" aria-label={t('ch.files')}>{(all ? files : files.slice(0, 3)).map((f) => <FileChip key={f.key} f={f} />)}
         {files.length > 3 && <button type="button" className="link-btn" aria-expanded={all} onClick={() => setAll(!all)}>{all ? t('ch.less') : `+${files.length - 3}`}</button>}</div>}
@@ -362,12 +437,16 @@ export function resolve(list: readonly Due[], name: string) {
   first.catch(oops);
 }
 export const Tick = ({ list, name }: { list: readonly Due[]; name: string }) => <button type="button" className="ch-tick" aria-label={`${t('ch.doneHow')} (${name})`} title={t('ch.doneHow')} onClick={() => resolve(list, name)}><Icon name="check" size={15} /></button>;
-const YourTurn = ({ name, due }: { name: string; due: Due }) => <p className="ch-turn is-you" role="status">{t('ch.yourTurn', { name, when: inPhrase(due.at, 'ch.wroteAt') })} <button type="button" className="link-btn" title={t('ch.doneHow')} onClick={() => resolve([due], name)}>{t('ch.done')}</button></p>;
-/** A quién le toca: lo que más se pierde en un hilo de veinte correos. */
-function ThreadTurn({ th }: { th: MailThreadFullDTO }) {
-  const last = th.items.at(-1), left = useClient((s) => s.data && last ? faceById(s.data, personOf(canales().book, last.from.email))?.left?.at : null);
-  if (!last || !isRecent(last.at) || (left && last.at <= left)) return null;
-  if (th.owed) return <YourTurn name={callOf(last.from, th.people)} due={{ via: 'mail', at: last.at, thread: { provider: th.provider, id: th.id } }} />;
+const YourTurn = ({ name, at, also, due, onReply }: { name: string; at: string; /** Hay otra persona esperando. */ also?: boolean; /** Lo que se da por resuelto. */ due?: Due; /** Ponerse a contestarle: ahora se le está escribiendo a otros. */ onReply?: () => void }) => (
+  <p className="ch-turn is-you" role="status">{t(also ? 'ch.alsoTurn' : 'ch.yourTurn', { name, when: inPhrase(at, 'ch.wroteAt') })}{onReply && <> <button type="button" className="link-btn" onClick={onReply}>{t('ch.replyShort')}</button></>}{due && <> <button type="button" className="link-btn" title={t('ch.doneHow')} onClick={() => resolve([due], name)}>{t('ch.done')}</button></>}</p>
+);
+/** A quién le toca: lo que más se pierde en un hilo de veinte correos. Si se abrió en varios puede haber más de una persona esperando. */
+function ThreadTurn({ th, here }: { th: MailThreadFullDTO; here?: MailThreadDTO['here'] }) {
+  const d = useClient((s) => s.data)!, aim = useAim(boxId(threadKey(th)), th, here), last = th.items.at(-1), left = (email: string) => faceById(d, personOf(canales().book, email))?.left?.at ?? '';
+  const asks = asksIn(th).filter(({ item: i }) => isRecent(i.at) && i.at > left(i.from.email)).slice(0, 2), first = asks[0]?.item;
+  // «Ya está» es de todo el hilo: va una vez, en el último renglón, y cubre a los dos.
+  if (first) return <>{asks.map(({ on, item: i }, n) => <YourTurn key={i.id} name={callOf(i.from, th.people)} at={i.at} also={n > 0} onReply={on === aim?.on ? undefined : () => aimAt(th, { on, edits: NO_EDITS })} due={n === asks.length - 1 ? { via: 'mail', at: first.at, thread: { provider: th.provider, id: th.id } } : undefined} />)}</>;
+  if (!last || !isRecent(last.at) || last.at <= left(last.from.email)) return null;
   // Lo de hoy apenas lo están leyendo: decir que se espera respuesta es para lo que ya lleva un día.
   return (last.mine || last.ours) && daysAgo(last.at) > 0 && asksFor(last.text) ? <p className="ch-turn">{t(last.mine ? 'ch.theirTurn' : 'ch.theirTurnUs', { name: callOf(last.from, th.people), when: inPhrase(last.at, last.mine ? 'ch.sinceAt' : 'ch.wroteAt') })}</p> : null;
 }
@@ -383,7 +462,7 @@ export function Oops({ error, retry }: { error: unknown; retry: () => void }) {
   return <div className="ch-note" role="alert"><span className="grow">{errorText(error)}</span><button type="button" className="link-btn" onClick={retry}>{t('ch.retry')}</button></div>;
 }
 export const Owed = () => <span className="ch-owed">{t('ch.owed')}</span>;
-const lineOf = (th: MailThreadDTO) => (th.last.from && isMailer(th.last.from.email) ? t('ch.bouncedSome') : `${th.last.mine ? t('ch.youSaid') : th.last.from ? callOf(th.last.from, th.people) : ''}: ${flat(th.last.snippet)}`);
+const lineOf = (th: MailThreadDTO) => (th.last.from && isMailer(th.last.from.email) ? t('ch.bouncedSome') : `${th.last.mine ? t('ch.youSaid') : th.last.from ? callOf(th.last.from, th.people) : ''}: ${flat(snip(th.last.snippet))}`);
 const STATE = { sending: 'ch.sending', queued: 'ch.sending', sent: 'ch.sentShort', failed: 'ch.notSent' } as const;
 export function ThreadRow({ th, onOpen, menu, slim }: { th: ThreadLine; onOpen: () => void; menu?: () => MenuItem[]; slim?: boolean }) {
   return (
@@ -488,7 +567,7 @@ export function ChannelView({ conv, ch }: { conv: ConversationDTO; ch: Channel }
   }, [revision, wantWa, conv.id, someKey]);
   // Volver a la ventana trae lo que haya llegado mientras tanto. A Teams no se le puede preguntar de otra manera.
   useEffect(() => { const back = () => { if (document.visibilityState !== 'visible') return; if (wantMail) loadList('chat', conv.id); if (ref) void loadThread(ref); if (wantTeams) { loadTeams('chat', conv.id); some.forEach((x) => { if (isTeams(x)) void loadTalk(x); }); } }; addEventListener('focus', back); return () => removeEventListener('focus', back); }, [conv.id, refKey, wantMail, wantTeams, someKey]);
-  const one = refKey ? threads[refKey] : undefined, other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null;
+  const one = refKey ? threads[refKey] : undefined, here = ref ? rowFor(list, ref)?.here : undefined, other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null;
   const ours = useMemo(() => (all ? chagguItems(conv.id, (m) => authorOf(d, m)?.name ?? t('common.participant'), sayOf) : []), [all, conv.id, local?.messages, d.people]);
   const parts = useMemo(() => {
     const numbers = [...(wa?.data?.numbers ?? []), ...(book?.contacts ?? []).flatMap((c) => (c.channel === 'whatsapp' && c.personId ? [{ address: c.address, personId: c.personId }] : []))];
@@ -529,12 +608,12 @@ export function ChannelView({ conv, ch }: { conv: ConversationDTO; ch: Channel }
       {ref && !!one?.error && <Oops error={one.error} retry={() => void loadThread(ref, true)} />}
       {ref && one?.data && <ThreadBrief th={one.data} />}
       {ref && one?.data?.cut && <p className="ch-sys">{t('ch.cut', { n: one.data.mails })}</p>}
-      <Stream d={d} items={shown} rowId={(seq) => `msg-todo-${conv.id}-${seq}`} onHop={all ? (i) => openTab(conv.id, i.channel, i.thread ?? i.talk) : undefined} onRow={(th) => openTab(conv.id, 'mail', th)} look={(i) => lookAt(d, i, i.thread && threads[threadKey(i.thread)]?.data)}
+      <Stream d={d} items={shown} th={ref ? one?.data : null} rowId={(seq) => `msg-todo-${conv.id}-${seq}`} onHop={all ? (i) => openTab(conv.id, i.channel, i.thread ?? i.talk) : undefined} onRow={(th) => openTab(conv.id, 'mail', th)} look={(i) => lookAt(d, i, i.thread && threads[threadKey(i.thread)]?.data)}
         menu={(i) => (i.thread ? mailMenu(i, conv.id, threads[threadKey(i.thread)]?.data) : i.talk ? (isTeams(i.talk) ? teamsMenu(d, i, conv) : waMenu(i, conv.id)) : [{ label: t('ch.openIn'), icon: '↗', onSelect: () => openTab(conv.id, 'chaggu') }])} />
       {talk && !waiting && !shown.length && <p className="ch-sys">{t('wa.noMessages')}</p>}
       {(ch.tab === 'whatsapp' || ch.tab === 'teams') && !waiting && !talk && !(ch.tab === 'teams' ? teams : wa)?.error && <p className="ch-sys">{t('ch.goneBy', { by: ch.tab === 'teams' ? 'Teams' : 'WhatsApp' })}</p>}
-      {ref && one?.data && !answering(refKey!) && <ThreadTurn th={one.data} />}
-      {talk?.owed && !waiting && !answering(talkKey(talk)) && <YourTurn name={firstName(other?.name ?? talk.name)} due={{ via: viaOf(talk), at: talk.owed.at, talk: { accountId: talk.accountId, jid: talk.jid }, owed: talk.owed }} />}
+      {ref && one?.data && !answering(refKey!) && <ThreadTurn th={one.data} here={here} />}
+      {talk?.owed && !waiting && !answering(talkKey(talk)) && <YourTurn name={firstName(other?.name ?? talk.name)} at={talk.owed.at} due={{ via: viaOf(talk), at: talk.owed.at, talk: { accountId: talk.accountId, jid: talk.jid }, owed: talk.owed }} />}
       {ch.tab === 'teams' && talk && !waiting && <UpTo r={talk} onMore={() => loadTeams('chat', conv.id, true)} />}
       {waiting && <p className="ch-sys" role="status">{t((wantMail && missing(list)) || ref ? 'ch.load' : 'common.loading')}</p>}
     </div></div>
@@ -569,13 +648,14 @@ export function ChannelEmpty({ conv, ch }: { conv: ConversationDTO; ch: Channel 
 }
 
 /** Un hilo suelto, como conversación y con su caja: en Correo y en la gente de una relación. */
-export function ThreadPane({ r, bare, calm }: { r: ThreadRef; /** Sin caja de escribir. */ bare?: boolean; /** No se lleva el cursor: hay más cosas abiertas al lado. */ calm?: boolean }) {
+export function ThreadPane({ r, mail, bare, calm }: { r: ThreadRef; /** El correo por el que se llegó: se contesta a los que lo recibieron. */ mail?: string; /** Sin caja de escribir. */ bare?: boolean; /** No se lleva el cursor: hay más cosas abiertas al lado. */ calm?: boolean }) {
   const d = useClient((s) => s.data)!, book = useCanales((s) => s.book), one = useCanales((s) => s.threads[threadKey(r)]), going = useCanales((s) => s.going), key = threadKey(r);
   useEffect(() => { void loadBook(); void loadThread(r); }, [key]);
   const shown = useMemo(() => (one?.data ? [...mailItems(one.data, book, d), ...goingItems(going, key, d.me, { channel: 'mail', thread: { ...r, subject: one.data.subject, lastId: '' } })] : []), [one?.data, book, going, key]), waiting = !one?.data && !one?.error;
-  // Quien escribió de último al otro lado: si está en chaggu se le puede contestar por ahí y, si no, se le invita (cuando es alguien con
-  // quien de verdad me escribo, no un boletín).
-  const asker = one?.data?.items.findLast((i) => !i.mine && !i.ours && !isMailer(i.from.email))?.from, who = asker && personById(d, personOf(book, asker.email)), firm = asker && !who ? firmOfMail(d, asker.email)?.org : null;
+  const here = useMemo(() => { const i = mail && one?.data?.items.find((x) => x.id === mail); return i ? [i.aside ?? null] : undefined; }, [mail, one?.data]), aim = useAim(boxId(key), one?.data, here);
+  // Quien escribió de último al otro lado, entre los que van a recibir lo que se conteste: si está en chaggu se le puede contestar por ahí y,
+  // si no, se le invita (cuando es alguien con quien de verdad me escribo, no un boletín).
+  const asker = one?.data?.items.findLast((i) => (i.aside ?? null) === (aim?.on ?? null) && !i.mine && !i.ours && !isMailer(i.from.email))?.from, who = asker && personById(d, personOf(book, asker.email)), firm = asker && !who ? firmOfMail(d, asker.email)?.org : null;
   const side = !asker || unsaved(r) ? null : who ? who.left?.by !== 'company' && <ToChaggu onClick={() => goChaggu(who.id, r, () => {})} />
     : one!.data!.items.some((i) => i.mine || i.ours) && <button type="button" className="ch-go is-chaggu" onClick={() => openInvite({ name: nameOf(asker), mails: [asker.email], phones: [], orgId: firm?.id, by: 'mail' }, groupsWith(d, firm?.id))}><ChagguIcon size={16} /><span>{t('ch.invite')}</span></button>;
   const box = useBottom(key, { first: shown[0]?.id, last: shown.at(-1), n: shown.length, waiting });
@@ -585,11 +665,11 @@ export function ThreadPane({ r, bare, calm }: { r: ThreadRef; /** Sin caja de es
         {!!one?.error && <Oops error={one.error} retry={() => void loadThread(r, true)} />}
         {one?.data && <ThreadBrief th={one.data} />}
         {one?.data?.cut && <p className="ch-sys">{t('ch.cut', { n: one.data.mails })}</p>}
-        <Stream d={d} items={shown} menu={(i) => mailMenu(i, undefined, one?.data)} look={(i) => lookAt(d, i, one?.data)} />
-        {one?.data && !going.some((g) => g.place === key && g.state !== 'failed') && <ThreadTurn th={one.data} />}
+        <Stream d={d} items={shown} th={one?.data} menu={(i) => mailMenu(i, undefined, one?.data)} look={(i) => lookAt(d, i, one?.data)} />
+        {one?.data && !going.some((g) => g.place === key && g.state !== 'failed') && <ThreadTurn th={one.data} here={here} />}
         {waiting && <p className="ch-sys" role="status">{t('ch.load')}</p>}
       </div>
-      {!bare && <MailComposer key={key} th={r} full={one?.data ?? null} calm={calm} side={side} />}
+      {!bare && <MailComposer key={key} th={r} full={one?.data ?? null} here={here} calm={calm} side={side} />}
     </div>
   );
 }
@@ -608,7 +688,7 @@ export function TalkPane({ r, side }: { r: TalkRef & { name: string; isGroup: bo
         {got?.data?.hasMore && <button type="button" className="btn small ch-older" disabled={got.busy} onClick={() => void olderTalk(r)}>{got.busy ? t('common.loading') : t('ch.older')}</button>}
         {!!got?.error && <TeamsOops error={got.error} retry={() => void loadTalk(r, true)} />}
         <Stream d={d} items={shown} menu={() => openInTeams(talk)} look={(i) => lookAt(d, i)} />
-        {talk.owed && !waiting && !busy && <YourTurn name={firstName(talk.name)} due={{ via: viaOf(r), at: talk.owed.at, talk: { accountId: r.accountId, jid: r.jid }, owed: talk.owed }} />}
+        {talk.owed && !waiting && !busy && <YourTurn name={firstName(talk.name)} at={talk.owed.at} due={{ via: viaOf(r), at: talk.owed.at, talk: { accountId: r.accountId, jid: r.jid }, owed: talk.owed }} />}
         {waiting ? <p className="ch-sys" role="status">{t('common.loading')}</p> : <UpTo r={r} />}
       </div>
       <TalkComposer key={key} talk={talk} side={side} />
@@ -621,7 +701,7 @@ const VIEW = 'chaggu:mail-view', savedView = (): 'chat' | 'mail' => { try { retu
  * Al abrir un correo se ve la conversación completa de la que hace parte; el correo como llegó queda a un toque, y se recuerda cómo le
  * gusta a cada quien. Si es uno solo (un boletín, un aviso) o la conversación no se pudo leer, se ve como llegó.
  */
-export function MailOrThread({ r, calm, children }: { r: ThreadRef | null; calm?: boolean; children: ReactNode }) {
+export function MailOrThread({ r, mail, calm, children }: { r: ThreadRef | null; /** El correo que se abrió. */ mail?: string; calm?: boolean; children: ReactNode }) {
   const key = r && threadKey(r), one = useCanales((s) => (key ? s.threads[key] : undefined)), [view, setView] = useState(savedView);
   useEffect(() => { if (r) void loadThread(r); }, [key]);
   if (r && view === 'chat' && !one?.data && !one?.error) return <p className="hint" role="status">{t('ch.load')}</p>;
@@ -630,26 +710,38 @@ export function MailOrThread({ r, calm, children }: { r: ThreadRef | null; calm?
   return (
     <>
       <div className="ch-view-row"><div className="seg ch-view" role="radiogroup" aria-label={t('ch.viewAs')}>{(['chat', 'mail'] as const).map((v) => <button key={v} type="button" role="radio" aria-checked={view === v} className={view === v ? 'on' : ''} onClick={() => pick(v)}>{t(v === 'chat' ? 'ch.asChat' : 'ch.asMail')}</button>)}</div><Crowd r={r} /></div>
-      {view === 'chat' ? <ThreadPane r={r} calm={calm} /> : children}
+      {view === 'chat' ? <ThreadPane r={r} mail={mail} calm={calm} /> : children}
     </>
   );
 }
 
 // ---------- Escribir: una sola caja, y por dónde sale ----------
 /** Lo que se va escribiendo por otro canal. Se guarda mientras la app esté abierta, y vuelve a su caja si no salió. */
-interface Draft { text: string; files: readonly Staged[]; edits: Edits; /** Cuántas veces ha vuelto: la caja toma el cursor. */ back?: number }
-const BLANK: Draft = { text: '', files: [], edits: NO_EDITS }, drafts = new Map<string, Draft>(), watching = new Set<() => void>();
+interface Draft { text: string; files: readonly Staged[]; /** En un correo, a quiénes. */ aim?: Aimed; /** Cuántas veces ha vuelto: la caja toma el cursor. */ back?: number }
+const BLANK: Draft = { text: '', files: [] }, drafts = new Map<string, Draft>(), watching = new Set<() => void>();
 const draftOf = (id: string) => drafts.get(id) ?? BLANK;
 const setDraft = (id: string, patch: Partial<Draft> | null) => {
   const x = { ...draftOf(id), ...patch };
-  if (patch && (x.text || x.files.length || !sameEdits(x.edits) || x.edits.bcc.length)) drafts.set(id, x); else drafts.delete(id);
+  if (patch && (x.text || x.files.length || x.aim)) drafts.set(id, x); else drafts.delete(id);
   watching.forEach((f) => f());
 };
-const useDraft = (id: string) => useSyncExternalStore((f) => { watching.add(f); return () => watching.delete(f); }, () => draftOf(id));
-/** Lo que no salió vuelve a la caja. Si ya se estaba escribiendo otra cosa, queda debajo. */
-const putBack = (id: string, x: Draft) => { const y = draftOf(id); setDraft(id, { text: [x.text, y.text].filter(Boolean).join('\n\n'), files: [...x.files, ...y.files], edits: y === BLANK ? x.edits : y.edits, back: (y.back ?? 0) + 1 }); };
+const useDraft = (id: string) => useSyncExternalStore((f) => { watching.add(f); return () => watching.delete(f); }, () => draftOf(id), () => draftOf(id));
+/** Lo que no salió vuelve a la caja. Si ya se estaba escribiendo otra cosa, queda debajo; y si una de las dos era aparte, no quedan para todos. */
+const putBack = (id: string, x: Draft) => { const y = draftOf(id), own = !!y.aim && (!!y.text || y.files.length > 0) && (y.aim.on !== null || !sameEdits(y.aim.edits)); setDraft(id, { text: [x.text, y.text].filter(Boolean).join('\n\n'), files: [...x.files, ...y.files], aim: own ? y.aim : x.aim, back: (y.back ?? 0) + 1 }); };
 keeps.add(() => [...drafts.values()].some((x) => x.text.trim() || x.files.length > 0));
 const me = () => client.getState().data?.me.id ?? '', boxId = (key: string) => `${me()}|${key}`;
+/** En cada hilo, a quiénes se les escribió de último mientras la app está abierta: lo que sigue va para los mismos. */
+const went = new Map<string, Aimed>();
+const aimNow = (id: string, full: MailThreadFullDTO, here?: MailThreadDTO['here']): Aim => { const x = draftOf(id); return aimOf(full, here, x.aim && { ...x.aim, writing: !!x.text || x.files.length > 0 }, went.get(id)); };
+function useAim(id: string, full: MailThreadFullDTO | null | undefined, here?: MailThreadDTO['here']): Aim | null {
+  const x = useDraft(id);
+  return useMemo(() => (full ? aimNow(id, full, here) : null), [id, full, here, x]);
+}
+/** Seguir con esas personas en ese hilo: la caja queda lista, con lo que ya se hubiera escrito. */
+function aimAt(th: MailThreadFullDTO, a: Aim) {
+  const id = boxId(threadKey(th)), x = draftOf(id);
+  setDraft(id, { aim: aimed(th, { on: a.on, edits: { ...a.edits, bcc: x.aim?.edits.bcc ?? [] } }), back: (x.back ?? 0) + 1 });
+}
 /** El renglón encima de la caja: a la izquierda por dónde sale y a la derecha el otro camino, a un toque. */
 const Way = ({ children, side }: { children?: ReactNode; side?: ReactNode }) => (children || side ? <div className="ch-way">{children}{side && <span className="ch-way-side">{side}</span>}</div> : null);
 export const ToChaggu = ({ onClick }: { onClick: () => void }) => <button type="button" className="ch-go is-chaggu" aria-label={t('ch.inChaggu')} onClick={onClick}><ChagguIcon size={16} /><span className="ch-long">{t('ch.inChaggu')}</span><span className="ch-short">chaggu</span></button>;
@@ -679,12 +771,12 @@ export function ChannelComposer({ conv, ch, children }: { conv: ConversationDTO;
   const other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null, gone = other?.left?.at ?? '', reads = (id: string | null | undefined) => !!id && conv.memberIds.includes(id) && faceById(d, id)?.left?.by !== 'company';
   // Con lo que se llegó, si viene de otra parte: ya está cargado, no se busca nada.
   const here = ch.tab === 'chaggu', heldTalk = useCanales((s) => (here && ch.talk ? talkAt(s, ch.talk) : undefined)), heldRow = useCanales((s) => (here && ch.thread ? threadAt(s, ch.thread) : undefined)), full = here && ch.thread && !heldRow ? threads[threadKey(ch.thread)]?.data : null;
-  const heldMail = heldRow ?? (full?.items.length ? rowOf({ ...full, unread: false, last: { from: null, mine: false, ours: false, snippet: '', at: '' } }, full) : undefined);
+  const heldMail = heldRow ?? (full?.items.length ? rowOf({ ...full, ask: undefined, here: full.circles?.map((c) => c.id), unread: false, last: { from: null, mine: false, ours: false, snippet: '', at: '' } }, full) : undefined);
   const mails: ThreadLine[] = here ? (heldMail ? [heldMail] : []) : ch.mail ? list?.data?.threads ?? [] : [], chats = here ? (heldTalk ? [heldTalk] : []) : [...(ch.wa ? wa?.data?.chats ?? [] : []), ...(ch.teams ? teams?.data?.chats ?? [] : [])];
   // Los de un grupo no los espera nadie en particular (el servidor nunca los trae con `owed`).
   const asks: Ask[] = ch.tab !== 'all' && !here ? [] : [
     ...chats.flatMap((x) => (x.owed && x.owed.at > gone ? [{ key: talkKey(x), who: firstName(other?.name ?? x.name), text: x.owed.text, here: reads(other?.id), due: { via: viaOf(x), at: x.owed.at, talk: x, owed: x.owed } }] : [])),
-    ...mails.flatMap((x) => (x.owed && x.last.at > gone ? [{ key: threadKey(x), who: x.last.from ? firstName(nameOf(x.last.from)) : '', text: x.last.snippet, here: reads(x.last.from && personOf(book, x.last.from.email)), due: { via: 'mail' as const, at: x.last.at, thread: x } }] : [])),
+    ...mails.flatMap((x) => { const ask = x.ask ?? x.last; return x.owed && ask.at > gone ? [{ key: threadKey(x), who: ask.from ? firstName(nameOf(ask.from)) : '', text: snip(ask.snippet), here: reads(ask.from && personOf(book, ask.from.email)), due: { via: 'mail' as const, at: ask.at, thread: x } }] : []; }),
   ].sort((a, b) => b.due.at.localeCompare(a.due.at));
   const carried = ch.thread ? threadKey(ch.thread) : ch.talk ? talkKey(ch.talk) : '', at = Math.max(0, asks.findIndex((x) => x.key === carried)), ask = asks[at];
   const [picked, setPicked] = useState<string | null>(null);
@@ -700,7 +792,7 @@ export function ChannelComposer({ conv, ch, children }: { conv: ConversationDTO;
   if (here) return <>{ask && <AskBar x={ask} onOpen={seeAsk}>{answerIt(seeAsk)}</AskBar>}<div className={ask ? 'ch-own' : undefined}>{children}</div></>;
   // A quien le cerraron la cuenta no lee chaggu: con esa persona no se ofrece.
   const open = !other || reads(other.id), toChaggu = (to: ThreadRef | TalkRef) => open && <ToChaggu onClick={() => writeIn(conv.id, to)} />;
-  if (ch.tab === 'mail') return ref ? <MailComposer key={threadKey(ref)} th={ref} full={threads[threadKey(ref)]?.data ?? null} side={toChaggu(ref)} /> : <NewBar conv={conv} />;
+  if (ch.tab === 'mail') return ref ? <MailComposer key={threadKey(ref)} th={ref} full={threads[threadKey(ref)]?.data ?? null} here={rowFor(list, ref)?.here} side={toChaggu(ref)} /> : <NewBar conv={conv} />;
   if (ch.tab === 'whatsapp' || ch.tab === 'teams') return talk ? <TalkComposer key={talkKey(talk)} talk={talk} conv={conv.id} side={toChaggu(talk)} /> : null;
 
   const alike = (x: WaTalkDTO) => chats.filter((y) => isTeams(y) === isTeams(x)), nameTalk = (x: WaTalkDTO) => (x.isGroup ? x.name : alike(x).length > 1 ? talkSub(x, (isTeams(x) ? teams : wa)!.data!) || talkTitle(x) : '');
@@ -718,7 +810,7 @@ export function ChannelComposer({ conv, ch, children }: { conv: ConversationDTO;
   const side = th || w ? open && <ToChaggu onClick={back} />
     : ask && answerIt(() => setPicked(ask.key));
   const over = ask && <AskBar x={ask} more={asks.length - 1} onOpen={seeAsk} onNext={() => { const y = asks[(at + 1) % asks.length]!.due; openTab(conv.id, 'all', y.via === 'mail' ? y.thread : y.talk); }} />;
-  if (th) return <>{over}<MailComposer key={route} th={th} full={threads[route]?.data ?? null} chip={chip} side={side} onSent={back} /></>;
+  if (th) return <>{over}<MailComposer key={route} th={th} full={threads[route]?.data ?? null} here={th.here} chip={chip} side={side} onSent={back} /></>;
   if (w) return <>{over}<TalkComposer key={route} talk={w} conv={conv.id} chip={() => chip(nameTalk(w) && <span className="ellipsis">{nameTalk(w)}</span>)} side={side} onSent={back} /></>;
   const way = chip();
   return <>{over}<Way side={side}>{way}</Way>{over || way ? <div className="ch-own">{children}</div> : children}</>;
@@ -790,36 +882,49 @@ function Box({ id, ph, max = 20000, can = true, calm, label, files: withFiles, l
 /** No salió. En su sitio queda para reintentarlo o corregirlo; si uno ya está en otra pantalla, se avisa. */
 const lostIt = (id: string) => (e: unknown) => { if (!inSight.has(id)) toast(t('ch.notSentWhy', { why: errorText(e) }), undefined, 6000); return false; };
 const FIELDS = [['to', 'ch.mailTo'], ['cc', 'ch.cc'], ['bcc', 'ch.bcc']] as const, emails = (l: readonly MailAddressDTO[]) => l.map((p) => p.email);
-export function MailComposer({ th, full, chip, side, calm, onSent }: { th: ThreadRef; full: MailThreadFullDTO | null; chip?: (to?: ReactNode) => ReactNode; side?: ReactNode; calm?: boolean; onSent?: () => void }) {
-  const id = boxId(threadKey(th)), x = useDraft(id), my = useClient((s) => s.data!.me.name), known = useKnownMails(), r = full?.reply ?? null, lists = listsOf(r, x.edits), all = [...lists.to, ...lists.cc, ...lists.bcc], gone = useGoneAmong(all);
+export function MailComposer({ th, full, here, chip, side, calm, onSent }: { th: ThreadRef; full: MailThreadFullDTO | null; /** En cuál parte del hilo está la gente de este chat. */ here?: MailThreadDTO['here']; chip?: (to?: ReactNode) => ReactNode; side?: ReactNode; calm?: boolean; onSent?: () => void }) {
+  const id = boxId(threadKey(th)), x = useDraft(id), aim = useAim(id, full, here), circles = full ? circlesOf(full).filter((c) => c.reply) : [], replyOf = (a: Aim | null) => circles.find((c) => c.id === a?.on)?.reply ?? null;
+  const my = useClient((s) => s.data!.me.name), known = useKnownMails(), r = replyOf(aim), lists = listsOf(r, aim?.edits ?? NO_EDITS), all = [...lists.to, ...lists.cc, ...lists.bcc], gone = useGoneAmong(all);
+  // Un hilo se abre en varios: siempre se dice si va para todos o solo para alguien.
+  const sees = full && aim ? reaches(full, aim) : null, only = !!sees?.only, whom = full && sees ? names(notMe(full, sees.list), full.people) || t('ch.you') : '', many = circles.length > 1, writing = !!x.text || x.files.length > 0;
+  // Con algo escrito ya no cambia solo, aunque alguien más escriba en el hilo.
+  useEffect(() => { if (writing && !x.aim && full && aim) setDraft(id, { aim: aimed(full, aim) }); }, [writing, !x.aim, full, aim]);
   const [open, setOpen] = useState<Field | null>(null), [bad, setBad] = useState<string | null>(null), half = useRef<Partial<Record<Field, string>>>({});
   // Rebotó y esa dirección no volvió a escribir: ahí ya no llega nada.
   const dead = full ? emails(all).filter((e) => full.items.some((i) => bouncedIn(i.from.email, i.text).includes(e) && !full.items.some((y) => y.from.email === e && y.at > i.at))) : [];
   useEffect(() => { void loadMarks(); }, []);
-  const extra = [lists.cc.length && t('ch.nCc', { n: lists.cc.length }), lists.bcc.length && t('ch.nBcc', { n: lists.bcc.length })].filter(Boolean).join(', '), brief = r ? <><span className="ellipsis">{t('ch.to', { names: names(lists.to, full!.people) })}</span>{extra && <span className="ch-rest"><span className="ch-by">+ {extra}</span><span className="ch-few">+ {lists.cc.length + lists.bcc.length}</span></span>}</> : undefined;
+  const cc = many || only ? 0 : lists.cc.length, extra = [cc && t('ch.nCc', { n: cc }), lists.bcc.length && t('ch.nBcc', { n: lists.bcc.length })].filter(Boolean).join(', ');
+  const brief = r ? <>{only && <Icon name="lock" size={12} />}<span className={`ellipsis ${only ? 'ch-only' : ''}`}>{t(only ? 'ch.toOnly' : many ? 'ch.toAll' : 'ch.to', { names: many || only ? whom : names(lists.to, full!.people) })}</span>{extra && <span className="ch-rest"><span className="ch-by">+ {extra}</span><span className="ch-few">+ {cc + lists.bcc.length}</span></span>}</> : undefined;
   if (full && !r) return <div className="composer ch-composer"><Way side={side}>{chip?.()}</Way><p className="ch-sys">{t(unsaved(th) ? 'ch.justSent' : 'ch.noReply')}</p></div>;
   const warn = [dead.length > 0 && !full!.items.slice(-2).some((i) => isMailer(i.from.email)) && lost(dead), gone.length > 0 && goneSays(gone, 'left.inReply', 'left.inReplyMany')].filter((y): y is string => !!y);
-  const look = (y: Draft): Look => ({ via: 'mail', provider: th.provider, from: { name: my, sub: full!.accountEmail }, ...listsOf(r, y.edits), subject: r!.subject.trim(), text: y.text.trim(), files: y.files, reply: true, warn });
-  const go = (y: Draft) => {
-    const to = listsOf(r, y.edits), shown = emails([...r!.to, ...r!.cc]), text = y.text.trim();
-    setDraft(id, null); setOpen(null);
-    goOut({ place: threadKey(th), text, files: y.files, bcc: to.bcc, look: () => openPreview(look(y), 'sent'), edit: () => putBack(id, y) },
-      (part) => client.replyMailThread(th.provider, th.id, { body: text, recipients: shown, ...(sameEdits(y.edits) ? {} : { to: emails(to.to), cc: emails(to.cc) }), ...(to.bcc.length ? { bcc: emails(to.bcc) } : {}), names: namesIn([...to.to, ...to.cc, ...to.bcc]) }, y.files, part),
+  const look = (y: Draft, a: Aim): Look => {
+    const got = reaches(full!, a), few = notMe(full!, got.list), plural = (l: readonly unknown[], key: 'ch.onlyNote' | 'ch.newIn') => (l.length > 1 ? `${key}Many` as const : key), c = replyOf(a)!;
+    return { via: 'mail', provider: th.provider, from: { name: my, sub: full!.accountEmail }, ...listsOf(c, a.edits), subject: c.subject.trim(), text: y.text.trim(), files: y.files, reply: true,
+      warn: [...(got.only && few.length ? [t(plural(few, 'ch.onlyNote'), { names: names(few, full!.people) })] : []), ...(got.fresh.length ? [t(plural(got.fresh, 'ch.newIn'), { names: listed(got.fresh.map((p) => (p.name ? callOf(p, full!.people) : p.email))) })] : []), ...warn] };
+  };
+  const go = (y: Draft, a: Aim) => {
+    const c = replyOf(a)!, to = listsOf(c, a.edits), shown = emails(everyoneIn({ reply: c })), text = y.text.trim(), got = reaches(full!, a);
+    went.set(id, aimed(full!, { on: a.on, edits: { ...a.edits, bcc: [] } })); setDraft(id, null); setOpen(null);
+    goOut({ place: threadKey(th), text, files: y.files, bcc: to.bcc, ...(got.only ? { aside: a.on ?? '', only: notMe(full!, got.list) } : {}), look: () => openPreview(look(y, a), 'sent'), edit: () => putBack(id, { ...y, aim: aimed(full!, a) }) },
+      (part) => client.replyMailThread(th.provider, th.id, { body: text, on: a.on, recipients: shown, ...(sameEdits(a.edits) ? {} : { to: emails(to.to), cc: emails(to.cc) }), ...(to.bcc.length ? { bcc: emails(to.bcc) } : {}), names: namesIn([...to.to, ...to.cc, ...to.bcc]), ...(got.fresh.length ? { lang: getLang(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) }, y.files, part),
       { done: () => void loadThread(th, true).then(() => { setTimeout(() => void loadThread(th, true), 4000); }),
         // Alguien entró o salió del hilo: no salió nada. Se vuelve a leer y se muestra a quién le llegaría ahora.
         lost: (e) => { if ((e as { code?: string })?.code !== 'recipients_changed') return lostIt(id)(e); toast(t('ch.changed'), undefined, 6000); void loadThread(th, true); return true; } });
     onSent?.();
   };
   // Un correo no se puede borrar después: antes de salir se ve como le va a llegar, y a quiénes.
-  const ready = (then: (y: Draft) => void) => () => {
-    const odd = Object.values(half.current).find(Boolean), y = draftOf(id), none = !listsOf(r, y.edits).to.length;
-    if (odd || none) { setBad(odd ? t('ch.badCc', { email: odd }) : t('ch.noTo')); setOpen(open ?? 'to'); } else then(y);
+  const ready = (then: (y: Draft, a: Aim) => void) => () => {
+    const odd = Object.values(half.current).find(Boolean), a = aimNow(id, full!, here), none = !listsOf(replyOf(a), a.edits).to.length;
+    if (odd || none) { setBad(odd ? t('ch.badCc', { email: odd }) : t('ch.noTo')); setOpen(open ?? 'to'); } else then(draftOf(id), a);
   };
   const toggle = (f: Field) => () => { half.current = {}; setBad(null); setOpen(open ? null : f); };
   return (
-    <Box id={id} ph={t('ch.replyPh')} can={!!r} calm={calm} label={t('ch.send')} files onSend={ready((y) => openPreview(look(y), { label: t('ch.send'), run: () => go(y) }))}
-      top={open && r && <div className="ch-rows">{FIELDS.map(([f, label]) => (
-        <AddressRow key={f} label={t(label)} list={lists[f]} known={known} taken={new Set(emails(all))} auto={open === f} hint={f === 'bcc' ? t('ch.bccHow') : undefined} onText={(v) => { half.current[f] = v; setBad(null); }} onChange={(l) => { setBad(null); setDraft(id, { edits: editList(r, draftOf(id).edits, f, l) }); }} />))}</div>}>
+    <Box id={id} ph={only ? t('ch.replyOnlyPh', { names: whom }) : t(many ? 'ch.replyAllPh' : 'ch.replyPh')} can={!!r} calm={calm} label={t('ch.send')} files onSend={ready((y, a) => openPreview(look(y, a), { label: t('ch.send'), run: () => go(y, a) }))}
+      top={open && r && <div className="ch-rows">
+        {(many || only) && <div className="ch-picks ch-aims" role="radiogroup" aria-label={t('ch.whoGets')}>{circles.map((c) => { const on = c.id === aim!.on && sameEdits(aim!.edits), who = names(notMe(full!, everyoneIn(c)), full!.people) || t('ch.you'); return (
+          <button key={c.id ?? 'all'} type="button" role="radio" aria-checked={on} className={`ch-pick ${on ? 'is-on' : ''}`} title={who} onClick={() => { aimAt(full!, { on: c.id, edits: NO_EDITS }); half.current = {}; setBad(null); setOpen(null); }}>{c.id && <Icon name="lock" size={11} />}<span className="ellipsis">{c.id ? t('ch.onlyOf', { names: who }) : t('ch.allOf')}</span></button>); })}</div>}
+        {FIELDS.map(([f, label]) => (
+        <AddressRow key={f} label={t(label)} list={lists[f]} known={known} taken={new Set(emails(all))} auto={open === f} hint={f === 'bcc' ? t('ch.bccHow') : undefined} onText={(v) => { half.current[f] = v; setBad(null); }} onChange={(l) => { const a = aimNow(id, full!, here); setBad(null); setDraft(id, { aim: aimed(full!, { on: a.on, edits: editList(replyOf(a), a.edits, f, l) }) }); }} />))}</div>}>
       <Way side={side}>
         {chip ? chip(open ? undefined : brief) : brief && !open && <button type="button" className="ch-route" title={t('ch.whoGets')} onClick={toggle('to')}><ProviderIcon provider={th.provider} size={14} />{brief}</button>}
         {r && <button type="button" className="ch-ccs" aria-expanded={!!open} title={t('ch.whoGets')} onClick={toggle('cc')}>{open ? t('common.done') : t('ch.ccs')}</button>}
@@ -861,7 +966,7 @@ export function ThreadInCard({ email }: { email: SharedMailDTO }) {
   useEffect(() => { if (!th.last && !th.items) client.loadSharedMail(email.id).catch(() => {}); }, [email.id, !th.last && !th.items]);
   const list = (open ? th.items : null) ?? th.last ?? th.items?.slice(-2) ?? [], more = th.count - (th.last?.length ?? 2);
   // En la tarjeta nadie es «yo»: a la derecha va quien escribió del lado de quien lo llevó.
-  const items = list.map((i): Item => ({ id: i.id, channel: 'mail', at: i.at, mine: false, ours: i.out, text: i.text, reactions: i.reactions, added: i.added, author: { key: i.from.email || nameOf(i.from), name: nameOf(i.from) }, ...(isMailer(i.from.email ?? '') ? { failed: bouncedIn(i.from.email!, i.text) } : {}),
+  const items = list.map((i): Item => ({ id: i.id, channel: 'mail', at: i.at, mine: false, ours: i.out, text: i.bare ? '' : i.text, ...(i.quoted ? { quoted: i.quoted, fwd: !!i.fwd } : {}), reactions: i.reactions, added: i.added, author: { key: i.from.email || nameOf(i.from), name: nameOf(i.from) }, ...(isMailer(i.from.email ?? '') ? { failed: bouncedIn(i.from.email!, i.text) } : {}),
     files: i.files.map((f) => ({ name: f.name, type: f.contentType, path: client.mailAttachmentPath(email.id, f.id) })) }));
   return (
     <div className="ch-card">

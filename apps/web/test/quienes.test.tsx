@@ -90,7 +90,9 @@ describe('a quién se puede tocar', () => {
     const desk = { email: 'soporte@andina.pe', name: 'Mesa de Ayuda' }, other = { email: 'ana@sur.example', name: 'Ana Paz' };
     expect(callOf(ana, [ana, luz])).toBe('Ana'); expect(callOf(desk, [ana, desk])).toBe('Mesa de Ayuda'); expect(callOf(ana, [ana, other])).toBe('Ana Torres');
   });
-  it('lo que vino solo a mí se dice junto al nombre', () => {
-    expect(draw({ ...items()[0]!, alone: true })).toContain('solo a ti'); expect(draw(items()[0]!)).not.toContain('solo a ti');
+  it('lo que no vieron todos dice a quiénes les llegó, también si lo escribí yo', () => {
+    const [hers, , mine] = [items()[0]!, items()[1]!, items()[1]!], aside = (i: Item, only: object[]) => ({ ...i, aside: 'x', only }) as Item;
+    expect(draw(aside(hers, []), { alone: true })).toContain('solo a ti<'); expect(draw(aside(hers, [luz]), { alone: true })).toContain('solo a ti y a Luz<');
+    expect(draw(aside(mine, [rosa]), { alone: true })).toContain('solo a Rosa<'); expect(draw(hers)).not.toContain('solo a');
   });
 });

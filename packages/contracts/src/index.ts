@@ -8,7 +8,8 @@
  */
 import { z } from 'zod';
 import type { DriveFileDTO } from './drive.ts';
-import type { MailBubble, MailSign } from './mail-chat.ts';
+import type { MailSign } from './mail-chat.ts';
+import type { MailBubble } from './mail-tree.ts';
 import { ORG_CONTACTS_MAX, OrgContactInput, OrgOfferInput, SHOW_OFFERS_MAX, ShowcaseInput, type OrgContactDTO, type OrgDocumentDTO, type OrgOfferDTO, type ShowPhotoDTO } from './showcase.ts';
 import { AskInput, AskKind, PollInput, type AnonAliasDTO, type AskDTO, type CommunityAccess, type CommunityCardDTO, type CommunityInfoDTO, type PendingAskDTO, type PollDTO, type SocialAccountEvent } from './social.ts';
 
@@ -1070,8 +1071,12 @@ export interface MailMessageDTO extends MailListItemDTO { cc: MailAddressDTO[]; 
 export interface MailThreadDTO {
   provider: MailProvider; id: string; accountEmail: string | null; subject: string; mails: number | null; people: MailAddressDTO[];
   last: { from: MailAddressDTO | null; mine: boolean; /** Lo escribió alguien de mi empresa. */ ours: boolean; snippet: string; at: string }; unread: boolean;
-  /** Lo último es de afuera, va dirigido a mí o a alguien de mi empresa y nadie ha respondido (people.ts). */
+  /** Alguien de afuera me escribió a mí o a mi empresa, pide algo y nadie ha respondido (people.ts). */
   owed: boolean;
+  /** Quién espera, si no es el de lo último: en un hilo puede haber una respuesta para otras personas después (mail-tree.ts). */
+  ask?: { from: MailAddressDTO; snippet: string; at: string };
+  /** Si el hilo tiene apartes, en cuáles está la gente por la que se buscó (null: en lo de todos). En el chat con Rosa interesa lo de Rosa. */
+  here?: (string | null)[];
   /** Lo puso a mano en este chat (no salió por las direcciones). */
   linked?: boolean;
   /** Nadie lo escribió: lo manda un sistema o es publicidad. No espera respuesta. */
@@ -1089,16 +1094,25 @@ export interface MailThreadListDTO {
   bounced?: { email: string; at: string }[];
 }
 export interface MailThreadItemDTO extends MailBubble<MailAttachmentInfoDTO> { /** Lo escribí yo. */ mine: boolean; /** Lo escribió alguien de mi empresa. */ ours: boolean; /** A quién le mandé copia oculta: solo lo sé yo, y no va cuando el hilo se lleva a un chat. */ bcc?: MailAddressDTO[] }
+/** Quienes van juntos en un hilo que se abrió en varios: `id` null es lo de todos; un aparte lleva el id de su primer correo (mail-tree.ts). */
+export interface MailCircleDTO {
+  id: string | null; people: MailAddressDTO[]; /** El correo del que salió el aparte. */ of: string | null; /** Empezó con un reenvío. */ fwd?: true;
+  reply: MailThreadFullDTO['reply']; /** Lo último es de afuera y nadie ha respondido. */ owed: boolean; /** Entonces, cuál correo es. */ ask?: string; /** Su último correo. */ lastId: string;
+}
 export interface MailThreadFullDTO {
   provider: MailProvider; id: string; accountEmail: string | null; subject: string; mails: number; people: MailAddressDTO[]; items: MailThreadItemDTO[];
   /** Solo vienen los más recientes: el hilo es más largo. */
   cut: boolean;
-  /** A quién le llega lo que se responda aquí, y con qué asunto. null = no hay a quién. */
+  /** A quién le llega lo que se responda aquí si no escojo, y con qué asunto. null = no hay a quién. */
   reply: { to: MailAddressDTO[]; cc: MailAddressDTO[]; subject: string } | null;
-  /** El correo más reciente (para llevar el hilo al chat). */
+  /** Lo que se le mandó a otras personas o a menos: solo viene si hay algún aparte, con lo de todos de primero. */
+  circles?: MailCircleDTO[];
+  /** A cuál de los apartes va `reply`. Sin esto, a todos. */
+  front?: string;
+  /** El correo más reciente que vieron todos (para llevar el hilo al chat). */
   lastId: string;
-  /** Lo último es de afuera y nadie ha respondido. */
-  owed: boolean;
+  /** Alguien de afuera espera respuesta; `ask`, en cuál correo la pidió. */
+  owed: boolean; ask?: string;
   /** El cargo y el teléfono con que firma cada quien, por su correo. Solo para quien mira: no va cuando el hilo se lleva a un chat. */
   signs?: Record<string, MailSign>;
   /** Se reconoció a alguien de chaggu en este hilo y quedó en mi libreta: hay que volver a leerla. */
@@ -1111,11 +1125,13 @@ const MailTo = (max: number) => z.array(z.email().max(254)).max(max);
 /** Con qué nombre va cada quien: el mismo que se mostró antes de enviar. De quien no venga, el que firma en el hilo o el de mi libreta. */
 const MailNames = z.record(z.string().max(254), z.string().max(200).transform((x) => x.replace(/[\x00-\x1f\x7f]+/g, ' ').trim())).refine((x) => Object.keys(x).length <= 150).default({});
 /**
- * Responder en un hilo. recipients: a quiénes se le mostró que iba el hilo. Si ya no coincide (alguien entró o salió), no sale: 409
+ * Responder en un hilo. `on`: a quiénes, si se abrió en varios (null, a todos; el id de un correo, a los de ese). Sin él, a donde diga `reply`.
+ * recipients: a quiénes se le mostró que iba el hilo. Si ya no coincide (alguien entró o salió), no sale: 409
  * recipients_changed. `to` y `cc`: solo si cambié a quién le llega; sin ellos, a todos los del hilo. Con archivos, va como formulario:
  * `mail` es esto en JSON y cada `file`, un adjunto; entonces puede ir sin texto.
  */
-export const MailThreadReplyInput = z.object({ body: z.string().trim().max(20000), recipients: z.array(z.string().max(254)).min(1).max(200), to: MailTo(50).min(1).optional(), cc: MailTo(50).optional(), bcc: MailTo(50).default([]), names: MailNames });
+export const MailThreadReplyInput = z.object({ body: z.string().trim().max(20000), on: z.string().max(500).nullable().optional(), recipients: z.array(z.string().max(254)).min(1).max(200), to: MailTo(50).min(1).optional(), cc: MailTo(50).optional(), bcc: MailTo(50).default([]), names: MailNames,
+  /** Si le llega a alguien que no tenía el correo, va citado debajo: en qué idioma y con la hora de dónde se dice cuándo fue. */ lang: z.enum(['es', 'en']).default('es'), timezone: z.string().max(64).optional() });
 /** Un correo nuevo para alguien, desde una de mis cuentas. Los archivos, como al responder. */
 export const MailNewInput = z.object({ provider: MailProvider, account: z.uuid().optional(), to: MailTo(50).min(1), cc: MailTo(50).default([]), bcc: MailTo(50).default([]), names: MailNames,
   subject: z.string().max(300).transform((x) => x.replace(/[\r\n]+/g, ' ').trim()).default(''), body: z.string().trim().max(20000) });
@@ -1240,7 +1256,7 @@ export interface TeamsAroundDTO { people: TeamsPersonDTO[]; chats: WaTalkDTO[]; 
 export interface WaContactDTO { phone: string; name: string; accountLabel: string; lastAt: string | null }
 /** Un hilo de correo dentro de una tarjeta del chat. items solo llega con full=true; last, en la tarjeta. */
 export interface SharedThreadDTO { mails: number; people: MailAddressDTO[]; count: number; last?: SharedThreadItemDTO[]; items?: SharedThreadItemDTO[] }
-export interface SharedThreadItemDTO extends MailBubble<MailAttachmentInfoDTO> { /** Del lado de quien lo llevó. */ out: boolean }
+export interface SharedThreadItemDTO extends Omit<MailBubble<MailAttachmentInfoDTO>, 'aside' | 're'> { /** Del lado de quien lo llevó. */ out: boolean }
 
 export const MailListQuery = z.object({
   provider: MailProvider,
@@ -2569,6 +2585,8 @@ export * from './community.ts';
 export * from './company-names.ts';
 export * from './mail-domains.ts';
 export * from './mail-chat.ts';
+export * from './mail-quote.ts';
+export * from './mail-tree.ts';
 export * from './people.ts';
 export * from './left.ts';
 export * from './showcase.ts';

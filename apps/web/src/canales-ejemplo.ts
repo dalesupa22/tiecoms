@@ -2,10 +2,10 @@
  * Datos inventados para el arnés (CH140, ?canales=1): correo, WhatsApp y una relación con mucha gente («Andina Legal»). Ninguna de estas
  * personas, empresas, números ni correos existe. Contesta lo mismo que el servidor, con las mismas reglas (people.ts, mail-chat.ts).
  */
-import { asksFor, bouncedIn, cleanSnippet, cleanSubject, isMailer, isRecent, isRobot, leftKeys, mailToChat, namedAfter, pendingIn, reSubject, waDigits, waSame, type AroundQuery, type ContactAddressDTO, type ConversationDTO, type LeftMarkDTO, type MailAroundDTO, type MailBookDTO, type MailListItemDTO, type MailPerson, type MailPersonDTO, type MailProvider, type MailThreadDTO, type MailThreadFullDTO, type MailThreadListDTO, type MessageDTO, type OwedDone, type PersonSaidDTO, type RawMail, type SaidDTO, type WaAroundDTO, type WaBookDTO, type WaMessageDTO, type WaNumberDTO, type WaPersonDTO, type WaSourceDTO, type WaTalkDTO, type WaWithDTO } from '@tiecoms/contracts';
+import { answerTo, asksFor, bouncedIn, cleanSnippet, cleanSubject, isMailer, isRecent, isRobot, leftKeys, namedAfter, pendingIn, readThread, reSubject, waDigits, waSame, type AroundQuery, type ContactAddressDTO, type ConversationDTO, type LeftMarkDTO, type MailAroundDTO, type MailBookDTO, type MailListItemDTO, type MailPerson, type MailPersonDTO, type MailProvider, type MailThreadDTO, type MailThreadFullDTO, type MailThreadListDTO, type MessageDTO, type OwedDone, type PersonSaidDTO, type RawMail, type SaidDTO, type WaAroundDTO, type WaBookDTO, type WaMessageDTO, type WaNumberDTO, type WaPersonDTO, type WaSourceDTO, type WaTalkDTO, type WaWithDTO } from '@tiecoms/contracts';
 import { client } from './app-client.ts';
 import type { TopicDTO } from '@tiecoms/contracts';
-import { openTab, type Tab } from './canales.ts';
+import { openTab, rowOf, type Tab } from './canales.ts';
 import { teamsDeEjemplo } from './canales-ejemplo-teams.ts';
 
 const H = 3600_000, D = 24 * H, now = Date.now();
@@ -37,15 +37,18 @@ type K = string;
 
 // ---------- Los correos ----------
 const firma = (k: K) => `Saludos,\n\n*${P[k]!.name}*\n[image: logo] <https://www.example.com>\n<https://www.instagram.com/example/>\n<https://www.linkedin.com/company/example/>\nAv. Siempre Viva 123, piso 4\n`;
-interface Row { by: K; to: K[]; cc?: K[]; ago: number; text: string; files?: string[]; react?: boolean }
-/** Arma los correos como llegan de verdad: con firma y todo lo anterior citado debajo. */
+interface Row { by: K; to: K[]; cc?: K[]; ago: number; text: string; files?: string[]; react?: boolean; /** A cuál contesta, si no es al anterior. */ re?: number; /** Reenvía ese. */ fwd?: number }
+/** Arma los correos como llegan de verdad: con firma y, debajo, lo que contestan o lo que reenvían. */
 function hilo(id: string, subject: string, rows: Row[]): RawMail[] {
-  let prev = '';
-  return rows.map((r, i) => {
-    const who = P[r.by]!, body = r.react ? `${r.text}\n\n${who.name} reaccionó a través de Gmail\n<https://www.google.com/gmail/about/>\n\n${prev}` : `${r.text}\n\n${firma(r.by)}\n${prev}`;
-    prev = `El ${new Date(now - r.ago).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}, ${who.name} (<${who.email}>)\nescribió:\n\n${(r.react ? prev : body).split('\n').map((l) => `> ${l}`).join('\n')}`;
-    return { id: `${id}-${i}`, at: iso(r.ago), from: who, to: r.to.map((k) => P[k]!), cc: (r.cc ?? []).map((k) => P[k]!), subject: i ? `Re: ${subject}` : subject, body, files: r.files };
+  const under: string[] = [], out: RawMail[] = [], day = (ago: number) => new Date(now - ago).toLocaleDateString('es-CO', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+  rows.forEach((r, i) => {
+    const who = P[r.by]!, up = r.fwd ?? r.re ?? i - 1, prev = under[up] ?? '', old = r.fwd === undefined ? null : out[r.fwd]!;
+    const body = old ? `${r.text}\n\n---------- Forwarded message ---------\nDe: ${old.from.name} <${old.from.email}>\nDate: ${day(rows[r.fwd!]!.ago)}\nSubject: ${subject}\nTo: ${old.to.map((p) => `${p.name} <${p.email}>`).join(', ')}\n\n${old.body}`
+      : r.react ? `${r.text}\n\n${who.name} reaccionó a través de Gmail\n<https://www.google.com/gmail/about/>\n\n${prev}` : `${r.text}\n\n${firma(r.by)}\n${prev}`;
+    under.push(`El ${day(r.ago)}, ${who.name} (<${who.email}>)\nescribió:\n\n${(r.react ? prev : body).split('\n').map((l) => `> ${l}`).join('\n')}`);
+    out.push({ id: `${id}-${i}`, at: iso(r.ago), from: who, to: r.to.map((k) => P[k]!), cc: (r.cc ?? []).map((k) => P[k]!), subject: old ? `Fwd: ${subject}` : i ? `Re: ${subject}` : subject, body, files: r.files, parent: out[up]?.id ?? null });
   });
+  return out;
 }
 const copia = Array.from({ length: 11 }, (_, i) => `copia${i}`);
 const HILOS: [string, MailProvider, string, Row[]][] = [
@@ -67,6 +70,15 @@ const HILOS: [string, MailProvider, string, Row[]][] = [
     { by: 'danny', to: ['valeria'], cc: ['gonzalo', 'camilo'], ago: 8 * D, text: 'Hola Valeria. Doce meses nos sirve si queda por fuera la confidencialidad. ¿Lo ven viable?' },
     { by: 'gonzalo', to: ['danny'], cc: ['valeria', 'camilo'], ago: 3 * D, text: 'Es viable. Valeria manda la redacción final esta semana.' },
     { by: 'valeria', to: ['danny'], cc: ['gonzalo', 'camilo'], ago: 26 * H, text: 'Va la versión final con ese cambio. ¿Nos confirmas quién firma por ustedes, para pasarla a la notaría?', files: ['Contrato marco v4.docx', 'Anexo de datos.pdf'] }]],
+  // Un hilo que se abre en varios: un reenvío y lo que se habló de él, una copia nueva, y alguien que contesta a uno solo.
+  ['ramas', 'google', 'Propuesta de honorarios 2027', [
+    { by: 'gonzalo', to: ['danny'], cc: ['valeria'], ago: 3.4 * D, text: 'Danny, va la propuesta de honorarios para 2027. Sube 6 % frente a este año.\n\n¿La revisas con tu equipo y me cuentas?', files: ['Propuesta 2027.pdf'] },
+    { by: 'danny', to: ['laura'], ago: 3.3 * D, text: 'Laura, ¿nos alcanza el presupuesto para esto?', fwd: 0 },
+    { by: 'valeria', to: ['gonzalo'], cc: ['danny'], ago: 3.2 * D, text: 'Sumo que el valor incluye las consultas de datos, que antes iban aparte.', re: 0 },
+    { by: 'laura', to: ['danny'], ago: 3.1 * D, text: 'Alcanza si lo partimos en dos pagos. ¿Se los propones?', re: 1 },
+    { by: 'danny', to: ['gonzalo'], cc: ['valeria', 'luciana'], ago: 2.9 * D, text: 'Gonzalo, nos sirve si queda en dos pagos: enero y julio. Copio a Luciana para que lo deje así en la factura.', re: 2 },
+    { by: 'luciana', to: ['danny'], cc: ['gonzalo', 'valeria'], ago: 2.2 * D, text: 'Perfecto, quedan dos facturas: la primera sale el 15 de enero.' },
+    { by: 'valeria', to: ['danny'], ago: 21 * H, text: 'Danny, esto solo entre los dos: si firman antes del 15, Gonzalo aprueba dejar el mismo valor de este año. ¿Lo ves posible?' }]],
   ['marca', 'google', 'Registro de marca · oposición de un tercero', [
     { by: 'milagros', to: ['danny'], cc: ['fiorella'], ago: 4 * D, text: 'Danny, un tercero presentó oposición a la clase 42. Tenemos 30 días para contestar.\n\n¿Nos mandas pruebas de uso de la marca desde 2024?', files: ['Oposición.pdf'] },
     { by: 'danny', to: ['milagros'], cc: ['fiorella'], ago: 3.5 * D, text: 'Claro. Junto capturas y facturas y te las mando el martes.' }]],
@@ -176,18 +188,25 @@ export async function montarCanales(q: URLSearchParams) {
   const blobs = new Map<string, Blob>(), type = (name: string) => (/\.pdf$/i.test(name) ? 'application/pdf' : /\.docx$/i.test(name) ? 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' : /\.(png|jpe?g|svg)$/i.test(name) ? 'image/svg+xml' : 'application/octet-stream');
   const files = (b: { id: string; files: string[] }) => b.files.map((name, n) => { const mine = blobs.get(`${b.id}/${n}`); return { id: name, name, contentType: mine?.type || type(name), size: mine?.size ?? 90_000, n }; });
   const full = (id: string): MailThreadFullDTO => {
-    const th = raws[id]!, last = th.mails.filter((x) => !isMailer(x.from.email)).at(-1)!, to = [...th.mails].reverse().filter((x) => !isMailer(x.from.email)).find((x) => dom(x.from.email) !== dom(th.me))?.from ?? last.to[0]!;
-    const items = mailToChat(th.mails).map((b) => ({ ...b, files: files(b), ...(hidden.get(b.id)?.length ? { bcc: hidden.get(b.id) } : {}), mine: b.from.email === th.me, ours: dom(b.from.email) === dom(th.me) })), end = items.at(-1)!;
-    return { provider: th.provider, id, accountEmail: th.me, subject: cleanSubject(th.mails[0]!.subject), mails: th.mails.length, people: others(all(th.mails)).filter((p) => !isMailer(p.email)), cut: false, lastId: th.mails.at(-1)!.id, items,
-      owed: !end.mine && !end.ours && isRecent(end.at) && Date.parse(end.at) > (done.get(id) ?? 0) && last.to.some((p) => dom(p.email) === dom(th.me)) && asksFor(end.text), reply: { to: [to], cc: all([last]).filter((p) => p.email !== th.me && p.email !== to.email), subject: reSubject(last.subject) } };
+    const th = raws[id]!, home = (e: string) => dom(e) === dom(th.me), read = readThread(th.mails, (e) => e === th.me), items = read.items.map((b) => ({ ...b, files: files(b), ...(hidden.get(b.id)?.length ? { bcc: hidden.get(b.id) } : {}), mine: b.from.email === th.me, ours: home(b.from.email) }));
+    const circles = [read.tree.main, ...read.tree.asides].map((c) => {
+      const who = answerTo(read.tree, c, home), end = items.find((i) => i.id === c.last!.id), owed = !!end && !end.mine && !end.ours && isRecent(end.at) && Date.parse(end.at) > (done.get(id) ?? 0) && end.to.some((p) => home(p.email)) && asksFor(end.text);
+      return { id: c.id, people: c.people, of: c.of, ...(c.fwd ? { fwd: true as const } : {}), reply: who && { ...who, subject: reSubject(c.base!.subject) }, owed, ...(owed ? { ask: end!.id } : {}), lastId: c.mails.at(-1)!.id };
+    }), front = circles.find((c) => c.id === read.tree.front)!;
+    return { provider: th.provider, id, accountEmail: th.me, subject: cleanSubject(th.mails[0]!.subject), mails: th.mails.length, people: others(all(th.mails)).filter((p) => !isMailer(p.email)), cut: false, lastId: circles[0]!.lastId, items, owed: circles.some((c) => c.owed), reply: front.reply,
+      ...(circles.length > 1 ? { circles } : front.ask ? { ask: front.ask } : {}), ...(front.id ? { front: front.id } : {}) };
   };
-  const head = (id: string, linked = false): MailThreadDTO => { const f = full(id), l = f.items.at(-1)!; return { provider: f.provider, id, accountEmail: f.accountEmail, subject: f.subject, mails: f.mails, people: f.people, last: { from: l.from, mine: l.mine, ours: l.ours, snippet: l.text, at: l.at }, unread: false, owed: f.owed, ...(linked ? { linked } : {}) }; };
+  /** Su renglón en una lista: de un hilo con apartes, solo la parte donde está esa gente. */
+  const head = (id: string, linked = false, who?: readonly string[]): MailThreadDTO => {
+    const f = full(id), near = f.circles?.filter((c) => !who || c.people.some((p) => who.includes(p.email))), here = f.circles && (near!.length ? near! : f.circles).map((c) => c.id);
+    return rowOf({ provider: f.provider, id, accountEmail: f.accountEmail, subject: f.subject, mails: f.mails, people: f.people, last: { from: null, mine: false, ours: false, snippet: '', at: '' }, unread: false, owed: false, ...(here ? { here } : {}), ...(linked ? { linked } : {}) }, f);
+  };
   const bouncedOf = (ids: string[]) => ids.flatMap((id) => raws[id]!.mails.flatMap((x) => bouncedIn(x.from.email, x.body).map((email) => ({ email, at: x.at }))));
   const byDate = (l: MailThreadDTO[]) => l.sort((a, b) => b.last.at.localeCompare(a.last.at)), page = { next: null, failed: [], accounts: 2 };
   const find = (chat: string | null, who: string[], min: number): MailThreadListDTO => {
     const by = who.map((id) => of('mail', id).map((c) => c.address)).filter((l) => l.length), put = chat ? links[chat] ?? {} : {};
     const auto = Object.keys(raws).filter((id) => !put[id] && by.length >= min && by.filter((l) => all(raws[id]!.mails).some((p) => l.includes(p.email))).length >= min);
-    return { ...page, threads: byDate([...Object.keys(put).filter((id) => put[id] === 'linked').map((id) => head(id, true)), ...auto.map((id) => head(id))]), known: by.length, others: who.length, bounced: bouncedOf(auto) };
+    return { ...page, threads: byDate([...Object.keys(put).filter((id) => put[id] === 'linked').map((id) => head(id, true)), ...auto.map((id) => head(id, false, by.flat()))]), known: by.length, others: who.length, bounced: bouncedOf(auto) };
   };
   const mailAround = (x: AroundQuery): MailAroundDTO => {
     const domains = (x.orgs ?? []).flatMap((id) => organizations.find((o: any) => o.id === id)?.verifiedDomain ?? []), known = new Set((x.people ?? []).filter((id) => people.find((p) => p.id === id)?.orgId !== 'xertify').flatMap((id) => of('mail', id).map((c) => c.address)));
@@ -198,7 +217,7 @@ export async function montarCanales(q: URLSearchParams) {
       row.threads++; if (end && (!row.said || end.at > row.said.at)) row.said = { at: end.at, snippet: end.text, subject: f.subject, provider: f.provider, threadId: id };
       by.set(p.email, row);
     } }
-    return { ...page, threads: byDate(ids.map((id) => head(id))), people: [...by.values()], domains, known: known.size, others: (x.people ?? []).length, bounced: bouncedOf(ids) };
+    return { ...page, threads: byDate(ids.map((id) => head(id, false, all(raws[id]!.mails).map((p) => p.email).filter((e) => known.has(e) || domains.includes(dom(e)!))))), people: [...by.values()], domains, known: known.size, others: (x.people ?? []).length, bounced: bouncedOf(ids) };
   };
 
   // ---- WhatsApp ----
@@ -249,7 +268,7 @@ export async function montarCanales(q: URLSearchParams) {
   const who = (e: string) => Object.values(P).find((p) => p.email === e) ?? { email: e, name: null }, slow = Number(q.get('envio') ?? 700), fails = q.get('falla') === '1';
   const keep = (id: string, l: readonly { blob: Blob }[] = []) => l.forEach((f, n) => blobs.set(`${id}/${n}`, f.blob));
   const sendMail = (n: any, list: readonly { name: string; blob: Blob }[] = []) => { const id = `n${Date.now()}`, mid = crypto.randomUUID(); raws[id] = { provider: n.provider, me, mails: [{ id: mid, at: new Date().toISOString(), from: P.danny!, to: n.to.map(who), cc: (n.cc ?? []).map(who), subject: n.subject, body: n.body, files: list.map((f) => f.name) }] }; if (n.bcc?.length) hidden.set(mid, n.bcc.map(who)); keep(mid, list); return { ok: true, threadId: id }; };
-  const replyTo = (id: string, n: any, list: readonly { name: string; blob: Blob }[] = []) => { const x = raws[id]!, f = full(id), mid = crypto.randomUUID(); x.mails = [...x.mails, { id: mid, at: new Date().toISOString(), from: { email: x.me, name: 'Danny Suárez' }, to: n.to?.map(who) ?? f.reply!.to, cc: n.cc?.map(who) ?? f.reply!.cc, subject: f.subject, body: n.body, files: list.map((y) => y.name) }]; if (n.bcc?.length) hidden.set(mid, n.bcc.map(who)); keep(mid, list); };
+  const replyTo = (id: string, n: any, list: readonly { name: string; blob: Blob }[] = []) => { const x = raws[id]!, f = full(id), mid = crypto.randomUUID(), on = n.on === undefined ? f.front ?? null : n.on === null ? null : f.items.find((i) => i.id === n.on)?.aside ?? null, c = f.circles?.find((y) => y.id === on) ?? { reply: f.reply, lastId: f.lastId }; x.mails = [...x.mails, { id: mid, at: new Date().toISOString(), from: { email: x.me, name: 'Danny Suárez' }, to: n.to?.map(who) ?? c.reply!.to, cc: n.cc?.map(who) ?? c.reply!.cc, subject: f.subject, body: n.body, files: list.map((y) => y.name), parent: c.lastId }]; if (n.bcc?.length) hidden.set(mid, n.bcc.map(who)); keep(mid, list); };
   const upload = async (on?: (p: number) => void) => { for (const p of [0, .35, .8, 1]) { on?.(p); await new Promise((r) => setTimeout(r, slow / 4)); } if (fails) throw new Error('El buzón no respondió. Intenta otra vez.'); };
   (client as any).sendNewMail = async (n: any, list?: readonly { name: string; blob: Blob }[], on?: (p: number) => void) => { await upload(on); return sendMail(n, list); };
   (client as any).replyMailThread = async (_p: MailProvider, id: string, n: any, list?: readonly { name: string; blob: Blob }[], on?: (p: number) => void) => { await upload(on); replyTo(id, n, list); };

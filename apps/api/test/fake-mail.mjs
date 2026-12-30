@@ -8,7 +8,7 @@
 //   DEEPSEEK_URL=http://localhost:59397/llm DEEPSEEK_API_KEY=fake
 // GET /sent lista lo que se «envió» (para comprobar destinatarios, asunto y adjuntos). GET /stats cuenta peticiones por ruta.
 import http from 'node:http';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 
 const port = Number(process.argv[2] ?? 59397);
@@ -36,15 +36,22 @@ const MAILS = [
 ];
 /**
  * Hilos (mail-threads.test.ts). `box`: el buzón donde están; sin él, los de siempre. `live`: lo que se responda queda en el hilo.
+ * `re`: el id del correo al que contesta; sin él, ni los encabezados de Gmail ni el índice de Outlook dicen nada.
  * FAKE_MAIL_THREADS=archivo.json agrega otros con la misma forma (para verlo en local con un hilo largo).
  */
-const LEO = 'Leo Ruiz <leo@norte.example>', ANA = 'Ana Torres <ana@sur.example>', EVA = 'Eva Paz <eva@norte.example>', LUZ = 'Luz Mora <luz@sur.example>';
+const LEO = 'Leo Ruiz <leo@norte.example>', ANA = 'Ana Torres <ana@sur.example>', EVA = 'Eva Paz <eva@norte.example>', LUZ = 'Luz Mora <luz@sur.example>', NORA = 'Nora Sanz <nora@oriente.example>', BETO = 'Beto Cano <beto@oriente.example>', IRIS = 'Iris Pardo <iris@norte.example>', ROSA = 'Rosa Vela <rosa@norte.example>';
 const T = (id, thread, from, to, cc, subject, ago, text, more = {}) => ({ id, thread, from, to, cc, subject, at: now - ago, labels: from === LEO ? ['SENT'] : ['INBOX'], text, box: 'leo@norte.example', live: true, ...more });
 MAILS.push(
   T('h1', 'th-cobro', ANA, LEO, '', 'Cobro de noviembre', 5 * day, 'Hola Leo,\n\n¿Nos ayudas con el cobro?\n\nSaludos,\n\nAna Torres\nCoordinadora'),
   T('h2', 'th-cobro', LEO, ANA, EVA, 'Re: Cobro de noviembre', 4 * day, 'Claro, sumo a Eva.\n\nEl mié, 2 dic 2026 a la(s) 12:54 p.m., Ana Torres (ana@sur.example)\nescribió:\n\n> Hola Leo,\n> ¿Nos ayudas con el cobro?'),
   T('h3', 'th-cobro', EVA, ANA, LEO, 'Re: Cobro de noviembre', 3 * day, 'Va adjunto.', { files: [{ id: 'f1', name: 'cobro.pdf', type: 'application/pdf', data: '%PDF-1.4 cobro' }] }),
   T('h4', 'th-cobro', ANA, LEO, EVA, 'Re: Cobro de noviembre', 2 * day, 'Gracias, ya lo paso a pago.', { labels: ['INBOX', 'UNREAD'] }),
+  // Un hilo con ramas: Leo se lo reenvía a Rosa, Beto le contesta solo a Leo, y a todos se les sigue escribiendo.
+  T('a1', 'th-arbol', NORA, LEO, `${BETO}, ${IRIS}`, 'Propuesta', 6 * day, '¿Nos mandan la propuesta esta semana?'),
+  T('a2', 'th-arbol', LEO, ROSA, '', 'Fwd: Propuesta', 5.5 * day, `Rosa, ¿alcanzamos?\n\n---------- Forwarded message ---------\nDe: Nora Sanz <nora@oriente.example>\nDate: mié, 2 dic 2026 a la(s) 10:12\nSubject: Propuesta\nTo: Leo Ruiz <leo@norte.example>\n\n¿Nos mandan la propuesta esta semana?`, { re: 'a1' }),
+  T('a3', 'th-arbol', ROSA, LEO, '', 'Re: Fwd: Propuesta', 5 * day, 'Alcanzamos, pero no bajes el precio.', { re: 'a2' }),
+  T('a4', 'th-arbol', LEO, NORA, `${BETO}, ${IRIS}`, 'Re: Propuesta', 4.5 * day, 'Claro, sale el jueves.', { re: 'a1' }),
+  T('a5', 'th-arbol', BETO, LEO, '', 'Re: Propuesta', 4 * day, 'Entre nos: ¿hay descuento por volumen?', { re: 'a4' }),
   T('h5', 'th-cobro', LEO, ANA, '', 'Re: Cobro de noviembre', day, 'Borrador que no ha salido', { labels: ['DRAFT'] }),
   T('i1', 'th-interno', EVA, LEO, '', 'Vacaciones', 6 * day, 'Me voy el lunes.'),
   T('s1', 'th-solo', ANA, LEO, '', 'Almuerzo', 7 * day, '¿Almorzamos?'),
@@ -72,7 +79,10 @@ async function body(req) {
 }
 const send = (res, status, json) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(json)); };
 const bu = (s) => Buffer.from(s, 'utf8').toString('base64url');
-const hdr = (m) => [['From', m.from], ['To', m.to], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.bcc ? [['Bcc', m.bcc]] : []), ['Subject', m.subject], ['Date', new Date(m.at).toUTCString()], ['Message-ID', `<${m.id}@mock>`]].map(([name, value]) => ({ name, value }));
+const upOf = (m) => { const p = m.re && MAILS.find((x) => x.id === m.re); return p ? [...upOf(p), m.re] : m.re ? [m.re] : []; };
+/** Como Outlook: 22 bytes del hilo y 5 más por cada respuesta. */
+const indexOf = (m) => { const cut = (x, n) => createHash('sha256').update(x).digest().subarray(0, n), all = [...upOf(m), m.id]; return Buffer.concat([cut(all[0], 22), ...all.slice(1).map((x) => cut(x, 5))]).toString('base64'); };
+const hdr = (m) => [['From', m.from], ['To', m.to], ...(m.cc ? [['Cc', m.cc]] : []), ...(m.bcc ? [['Bcc', m.bcc]] : []), ['Subject', m.subject], ['Date', new Date(m.at).toUTCString()], ['Message-ID', `<${m.id}@mock>`], ...(m.re ? [['In-Reply-To', `<${m.re}@mock>`], ['References', upOf(m).map((x) => `<${x}@mock>`).join(' ')]] : [])].map(([name, value]) => ({ name, value }));
 function gmailMsg(m, full) {
   const payload = { mimeType: m.files ? 'multipart/mixed' : m.html ? 'text/html' : 'text/plain', headers: hdr(m) };
   if (full) {
@@ -121,7 +131,7 @@ const graphMsg = (m) => ({
   from: { emailAddress: { name: m.from.split(' <')[0], address: (m.from.match(/<([^>]+)>/)?.[1] ?? m.from) } },
   toRecipients: [{ emailAddress: { address: m.to.match(/<([^>]+)>/)?.[1] ?? m.to } }], receivedDateTime: new Date(m.at).toISOString(),
   isRead: !m.labels.includes('UNREAD'), hasAttachments: !!m.files, inferenceClassification: m.labels.includes('CATEGORY_PERSONAL') ? 'focused' : 'other',
-  internetMessageId: `<${m.id}@mock>`, isDraft: m.labels.includes('DRAFT'), parentFolderId: m.labels.includes('TRASH') ? 'trash' : 'inbox',
+  internetMessageId: `<${m.id}@mock>`, ...(m.re || MAILS.some((x) => x.re === m.id) ? { conversationIndex: indexOf(m) } : {}), isDraft: m.labels.includes('DRAFT'), parentFolderId: m.labels.includes('TRASH') ? 'trash' : 'inbox',
   ...(m.box ? { toRecipients: people(m.to), ccRecipients: people(m.cc), bccRecipients: people(m.bcc) } : {}),
 });
 const plain = (s) => (s ?? '').replace(/\?=\s+=\?/g, '?==?').replace(/=\?UTF-8\?B\?(.+?)\?=/g, (_, x) => Buffer.from(x, 'base64').toString('utf8'));
@@ -197,14 +207,14 @@ http.createServer(async (req, res) => {
   if (!(req.headers.authorization ?? '').startsWith('Bearer at-')) return send(res, 401, { error: { code: 'unauthorized' } });
   // Gmail: /gmail/users/me/messages[/id[/attachments/aid]] y /gmail/users/me/messages/send
   // Lo que se envía queda en Enviados y se puede leer, con su copia oculta y sus archivos, como en los de verdad.
-  const keep = (thread, id, o, text, files) => { if (box) MAILS.push({ id, thread, from: box, to: o.to, cc: o.cc ?? '', bcc: o.bcc ?? '', subject: plain(o.subject), at: Date.now(), labels: ['SENT'], text, box, live: true, ...(files.length ? { files } : {}) }); return thread; };
+  const keep = (thread, id, o, text, files) => { if (box) MAILS.push({ id, thread, from: box, to: o.to, cc: o.cc ?? '', bcc: o.bcc ?? '', subject: plain(o.subject), at: Date.now(), labels: ['SENT'], text, box, live: true, ...(o.re ? { re: o.re } : {}), ...(files.length ? { files } : {}) }); return thread; };
   const started = (o, text, files = []) => { const t = `nt${sent.length}`; return keep(t, `n${t}`, o, text, files); };
   const answered = (threadId, o, text, files = []) => { if (MINE.find((m) => m.thread === threadId)?.live) keep(threadId, `r${sent.length}`, o, text, files); return threadId; };
   const gmailSent = (raw, threadId, big) => {
     const { h, text, files } = mimeOf(raw);
-    sent.push({ provider: 'google', threadId: threadId ?? null, to: h('To'), cc: h('Cc'), bcc: h('Bcc'), subject: h('Subject'), inReplyTo: h('In-Reply-To'), attachments: files.map((f) => f.name), files: shortFiles(files), big });
+    sent.push({ provider: 'google', threadId: threadId ?? null, to: h('To'), cc: h('Cc'), bcc: h('Bcc'), subject: h('Subject'), inReplyTo: h('In-Reply-To'), attachments: files.map((f) => f.name), files: shortFiles(files), big, text });
     const o = sent.at(-1);
-    return { id: `sent-${sent.length}`, threadId: threadId ? answered(threadId, o, text, files) : started(o, text, files) };
+    return { id: `sent-${sent.length}`, threadId: threadId ? answered(threadId, { ...o, re: /<(.+)@mock>/.exec(o.inReplyTo ?? '')?.[1] }, text, files) : started(o, text, files) };
   };
   // Lo que pesa más de 5 MB entra por la puerta de subidas: multipart/related con los datos en JSON y el correo entero.
   if (parts[0] === 'upload' && parts[1] === 'gmail' && req.method === 'POST') {
@@ -268,7 +278,7 @@ http.createServer(async (req, res) => {
     if (fails('send')) return;
     const m = draft.message; drafts.delete(parts[3]);
     sent.push({ provider: 'microsoft', ...(draft.thread ? { id: draft.of } : { new: true }), to: mails(m.toRecipients), cc: mails(m.ccRecipients), bcc: mails(m.bccRecipients), subject: m.subject, ...(draft.thread ? { comment: draft.text } : { body: draft.text }), attachments: draft.files.map((f) => f.name), files: shortFiles(draft.files) });
-    const o = sent.at(-1), text = draft.text.replace(/<br>/g, '\n'), put = () => (draft.thread ? answered(draft.thread, o, text, draft.files) : started(o, text, draft.files));
+    const o = sent.at(-1), text = draft.text.replace(/<br>/g, '\n'), put = () => (draft.thread ? answered(draft.thread, { ...o, re: draft.of.replace(/^ms-/, '') }, text, draft.files) : started(o, text, draft.files));
     // La búsqueda de Outlook se demora en encontrar lo que acaba de salir.
     const lag = Number(process.env.FAKE_MAIL_LAG ?? 0); if (lag) setTimeout(put, lag).unref(); else put();
     res.writeHead(202); return res.end();
@@ -301,7 +311,7 @@ http.createServer(async (req, res) => {
       if (fails('send')) return;
       const b = await body(req), files = msFiles(b.message.attachments);
       sent.push({ provider: 'microsoft', id, to: mails(b.message.toRecipients), cc: mails(b.message.ccRecipients), bcc: mails(b.message.bccRecipients), comment: b.comment, attachments: files.map((f) => f.name), files: shortFiles(files) });
-      answered(m.thread, { ...sent.at(-1), subject: m.subject }, String(b.comment).replace(/<br>/g, '\n'), files);
+      answered(m.thread, { ...sent.at(-1), subject: m.subject, re: m.id }, String(b.comment).replace(/<br>/g, '\n'), files);
       res.writeHead(202); return res.end();
     }
     if (sub === 'attachments' && aid) { const f = m.files?.find((x) => x.id === aid); if (!f) return send(res, 404, {}); res.writeHead(200, { 'content-type': f.type }); return res.end(f.data); }

@@ -100,6 +100,11 @@ export function cleanSnippet(s: string): string {
   // «Buenas tardes, Leo. Saludos, Ana me pidió…» apenas empieza: se corta cuando ya se dijo algo, aunque sea «Listo, gracias».
   return bye && (before.some((w) => CLOSERS.has(w)) || before.filter((w) => w.length > 1 && !GREET.has(w) && !FILLERS.has(w)).length >= 3) ? said.slice(0, bye.index + 1).trim() : said;
 }
+/** De quién es el correo que alguien reenvió sin escribir nada: el resumen empieza con su encabezado. null: dice algo propio. */
+export function forwardedFrom(snippet: string): string | null {
+  const m = /^\s{0,5}(?:[-_]{4,60}[^-\n]{0,40}(?:-{4,60})?\s{0,5})?(?:De|DE|From|FROM):\s{1,3}(?:([^<>@\n]{1,120}?)\s{0,3}[<[(](?:mailto:)?\S{1,100}@|(\S{1,100}@\S{1,150}))/u.exec(snippet.slice(0, 500));
+  return m ? (m[1] ?? m[2])!.replace(/^["'\s]+|["'\s]+$/g, '') || null : null;
+}
 
 /** Lo que muchas llevan en el nombre: no distingue a una de otra. */
 const PLAIN = new Set('sa sas srl sac saa eirl ltda ltd llc inc corp cia compania company grupo group holding empresa empresas asociados associates abogados abogado legal law estudio consultores consultoria consulting servicios services soluciones solutions universidad university instituto colegio fundacion corporacion asociacion banco bank notaria clinica hospital agencia agency tecnologia technology tech digital global central nacional national internacional international colombia peru mexico chile ecuador argentina bolivia brasil panama espana venezuela uruguay paraguay latam bogota lima medellin cali quito santiago'.split(' '));

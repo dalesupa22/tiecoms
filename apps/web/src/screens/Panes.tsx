@@ -117,8 +117,8 @@ function MailView({ paneKey, provider, id, preserveWorkspace }: { preserveWorksp
       {error && <div className="error">{error}</div>}
       {!m && !error && <div className="hint">{t('common.loading')}</div>}
       {m && <h4 className="pane-subject">{m.subject || t('mail.noSubject')}</h4>}
-      {m && <MailOrThread calm r={m.threadId ? { provider, id: m.threadId } : null}>
-      {m && <MailMeta from={m.from} to={m.to} cc={m.cc} date={m.date} provider={provider} />}
+      {m && <MailOrThread calm mail={id} r={m.threadId ? { provider, id: m.threadId } : null}>
+      {m && <MailMeta from={m.from} to={m.to} cc={m.cc} date={m.date} provider={provider} about={m.threadId ? { provider, id: m.threadId } : null} />}
       {m && (html && !asText ? <MailHtml html={html} /> : <div className="mail-body" aria-busy={html === undefined}>{m.body || t('mail.noBody')}</div>)}
       {m && html && <button className="link-btn" style={{ alignSelf: 'flex-start' }} onClick={() => setAsText((v) => !v)}>{asText ? t('mail.asDesign') : t('mail.asText')}</button>}
       {!!m?.attachments.length && <div className="att-chips">{m.attachments.map((a) => <span key={a.id} className="file-chip">📎 {a.name} · {kb(a.size)}</span>)}</div>}

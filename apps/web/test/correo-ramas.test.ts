@@ -9,7 +9,7 @@ vi.hoisted(() => {
 });
 vi.mock('../src/app-client.ts', async (real) => ({ ...(await real<object>()), client: { getState: () => ({ data: null }), mailFilePath: () => '/x', subscribeWaPrivacy() {}, isWaChatVisible: () => true, subscribe: () => () => {} } }));
 const { NO_EDITS } = await import('../src/correo-nuevo.ts');
-const { aimOf, aimed, answersBack, apartIn, asksIn, branches, circlesOf, justTo, notMe, owedIs, reaches } = await import('../src/correo-ramas.ts');
+const { aimOf, aimed, answersBack, apartIn, asksIn, branches, circlesOf, hereOf, justTo, owedIs, reaches, toName } = await import('../src/correo-ramas.ts');
 const { mailItems, rowOf, withGoing } = await import('../src/canales.ts');
 
 const d = { me: { id: 'yo', name: yo.name }, organizations: [], people: [] } as never, read = (t: MailThreadFullDTO) => mailItems(t, null, d);
@@ -79,9 +79,35 @@ describe('a quiénes les llega lo que se escribe', () => {
     const t = mixed(), add = (on: string | null) => reaches(t, { on, edits: { ...NO_EDITS, cc: [{ ...luz }], bcc: [{ ...eva }] } }).fresh.map((x) => x.email);
     expect(add(null)).toEqual([luz.email, eva.email]); expect(add('2')).toEqual([luz.email]);
   });
-  it('mi otra dirección recibe, pero no se nombra', () => {
+  it('otra dirección con mi nombre se nombra por la dirección: puede ser de alguien más', () => {
     const mine = p('yo.casa@correo.example', yo.name!), t = thread([['1', 1, ana, [yo], [mine, leo], 'Hola.'], ['2', 2, yo, [ana], [mine, leo], 'Hola, Ana.', '1']]);
-    expect(notMe(t, [ana, mine, leo])).toEqual([ana, leo]);
+    expect(toName(t, [ana, mine, leo])).toEqual([ana, { ...mine, name: null }, leo]); expect(to(t, aimOf(t)).sort()).toEqual(['ana', 'leo', 'yo.casa']);
+  });
+  it('con algo escrito no vuelve a entrar quien ya no iba; quien se suma al hilo después, sí', () => {
+    const uno = all('1', 1), dos: typeof uno = ['2', 2, yo, [ana], [leo, luz], 'Va para los tres.', '1'], sin: typeof uno = ['3', 3, ana, [yo], [leo], 'Sigamos nosotros.', '2'];
+    uno[4] = [leo, luz];
+    const t = thread([uno, dos, sin]), was = { ...aimed(t, aimOf(t)), writing: true }; expect(was.to).toEqual([ana.email, leo.email]);
+    // Luz vuelve a escribir y Ana le contesta a todo el mundo: lo que yo iba a decir era para Ana y Leo.
+    const luego = thread([uno, dos, sin, ['4', 4, luz, [yo], [ana, leo], 'Sigo pendiente.', '2']]);
+    expect(to(luego, aimOf(luego)).sort()).toEqual(['ana', 'leo', 'luz']); expect(to(luego, aimOf(luego, undefined, was)).sort()).toEqual(['ana', 'leo']); expect(reaches(luego, aimOf(luego, undefined, was)).only).toBe(true);
+    const entra = thread([uno, dos, sin, ['4', 4, leo, [yo], [ana, eva], 'Sumo a Eva.', '3']]);
+    expect(to(entra, aimOf(entra, undefined, was)).sort()).toEqual(['ana', 'eva', 'leo']);
+    // La misma persona desde otra dirección no es otra.
+    const otra = p('ana.torres@correo.example', ana.name!), cambia = thread([uno, dos, sin, ['4', 4, otra, [yo], [leo], 'Desde el celular.', '3']]);
+    expect(aimOf(cambia, undefined, was)).toEqual({ on: null, edits: NO_EDITS }); expect(to(cambia, aimOf(cambia, undefined, was)).sort()).toEqual(['ana.torres', 'leo']);
+    expect(aimOf(luego, undefined, { ...was, edits: { ...was.edits, bcc: [eva] } }).edits.bcc).toEqual([eva]);
+  });
+  it('a quien dejaron por fuera no se le avisa que le llega lo de antes: solo a quien nunca estuvo', () => {
+    const t = thread([['1', 1, ana, [yo], [leo, luz], 'Va para los tres.'], ['2', 2, yo, [ana], [leo, luz], 'Listo.', '1'], ['3', 3, ana, [yo], [leo], 'Sigamos nosotros.', '2']]);
+    expect(to(t, aimOf(t))).toEqual(['ana', 'leo']); expect(reaches(t, { on: null, edits: { ...NO_EDITS, cc: [leo, luz, eva] } }).fresh).toEqual([eva]);
+  });
+  it('en cuál parte del hilo está la gente del chat: con el hilo abierto se mira ahí, no en lo que decía la lista', () => {
+    const t = mixed(), row = (people: string[][], need = 1, here?: MailThreadDTO['here']) => ({ near: { people, need }, ...(here ? { here } : {}) });
+    expect(hereOf(row([[eva.email]]), t)).toEqual(['2']); expect(hereOf(row([[ana.email], [leo.email]], 2), t)).toEqual([null]); expect(hereOf(row([['otro@x.example', eva.email]], 1, [null]), t)).toEqual(['2']);
+    expect(hereOf(row([[eva.email]], 1, ['2']), null)).toEqual(['2']); expect(hereOf({ here: [null] }, t)).toEqual([null]); expect(hereOf(row([[eva.email]]), thread([all('1', 1)]))).toBeUndefined(); expect(hereOf(undefined, t)).toBeUndefined();
+    // En el chat con Eva se le contesta a Eva, y su renglón dice lo último de esa parte.
+    expect(to(t, aimOf(t, hereOf(row([[eva.email]]), t)))).toEqual(['eva']);
+    const r = rowOf({ ...t, ask: undefined, unread: false, last: { from: null, mine: false, ours: false, snippet: '', at: '' }, ...row([[eva.email]]) }, t); expect([r.last.snippet, r.here]).toEqual(['Lo veo bien.', ['2']]); expect(rowOf(r, t)).toBe(r);
   });
   it('un hilo de siempre es un solo círculo, con su respuesta', () => { const t = thread([all('1', 1)]); expect(circlesOf(t)).toEqual([{ id: null, people: t.people, of: null, reply: t.reply, owed: false, lastId: '1' }]); });
 });

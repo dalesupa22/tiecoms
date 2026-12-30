@@ -19,6 +19,12 @@ async function call(path: string, o: { method?: string; token?: string; body?: u
 }
 const fake = (path: string, body: unknown) => fetch(`${FAKE}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });
 const sentOut = async (): Promise<any[]> => (await (await fetch(`${FAKE}/sent`)).json()) as any[];
+/** Nora les escribe a todos y después sigue sin Luz. */
+async function sinLuz(n: string) {
+  const resto = 'Beto Cano <beto@oriente.example>, Mercadeo <marketing@oriente.example>', put = (id: string, more: object) => fake('/__mail', { id: `${id}-${n}`, thread: `th-sin${n}`, from: 'Nora Sanz <nora@oriente.example>', to: 'Leo Ruiz <leo@norte.example>', box: 'leo@norte.example', subject: 'Traslado', ...more });
+  await put('w1', { cc: `${resto}, Luz Mora <luz@oriente.example>`, text: '¿Cuándo hacemos el traslado?', at: Date.now() - 5 * 3600_000 });
+  await put('w2', { cc: resto, text: 'Luz sale del proyecto. Sigamos los demás.', at: Date.now() - 4 * 3600_000, re: `w1-${n}` });
+}
 const ip = () => `10.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}.${Math.floor(Math.random() * 250)}`;
 async function signup(name: string): Promise<Actor> {
   const res = await fetch(`${API}/api/v1/auth/signup`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-forwarded-for': ip() }, body: JSON.stringify({
@@ -268,6 +274,21 @@ describe('hilos con el API', () => {
     // Sumar a alguien a un aparte le muestra ese aparte: la app lo avisa antes de enviar.
     expect((await say({ on: 's2', recipients: ['nora@oriente.example'], to: ['nora@oriente.example'], cc: ['iris@norte.example'], lang: 'en' })).text).toMatch(/^Nos sirve\.\n\nOn .+, Nora Sanz <nora@oriente\.example> wrote:\n> Entre nos: la del norte es más barata\.\n> \n> On .+, Nora Sanz <nora@oriente\.example> wrote:\n>> ¿Les sirve la bodega del centro\?$/);
   });
+  it('siguieron sin alguien: si le vuelvo a escribir no se le cita lo que dijeron después; y el buzón de un área sigue en lo de todos', async () => {
+    await sinLuz('1'); await sinLuz('2');
+    const t = (await call('/mail/threads/google/th-sin1', { token: leo.token })).json, todos = [...t.reply.to, ...t.reply.cc].map((p: any) => p.email);
+    expect(todos).toEqual(['nora@oriente.example', 'beto@oriente.example', 'marketing@oriente.example']); expect(t.items[1]).toMatchObject({ left: [{ email: 'luz@oriente.example' }] });
+    const say = async (n: string, body: object) => { const was = (await sentOut()).length, r = await call(`/mail/threads/google/th-sin${n}/reply`, { token: leo.token, body: { body: 'El martes.', timezone: 'America/Bogota', recipients: todos, on: null, ...body } }); expect(r.status).toBe(200); return (await sentOut())[was]; };
+    // Se contesta el último, aunque Luz no lo tenga: solo que no se le cita.
+    expect(await say('1', { to: ['luz@oriente.example'], cc: [] })).toMatchObject({ text: 'El martes.', inReplyTo: '<w2-1@mock>' });
+    // Entra Iris y vuelve Luz: a Iris le llega lo de antes, pero solo lo que Luz ya tenía.
+    const { text, inReplyTo } = await say('2', { cc: [...todos.slice(1), 'luz@oriente.example', 'iris@norte.example'] });
+    expect(inReplyTo).toBe('<w2-2@mock>'); expect(text).toMatch(/> ¿Cuándo hacemos el traslado\?$/); expect(text).not.toContain('Luz sale');
+    // Y el hilo sigue siendo uno, con las dos, y ya no me toca responder.
+    const luego = (await call('/mail/threads/google/th-sin2?fresh=1', { token: leo.token })).json;
+    expect(luego).toMatchObject({ owed: false, mails: 3 }); expect(luego.circles).toBeUndefined(); expect(luego.items[2].added.map((p: any) => p.email)).toEqual(['luz@oriente.example', 'iris@norte.example']);
+    expect([...luego.reply.to, ...luego.reply.cc].map((p: any) => p.email).sort()).toEqual([...todos, 'iris@norte.example', 'luz@oriente.example'].sort());
+  });
   it('en la lista, cada quien ve lo suyo: lo que le reenvié a otra persona no tapa lo que me preguntaron', async () => {
     const put = (id: string, more: object) => fake('/__mail', { id, thread: 'th-pend', box: 'leo@norte.example', ...more }), hora = 3600_000;
     await put('q1', { from: 'Beto Cano <beto@oriente.example>', to: 'Leo Ruiz <leo@norte.example>', subject: 'Póliza', text: '¿Me mandas la póliza?', at: Date.now() - 5 * hora });
@@ -277,6 +298,8 @@ describe('hilos con el API', () => {
     expect((await de('beto@oriente.example')).here).toEqual([null]);
     const rosa = await de('rosa@norte.example');
     expect(rosa.here).toEqual(['q2']);
+    // Y con el hilo abierto se sabe dónde está Rosa aunque alguien haya escrito después de pedir la lista.
+    expect(rosa.near).toEqual({ people: [['rosa@norte.example']], need: 1 });
     expect(rosa).toMatchObject({ owed: false, last: { mine: true, snippet: 'Rosa, ¿la tienes?' } });
     expect(rosa.ask).toBeUndefined();
     // «Ya está» es de todo el hilo.
@@ -374,6 +397,29 @@ describe('hilos con el API', () => {
     expect(await a(de('Alcanzamos, pero no bajes el precio.').id, ramas.circles[1].reply)).toMatchObject({ to: 'rosa@norte.example', cc: null });
     const luego = (await call('/mail/threads/microsoft/th-arbol', { token: eva.token })).json.items.slice(-2);
     expect(luego.map((i: any) => [i.text, i.aside ?? null])).toEqual([['Va.', null], ['Va.', ramas.circles[1].id]]);
+  });
+  it('Outlook cita solo el correo que se contesta: que lo tengan todos los que van o, si no hay uno, ninguno', async () => {
+    // Outlook no dice en la lista cuáles partes tiene el hilo: dice quiénes del chat están, y se mira al abrirlo.
+    const row = (await call('/mail/with/many', { token: eva.token, body: { emails: ['rosa@norte.example'] } })).json.threads.find((x: any) => x.id === 'th-arbol');
+    expect(row).toMatchObject({ mails: null, near: { people: [['rosa@norte.example']], need: 1 } }); expect(row.here).toBeUndefined();
+    const say = async (thread: string, body: object) => { const n = (await sentOut()).length, r = await call(`/mail/threads/microsoft/${thread}/reply`, { token: eva.token, body: { body: 'El martes.', ...body } }); expect(r.status).toBe(200); return (await sentOut())[n]; };
+    const todos = ['nora@oriente.example', 'beto@oriente.example', 'marketing@oriente.example'];
+    await sinLuz('3'); await sinLuz('4');
+    const uno = await say('th-sin3', { on: null, recipients: todos }), vuelve = await say('th-sin4', { on: null, recipients: todos, cc: ['luz@oriente.example', 'iris@norte.example'] });
+    expect(uno).toMatchObject({ id: 'ms-w2-3', comment: 'El martes.' }); expect(uno.bare).toBeUndefined();
+    // Vuelve Luz y entra Iris: lo que Outlook citaría Luz no lo tiene. Se quita y va solo lo que tienen todos.
+    expect(vuelve).toMatchObject({ id: 'ms-w2-4', bare: true, cc: 'luz@oriente.example, iris@norte.example' }); expect(vuelve.comment).toMatch(/^El martes\.[^]*> ¿Cuándo hacemos el traslado\?$/); expect(vuelve.comment).not.toContain('Luz sale');
+    // Lo que hablé aparte con Rosa trae una imagen, y Nora nunca lo vio: ni el correo ni la imagen le llegan.
+    await fake('/__mail', { id: 'z1', thread: 'th-imagen', from: 'Nora Sanz <nora@oriente.example>', to: 'Leo Ruiz <leo@norte.example>', box: 'leo@norte.example', subject: 'Plano', text: '¿Cómo va el plano?', at: Date.now() - 7200_000 });
+    await fake('/__mail', { id: 'z2', thread: 'th-imagen', from: 'Rosa Vela <rosa@norte.example>', to: 'Leo Ruiz <leo@norte.example>', box: 'leo@norte.example', subject: 'Re: Plano', text: 'No le digas, pero va tarde.', at: Date.now() - 3600_000, re: 'z1', files: [{ id: 'fz', name: 'captura.png', type: 'image/png', data: 'png', inline: true }] });
+    const t = (await call('/mail/threads/microsoft/th-imagen', { token: eva.token })).json, on = t.items[1].id; expect(t.items[1].aside).toBe(on);
+    expect(await say('th-imagen', { on, recipients: ['rosa@norte.example'] })).toMatchObject({ id: 'ms-z2', attachments: [] });
+    const los2 = await say('th-imagen', { on, recipients: ['rosa@norte.example'], cc: ['nora@oriente.example'] });
+    expect(los2).toMatchObject({ bare: true, comment: 'El martes.', attachments: [], to: 'rosa@norte.example', cc: 'nora@oriente.example' });
+    const con = await sendForm('/mail/threads/microsoft/th-imagen/reply', eva.token, { body: 'Va.', on, recipients: ['rosa@norte.example'], cc: ['nora@oriente.example'] }, [{ name: 'plano.pdf', type: 'application/pdf', data: 'pdf' }]);
+    expect(con.status).toBe(200); expect((await sentOut()).at(-1)).toMatchObject({ bare: true, attachments: ['plano.pdf'] });
+    // Si algo falla, no queda un borrador guardado.
+    expect(await (await fetch(`${FAKE}/drafts`)).json()).toEqual([]);
   });
   it('copia oculta y archivos: salen con su nombre, y la copia oculta solo la veo yo', async () => {
     const files = [{ name: 'Acta, versión final "2".pdf', type: 'application/pdf', data: '%PDF-1.4 acta' }, { name: 'foto.png', type: 'image/png', data: 'png' }];

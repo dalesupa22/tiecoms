@@ -9,7 +9,7 @@ import { TEAMS, bouncedIn, cleanSubject, emailDomain, isMailer, leftKeys, mainDo
 import { client } from './app-client.ts';
 import { canales, humans, isTeams, listKey, loadBook, loadOne, loadTeamsBook, loadWaBook, now, put, steady, talkKey, threadKey, type Kinds, type Maybe, type Loaded, type State, type Talk, type TalkRef, type ThreadRef, type Where } from './canales-base.ts';
 import type { Addr } from './correo-nuevo.ts';
-import { apartIn, asksIn, notMe, owedIs } from './correo-ramas.ts';
+import { apartIn, asksIn, hereOf, owedIs, toName } from './correo-ramas.ts';
 import { firmOfMail, signOf, type Firm } from './gente.ts';
 import { holding as leaving } from './leaving.ts';
 
@@ -138,11 +138,11 @@ const old = <T,>(all: Record<string, Loaded<T>>, which: (d: T) => boolean = () =
 /** El renglón de un hilo recién abierto: si adentro hay algo más nuevo (lo que acabo de contestar), la lista también lo dice. */
 export function rowOf(row: MailThreadDTO, th: MailThreadFullDTO): MailThreadDTO {
   // Con apartes, el renglón es de los que tocan en esa lista: lo que le reenvié a otra persona no es lo último que hablé con esta.
-  const here = th.circles && (row.here ?? [null]), i = th.items.findLast((x) => !here || here.includes(x.aside ?? null)), said = (x: MailThreadItemDTO) => squash(x.text).slice(0, 200);
+  const here = th.circles && (hereOf(row, th) ?? [null]), i = th.items.findLast((x) => !here || here.includes(x.aside ?? null)), said = (x: MailThreadItemDTO) => squash(x.text).slice(0, 200);
   const last = i && i.at > row.last.at ? { from: i.from, mine: i.mine, ours: i.ours, at: i.at, snippet: said(i) } : row.last, waits = here && asksIn(th, here)[0]?.item, owed = here ? !!waits : th.owed, ask = waits && waits.at !== last.at ? { from: waits.from, snippet: said(waits), at: waits.at } : undefined;
-  if (last === row.last && row.owed === owed && row.ask?.at === ask?.at) return row;
-  const { ask: _was, ...x } = row;
-  return { ...x, owed, ...(ask ? { ask } : {}), ...(last === row.last ? {} : { mails: th.mails, unread: row.unread && !last.mine, last }) };
+  if (last === row.last && row.owed === owed && row.ask?.at === ask?.at && (!row.near || `${row.here}` === `${here}`)) return row;
+  const { ask: _was, here: _in, ...x } = row;
+  return { ...x, owed, ...(here && (row.near || row.here) ? { here } : {}), ...(ask ? { ask } : {}), ...(last === row.last ? {} : { mails: th.mails, unread: row.unread && !last.mine, last }) };
 }
 
 // ---------- Lo que va saliendo ----------
@@ -487,7 +487,7 @@ export function mailItems(t: MailThreadFullDTO, book: MailBookDTO | null, d: Pic
     author: i.mine ? { key: i.from.email, name: d.me.name, personId: d.me.id } : { key: i.from.email, name: i.from.name ?? i.from.email, personId: personOf(book, i.from.email), ...(i.ours ? {} : { from: from(i.from.email) }) },
     // Lo que acabo de mandar todavía no está en el buzón: se ve el archivo de aquí.
     files: i.files.map((f, k) => { const blob = i.id === t.id ? local.get(`${t.id}/${f.name}/${f.size}`) : undefined; return { name: f.name, type: f.contentType, size: f.size, path: blob ? null : client.mailFilePath(t.provider, i.id, f.n ?? k), ...(blob ? { blob } : {}) }; }),
-    ...(i.bcc?.length ? { bcc: i.bcc } : {}), ...(i.aside ? { aside: i.aside, only: notMe(t, who.get(i.aside) ?? []).filter((p) => personKey(p) !== personKey(i.from)) } : {}), ...(i.left ? { left: i.left } : {}), ...(i.re ? { re: i.re } : {}), ...(i.quoted ? { quoted: i.quoted, fwd: !!i.fwd } : {}),
+    ...(i.bcc?.length ? { bcc: i.bcc } : {}), ...(i.aside ? { aside: i.aside, only: toName(t, who.get(i.aside) ?? []).filter((p) => personKey(p) !== personKey(i.from)) } : {}), ...(i.left ? { left: i.left } : {}), ...(i.re ? { re: i.re } : {}), ...(i.quoted ? { quoted: i.quoted, fwd: !!i.fwd } : {}),
     thread: { provider: t.provider, id: t.id, subject: t.subject, lastId: t.lastId },
   }));
 }

@@ -263,6 +263,8 @@ http.createServer(async (req, res) => {
   const draft = parts[0] === 'graph' && parts[2] === 'messages' ? drafts.get(parts[3]) : null;
   if (draft && draft.box !== box) return send(res, 404, { error: { code: 'ErrorItemNotFound' } });
   if (draft && req.method === 'DELETE') { drafts.delete(parts[3]); res.writeHead(204); return res.end(); }
+  // Cambiar el texto de un borrador quita lo que Outlook había citado debajo.
+  if (draft && req.method === 'PATCH' && !parts[4]) { draft.text = String((await body(req)).body?.content ?? ''); draft.bare = true; return send(res, 200, { id: parts[3] }); }
   if (draft && parts[4] === 'attachments' && parts[5] === 'createUploadSession') {
     if (fails('attach')) return;
     const a = (await body(req)).AttachmentItem, key = randomUUID();
@@ -270,6 +272,8 @@ http.createServer(async (req, res) => {
     uploads.set(key, { draft, a, got: [] });
     return send(res, 201, { uploadUrl: `http://localhost:${port}/up/${key}` });
   }
+  if (draft && parts[4] === 'attachments' && req.method === 'GET') return send(res, 200, { value: draft.files.map((f) => ({ id: f.id, name: f.name, isInline: !!f.inline })) });
+  if (draft && parts[4] === 'attachments' && req.method === 'DELETE') { draft.files = draft.files.filter((f) => f.id !== decodeURIComponent(parts[5])); res.writeHead(204); return res.end(); }
   if (draft && parts[4] === 'attachments' && req.method === 'POST') {
     if (fails('attach')) return;
     draft.files.push(...msFiles([await body(req)])); return send(res, 201, {});
@@ -277,7 +281,7 @@ http.createServer(async (req, res) => {
   if (draft && parts[4] === 'send') {
     if (fails('send')) return;
     const m = draft.message; drafts.delete(parts[3]);
-    sent.push({ provider: 'microsoft', ...(draft.thread ? { id: draft.of } : { new: true }), to: mails(m.toRecipients), cc: mails(m.ccRecipients), bcc: mails(m.bccRecipients), subject: m.subject, ...(draft.thread ? { comment: draft.text } : { body: draft.text }), attachments: draft.files.map((f) => f.name), files: shortFiles(draft.files) });
+    sent.push({ provider: 'microsoft', ...(draft.thread ? { id: draft.of } : { new: true }), ...(draft.bare ? { bare: true } : {}), to: mails(m.toRecipients), cc: mails(m.ccRecipients), bcc: mails(m.bccRecipients), subject: m.subject, ...(draft.thread ? { comment: draft.text } : { body: draft.text }), attachments: draft.files.map((f) => f.name), files: shortFiles(draft.files) });
     const o = sent.at(-1), text = draft.text.replace(/<br>/g, '\n'), put = () => (draft.thread ? answered(draft.thread, { ...o, re: draft.of.replace(/^ms-/, '') }, text, draft.files) : started(o, text, draft.files));
     // La búsqueda de Outlook se demora en encontrar lo que acaba de salir.
     const lag = Number(process.env.FAKE_MAIL_LAG ?? 0); if (lag) setTimeout(put, lag).unref(); else put();
@@ -304,7 +308,8 @@ http.createServer(async (req, res) => {
     if (!m) return send(res, 404, { error: { code: 'ErrorItemNotFound' } });
     if (sub === 'createReply' && req.method === 'POST') {
       const b = await body(req), d = `d-${randomUUID()}`;
-      drafts.set(d, { box, thread: m.thread, of: id, message: { ...b.message, subject: m.subject }, text: String(b.comment ?? ''), files: msFiles(b.message?.attachments) });
+      // Trae citado el correo de antes, con sus imágenes.
+      drafts.set(d, { box, thread: m.thread, of: id, message: { ...b.message, subject: m.subject }, text: String(b.comment ?? ''), files: [...(m.files ?? []).filter((f) => f.inline), ...msFiles(b.message?.attachments)] });
       return send(res, 201, { id: d, conversationId: m.thread, isDraft: true });
     }
     if (sub === 'reply' && req.method === 'POST') {

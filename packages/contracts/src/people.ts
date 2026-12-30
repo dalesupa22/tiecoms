@@ -78,8 +78,11 @@ export function pendingIn<T extends { mine: boolean; at: string; text: string; s
 }
 
 /** Lo manda un sistema, no una persona: no espera respuesta ni es alguien con quien se hable. */
-const ROBOT = /^(?:no-?_?reply|do-?not-?reply|noresponder|no-?responder|notificacion(?:es)?|notifications?|notify|mailer(?:-daemon)?|microsoftexchange[0-9a-f]{6,64}|postmaster|bounces?|alertas?|alerts?|avisos?|newsletter|boletin|calendar-notification|marketing|news|automatic[oa]?)(?:[+._-]|\d|@|$)/i;
+const NO_REPLY = 'no-?_?reply|do-?not-?reply|noresponder|no-?responder|mailer(?:-daemon)?|microsoftexchange[0-9a-f]{6,64}|postmaster|bounces?|calendar-notification', NAME_ENDS = String.raw`(?:[+._-]|\d|@|$)`;
+const ROBOT = new RegExp(`^(?:${NO_REPLY}|notificacion(?:es)?|notifications?|notify|alertas?|alerts?|avisos?|newsletter|boletin|marketing|news|automatic[oa]?)${NAME_ENDS}`, 'i'), NOBODY = new RegExp(`^(?:${NO_REPLY})${NAME_ENDS}`, 'i');
 export const isRobot = (email: string): boolean => ROBOT.test(email);
+/** Ahí no lee nadie. Los demás (`marketing@`, `notificaciones@`) mandan cosas solos, pero también son el buzón de un área: si alguien les escribe, hay quien lo lea. */
+export const isNoReply = (email: string): boolean => NOBODY.test(email);
 
 const DATED = String.raw`(?:\d{1,2}\s(?:de\s)?\p{L}{3,10}\.?(?:\sde)?|\p{L}{3,9}\.?\s\d{1,2},)(?:\s\d{4}|\s?$)`;
 const DAY = '(?:[Ll]un|[Mm]ar|[Mm]i[eé]|[Jj]ue|[Vv]ie|[Ss][aá]b|[Dd]om|[Mm]on|[Tt]ue|[Ww]ed|[Tt]hu|[Ff]ri|[Ss]at|[Ss]un)';

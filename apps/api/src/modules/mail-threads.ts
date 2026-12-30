@@ -5,7 +5,7 @@
  * - Donde se puede escribir en anónimo no se busca por sus miembros: ver un correo ahí diría quién está en ese grupo.
  */
 import type { z } from 'zod';
-import { MAIL_TWIN_MS, answerTo, asksFor, bouncedIn, cleanSnippet, cleanSubject, emailDomain, isPersonalDomain, isRecent, isRobot, mailTree, mainDomain, mayAsk, reSubject, sameMail, sameName, signatureOf, wordsOf } from '@tiecoms/contracts';
+import { MAIL_TWIN_MS, answerTo, asksFor, bouncedIn, cleanSnippet, cleanSubject, emailDomain, isAnswered, isPersonalDomain, isRecent, isRobot, mailTree, mainDomain, mayAsk, quoteFor, reSubject, sameMail, sameName, signatureOf, wordsOf } from '@tiecoms/contracts';
 import type { AroundInput, MailAddressDTO, MailAroundDTO, MailBookDTO, MailPersonDTO, MailProvider, MailSign, MailSuggestDTO, MailThreadDTO, MailThreadFullDTO, MailThreadLinkInput, MailThreadListDTO, MailThreadReplyInput } from '@tiecoms/contracts';
 import { conversationAccess } from '../access.ts';
 import { pool } from '../db.ts';
@@ -79,13 +79,14 @@ type Found = { t: MailThreadDTO; h: ThreadHead; a: Account; us: (email: string) 
  * El renglón de un hilo. En un hilo puede haber apartes (contracts/mail-tree.ts), y aquí interesa el de la gente de este chat: lo que Ana me
  * preguntó, y no lo que después le reenvié a Rosa; en el chat con Rosa, al revés. `near`: si en esa lista de personas están los del chat.
  */
-function headDTO(a: Account, mine: ReadonlySet<string>, h: ThreadHead, near: (people: MailAddressDTO[]) => boolean, linked = false): Found {
-  const us = usIn(a, mine), tree = mailTree(h.mails.map((m) => ({ ...m, at: m.date ?? new Date(0).toISOString(), body: m.snippet })), (e) => mine.has(e)), all = [tree.main, ...tree.asides], here = all.filter((c) => near(c.people));
+interface Near { /** Cuáles direcciones de ahí son de cada persona del chat. */ of: (people: readonly MailAddressDTO[]) => string[][]; /** Cuántas personas deben estar. */ need: number }
+function headDTO(a: Account, mine: ReadonlySet<string>, h: ThreadHead, near: Near, linked = false): Found {
+  const us = usIn(a, mine), tree = mailTree(h.mails.map((m) => ({ ...m, at: m.date ?? new Date(0).toISOString(), body: m.snippet })), (e) => mine.has(e)), all = [tree.main, ...tree.asides], here = all.filter((c) => near.of(c.people).length >= near.need), people = h.people.filter((p) => !mine.has(p.email)), who = h.count === null || people.length > 1 ? near.of(people) : [];
   const mails = (here.length ? here : all).flatMap((c) => c.mails), last = mails.reduce((x, m) => (m.at >= x.at ? m : x)), from = last.from, isMine = !!from && mine.has(from.email);
-  const asks = (here.length ? here : all).flatMap((c): Ask[] => { const m = c.last, snippet = cleanSnippet(m?.snippet ?? ''); return m?.from && isOwed(m, (names) => mayAsk(snippet, names), us) ? [{ from: m.from, snippet, at: m.at }] : []; }).sort((x, y) => y.at.localeCompare(x.at));
+  const asks = (here.length ? here : all).flatMap((c): Ask[] => { const m = c.last, snippet = cleanSnippet(m?.snippet ?? ''); return m?.from && isOwed(m, (names) => mayAsk(snippet, names), us) && !isAnswered(tree, c, us) ? [{ from: m.from, snippet, at: m.at }] : []; }).sort((x, y) => y.at.localeCompare(x.at));
   return { h, a, us, asks, t: {
-    provider: a.provider, id: wrapId(a, h.id), accountEmail: a.email, subject: h.subject, mails: h.count, people: h.people.filter((p) => !mine.has(p.email)),
-    last: { from, mine: isMine, ours: !isMine && !!from && us(from.email), snippet: cleanSnippet(last.snippet), at: last.at }, unread: h.unread && !(h.last.from && mine.has(h.last.from.email)), owed: false, ...(tree.asides.length ? { here: (here.length ? here : all).map((c) => c.id && wrapId(a, c.id)) } : {}), ...(linked ? { linked } : {}),
+    provider: a.provider, id: wrapId(a, h.id), accountEmail: a.email, subject: h.subject, mails: h.count, people,
+    last: { from, mine: isMine, ours: !isMine && !!from && us(from.email), snippet: cleanSnippet(last.snippet), at: last.at }, unread: h.unread && !(h.last.from && mine.has(h.last.from.email)), owed: false, ...(tree.asides.length && h.count !== null ? { here: (here.length ? here : all).map((c) => c.id && wrapId(a, c.id)) } : {}), ...(who.length >= near.need ? { near: { people: who, need: near.need } } : {}), ...(linked ? { linked } : {}),
   } };
 }
 /** Quién espera, sin contar lo que dejé en «Ya está». */
@@ -117,7 +118,7 @@ function onceEach(found: Found[], hidden: Found[]): Found[] {
 
 async function collect(userId: string, who: Who, keep: (h: ThreadHead) => boolean, links: Link[], page?: string): Promise<Pick<MailThreadListDTO, 'threads' | 'next' | 'failed' | 'accounts'> & { found: Found[]; mine: ReadonlySet<string> }> {
   const accounts = await accountsOf(userId), mine = mineSet(accounts), cursor = readCursor(page), next: Cursor = {}, failed: MailThreadListDTO['failed'] = [], away: Found[] = [];
-  const wanted = who.people.map((l) => new Set(l)), near = (l: MailAddressDTO[]) => wanted.filter((w) => l.some((p) => w.has(p.email) || w.has(mainDomain(emailDomain(p.email))))).length >= (who.together ? 2 : 1);
+  const wanted = who.people.map((l) => new Set(l)), near: Near = { need: who.together ? 2 : 1, of: (l) => wanted.map((w) => l.flatMap((p) => (w.has(p.email) || w.has(mainDomain(emailDomain(p.email))) ? [p.email] : []))).filter((x) => x.length) };
   const lists = await Promise.all(accounts.map(async (a): Promise<Found[]> => {
     const own = links.filter((l) => l.connection_id === a.id), hidden = new Set(own.filter((l) => l.state === 'hidden').map((l) => l.thread_id)), put = own.filter((l) => l.state === 'linked').map((l) => l.thread_id);
     try {
@@ -267,10 +268,10 @@ async function open(userId: string, provider: MailProvider, id: string, fresh = 
   const ref = owedRef(account.id, raw), until = (await doneIn(userId, 'mail', [ref])).get(ref), us = usIn(account, mine), by = new Map(mails.map((m) => [m.id, m]));
   const circles = [tree.main, ...tree.asides].map((c) => {
     const base = by.get(c.base!.id)!, last = by.get(c.last!.id)!, said = items.find((i) => i.id === last.id), who = answerTo(tree, c, (e) => ours.has(e));
-    const owed = !!said && isOwed({ from: last.from, to: last.to, at: last.date }, (names) => asksFor(said.text, names), us, until);
-    return { id: c.id, people: c.people, of: c.of, fwd: c.fwd, base, known: c.known.map((m) => by.get(m.id)!), lastId: c.mails.at(-1)!.id, reply: who && { ...who, subject: reSubject(base.subject || '') }, owed, ask: owed ? last.id : null };
+    const owed = !!said && isOwed({ from: last.from, to: last.to, at: last.date }, (names) => asksFor(said.text, names), us, until) && !isAnswered(tree, c, us);
+    return { id: c.id, people: c.people, of: c.of, fwd: c.fwd, base, ring: c, lastId: c.mails.at(-1)!.id, reply: who && { ...who, subject: reSubject(base.subject || '') }, owed, ask: owed ? last.id : null };
   });
-  return { account, raw, mails, cut, mine, items, tree, circles, front: circles.find((c) => c.id === tree.front)! };
+  return { account, raw, mails, cut, mine, items, tree, by, circles, front: circles.find((c) => c.id === tree.front)! };
 }
 /** Con qué cargo y teléfono firma cada quien de afuera, lo más reciente que haya dicho. Muchas firmas son una imagen: de esas, nada. */
 function signsOf(mails: Full[], mine: ReadonlySet<string>): Record<string, MailSign> {
@@ -291,7 +292,7 @@ export async function getThread(userId: string, provider: MailProvider, id: stri
     provider, id, accountEmail: t.account.email, subject: t.mails[0]!.subject, mails: t.mails.length, people,
     items: t.items.map((i) => ({ ...i, id: wrap(i.id), ...(i.aside ? { aside: wrap(i.aside) } : {}), ...(i.re ? { re: wrap(i.re) } : {}), ...(i.quoted ? { quoted: i.quoted.map((q) => (q.id ? { ...q, id: wrap(q.id) } : q)) } : {}) })),
     cut: t.cut, reply: t.front.reply, lastId: wrap(t.circles[0]!.lastId), owed: t.circles.some((c) => c.owed),
-    ...(t.circles.length > 1 ? { circles: t.circles.map(({ base: _b, known: _k, fwd, ask, ...c }) => ({ ...c, id: c.id && wrap(c.id), of: c.of && wrap(c.of), lastId: wrap(c.lastId), ...(fwd ? { fwd: true as const } : {}), ...(ask ? { ask: wrap(ask) } : {}) })) } : t.front.ask ? { ask: wrap(t.front.ask) } : {}),
+    ...(t.circles.length > 1 ? { circles: t.circles.map(({ base: _b, ring: _r, fwd, ask, ...c }) => ({ ...c, id: c.id && wrap(c.id), of: c.of && wrap(c.of), lastId: wrap(c.lastId), ...(fwd ? { fwd: true as const } : {}), ...(ask ? { ask: wrap(ask) } : {}) })) } : t.front.ask ? { ask: wrap(t.front.ask) } : {}),
     ...(t.front.id ? { front: wrap(t.front.id) } : {}), ...(Object.keys(signs).length ? { signs } : {}), ...(met ? { met } : {}),
   };
 }
@@ -318,7 +319,7 @@ async function circleOf(userId: string, provider: MailProvider, t: Awaited<Retur
  * quienes se mostró, no sale. A quien va en copia oculta no lo ve nadie más, tampoco en los correos que sigan.
  */
 export async function replyThread(userId: string, provider: MailProvider, id: string, input: z.infer<typeof MailThreadReplyInput>, attached: OutFile[] = []) {
-  const files = checkFiles(input.body, attached), t = await open(userId, provider, id, true), { reply, base, known, people } = await circleOf(userId, provider, t, input.on);
+  const files = checkFiles(input.body, attached), t = await open(userId, provider, id, true), { reply, base, ring } = await circleOf(userId, provider, t, input.on);
   if (!reply) throw new ApiError(400, 'no_recipient', 'Este correo no tiene a quién responder');
   const real = new Set([...reply.to, ...reply.cc].map((p) => p.email)), shown = new Set(input.recipients.map((e) => e.toLowerCase()));
   if (real.size !== shown.size || [...real].some((e) => !shown.has(e))) throw moved();
@@ -326,9 +327,9 @@ export async function replyThread(userId: string, provider: MailProvider, id: st
   const list = { to: input.to ?? emails(reply.to), cc: input.cc ?? emails(reply.cc), bcc: input.bcc };
   // Con el nombre que se mostró o, si no vino, con el que firma en el hilo o el de mi libreta.
   const names = withNames([...await namesOf(userId, [...list.to, ...list.cc, ...list.bcc]), ...threadPeople(t.mails).flatMap((p) => (p.name ? [[p.email, p.name] as const] : []))], input.names);
-  // Quien entra ahora recibe también lo que venían hablando: sin eso le llega una respuesta que no sabe de qué es. Solo lo que ya tenían todos.
-  const out = addressed(list, names), had = new Set(emails(people)), quote = [...out.to, ...out.cc, ...(out.bcc ?? [])].every((p) => had.has(p.email)) ? '' : trailBelow(known, input.lang, input.timezone);
-  await sendWith(userId, provider, t.account, (at) => PROVIDERS[provider].reply(at, { externalId: base.id, threadId: base.threadId, internetId: base.internetId, references: base.references, ...(quote ? { quote } : {}) },
+  // Quien entra ahora recibe también lo que venían hablando: sin eso le llega una respuesta que no sabe de qué es. A nadie se le cita lo que se escribió sin esa persona.
+  const out = addressed(list, names), q = quoteFor(t.tree, ring, [...out.to, ...out.cc, ...(out.bcc ?? [])]), quote = q.fresh ? trailBelow(q.known.map((m) => t.by.get(m.id)!), input.lang, input.timezone) : '';
+  await sendWith(userId, provider, t.account, (at) => PROVIDERS[provider].reply(at, { externalId: base.id, threadId: base.threadId, internetId: base.internetId, references: base.references, ...(quote ? { quote } : {}), ...(q.base?.id === base.id ? {} : { bare: true }) },
     { ...out, subject: reply.subject, body: input.body, files }));
   forgetMail(userId);
   return { ok: true as const };

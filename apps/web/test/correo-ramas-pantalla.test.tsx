@@ -15,6 +15,7 @@ vi.mock('../src/minute-clock.ts', () => ({ useMinuteClock: () => 0 }));
 const { put } = await import('../src/canales-base.ts');
 const { threadKey } = await import('../src/canales.ts');
 const { ThreadPane, ThreadRow, snip } = await import('../src/screens/Canales.tsx');
+const { ThreadSees } = await import('../src/screens/Mail.tsx');
 const { setLang } = await import('../src/i18n.ts');
 await setLang('es');
 
@@ -85,5 +86,26 @@ describe('a quiénes les llega', () => {
   it('un hilo de siempre queda igual', () => { const html = draw(thread([all('1', 1)])); expect([route(html), ph(html)]).toEqual(['para Ana + 1 en copia + 1', 'Responde; sale como correo']); expect(lines(html)).toEqual(['1']); });
   it('si alguien más espera respuesta en otra parte del hilo, se dice y se puede ir a contestarle', () => {
     const t = text(draw(once())); expect(t).toContain('Te toca responder: Ana escribió'); expect(t).toMatch(/Responder .*Ya está/);
+  });
+});
+
+describe('llevar el hilo a un chat', () => {
+  /** Lo que se lee antes de llevarlo. `there`: quiénes están en ese chat. */
+  const sees = (th: MailThreadFullDTO, id: string, there: string[] = []) => {
+    state.data = { ...state.data, conversations: [{ id: 'c1', memberIds: ['yo', ...there] }] } as unknown as BootstrapDTO;
+    put({ threads: { [threadKey(REF)]: { data: th, error: null, busy: false, at: 1 } }, book: { contacts: [{ channel: 'mail', address: luz.email, personId: 'luz' }], chats: [], accounts: 1 } } as never);
+    const html = renderToStaticMarkup(<ThreadSees r={REF} id={id} picked={['c1']} />);
+    return [/<p class="hint">(.*?)<\/p>/, /<div class="warn-box" role="status">(.*?)<\/div>/].map((r) => text(r.exec(html)?.[1] ?? ''));
+  };
+  const sinLuz = () => thread([['1', 1, ana, [yo], [leo, luz], 'Va para los tres.'], ['2', 2, yo, [ana], [leo, luz], 'Listo.', '1'], ['3', 3, ana, [yo], [leo], 'Sigamos nosotros.', '2']]);
+  it('dice qué va de lo hablado aparte y qué no', () => {
+    expect(sees(mixed(), '5')[0]).toMatch(/para todos.*No va lo que hablaste aparte con Eva\.$/); expect(sees(mixed(), '4')[0]).toContain('También va lo que hablaste aparte con Eva.');
+    expect(sees(thread([all('1', 1)]), '1')).toEqual([expect.stringMatching(/^Verán todo lo que se escribió en el hilo/), '']);
+  });
+  it('si siguieron sin alguien, lo dice; y avisa cuando esa persona está en el chat', () => {
+    expect(sees(sinLuz(), '3')).toEqual([expect.stringMatching(/Va también lo que se escribió sin Luz\.$/), '']);
+    expect(sees(sinLuz(), '3', ['luz'])).toEqual([expect.not.stringContaining('sin Luz'), 'Ojo: Luz está en ese chat y va a ver lo que se escribió sin copiarle.']);
+    // Hasta donde Luz todavía iba no hay nada que avisar.
+    expect(sees(sinLuz(), '2', ['luz'])).toEqual([expect.not.stringContaining('sin Luz'), '']);
   });
 });

@@ -25,7 +25,7 @@ import { isReadTransparentMessage, readThroughVisible, visibleMessageSeqs } from
 import { groupsWith } from '../add-invite.ts';
 import { onYes } from '../asking.tsx';
 import { NO_EDITS, editList, listsOf, namesIn, sameEdits, type Field } from '../correo-nuevo.ts';
-import { aimOf, aimed, answersBack, apartIn, asksIn, branches, circlesOf, everyoneIn, justTo, notMe, reaches, type Aim, type Aimed, type Branch } from '../correo-ramas.ts';
+import { aimOf, aimed, answersBack, apartIn, asksIn, branches, circlesOf, everyoneIn, hereOf, justTo, reaches, toName, type Aim, type Aimed, type Branch } from '../correo-ramas.ts';
 import { firmOfMail } from '../gente.ts';
 import { errorText, getLang, locale, systemText, t } from '../i18n.ts';
 import { Icon } from '../icons.tsx';
@@ -154,7 +154,7 @@ export function ChannelSpot({ conv, ch }: { conv: ConversationDTO; ch: Channel }
     <>
       {!!ch.thread && !only && <button type="button" className="icon-btn" aria-label={t('ch.back')} title={t('ch.back')} onClick={() => openTab(conv.id, 'mail')}><Icon name="back" size={18} /></button>}
       <b className="ellipsis" title={subject}>{subject}</b><OnlyMe /><span className="grow" /><Crowd r={ref} />
-      {full?.lastId && <button type="button" className="btn small" aria-label={t('ch.bring')} title={t('ch.bring')} onClick={() => shareThread(conv.id, full, conv.kind === 'direct' ? head?.here : undefined)}><Icon name="share" size={15} /><span>{t('ch.bring')}</span></button>}
+      {full?.lastId && <button type="button" className="btn small" aria-label={t('ch.bring')} title={t('ch.bring')} onClick={() => shareThread(conv.id, full, conv.kind === 'direct' ? hereOf(head, full) : undefined)}><Icon name="share" size={15} /><span>{t('ch.bring')}</span></button>}
       {!unsaved(ref) && <button type="button" className="icon-btn" aria-label={t('ch.moreMenu')} onClick={(e) => at(e.currentTarget, [unlinkItem(conv, ref, !!head?.linked)])}><Icon name="more" size={18} /></button>}
     </>
   );
@@ -389,7 +389,7 @@ function lookAt(d: BootstrapDTO, i: Item, full?: MailThreadFullDTO | null) {
 }
 /** Con quiénes seguir desde ese correo: con los que lo recibieron, o solo con quien lo escribió. Entre dos no hay nada que escoger. */
 function answers(th: MailThreadFullDTO, i: Item): MenuItem[] {
-  const all = circlesOf(th), c = all.find((x) => x.id === (i.aside ?? null)), who = notMe(th, everyoneIn(c)), from = !i.mine && !isRobot(i.author.key) && !isMailer(i.author.key) ? th.items.find((x) => x.id === i.id)?.from : undefined;
+  const all = circlesOf(th), c = all.find((x) => x.id === (i.aside ?? null)), who = toName(th, everyoneIn(c)), from = !i.mine && !isRobot(i.author.key) && !isMailer(i.author.key) ? th.items.find((x) => x.id === i.id)?.from : undefined;
   return [
     ...(all.length > 1 && c?.reply ? [{ label: c.id ? t('ch.replyOnly', { names: names(who) || t('ch.you') }) : t('ch.replyAll'), icon: '↩', onSelect: () => aimAt(th, { on: c.id, edits: NO_EDITS }) }] : []),
     ...(from && who.length > 1 ? [{ label: t('ch.replyOnly', { names: callOf(from, th.people) }), icon: '↩', onSelect: () => aimAt(th, justTo(th, [from])) }] : []),
@@ -567,7 +567,7 @@ export function ChannelView({ conv, ch }: { conv: ConversationDTO; ch: Channel }
   }, [revision, wantWa, conv.id, someKey]);
   // Volver a la ventana trae lo que haya llegado mientras tanto. A Teams no se le puede preguntar de otra manera.
   useEffect(() => { const back = () => { if (document.visibilityState !== 'visible') return; if (wantMail) loadList('chat', conv.id); if (ref) void loadThread(ref); if (wantTeams) { loadTeams('chat', conv.id); some.forEach((x) => { if (isTeams(x)) void loadTalk(x); }); } }; addEventListener('focus', back); return () => removeEventListener('focus', back); }, [conv.id, refKey, wantMail, wantTeams, someKey]);
-  const one = refKey ? threads[refKey] : undefined, here = ref ? rowFor(list, ref)?.here : undefined, other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null;
+  const one = refKey ? threads[refKey] : undefined, row = ref ? rowFor(list, ref) : undefined, here = useMemo(() => hereOf(row, one?.data), [row, one?.data]), other = conv.kind === 'direct' ? faceById(d, directOtherId(d, conv)) : null;
   const ours = useMemo(() => (all ? chagguItems(conv.id, (m) => authorOf(d, m)?.name ?? t('common.participant'), sayOf) : []), [all, conv.id, local?.messages, d.people]);
   const parts = useMemo(() => {
     const numbers = [...(wa?.data?.numbers ?? []), ...(book?.contacts ?? []).flatMap((c) => (c.channel === 'whatsapp' && c.personId ? [{ address: c.address, personId: c.personId }] : []))];
@@ -792,7 +792,7 @@ export function ChannelComposer({ conv, ch, children }: { conv: ConversationDTO;
   if (here) return <>{ask && <AskBar x={ask} onOpen={seeAsk}>{answerIt(seeAsk)}</AskBar>}<div className={ask ? 'ch-own' : undefined}>{children}</div></>;
   // A quien le cerraron la cuenta no lee chaggu: con esa persona no se ofrece.
   const open = !other || reads(other.id), toChaggu = (to: ThreadRef | TalkRef) => open && <ToChaggu onClick={() => writeIn(conv.id, to)} />;
-  if (ch.tab === 'mail') return ref ? <MailComposer key={threadKey(ref)} th={ref} full={threads[threadKey(ref)]?.data ?? null} here={rowFor(list, ref)?.here} side={toChaggu(ref)} /> : <NewBar conv={conv} />;
+  if (ch.tab === 'mail') return ref ? <MailComposer key={threadKey(ref)} th={ref} full={threads[threadKey(ref)]?.data ?? null} row={rowFor(list, ref)} side={toChaggu(ref)} /> : <NewBar conv={conv} />;
   if (ch.tab === 'whatsapp' || ch.tab === 'teams') return talk ? <TalkComposer key={talkKey(talk)} talk={talk} conv={conv.id} side={toChaggu(talk)} /> : null;
 
   const alike = (x: WaTalkDTO) => chats.filter((y) => isTeams(y) === isTeams(x)), nameTalk = (x: WaTalkDTO) => (x.isGroup ? x.name : alike(x).length > 1 ? talkSub(x, (isTeams(x) ? teams : wa)!.data!) || talkTitle(x) : '');
@@ -810,7 +810,7 @@ export function ChannelComposer({ conv, ch, children }: { conv: ConversationDTO;
   const side = th || w ? open && <ToChaggu onClick={back} />
     : ask && answerIt(() => setPicked(ask.key));
   const over = ask && <AskBar x={ask} more={asks.length - 1} onOpen={seeAsk} onNext={() => { const y = asks[(at + 1) % asks.length]!.due; openTab(conv.id, 'all', y.via === 'mail' ? y.thread : y.talk); }} />;
-  if (th) return <>{over}<MailComposer key={route} th={th} full={threads[route]?.data ?? null} here={th.here} chip={chip} side={side} onSent={back} /></>;
+  if (th) return <>{over}<MailComposer key={route} th={th} full={threads[route]?.data ?? null} row={th} chip={chip} side={side} onSent={back} /></>;
   if (w) return <>{over}<TalkComposer key={route} talk={w} conv={conv.id} chip={() => chip(nameTalk(w) && <span className="ellipsis">{nameTalk(w)}</span>)} side={side} onSent={back} /></>;
   const way = chip();
   return <>{over}<Way side={side}>{way}</Way>{over || way ? <div className="ch-own">{children}</div> : children}</>;
@@ -882,11 +882,11 @@ function Box({ id, ph, max = 20000, can = true, calm, label, files: withFiles, l
 /** No salió. En su sitio queda para reintentarlo o corregirlo; si uno ya está en otra pantalla, se avisa. */
 const lostIt = (id: string) => (e: unknown) => { if (!inSight.has(id)) toast(t('ch.notSentWhy', { why: errorText(e) }), undefined, 6000); return false; };
 const FIELDS = [['to', 'ch.mailTo'], ['cc', 'ch.cc'], ['bcc', 'ch.bcc']] as const, emails = (l: readonly MailAddressDTO[]) => l.map((p) => p.email);
-export function MailComposer({ th, full, here, chip, side, calm, onSent }: { th: ThreadRef; full: MailThreadFullDTO | null; /** En cuál parte del hilo está la gente de este chat. */ here?: MailThreadDTO['here']; chip?: (to?: ReactNode) => ReactNode; side?: ReactNode; calm?: boolean; onSent?: () => void }) {
-  const id = boxId(threadKey(th)), x = useDraft(id), aim = useAim(id, full, here), circles = full ? circlesOf(full).filter((c) => c.reply) : [], replyOf = (a: Aim | null) => circles.find((c) => c.id === a?.on)?.reply ?? null;
+export function MailComposer({ th, full, here: on, row, chip, side, calm, onSent }: { th: ThreadRef; full: MailThreadFullDTO | null; /** En cuál parte del hilo se escribe. */ here?: MailThreadDTO['here']; /** El renglón del hilo en este chat: dice en cuál parte está su gente. */ row?: MailThreadDTO; chip?: (to?: ReactNode) => ReactNode; side?: ReactNode; calm?: boolean; onSent?: () => void }) {
+  const here = useMemo(() => on ?? hereOf(row, full), [on, row, full]), id = boxId(threadKey(th)), x = useDraft(id), aim = useAim(id, full, here), circles = full ? circlesOf(full).filter((c) => c.reply) : [], replyOf = (a: Aim | null) => circles.find((c) => c.id === a?.on)?.reply ?? null;
   const my = useClient((s) => s.data!.me.name), known = useKnownMails(), r = replyOf(aim), lists = listsOf(r, aim?.edits ?? NO_EDITS), all = [...lists.to, ...lists.cc, ...lists.bcc], gone = useGoneAmong(all);
   // Un hilo se abre en varios: siempre se dice si va para todos o solo para alguien.
-  const sees = full && aim ? reaches(full, aim) : null, only = !!sees?.only, whom = full && sees ? names(notMe(full, sees.list), full.people) || t('ch.you') : '', many = circles.length > 1, writing = !!x.text || x.files.length > 0;
+  const sees = full && aim ? reaches(full, aim) : null, only = !!sees?.only, whom = full && sees ? names(toName(full, sees.list), full.people) || t('ch.you') : '', many = circles.length > 1, writing = !!x.text || x.files.length > 0;
   // Con algo escrito ya no cambia solo, aunque alguien más escriba en el hilo.
   useEffect(() => { if (writing && !x.aim && full && aim) setDraft(id, { aim: aimed(full, aim) }); }, [writing, !x.aim, full, aim]);
   const [open, setOpen] = useState<Field | null>(null), [bad, setBad] = useState<string | null>(null), half = useRef<Partial<Record<Field, string>>>({});
@@ -898,14 +898,14 @@ export function MailComposer({ th, full, here, chip, side, calm, onSent }: { th:
   if (full && !r) return <div className="composer ch-composer"><Way side={side}>{chip?.()}</Way><p className="ch-sys">{t(unsaved(th) ? 'ch.justSent' : 'ch.noReply')}</p></div>;
   const warn = [dead.length > 0 && !full!.items.slice(-2).some((i) => isMailer(i.from.email)) && lost(dead), gone.length > 0 && goneSays(gone, 'left.inReply', 'left.inReplyMany')].filter((y): y is string => !!y);
   const look = (y: Draft, a: Aim): Look => {
-    const got = reaches(full!, a), few = notMe(full!, got.list), plural = (l: readonly unknown[], key: 'ch.onlyNote' | 'ch.newIn') => (l.length > 1 ? `${key}Many` as const : key), c = replyOf(a)!;
+    const got = reaches(full!, a), few = toName(full!, got.list), plural = (l: readonly unknown[], key: 'ch.onlyNote' | 'ch.newIn') => (l.length > 1 ? `${key}Many` as const : key), c = replyOf(a)!;
     return { via: 'mail', provider: th.provider, from: { name: my, sub: full!.accountEmail }, ...listsOf(c, a.edits), subject: c.subject.trim(), text: y.text.trim(), files: y.files, reply: true,
       warn: [...(got.only && few.length ? [t(plural(few, 'ch.onlyNote'), { names: names(few, full!.people) })] : []), ...(got.fresh.length ? [t(plural(got.fresh, 'ch.newIn'), { names: listed(got.fresh.map((p) => (p.name ? callOf(p, full!.people) : p.email))) })] : []), ...warn] };
   };
   const go = (y: Draft, a: Aim) => {
     const c = replyOf(a)!, to = listsOf(c, a.edits), shown = emails(everyoneIn({ reply: c })), text = y.text.trim(), got = reaches(full!, a);
     went.set(id, aimed(full!, { on: a.on, edits: { ...a.edits, bcc: [] } })); setDraft(id, null); setOpen(null);
-    goOut({ place: threadKey(th), text, files: y.files, bcc: to.bcc, ...(got.only ? { aside: a.on ?? '', only: notMe(full!, got.list) } : {}), look: () => openPreview(look(y, a), 'sent'), edit: () => putBack(id, { ...y, aim: aimed(full!, a) }) },
+    goOut({ place: threadKey(th), text, files: y.files, bcc: to.bcc, ...(got.only ? { aside: a.on ?? '', only: toName(full!, got.list) } : {}), look: () => openPreview(look(y, a), 'sent'), edit: () => putBack(id, { ...y, aim: aimed(full!, a) }) },
       (part) => client.replyMailThread(th.provider, th.id, { body: text, on: a.on, recipients: shown, ...(sameEdits(a.edits) ? {} : { to: emails(to.to), cc: emails(to.cc) }), ...(to.bcc.length ? { bcc: emails(to.bcc) } : {}), names: namesIn([...to.to, ...to.cc, ...to.bcc]), ...(got.fresh.length ? { lang: getLang(), timezone: Intl.DateTimeFormat().resolvedOptions().timeZone } : {}) }, y.files, part),
       { done: () => void loadThread(th, true).then(() => { setTimeout(() => void loadThread(th, true), 4000); }),
         // Alguien entró o salió del hilo: no salió nada. Se vuelve a leer y se muestra a quién le llegaría ahora.
@@ -921,7 +921,7 @@ export function MailComposer({ th, full, here, chip, side, calm, onSent }: { th:
   return (
     <Box id={id} ph={only ? t('ch.replyOnlyPh', { names: whom }) : t(many ? 'ch.replyAllPh' : 'ch.replyPh')} can={!!r} calm={calm} label={t('ch.send')} files onSend={ready((y, a) => openPreview(look(y, a), { label: t('ch.send'), run: () => go(y, a) }))}
       top={open && r && <div className="ch-rows">
-        {(many || only) && <div className="ch-picks ch-aims" role="radiogroup" aria-label={t('ch.whoGets')}>{circles.map((c) => { const on = c.id === aim!.on && sameEdits(aim!.edits), who = names(notMe(full!, everyoneIn(c)), full!.people) || t('ch.you'); return (
+        {(many || only) && <div className="ch-picks ch-aims" role="radiogroup" aria-label={t('ch.whoGets')}>{circles.map((c) => { const on = c.id === aim!.on && sameEdits(aim!.edits), who = names(toName(full!, everyoneIn(c)), full!.people) || t('ch.you'); return (
           <button key={c.id ?? 'all'} type="button" role="radio" aria-checked={on} className={`ch-pick ${on ? 'is-on' : ''}`} title={who} onClick={() => { aimAt(full!, { on: c.id, edits: NO_EDITS }); half.current = {}; setBad(null); setOpen(null); }}>{c.id && <Icon name="lock" size={11} />}<span className="ellipsis">{c.id ? t('ch.onlyOf', { names: who }) : t('ch.allOf')}</span></button>); })}</div>}
         {FIELDS.map(([f, label]) => (
         <AddressRow key={f} label={t(label)} list={lists[f]} known={known} taken={new Set(emails(all))} auto={open === f} hint={f === 'bcc' ? t('ch.bccHow') : undefined} onText={(v) => { half.current[f] = v; setBad(null); }} onChange={(l) => { const a = aimNow(id, full!, here); setBad(null); setDraft(id, { aim: aimed(full!, { on: a.on, edits: editList(replyOf(a), a.edits, f, l) }) }); }} />))}</div>}>

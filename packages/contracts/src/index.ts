@@ -1077,6 +1077,8 @@ export interface MailThreadDTO {
   ask?: { from: MailAddressDTO; snippet: string; at: string };
   /** Si el hilo tiene apartes, en cuáles está la gente por la que se buscó (null: en lo de todos). En el chat con Rosa interesa lo de Rosa. */
   here?: (string | null)[];
+  /** Las direcciones de cada persona del chat que están en el hilo, y cuántas deben ir juntas: al abrirlo se sabe en cuáles partes está. Es más de fiar que `here`, que es de cuando se pidió la lista y en Outlook no se sabe. */
+  near?: { people: string[][]; need: number };
   /** Lo puso a mano en este chat (no salió por las direcciones). */
   linked?: boolean;
   /** Nadie lo escribió: lo manda un sistema o es publicidad. No espera respuesta. */

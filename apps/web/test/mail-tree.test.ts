@@ -1,6 +1,6 @@
 /** Un hilo de correo es un árbol: reenvíos, gente que entra o sale y respuestas a uno solo (packages/contracts/src/mail-tree.ts, mail-quote.ts). */
 import { describe, expect, it } from 'vitest';
-import { answerTo, isAutoMail, isForward, mailToChat, mailTree, pathTo, quotedIn, whenIn, type MailPerson, type RawMail } from '@tiecoms/contracts';
+import { answerTo, isAnswered, isAutoMail, isForward, mailToChat, mailTree, pathTo, quoteFor, quotedIn, whenIn, type MailPerson, type RawMail } from '@tiecoms/contracts';
 
 const p = (email: string, name: string): MailPerson => ({ email, name });
 const yo = p('leo@xer.example', 'Leo Ruiz'), ana = p('ana@norte.example', 'Ana Torres'), beto = p('beto@norte.example', 'Beto Cano'), eva = p('eva@xer.example', 'Eva Paz'), rosa = p('rosa@xer.example', 'Rosa Vela'), luz = p('luz@norte.example', 'Luz Mora'), jorge = p('jorge@norte.example', 'Jorge Díaz');
@@ -50,6 +50,9 @@ describe('quién vio cada correo de un hilo', () => {
     const m = hilo([ana, [yo, beto, jorge], [eva]], [beto, [ana, yo], [eva]], [ana, [yo, beto, jorge], [eva], { re: '1' }]);
     expect(ver(m)).toEqual(['13: Ana Beto Eva Jorge', '2: Ana Beto Eva']);
     expect(sitio(m, '2').left).toEqual([]);
+    // Lo que yo hable a solas con quien salió no cambia a quiénes les llega lo de todos: ahí nadie más la volvió a meter.
+    const solas = hilo([ana, [yo], [beto, luz]], [ana, [yo], [beto]], [yo, [ana], [beto]], [yo, [luz], [], { re: '1' }], [luz, [yo]]);
+    expect(ver(solas)).toEqual(['123: Ana Beto', '45: Luz']); expect(nombres(sitio(solas, '2').left)).toBe('Luz');
   });
   it('dejar por fuera a quien preguntó es un aparte, aunque queden varios', () => {
     expect(ver(hilo([jorge, [yo, ana, beto], [eva]], [ana, [yo, beto], [eva]]))).toEqual(['1: Ana Beto Eva Jorge', '2: Ana Beto Eva']);
@@ -66,6 +69,19 @@ describe('quién vio cada correo de un hilo', () => {
     expect(mailTree(cruzado, mia).main).toMatchObject({ base: { id: '2' }, last: { id: '3' } });
     expect(ver(hilo([ana, [yo]], [yo, [ana], [eva]], [ana, [yo], [], { re: '1' }]))).toEqual(['12: Ana Eva', '3: Ana']);
   });
+  it('sumaron a dos por separado y nadie los juntó: se sigue con los del último, y se dice desde dónde quedó alguien por fuera', () => {
+    const m = hilo([ana, [yo, beto]], [beto, [ana, yo], [eva], { re: '1' }], [ana, [beto, yo], [luz], { re: '1' }]), t = mailTree(m, mia);
+    expect(ver(m)).toEqual(['123: Ana Beto Luz']);
+    // Lo que se contesta y lo que se cita lo tienen todos a los que les llega: a Eva no se le cita el de Ana y Luz.
+    expect(t.main).toMatchObject({ base: { id: '3' }, known: [{ id: '3' }] });
+    expect([sitio(m, '3').added, sitio(m, '3').left].map(nombres)).toEqual(['Luz', 'Eva']);
+    // Sigue diciéndose en el mismo sitio aunque el hilo avance, y si alguien los junta ya nadie falta.
+    const sigue: [MailPerson, MailPerson[], MailPerson[]?, Extra?] = [luz, [ana, beto, yo]], base: Parameters<typeof hilo> = [[ana, [yo, beto]], [beto, [ana, yo], [eva], { re: '1' }], [ana, [beto, yo], [luz], { re: '1' }], sigue];
+    expect(hilo(...base).map((x) => nombres(sitio(hilo(...base), x.id).left))).toEqual(['', '', 'Eva', '']);
+    const juntos = hilo(...base, [yo, [luz, ana, beto], [eva]]);
+    expect(ver(juntos)).toEqual(['12345: Ana Beto Eva Luz']);
+    expect(juntos.flatMap((x) => sitio(juntos, x.id).left)).toEqual([]);
+  });
   it('a quien entra se le cita solo lo que ya tienen todos los que están: nadie se entera de lo que no le mandaron', () => {
     const tienen = (m: RawMail[]) => { const t = mailTree(m, mia); return [t.main, ...t.asides].map((c) => c.known.map((x) => x.id).join('')); };
     // Eva entró en el tercero: lo de antes no le llegó.
@@ -74,7 +90,7 @@ describe('quién vio cada correo de un hilo', () => {
     expect(tienen(hilo([ana, [yo], [beto]], [yo, [ana], [beto]], [beto, [yo]], [ana, [yo], [beto], { re: '2' }], [yo, [beto], [], { re: '3' }]))).toEqual(['124', '1235']);
     // A Rosa solo le reenvié uno: lo que hablamos Ana y yo no es suyo.
     expect(tienen(hilo([ana, [yo]], [yo, [ana]], [yo, [rosa], [], { subject: 'Fwd: Propuesta' }], [rosa, [yo]]))).toEqual(['12', '34']);
-    // Un aviso automático no se cita. Y si ninguno les llegó a todos, solo el que se contesta.
+    // Un aviso automático no se cita. Y si sumaron a dos por separado, solo lo que tienen los que siguen.
     expect(tienen(hilo([ana, [yo]], [ana, [yo], [], { subject: 'Respuesta automática: Propuesta' }], [yo, [ana]]))).toEqual(['13']);
     expect(tienen(hilo([ana, [yo, beto]], [beto, [ana, yo], [eva], { re: '1' }], [ana, [beto, yo], [luz], { re: '1' }]))).toEqual(['3']);
   });
@@ -110,10 +126,65 @@ describe('quién vio cada correo de un hilo', () => {
     const ventas = 'ventas@norte.example', m = hilo([p(ventas, 'Ana Torres'), [yo], [beto]], [yo, [p(ventas, 'Beto Cano')], [beto]], [ana, [yo]]);
     expect(mailTree(m, mia).asides.map((c) => c.mails.map((x) => x.id))).toEqual([['3']]);
   });
-  it('mi alias también soy yo: a nadie se le contesta aparte por eso, y le sigue llegando', () => {
-    const alias = p('ventas.leo@xer.example', 'Leo Ruiz'), m = hilo([ana, [alias]], [yo, [ana]], [ana, [yo]]), t = mailTree(m, mia);
-    expect(t.asides).toEqual([]); expect(answerTo(t, t.main)).toEqual({ to: [ana], cc: [alias] });
+  it('mi alias también soy yo: a nadie se le contesta aparte por eso, y le sigue llegando mientras lo copien', () => {
+    const alias = p('ventas.leo@xer.example', 'Leo Ruiz'), sigue = (cc: MailPerson[]) => { const t = mailTree(hilo([ana, [alias]], [yo, [ana]], [ana, [yo], cc]), mia); expect(t.asides).toEqual([]); return answerTo(t, t.main); };
+    expect(sigue([alias])).toEqual({ to: [ana], cc: [alias] });
+    // Puede ser alguien que se llama igual: lo que Ana me escribió solo a mí no le llega.
+    expect(sigue([])).toEqual({ to: [ana], cc: [] });
     expect(mailTree(hilo([yo, [alias]]), mia).main.people).toEqual([alias]);
+  });
+  it('siguieron sin alguien y el buzón no dice a cuál contestan: tampoco vuelve a entrar', () => {
+    const m = hilo([ana, [yo, beto], [eva]], [yo, [ana, beto], [eva]], [ana, [yo, beto], [], { re: null }]);
+    expect(ver(m)).toEqual(['123: Ana Beto']); expect(nombres(sitio(m, '3').left)).toBe('Eva');
+    // Aunque quien contesta sí hubiera recibido uno de antes de que entrara.
+    expect(ver(hilo([ana, [yo, beto]], [beto, [ana, yo], [eva]], [yo, [ana, beto], [eva]], [ana, [yo, beto], [], { re: null }]))).toEqual(['1234: Ana Beto']);
+  });
+  it('empieza con un aviso automático: lo que después me escriben solo a mí sigue siendo aparte', () => {
+    const m = hilo([p('no-reply@plataforma.example', 'Plataforma'), [yo], [ana, eva]], [ana, [yo], [], { re: null }]), t = mailTree(m, mia);
+    expect(ver(m)).toEqual(['1: Ana Eva', '2: Ana']); expect(t.front).toBe('2');
+  });
+  it('el buzón de un área al que le escriben es alguien; uno que nadie lee, no', () => {
+    const mercadeo = p('marketing@norte.example', 'Mercadeo'), avisos = p('avisos@norte.example', 'Avisos'), nadie = p('no-reply@norte.example', 'Norte'), a = (m: RawMail[]) => { const t = mailTree(m, mia); return answerTo(t, t.main); };
+    expect(a(hilo([ana, [yo, mercadeo], [avisos, nadie]]))).toEqual({ to: [ana], cc: [mercadeo, avisos] });
+    // Si solo escribe, es un aviso.
+    expect(a(hilo([ana, [yo]], [avisos, [yo, ana]]))).toEqual({ to: [ana], cc: [] });
+  });
+  it('un correo que rebota después no cambia lo que ya se había escrito sin esa persona', () => {
+    const m = hilo([yo, [ana, beto]], [beto, [yo]], [yo, [ana, beto], [], { re: '1' }], [p('mailer-daemon@googlemail.example', 'Mail Delivery'), [yo], [], { subject: 'Delivery Status Notification', body: `Address not found\nYour message was not delivered to ${ana.email} because the address couldn't be found.` }]), t = mailTree(m, mia);
+    expect(ver(m)).toEqual(['134: Beto', '2: Beto']);
+    expect(pathTo(m.map((x) => ({ id: x.id, ...(t.place.get(x.id)!.aside ? { aside: t.place.get(x.id)!.aside! } : {}) })), new Map([['2', '1']]), '3')).toEqual(['1', '3']);
+  });
+  it('contestan uno que no me mandaron y ya va alguien más: lo de antes queda entre los que estaban', () => {
+    const m = hilo([beto, [yo]], [ana, [yo, beto], [eva], { re: null, orphan: true }]);
+    expect(ver(m)).toEqual(['2: Ana Beto Eva', '1: Beto']);
+    // Con los mismos de antes no hay nada que separar.
+    expect(ver(hilo([ana, [yo, beto]], [beto, [ana, yo], [], { re: null, orphan: true }]))).toEqual(['12: Ana Beto']);
+  });
+  it('qué se cita: a quien nunca estuvo, lo que tienen todos; a quien dejaron por fuera, solo lo que alcanzó a recibir', () => {
+    const m = hilo([ana, [yo, beto], [luz]], [yo, [ana, beto], [luz]], [ana, [yo, beto]], [beto, [yo, ana]]), t = mailTree(m, mia);
+    const cita = (c: typeof t.main, ...l: MailPerson[]) => { const q = quoteFor(t, c, l); return [q.base?.id ?? null, q.known.map((x) => x.id).join(''), q.fresh]; };
+    expect(ver(m)).toEqual(['1234: Ana Beto']);
+    expect(cita(t.main, ana, beto)).toEqual(['4', '1234', false]); expect(cita(t.main, ana, beto, rosa)).toEqual(['4', '1234', true]);
+    expect(cita(t.main, luz)).toEqual(['2', '12', false]); expect(cita(t.main, ana, beto, luz)).toEqual(['2', '12', false]); expect(cita(t.main, ana, luz, rosa)).toEqual(['2', '12', true]);
+    // En un aparte con Rosa: Ana estuvo antes, pero nada de lo que Rosa tiene se lo mandaron.
+    const otro = mailTree(hilo([ana, [yo]], [yo, [rosa], [], { subject: 'Fwd: Propuesta' }], [rosa, [yo]]), mia), q = quoteFor(otro, otro.asides[0]!, [rosa, ana]);
+    expect(q).toEqual({ base: null, known: [], fresh: false });
+  });
+  it('ya se le contestó a quien preguntó, aunque la respuesta haya quedado en otra parte del hilo', () => {
+    /** ¿Lo último de la parte donde está ese correo ya tiene respuesta? */
+    const ya = (m: RawMail[], id: string) => { const t = mailTree(m, mia), a = t.place.get(id)!.aside; return isAnswered(t, [t.main, ...t.asides].find((c) => c.id === a)!, mia); };
+    // Siguieron sin Luz y le contesto a Ana sumándola otra vez: es la misma charla, y Luz vuelve.
+    const sin = hilo([ana, [yo], [beto, luz]], [ana, [yo], [beto]], [yo, [ana], [beto, luz]]);
+    expect(ver(sin)).toEqual(['123: Ana Beto Luz']); expect(nombres(sitio(sin, '2').left)).toBe('Luz'); expect(nombres(sitio(sin, '3').added)).toBe('Luz');
+    // Ana me pregunta a solas y le contesto con todos en copia: mi respuesta queda en lo de todos, pero ya le contesté.
+    const solas = hilo([ana, [yo], [beto, eva]], [ana, [yo]], [yo, [ana], [beto, eva]]);
+    expect(ver(solas)).toEqual(['13: Ana Beto Eva', '2: Ana']); expect(ya(solas, '2')).toBe(true);
+    // Pregunta a todos y le contesto solo a ella: también.
+    expect(ya(hilo([ana, [yo], [beto, eva]], [yo, [ana]]), '1')).toBe(true);
+    // No es contestarle: escribirles a todos de otra cosa, mandárselo a otra persona, ni lo que dije antes de que preguntara.
+    expect(ya(hilo([ana, [yo], [beto, eva]], [ana, [yo]], [yo, [ana], [beto, eva], { re: '1' }]), '2')).toBe(false);
+    expect(ya(hilo([ana, [yo]], [yo, [rosa], [], { subject: 'Fwd: Propuesta' }]), '1')).toBe(false);
+    expect(ya(hilo([ana, [yo], [beto]], [yo, [ana], [beto]], [ana, [yo], [beto]]), '3')).toBe(false);
   });
   it('ni un aviso automático ni un rebote cambian quiénes están ni con quién hablo', () => {
     const m = hilo([ana, [yo], [beto]], [yo, [ana], [beto]], [beto, [yo], [], { subject: 'Respuesta automática: Propuesta' }], [p('mailer-daemon@googlemail.example', 'Mail Delivery'), [yo], [], { subject: 'Delivery Status Notification', body: 'Address not found\nYour message was not delivered to beto@norte.example because the address couldn\'t be found.' }]), t = mailTree(m, mia);
@@ -148,6 +219,8 @@ describe('a quién le llega lo que conteste', () => {
   it('quien salió no vuelve, y quien entró de últimas no se queda por fuera', () => {
     expect(a(hilo([ana, [yo, beto, jorge]], [beto, [ana, yo], [eva]]))).toBe('Beto · Ana Eva');
     expect(a(hilo([ana, [yo], [jorge]], [eva, [ana], [yo, luz]]))).toBe('Ana · Eva Luz');
+    // Entraron por separado: a los que recibieron el último, como en cualquier buzón.
+    expect(a(hilo([ana, [yo, beto]], [beto, [ana, yo], [eva], { re: '1' }], [ana, [beto, yo], [luz], { re: '1' }]))).toBe('Ana · Beto Luz');
   });
   it('en un aparte, solo a los del aparte; y a todos aunque lo último haya sido aparte', () => {
     const m = hilo([ana, [yo, beto], [eva]], [beto, [yo]]);

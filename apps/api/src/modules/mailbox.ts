@@ -128,7 +128,7 @@ export interface Who { people: string[][]; together: boolean }
 export interface ThreadHead {
   id: string; subject: string; count: number | null; people: MailAddressDTO[]; last: MailListItemDTO; unread: boolean;
   /** Los correos que se conocen sin abrirlo, para saber cuáles van aparte. */
-  mails: (MailListItemDTO & { cc: MailAddressDTO[]; parent: string | null })[];
+  mails: (MailListItemDTO & { cc: MailAddressDTO[] } & Parent)[];
   /** Lo último que escribió cada quien. */
   says: { email: string; at: string; snippet: string }[];
   /** Publicidad, según el buzón, y nadie de aquí ha escrito en él. Solo lo dice Gmail. */
@@ -146,8 +146,8 @@ interface Provider {
   list(at: string, q: z.infer<typeof MailListQuery>): Promise<{ items: MailListItemDTO[]; nextPage: string | null }>;
   get(at: string, id: string): Promise<Full>;
   attachment(at: string, messageId: string, attachmentId: string): Promise<{ bytes: Buffer }>;
-  /** `quote`: lo que venían hablando, para quien entra ahora. Outlook lo pone solo. */
-  reply(at: string, original: { externalId: string; threadId: string | null; internetId: string | null; references: string | null; quote?: string }, out: ReplyOut): Promise<void>;
+  /** `quote`: lo que venían hablando, para quien entra ahora. Outlook lo pone solo, citando el que se contesta. `bare`: alguno de los que van no lo recibió, y no se cita. */
+  reply(at: string, original: { externalId: string; threadId: string | null; internetId: string | null; references: string | null; quote?: string; bare?: boolean }, out: ReplyOut): Promise<void>;
   /** Un correo nuevo (no una respuesta). Lo usa gg, siempre después de que la persona lo confirma (gg-actions.ts). threadId: en qué hilo quedó. */
   send(at: string, out: ReplyOut): Promise<{ threadId: string | null }>;
   /** Hilos donde aparece alguna de estas direcciones, o juntas de a dos (`pairs`), del más reciente al más antiguo. */
@@ -296,7 +296,7 @@ const gKin = (m: any) => ({ id: m.id, internetId: gHeader(m.payload, 'Message-ID
 function gHead(t: any): ThreadHead | null {
   const live = (t?.messages ?? []).filter((m: any) => !(m.labelIds ?? []).some((l: string) => G_GONE.includes(l)));
   if (!live.length) return null;
-  const kin = byHeaders(live.map(gKin)), items: ThreadHead['mails'] = live.map((m: any) => ({ ...gItem(m), cc: parseAddressList(gHeader(m.payload, 'Cc')), parent: kin.get(m.id)!.parent }));
+  const kin = byHeaders(live.map(gKin)), items: ThreadHead['mails'] = live.map((m: any) => ({ ...gItem(m), cc: parseAddressList(gHeader(m.payload, 'Cc')), ...kin.get(m.id)! }));
   return { id: t.id, subject: items[0]!.subject, count: live.length, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), mails: items, says: saysOf(items),
     ...(live.every((m: any) => (m.labelIds ?? []).includes('CATEGORY_PROMOTIONS')) ? { promo: true } : {}) };
 }
@@ -421,7 +421,7 @@ const msFiles = (list: any[]): MailAttachmentInfoDTO[] => list.filter((a: any) =
   .map((a: any): MailAttachmentInfoDTO => ({ id: a.id, name: a.name ?? 'adjunto', size: Number(a.size ?? 0), contentType: a.contentType ?? 'application/octet-stream', ...(a.isInline ? { inline: true as const } : {}) })).filter(isContent);
 const byConversation = (id: string) => `conversationId eq '${id.replace(/'/g, "''")}'`;
 function msHead(id: string, list: any[], count: number | null): ThreadHead {
-  const kin = msKin(list), items = list.map((m) => ({ ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), parent: kin.get(m.id)!.parent })).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
+  const kin = msKin(list), items = list.map((m) => ({ ...msItem(m, 'inbox'), cc: msAddrs(m.ccRecipients), ...kin.get(m.id)! })).sort((a, b) => (a.date ?? '').localeCompare(b.date ?? ''));
   return { id, subject: items[0]!.subject, count, people: everyone(items), last: items.at(-1)!, unread: items.some((i) => i.unread), mails: items, says: saysOf(items) };
 }
 const msRecip = (a: MailAddressDTO) => ({ emailAddress: { address: a.email, ...(a.name ? { name: a.name } : {}) } });
@@ -442,10 +442,16 @@ async function msAttach(at: string, id: string, f: OutFile) {
     if (!r.ok) throw new ProviderError(r.status, 'upload_failed', `Outlook respondió HTTP ${r.status}`);
   }
 }
-/** Un borrador que sale enseguida: es la manera de adjuntar algo pesado y de saber en qué hilo quedó. Si algo falla, no queda guardado. */
-async function msDraft(at: string, make: () => Promise<any>, files: OutFile[]): Promise<{ threadId: string | null }> {
+/** Lo que Outlook puso solo en el borrador de una respuesta: el correo de antes, con las imágenes que traía. Se quita, y queda `text`. */
+async function msBare(at: string, one: string, text: string) {
+  const had = await api(at, `${one}/attachments?$select=id`);
+  for (const a of had.value ?? []) await api(at, `${one}/attachments/${encodeURIComponent(a.id)}`, { method: 'DELETE' });
+  await api(at, one, { ...JSON_POST, method: 'PATCH', body: JSON.stringify({ body: { contentType: 'Text', content: text } }) });
+}
+/** Un borrador que sale enseguida: es la manera de adjuntar algo pesado y de saber en qué hilo quedó. `text`: todo lo que dice, sin lo que Outlook cita. Si algo falla, no queda guardado. */
+async function msDraft(at: string, make: () => Promise<any>, files: OutFile[], text?: string): Promise<{ threadId: string | null }> {
   const d = await make(), one = `${msApi()}/me/messages/${encodeURIComponent(d.id)}`;
-  try { for (const f of files) await msAttach(at, d.id, f); await api(at, `${one}/send`, { method: 'POST' }); }
+  try { if (text !== undefined) await msBare(at, one, text); for (const f of files) await msAttach(at, d.id, f); await api(at, `${one}/send`, { method: 'POST' }); }
   catch (e) { await api(at, one, { method: 'DELETE' }).catch(() => {}); throw e; }
   return { threadId: typeof d.conversationId === 'string' ? d.conversationId : null };
 }
@@ -608,8 +614,9 @@ export const PROVIDERS: Record<MailProvider, Provider> = {
     },
     async reply(at, o, out) {
       const inside = msSmall(out.files), one = `${msApi()}/me/messages/${encodeURIComponent(o.externalId)}`;
-      const body = JSON.stringify({ message: { ...msPeople(out), ...(inside ? { attachments: out.files.map(msFile) } : {}) }, comment: escapeHtml(out.body).replace(/\n/g, '<br>') });
-      if (inside) await api(at, `${one}/reply`, { ...JSON_POST, body }, UPLOAD_MS);
+      const body = JSON.stringify({ message: { ...msPeople(out), ...(inside && !o.bare ? { attachments: out.files.map(msFile) } : {}) }, comment: escapeHtml(out.body).replace(/\n/g, '<br>') });
+      if (o.bare) await msDraft(at, () => api(at, `${one}/createReply`, { ...JSON_POST, body }), out.files, [out.body, o.quote].filter(Boolean).join('\n\n'));
+      else if (inside) await api(at, `${one}/reply`, { ...JSON_POST, body }, UPLOAD_MS);
       else await msDraft(at, () => api(at, `${one}/createReply`, { ...JSON_POST, body }), out.files);
     },
   },

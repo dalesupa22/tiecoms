@@ -280,8 +280,9 @@ describe('qué ha hecho cada quien en un hilo de correo', () => {
   it('un correo que no vieron todos dice a quiénes les llegó: contestarles a todos sería un error', () => {
     const c = (id: string | null, people: (typeof ana)[], lastId: string) => ({ id, people, of: id && '1', reply: null, owed: false, lastId }), circles = [c(null, [ana, leo], '4'), c('2', [ana, { email: 'yo.casa@gmail.com', name: yo.name }], '3')];
     const got = C.mailItems(thread([item('1', 1, ana, [yo], [leo]), item('2', 2, ana, [yo], [], { aside: '2' }), item('3', 3, yo, [ana], [], { aside: '2' }), item('4', 4, ana, [yo], [leo])], { circles }), book(), data.now);
-    // Ni quien lo escribió ni yo, aunque salga con otra dirección, se nombran.
-    expect(got.map((i) => [i.aside, i.only?.map((p) => p.email)])).toEqual([[undefined, undefined], ['2', []], ['2', [ana.email]], [undefined, undefined]]);
+    // Ni quien lo escribió ni yo se nombran. Otra dirección con mi nombre sí, por la dirección: puede ser de alguien más.
+    const casa = { email: 'yo.casa@gmail.com', name: null };
+    expect(got.map((i) => [i.aside, i.only])).toEqual([[undefined, undefined], ['2', [casa]], ['2', [ana, casa]], [undefined, undefined]]);
   });
   it('de dos firmas de la misma persona vale la del hilo más reciente', () => {
     const at = (day: number, role: string) => ({ data: thread([item('1', day, ana, [yo])], { signs: { [ana.email]: { role, phones: [] } } }), error: null, busy: false, at: 1 });

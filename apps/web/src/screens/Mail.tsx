@@ -21,8 +21,8 @@ import { setDrag, type DragPayload } from '../grid-actions.ts';
 import { NamedHere } from './AnonMode.tsx';
 import { GgConsentBanner } from './Assistant.tsx';
 import { GridSideButton, PinToGrid } from './Tray.tsx';
-import { byThread, canMail, changed, loadBook, loadThread, threadKey, useCanales, type MailRow, type ThreadRef } from '../canales.ts';
-import { notMe } from '../correo-ramas.ts';
+import { byThread, canMail, changed, loadBook, loadThread, personOf, threadKey, useCanales, type MailRow, type ThreadRef } from '../canales.ts';
+import { toName } from '../correo-ramas.ts';
 import { openWaDialog } from '../wa-privacy-ui.tsx';
 import { MailOrThread, ThreadInCard, ThreadPane, names, snip } from './Canales.tsx';
 import { MsAdmin } from './MsAdmin.tsx';
@@ -379,15 +379,21 @@ const shareLabel = (d: NonNullable<ReturnType<typeof client.getState>['data']>, 
   return picked.length > 1 ? t('mail.shareInMany', { n: picked.length }) : t('mail.share');
 };
 
-/** Lo que verán en el chat. De un hilo que se abrió en varios se dice además qué de lo hablado aparte va con ese correo y qué no, con las mismas reglas del servidor (`pathTo`). */
-function ThreadSees({ r, id }: { r: ThreadRef; id: string }) {
-  const th = useCanales((s) => s.threads[threadKey(r)]?.data);
-  useEffect(() => { void loadThread(r); }, [threadKey(r)]);
-  const [, ...asides] = th?.circles ?? [];
-  if (!th || !asides.length) return <p className="hint">{t('ch.threadSees')}</p>;
-  const goes = new Set(pathTo(th.items, new Map(asides.map((c) => [c.id!, c.of])), id));
-  const [yes, no] = [true, false].map((x) => names(notMe(th, asides.filter((c) => goes.has(c.id!) === x).flatMap((c) => c.people)), th.people));
-  return <p className="hint">{t('ch.threadSeesAll')}{yes && <> <b>{t('ch.sharesApart', { names: yes })}</b></>}{no && ` ${t('ch.sharesMain', { names: no })}`}</p>;
+/**
+ * Lo que verán en el chat. De un hilo que se abrió en varios se dice además qué de lo hablado aparte va con ese correo y qué no, con las
+ * mismas reglas del servidor (`pathTo`). Y si en el camino siguieron sin alguien, también: lo que va después no lo recibió.
+ */
+export function ThreadSees({ r, id, picked }: { r: ThreadRef; id: string; picked: string[] }) {
+  const th = useCanales((s) => s.threads[threadKey(r)]?.data), book = useCanales((s) => s.book), d = useClient((s) => s.data)!;
+  useEffect(() => { void loadBook(); void loadThread(r); }, [threadKey(r)]);
+  if (!th) return <p className="hint">{t('ch.threadSees')}</p>;
+  const [, ...asides] = th.circles ?? [], goes = new Set(pathTo(th.items, new Map(asides.map((c) => [c.id!, c.of])), id));
+  const [yes, no] = [true, false].map((x) => names(toName(th, asides.filter((c) => goes.has(c.id!) === x).flatMap((c) => c.people)), th.people));
+  const out = th.items.flatMap((i) => (goes.has(i.id) ? i.left ?? [] : [])), there = new Set(d.conversations.flatMap((c) => (picked.includes(c.id) ? c.memberIds : []))), reads = out.filter((p) => there.has(personOf(book, p.email) ?? ''));
+  return <>
+    <p className="hint">{t(asides.length ? 'ch.threadSeesAll' : 'ch.threadSees')}{yes && <> <b>{t('ch.sharesApart', { names: yes })}</b></>}{no && ` ${t('ch.sharesMain', { names: no })}`}{out.length > reads.length && <> <b>{t('ch.sharesWithout', { names: names(out, th.people) })}</b></>}</p>
+    {reads.length > 0 && <div className="warn-box" role="status">{t(new Set(reads.map((p) => p.email)).size > 1 ? 'ch.sharesToMany' : 'ch.sharesTo', { names: names(reads, th.people) })}</div>}
+  </>;
 }
 export function ShareStep({ provider, item, conversationId, whole: all, onDone, onBack }: { provider: MailProvider; item: MailListItemDTO; conversationId?: string; /** Se llega desde el hilo entero: no se pregunta cuánto llevar. */ whole?: boolean; onDone: (convId: string) => void; onBack: () => void }) {
   const d = useClient((s) => s.data)!;
@@ -413,7 +419,7 @@ export function ShareStep({ provider, item, conversationId, whole: all, onDone, 
       {!all && item.threadId && <div className="ch-seg" role="radiogroup">
         {[false, true].map((x) => <button key={String(x)} type="button" role="radio" aria-checked={whole === x} className={whole === x ? 'is-on' : ''} onClick={() => setWhole(x)}>{t(x ? 'ch.untilHere' : 'ch.justThis')}</button>)}
       </div>}
-      {whole && item.threadId && <ThreadSees r={{ provider, id: item.threadId }} id={item.id} />}
+      {whole && item.threadId && <ThreadSees r={{ provider, id: item.threadId }} id={item.id} picked={picked} />}
       <ChatPicker picked={picked} setPicked={setPicked} />
       <textarea className="input" rows={3} maxLength={4000} placeholder={t('mail.commentPh')} value={comment} onChange={(e) => setComment(e.target.value)} />
       <WhoSees picked={picked} />

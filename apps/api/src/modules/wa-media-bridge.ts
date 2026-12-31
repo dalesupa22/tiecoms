@@ -1,6 +1,6 @@
 import {pool} from '../db.ts';
 import {waLeaseQuery} from './wa-lease.ts';
-import { requireWaVisible } from './wa-privacy.ts';
+import { requireWaVisible, visibleWaChatSql } from './wa-privacy.ts';
 /** Heavy WhatsApp protocol/download code is loaded only by the dedicated bridge. */
 import {createHash,randomUUID} from 'node:crypto';
 import {downloadMediaMessage,normalizeMessageContent,type WASocket,type WAMessage} from 'baileys';
@@ -13,7 +13,29 @@ import type {MediaInfo} from './wa-media.ts';
 const logger:any={level:'silent',trace(){},debug(){},info(){},warn(){},error(){},child(){return this;}};
 /** One bounded download at a time in the leased bridge; retries are explicit, never an unbounded loop. */
 export async function downloadPendingWaMedia(accountId:string,sock:WASocket,isCurrent=()=>true,leaseOwner?:string) {
-  const rows=await waLeaseQuery(accountId,leaseOwner,`SELECT m.* FROM wa_messages m JOIN wa_accounts a ON a.id=m.account_id WHERE m.account_id=$1 AND a.removed_at IS NULL AND wa_chat_visible(m.account_id,m.chat_jid) AND m.media_state='pending' ORDER BY m.sent_at DESC LIMIT 2`,[accountId]);
+  // Skip quarantined accounts before reading their queue. Apply the same privacy rules as
+  // chat lists once per distinct pending chat, then fetch only the two selected envelopes.
+  const rows = await waLeaseQuery(accountId, leaseOwner, `WITH pending AS MATERIALIZED (
+    SELECT m.chat_jid, m.id, m.sent_at
+    FROM wa_messages m
+    WHERE m.account_id = $1 AND m.media_state = 'pending'
+      AND (SELECT wa_account_visible($1))
+  ), chats AS MATERIALIZED (
+    SELECT DISTINCT chat_jid FROM pending
+  ), visible AS MATERIALIZED (
+    SELECT c.jid
+    FROM chats j
+    JOIN wa_chats c ON c.account_id = $1 AND c.jid = j.chat_jid
+    JOIN wa_accounts a ON a.id = c.account_id
+    WHERE a.removed_at IS NULL AND ${visibleWaChatSql()}
+  ), picks AS MATERIALIZED (
+    SELECT p.chat_jid, p.id, p.sent_at
+    FROM pending p JOIN visible v ON v.jid = p.chat_jid
+    ORDER BY p.sent_at DESC LIMIT 2
+  )
+  SELECT p.id, p.chat_jid, m.media_envelope
+  FROM picks p JOIN wa_messages m ON m.account_id = $1 AND m.chat_jid = p.chat_jid AND m.id = p.id
+  ORDER BY p.sent_at DESC`, [accountId]);
   for(const row of rows.rows) {
     if(!isCurrent()) break;
     let uploadedKey:string|null=null;

@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 const mock=vi.hoisted(()=>({prompt:'',reply:'fixture reply',respondCalls:0,afterRespond:null as null|(()=>Promise<void>),history:[] as any[],body:Buffer.from('R0lGODlhAwACAPAAAAAAAP///yH/C05FVFNDQVBFMi4wAwEAAAAh+QQACgAAACwAAAAAAwACAAACAoRRACH5BAAKAAAALAAAAAADAAIAAAIChFEAOw==','base64')}));
 vi.mock('../src/modules/assistant.ts',async(importOriginal)=>({...await importOriginal<any>(),respond:async(_u:any,h:any)=>{mock.respondCalls++;mock.history=h;if(mock.afterRespond) await mock.afterRespond();return {reply:mock.reply,actions:[],suggestions:[]};},completeJson:async(msgs:any)=>{mock.prompt=JSON.stringify(msgs);return JSON.stringify({answer:'Propuesta con calendario del servidor',followUps:['Buscar horarios'],suggestions:[]});}}));
-vi.mock('baileys',async(importOriginal)=>({...await importOriginal<any>(),downloadMediaMessage:async()=>Readable.from([mock.body])}));
+vi.mock('baileys',async(importOriginal)=>({...await importOriginal<any>(),downloadMediaMessage:vi.fn(async()=>Readable.from([mock.body]))}));
 const run=randomUUID().slice(0,8);
 describe.skipIf(!process.env.DATABASE_URL)('nocturna compatible: API and canonical media',()=>{
   let app:any,db:any,api:any,s3:ChildProcess,fakeMeeting:ChildProcess,fakeUrl:string,a:any,b:any,c:any,d:any,ws:string,cid:string,account:string;
@@ -106,6 +106,54 @@ describe.skipIf(!process.env.DATABASE_URL)('nocturna compatible: API and canonic
     await req('PUT','/me/availability',a.token,{mode:'focus',until:new Date(Date.now()+60_000).toISOString()});
     await db.pool.query("UPDATE users SET availability_until=now()-interval '1 second',dnd_until=now()-interval '1 second' WHERE id=$1",[a.id]);
     const prefs=await import('../src/modules/prefs.ts');const n=await prefs.expireAvailability();expect(n).toBeGreaterThan(0);const boot=(await req('GET','/bootstrap',a.token)).json;expect(boot.me.availability.mode).toBeNull();expect(boot.me.availability.silent).toBe(false);expect(boot.me.dndUntil).toBeNull();expect(await prefs.expireAvailability()).toBe(0);
+  });
+  it('WA media picks the newest two visible messages, including two in one chat, and preserves retries', async () => {
+    const { sealWa } = await import('../src/modules/wa-sync.ts');
+    const { downloadPendingWaMedia } = await import('../src/modules/wa-media-bridge.ts');
+    const { retryWaMedia } = await import('../src/modules/wa-media.ts');
+    const downloaded = vi.mocked((await import('baileys')).downloadMediaMessage);
+    downloaded.mockClear();
+    const acc = randomUUID(), other = randomUUID(), owner = 'media-test';
+    const poll = (lease = owner) => downloadPendingWaMedia(acc, {updateMediaMessage: vi.fn()} as any, () => true, lease);
+    await db.pool.query(`INSERT INTO wa_accounts (id,user_id,label,kind,lease_owner,lease_until,privacy_synced_at)
+      VALUES ($1,$2,'batch','personal',$3,now()+interval '1 hour',NULL),
+             ($4,$5,'other','personal',$3,now()+interval '1 hour',now())`, [acc,a.id,owner,other,b.id]);
+    await db.pool.query(`INSERT INTO wa_chats (account_id,jid,wa_locked,privacy_only) VALUES
+      ($1,'a@g.us',false,false),($1,'b@g.us',false,false),($1,'locked@g.us',true,false),
+      ($1,'private@g.us',false,true),($1,'one@lid',true,false),($1,'one@s.whatsapp.net',false,false),
+      ($1,'two@lid',false,false),($1,'two@s.whatsapp.net',true,false),($2,'a@g.us',false,false)`, [acc,other]);
+    await db.pool.query(`INSERT INTO wa_jid_alias (account_id,lid,pn) VALUES
+      ($1,'one@lid','one@s.whatsapp.net'),($1,'two@lid','two@s.whatsapp.net')`, [acc]);
+    async function add(id:string, chat:string, time:number, state='pending', accountId=acc) {
+      const envelope = sealWa({key:{id,remoteJid:chat},message:{imageMessage:{mimetype:'image/gif'}}});
+      await db.pool.query(`INSERT INTO wa_messages (account_id,chat_jid,id,body,sent_at,media_state,media_envelope)
+        VALUES ($1,$2,$3,'fixture',to_timestamp($4),$5,$6)`, [accountId,chat,id,time,state,envelope]);
+    }
+    await add('older','b@g.us',1);
+    await add('second','a@g.us',2);
+    await add('newest','a@g.us',3);
+    await add('retry','a@g.us',4,'failed');
+    await add('once','a@g.us',5,'restricted');
+    await add('other','a@g.us',6,'pending',other);
+    for (const chat of ['missing@g.us','private@g.us','locked@g.us','one@s.whatsapp.net','two@lid']) {
+      await add('blocked',chat,7);
+    }
+    expect(await poll()).toBe(0); // Privacy not yet synchronized.
+    await db.pool.query('UPDATE wa_accounts SET privacy_synced_at=now() WHERE id=$1', [acc]);
+    await expect(poll('former-owner')).rejects.toThrow();
+    expect(downloaded).not.toHaveBeenCalled();
+    expect(await poll()).toBe(2);
+    expect(downloaded.mock.calls.map(([msg]) => msg.key.id)).toEqual(['newest','second']);
+    await retryWaMedia(a.id,acc,'a@g.us','retry');
+    expect(await poll()).toBe(2);
+    expect(downloaded.mock.calls.map(([msg]) => msg.key.id)).toEqual(['newest','second','retry','older']);
+    expect(await poll()).toBe(0);
+    const counts = await db.pool.query(`SELECT media_state,count(*)::int AS n FROM wa_messages
+      WHERE account_id=$1 GROUP BY media_state ORDER BY media_state`, [acc]);
+    expect(counts.rows).toEqual([{media_state:'pending',n:5},{media_state:'ready',n:4},{media_state:'restricted',n:1}]);
+    await db.pool.query("UPDATE wa_chats SET wa_locked=false WHERE account_id=$1 AND jid='one@lid'", [acc]);
+    expect(await poll()).toBe(1);
+    expect(downloaded.mock.calls.at(-1)?.[0].key.remoteJid).toBe('one@s.whatsapp.net');
   });
   it('WA voice shares canonical original bytes with opt-out AI, local AAC rendition, and temporal content stays restricted',async()=>{
     const sync=await import('../src/modules/wa-sync.ts'),media=await import('../src/modules/wa-media-bridge.ts'),voice=await import('../src/modules/voice.ts');const jid='fixture-1@s.whatsapp.net';

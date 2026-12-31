@@ -37,16 +37,18 @@ export const directParams = (s: Scope) => [...grantParams(s), s.excludedPhones, 
 // Append to limitedGroupsSql in the SAME statement. Validate provider evidence
 // afresh. Never use a phone/name, one cached alias or a group membership alone.
 // Privacy-only LID rows are lock markers, not chats. Never read through them.
-export function verifiedSql(first: number, extra = first + 5) {
+export function verifiedSql(first: number, extra = first + 5, shared = false) {
   const token = '$' + (first + 1), blocked = '$' + extra, allowed = '$' + (extra + 1);
-  const fingerprint = (subject: string) => `encode(sha256(convert_to(${token}::uuid::text || '|' || a.id::text || '|' || ${subject},'UTF8')),'hex')`;
-  const pair = fingerprint("c.jid || '|' || j.lid || '|' || c.wa_lock_revision::text");
+  const fingerprint = (subject: string, salt=token) => `encode(sha256(convert_to(${salt}::uuid::text || '|' || a.id::text || '|' || ${subject},'UTF8')),'hex')`;
+  const subject = "c.jid || '|' || j.lid || '|' || c.wa_lock_revision::text";
+  const pair = fingerprint(subject);
+  const salt = shared ? 'a.proof_token' : token;
   return `, roster AS MATERIALIZED (
-    SELECT DISTINCT member->>'jid' AS lid, member->>'pn' AS pn
+    SELECT DISTINCT g.account_id, member->>'jid' AS lid, member->>'pn' AS pn
     FROM limited_groups g JOIN group_account a ON a.id=g.account_id
     JOIN wa_chats source ON source.account_id=a.id AND source.jid=g.raw_group
     CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(source.members)='array' THEN source.members ELSE '[]' END) member
-    WHERE source.updated_at>=a.connected_at AND member->>'jid' LIKE '%@lid' AND member->>'pn' IS NOT NULL
+    WHERE ${shared ? 'source.members_verified_at' : 'source.updated_at'}>=a.connected_at AND member->>'jid' LIKE '%@lid' AND member->>'pn' IS NOT NULL
   ), direct_candidates AS MATERIALIZED (
     SELECT a.id AS account_id, a.label AS account_label, a.can_send AS send_enabled, a.lease_owner, a.lease_until,
       c.jid AS pn, j.lid, 'direct_' || ${pair} AS jid, c.name, c.unread, c.last_message_at
@@ -58,15 +60,15 @@ export function verifiedSql(first: number, extra = first + 5) {
       AND (twin.jid IS NULL OR (NOT twin.is_group AND twin.privacy_only AND NOT twin.hidden
         AND twin.wa_locked IS FALSE AND twin.wa_lock_revision=c.wa_lock_revision))
       AND NOT EXISTS (SELECT 1 FROM wa_jid_alias x WHERE x.account_id=a.id AND x.pn=c.jid AND x.lid<>j.lid)
-      AND NOT (${fingerprint('c.jid')}=ANY(${blocked}::text[]))
-      AND ${pair}=ANY(${allowed}::text[])
+      AND NOT (${fingerprint('c.jid',salt)}=ANY(${blocked}::text[]))
+      AND ${shared ? 'a.dm_ok AND (NOT a.anchored OR ' : '('}${fingerprint(subject,salt)}=ANY(${allowed}::text[]))
   ), verified_directs AS (
     SELECT d.* FROM direct_candidates d
-    WHERE EXISTS (SELECT 1 FROM roster r WHERE r.lid=d.lid AND r.pn=d.pn)
-      AND NOT EXISTS (SELECT 1 FROM roster r WHERE r.lid=d.lid AND r.pn<>d.pn)
-      AND NOT EXISTS (SELECT 1 FROM roster r WHERE r.pn=d.pn AND r.lid<>d.lid)
+    WHERE EXISTS (SELECT 1 FROM roster r WHERE r.account_id=d.account_id AND r.lid=d.lid AND r.pn=d.pn)
+      AND NOT EXISTS (SELECT 1 FROM roster r WHERE r.account_id=d.account_id AND r.lid=d.lid AND r.pn<>d.pn)
+      AND NOT EXISTS (SELECT 1 FROM roster r WHERE r.account_id=d.account_id AND r.pn=d.pn AND r.lid<>d.lid)
       AND EXISTS (SELECT 1 FROM wa_messages m WHERE m.account_id=d.account_id AND m.chat_jid=d.pn
-        AND NOT m.from_me AND m.author_jid=d.lid)
+        AND NOT m.from_me AND m.author_jid=d.lid AND m.media_state IS DISTINCT FROM 'restricted')
       AND NOT EXISTS (SELECT 1 FROM wa_messages m WHERE m.account_id=d.account_id AND m.chat_jid=d.pn
         AND NOT m.from_me AND (m.author_jid IS NULL OR m.author_jid NOT IN (d.lid,d.pn)))
   )`;

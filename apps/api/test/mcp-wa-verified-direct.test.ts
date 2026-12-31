@@ -416,6 +416,24 @@ describe('MCP WhatsApp incoming text from an explicitly authorized sender', () =
     await authorize();
   });
 
+  it('shares the verified account with another authorized client without transferring reply permissions or locators', async () => {
+    process.env.MCP_WA_VERIFIED_READ='1';
+    try {
+      await pool.query('UPDATE wa_chats SET members_verified_at=now() WHERE account_id=$1 AND jid=$2',[accountId,group]);
+      const before=await list(ctx);
+      const partner=await list(other);
+      expect(partner.chats).toHaveLength(2);
+      expect(partner.chats.every((c:any)=>!c.canReply)).toBe(true);
+      expect(before.chats.some((c:any)=>c.canReply)).toBe(true);
+      const card=partner.chats.find((x:any)=>x.incomingOnly);
+      expect(card.chat).not.toBe(before.chats.find((x:any)=>x.incomingOnly).chat);
+      await denied('read_whatsapp',{chat:card.chat},ctx);
+      const page=await ok('read_whatsapp',{chat:card.chat,kinds:['text']},other);
+      expect(page.messages).toHaveLength(2);
+      expect(page.messages.every((m:any)=>!m.fromMe)).toBe(true);
+    } finally {delete process.env.MCP_WA_VERIFIED_READ;}
+  });
+
   it('requires a reference on display name matches and reads only incoming text without exposing the container', async () => {
     const ref = await card();
     expect((await find())[0]).toMatchObject({ nameMatchOnly: true });

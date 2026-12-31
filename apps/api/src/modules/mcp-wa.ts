@@ -1,8 +1,8 @@
-import { inboundCard, inboundRef, inboundSenders, readableSql } from './mcp-wa-inbound.ts';
-import { directCard, directGrant, directParams, directRef, scopedReply, verifiedSql } from './mcp-wa-verified-direct.ts';
-export { verifiedCount } from './mcp-wa-verified-direct.ts';
-import { groupCard, groupGrant, groupMessageId, groupRef, groupText, grantParams, limitedGroupsSql } from './mcp-wa-group-read.ts';
-export { groupReadAccount } from './mcp-wa-group-read.ts';
+import { inboundCard, inboundRef } from './mcp-wa-inbound.ts';
+import { directCard, directRef, scopedReply } from './mcp-wa-verified-direct.ts';
+import { groupCard, groupMessageId, groupRef, groupText } from './mcp-wa-group-read.ts';
+import { connectorScope, verifiedReadEnabled } from './mcp-wa-read-scope.ts';
+import { attachmentCard } from './mcp-wa-attachment.ts';
 import { mcpChatNotHidden } from './mcp-wa-visibility.ts';
 /**
  * WhatsApp por el conector MCP (docs/MCP.md, docs/PLAN-MCP-INTEGRACIONES-SEMILLERO.md).
@@ -66,7 +66,7 @@ function mapChat(r: any, preview: boolean) {
   };
 }
 
-const CHAT_SELECT = `SELECT c.account_id, c.jid, CASE WHEN c.is_group THEN c.jid ELSE COALESCE(ct.pn, c.jid) END AS logical_jid, c.is_group, c.participants, c.unread, c.last_message_at, c.last_preview, c.integrations_shared,
+const chatSelect = () => `SELECT c.account_id, c.jid, CASE WHEN c.is_group THEN c.jid ELSE COALESCE(ct.pn, c.jid) END AS logical_jid, c.is_group, c.participants, c.unread, c.last_message_at, c.last_preview, c.integrations_shared,
     COALESCE(c.name, ct.name) AS name, ct.pn, a.label AS account_label, a.kind AS account_kind, a.status AS account_status, a.send_enabled,
     lm.from_me AS last_from_me, lm.kind AS last_kind,
     CASE WHEN NOT c.is_group THEN identity.username END AS username, identity.username_observed
@@ -76,7 +76,7 @@ const CHAT_SELECT = `SELECT c.account_id, c.jid, CASE WHEN c.is_group THEN c.jid
   LEFT JOIN LATERAL (SELECT m.from_me, m.kind FROM wa_messages m WHERE m.account_id = c.account_id AND m.chat_jid = c.jid ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) lm ON true`;
 
 /** Group only already-authorized rows. Sharing one alias never grants access to its siblings. */
-const logicalChatsCte = (extra = '') => `allowed_chats AS (${CHAT_SELECT} WHERE ${ALLOWED} ${extra}),
+const logicalChatsCte = (extra = '') => `allowed_chats AS (${chatSelect()} WHERE ${ALLOWED} ${extra}),
   logical_chats AS (
     SELECT account_id, logical_jid,
       (array_agg(jid ORDER BY (jid = logical_jid) DESC, last_message_at DESC NULLS LAST, jid))[1] AS jid,
@@ -107,25 +107,26 @@ const decCursor = (raw: string) => {
 
 /** One contact per account; unrelated accounts and groups remain separate. */
 export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: boolean; since?: string; groups?: boolean; limit: number; cursor?: string; includePreview?: boolean }, includeLimitedGroups = false) {
+  if (includeLimitedGroups && verifiedReadEnabled()) ctx = await currentMcpContext(pool,ctx.userId,ctx.tokenId,'whatsapp:read',false);
   const cur = q.cursor ? decCursor(q.cursor) : null;
-  const direct = includeLimitedGroups && q.groups !== true ? await directGrant(ctx) : null;
-  const grant = direct ?? (includeLimitedGroups && q.groups !== false ? await groupGrant(ctx) : null);
+  const grant = includeLimitedGroups ? await connectorScope(ctx,11,q.groups !== true) : null;
+  const direct = grant?.direct;
   // Apply sorting, filters and pagination once across the two disjoint sets.
   // Username is a search hint on an already authorized address, never a join key for permissions.
   const search = q.query?.trim() || null;
   const normal = `SELECT l.*, false AS limited, false AS incoming_only FROM logical_chats l`;
-  const source = grant ? `, ${limitedGroupsSql(11)}${direct ? verifiedSql(11) + readableSql(11) : ''}, page_source AS (
+  const source = grant ? `, ${grant.sql}, page_source AS (
     SELECT account_id,jid,name,names,account_label,unread,last_message_at,is_group,participants,pn,
       account_kind,account_status,send_enabled,integrations_shared,alias_count,last_preview,last_from_me,last_kind,limited,incoming_only,username,username_observed
       FROM (${normal}) regular
     UNION ALL
     SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,true,NULL,NULL,
-      'personal','connected',false,false,1,NULL,NULL,NULL,true,false,NULL,false
+      (SELECT kind FROM wa_accounts WHERE id=limited_groups.account_id),'connected',false,false,1,NULL,NULL,NULL,true,false,NULL,false
       FROM limited_groups
     ${direct ? `UNION ALL
     SELECT d.account_id,d.jid,coalesce(d.name,'@'||k.username),ARRAY[d.name],d.account_label,d.unread,d.last_message_at,
       false,NULL,CASE WHEN d.incoming_only THEN NULL ELSE d.pn END,
-      'personal','connected',d.send_enabled,false,1,NULL,NULL,NULL,true,d.incoming_only,k.username,k.username_observed
+      (SELECT kind FROM wa_accounts WHERE id=d.account_id),'connected',d.send_enabled,false,1,NULL,NULL,NULL,true,d.incoming_only,k.username,k.username_observed
       FROM readable_directs d LEFT JOIN wa_contacts k ON k.account_id=d.account_id AND k.jid=d.lid` : ''}
   )` : `, page_source AS (${normal})`;
   const { rows } = await pool.query(
@@ -142,13 +143,13 @@ export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: b
           ELSE (COALESCE(c.last_message_at, '-infinity'), c.jid, c.account_id) < (COALESCE($7::timestamptz, '-infinity'), $8, $9::uuid) END)
       ORDER BY c.last_message_at DESC NULLS LAST, c.jid DESC, c.account_id DESC LIMIT $10`,
     [ctx.userId, ctx.waAccountIds, search, !!q.unreadOnly, q.since ?? null, q.groups ?? null,
-      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(direct ? [...directParams(direct), await inboundSenders(direct), direct.generation] : grant ? grantParams(grant) : [])],
+      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(grant ? [...grant.params,...grant.tail] : [])],
   );
   const more = rows.length > q.limit;
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
   return { chats: page.map((r) => {
-    const card = r.limited ? (r.is_group ? groupCard(r) : r.incoming_only ? inboundCard(r) : directCard(r, ctx)) : mapChat(r, !!q.includePreview);
+    const card = r.limited ? { ...(r.is_group ? groupCard(r) : r.incoming_only ? inboundCard(r) : directCard(r, ctx)), accountKind: r.account_kind } : mapChat(r, !!q.includePreview);
     if (r.username) return { ...card, username: '@' + r.username };
     return search?.startsWith('@') ? { ...card, nameMatchOnly: true } : card;
   }), hasMore: more,
@@ -235,7 +236,7 @@ async function readTarget(ctx: McpCtx, a: WaDestination) {
     const accounts = (await allowedAccounts(ctx)).filter(x => accountMatches(x.id, x.label) && (!explicitId || x.id === explicitId));
     if (selector && accounts.length > 1) throw badRequest('Indica el identificador exacto de la cuenta de WhatsApp');
     if (accounts.length === 1 && accounts[0]!.status === 'connected' && !accounts[0]!.privacy_ready) {
-      throw waError('privacy_syncing', 'WhatsApp está sincronizando la privacidad de esta cuenta. Reintenta la lectura cuando privacyReady sea true.', 409);
+      throw waError('privacy_syncing', 'La cuenta tiene verificación pendiente. Consulta list_whatsapp_chats y usa la referencia chat exacta en read_whatsapp para los chats disponibles.', 409);
     }
   }
   if (a.phone) {
@@ -276,6 +277,18 @@ function historyCursors(c: { account_id: string; logical_jid: string }, pageStat
 
 /** Only read_whatsapp understands the opaque references from list_whatsapp_chats. */
 export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: ReadOptions) {
+  if (verifiedReadEnabled()) ctx = await currentMcpContext(pool,ctx.userId,ctx.tokenId,'whatsapp:read',false);
+  if (verifiedReadEnabled() && !ref.phone && ref.chat && !ref.chat.includes('|') && !ref.chat.trim().startsWith('@')) {
+    const name = ref.chat.trim();
+    const found = await listChats(ctx,{query:name,limit:20},true);
+    const selector=ref.account?.toLowerCase();
+    const exact = found.chats.filter(x => x.name?.trim().toLowerCase()===name.toLowerCase()
+      && (!selector || x.account.toLowerCase()===selector || x.chat.split('|')[0]===selector));
+    if (exact.some(x=>'groupReadOnly' in x && x.groupReadOnly)) {
+      if (exact.length!==1 || found.hasMore) throw badRequest('Hay varias coincidencias. Usa la referencia chat de list_whatsapp_chats.');
+      ref={...ref,chat:exact[0]!.chat};
+    }
+  }
   if (!ref.phone && ref.chat?.trim().startsWith('@')) {
     const username = ref.chat.trim();
     if (!/^@[A-Za-z0-9._]{1,35}$/.test(username)) throw notFound('Chat');
@@ -291,22 +304,26 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
   if (!ref.chat || (!groupRef.test(ref.chat) && !directRef.test(ref.chat) && !inboundRef.test(ref.chat))) return readChat(ctx, ref, q);
   if (ref.phone) throw badRequest('Indica exactamente uno de chat o phone');
   const isDirect = directRef.test(ref.chat) || inboundRef.test(ref.chat);
-  const direct = isDirect ? await directGrant(ctx) : null;
-  const grant = isDirect ? direct : await groupGrant(ctx);
-  if (!grant || !ref.chat.startsWith(grant.accountId + '|')) throw notFound('Chat');
-  const c = { account_id: grant.accountId, logical_jid: ref.chat.split('|')[1]! };
+  const grant = await connectorScope(ctx,1,isDirect,14);
+  if (!grant || (isDirect && !grant.direct) || (grant.accountId && !ref.chat.startsWith(grant.accountId + '|'))) throw notFound('Chat');
+  const direct = isDirect;
+  const c = { account_id: ref.chat.split('|')[0]!, logical_jid: ref.chat.split('|')[1]! };
+  const files = verifiedReadEnabled();
   const state = pageFor(c, q);
   const order = state.ascending ? 'ASC' : 'DESC';
   // Reauthorize on every page, in the statement that reads the messages.
   // An empty chat yields one null message. Revocation yields no row.
   const { rows } = await pool.query(
-    `WITH ${limitedGroupsSql(1)}${direct ? verifiedSql(1, 14) + readableSql(1, 14) : ''}
+    `WITH ${grant.sql}
      SELECT ${direct ? 'g.pn,g.send_enabled,g.incoming_only,' : ''}g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
+       (SELECT kind FROM wa_accounts WHERE id=g.account_id) AS account_kind,
        to_char(h.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
      FROM ${direct ? 'readable_directs' : 'limited_groups'} g LEFT JOIN LATERAL (
        SELECT ${groupMessageId} AS id,m.sent_at,m.kind,m.from_me,CASE WHEN m.kind='text' THEN m.body END AS body
+         ${files ? `,m.media_state, m.media_envelope IS NOT NULL AS has_envelope,
+           m.media_info->>'name' AS file_name,m.media_info->>'contentType' AS file_type,m.media_info->>'sizeBytes' AS file_size` : ''}
        FROM wa_messages m WHERE m.account_id=g.account_id AND m.chat_jid=${direct ? `g.pn
-         AND m.kind='text' AND m.media_state IS DISTINCT FROM 'restricted'
+         AND (m.kind='text' ${files ? `OR m.kind IN ('document','image','audio','video','sticker')` : ''}) AND m.media_state IS DISTINCT FROM 'restricted'
          AND CASE WHEN g.incoming_only THEN NOT m.from_me AND m.author_jid=g.lid
            ELSE m.from_me OR m.author_jid IN (g.pn,g.lid) END` : 'g.raw_group'}
          AND ($7::timestamptz IS NULL OR CASE WHEN $8::text IS NULL THEN m.sent_at>$7 ELSE (m.sent_at,${groupMessageId})>($7::timestamptz,$8) END)
@@ -314,10 +331,10 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
          AND ($11::text[] IS NULL OR m.kind=ANY($11))
        ORDER BY m.sent_at ${order}, id ${order} LIMIT $12
      ) h ON true
-     WHERE g.jid=$6 AND ($13::text IS NULL OR g.account_id::text=$13 OR lower(g.account_label)=lower($13))
+     WHERE g.account_id::text || '|' || g.jid=$6 AND ($13::text IS NULL OR g.account_id::text=$13 OR lower(g.account_label)=lower($13))
      ORDER BY h.sent_at ${order},h.id ${order}`,
-    [...grantParams(grant), c.logical_jid, state.sinceAt, state.sinceId, state.beforeAt, state.beforeId,
-      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null, ...(direct ? [...directParams(direct).slice(5), await inboundSenders(direct), direct.generation] : [])],
+    [...grant.params, ref.chat, state.sinceAt, state.sinceId, state.beforeAt, state.beforeId,
+      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null, ...grant.tail],
   );
   if (!rows[0]) throw notFound('Chat');
   const more = rows.length > q.limit;
@@ -325,9 +342,12 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
   const ordered = state.ascending ? page : page.reverse();
   const messages = ordered.map(m => ({
     id: m.id, at: new Date(m.sent_at).toISOString(), fromMe: m.from_me, kind: m.kind,
-    text: direct ? m.body : m.kind === 'text' ? groupText(m.body) : '[contenido multimedia omitido]',
+    text: m.kind === 'text' ? (direct ? m.body : groupText(m.body)) :
+      (files && attachmentCard(m,ref.chat!).attachment ? '[archivo disponible en attachment]' : '[contenido multimedia omitido]'),
+    ...(files ? attachmentCard(m,ref.chat!) : {}),
   }));
-  return { chat: direct ? (rows[0].incoming_only ? inboundCard(rows[0]) : directCard(rows[0], ctx)) : groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
+  const card = direct ? (rows[0].incoming_only ? inboundCard(rows[0]) : directCard(rows[0], ctx)) : groupCard(rows[0]);
+  return { chat: { ...card, accountKind: rows[0].account_kind }, messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
 }
 
 /** Authorized PN/LID history, de-duplicated before filtering/pagination. */
@@ -365,6 +385,7 @@ export async function readChat(ctx: McpCtx, ref: string | WaDestination, q: Read
     return {
       id: m.id, at: new Date(m.sent_at).toISOString(), fromMe: m.from_me, kind: m.kind,
       text: transcribed ? `🎤 (transcrito) ${t!.text}` : m.body,
+      ...(verifiedReadEnabled() ? attachmentCard(m,chatRef(c.account_id,c.jid)) : {}),
       ...(m.from_me ? { sender: 'Tú' } : { sender: m.author_name ?? m.who_name ?? phoneLabel(m.who_pn) ?? 'Contacto', senderPhone: e164(m.who_pn), senderPushName: m.author_name ?? null }),
       ...(m.kind === 'audio' && (m.media_info?.kind === 'voice' || t) ? { transcript: transcribed ? t!.text : null, transcriptStatus: t?.status ?? (m.media_info ? 'pending' : 'unavailable'), ...(t?.summary ? { summary: t.summary } : {}) } : {}),
     };

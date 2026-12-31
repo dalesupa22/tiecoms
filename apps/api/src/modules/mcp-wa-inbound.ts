@@ -26,24 +26,24 @@ export async function inboundSenders(d: Direct) {
 // storage key after history merges, never proof of who wrote a message.
 // This is NOT a phone chat: no phone, user-sent history, media, preview,
 // unread count or reply. The send path never includes this CTE.
-export function readableSql(first: number, extra = first + 5) {
+export function readableSql(first: number, extra = first + 5, shared = false) {
   const token = '$' + (first + 1), locks = '$' + (first + 4), blocked = '$' + extra;
   const senders = '$' + (extra + 2), generation = '$' + (extra + 3);
-  const hash = (expr: string) => `encode(sha256(convert_to(${token}::uuid::text || '|' || a.id::text || '|' || ${expr}, 'UTF8')), 'hex')`;
+  const hash = (expr: string) => `encode(sha256(convert_to(${shared ? 'a.proof_token' : token}::uuid::text || '|' || a.id::text || '|' || ${expr}, 'UTF8')), 'hex')`;
   // An unset PN is not an unlocked PN. Its incoming author requires a
   // separate explicit grant tied to that exact state and revision.
   const proof = hash(`'incoming|' || c.jid || '|' || j.lid || '|' || c.wa_lock_revision::text ||
     CASE WHEN c.wa_locked IS FALSE THEN '|clear' WHEN c.wa_locked IS NULL AND c.wa_lock_revision=0 THEN '|unset' END`);
   return `, approved_senders AS MATERIALIZED (
     SELECT a.id AS account_id, a.label AS account_label, c.jid AS pn, j.lid, 'inbound_' ||
-      encode(sha256(convert_to(${generation}::uuid::text || '|' || ${proof}, 'UTF8')), 'hex') AS jid
+      encode(sha256(convert_to(${shared ? `CASE WHEN a.anchored THEN ${generation}::uuid::text || CASE WHEN a.proof_token=${token} THEN '' ELSE '|' || ${token}::text END ELSE ${token}::text END` : generation + '::uuid::text'} || '|' || ${proof}, 'UTF8')), 'hex') AS jid
     FROM group_account a
     JOIN wa_chats c ON c.account_id=a.id
     JOIN wa_jid_alias j ON j.account_id=a.id AND j.pn=c.jid
-    WHERE cardinality(${senders}::text[])>0 AND NOT c.is_group AND NOT c.hidden AND NOT c.privacy_only
+    WHERE NOT c.is_group AND NOT c.hidden AND NOT c.privacy_only
       AND c.wa_locked IS NOT TRUE AND c.jid ~ '^[1-9][0-9]{6,14}@s[.]whatsapp[.]net$'
       AND j.lid ~ '^[1-9][0-9]{0,19}@lid$'
-      AND ${proof}=ANY(${senders}::text[])
+      AND ${shared ? 'a.dm_ok AND a.anchored AND (' : '('}${proof}=ANY(${senders}::text[]))
       AND NOT (${hash('c.jid')}=ANY(${blocked}::text[]) OR ${hash('j.lid')}=ANY(${locks}::text[]))
       AND NOT EXISTS (SELECT FROM wa_chats twin WHERE twin.account_id=a.id AND twin.jid=j.lid
         AND (twin.hidden OR twin.wa_locked IS NOT FALSE OR twin.is_group OR NOT twin.privacy_only
@@ -52,7 +52,7 @@ export function readableSql(first: number, extra = first + 5) {
       AND NOT EXISTS (SELECT FROM wa_chats k WHERE k.account_id=a.id AND k.wa_locked IS TRUE AND NOT k.is_group
         AND k.jid !~ '^[0-9]+@(lid|s[.]whatsapp[.]net)$')
       AND NOT EXISTS (SELECT FROM verified_directs d WHERE d.account_id=a.id AND (d.lid=j.lid OR d.pn=c.jid))
-      AND NOT EXISTS (SELECT FROM roster r WHERE (r.lid=j.lid AND r.pn<>c.jid) OR (r.pn=c.jid AND r.lid<>j.lid))
+      AND NOT EXISTS (SELECT FROM roster r WHERE r.account_id=a.id AND ((r.lid=j.lid AND r.pn<>c.jid) OR (r.pn=c.jid AND r.lid<>j.lid)))
       AND NOT EXISTS (SELECT FROM wa_messages m WHERE m.account_id=a.id AND m.chat_jid=c.jid
         AND NOT m.from_me AND m.author_jid IS DISTINCT FROM j.lid)
   ), readable_directs AS (

@@ -1,3 +1,4 @@
+import { temporaryWaMedia } from './wa-media-document.ts';
 import { readAliasCandidates } from './wa-alias-recovery.ts';
 import { lockWaLease, waLeaseQuery } from './wa-lease.ts';
 import { normalizeWaUsername, waContactName, waContactUsernames, waUsernameLid, type ContactSource } from './wa-usernames.ts';
@@ -91,6 +92,7 @@ export function describe(msg: WAMessage): { kind: string; body: string } | null 
     case 'extendedTextMessage': return c.extendedTextMessage?.text ? { kind: 'text', body: c.extendedTextMessage.text } : null;
     case 'imageMessage': return { kind: 'image', body: `📷${cap(c.imageMessage?.caption) || ' Foto'}` };
     case 'videoMessage': return { kind: 'video', body: `🎥${cap(c.videoMessage?.caption) || ' Video'}` };
+    case 'ptvMessage': return { kind: 'video', body: '🎥 Videonota' };
     case 'audioMessage': return { kind: 'audio', body: c.audioMessage?.ptt ? '🎤 Nota de voz' : '🎵 Audio' };
     case 'documentMessage': return { kind: 'document', body: `📄 ${c.documentMessage?.fileName ?? 'Documento'}${c.documentMessage?.caption ? ` — ${c.documentMessage.caption}` : ''}` };
     case 'documentWithCaptionMessage': return describe({ ...msg, message: c.documentWithCaptionMessage?.message } as WAMessage);
@@ -373,7 +375,7 @@ export async function storeGroupMembers(s: Session, groups: GroupMetadata[]) {
   for (let i = 0; i < list.length; i += 200) {
     const part = list.slice(i, i + 200);
     await waLeaseQuery(s.id, s.leaseOwner,
-      `UPDATE wa_chats c SET members = t.members FROM unnest($2::text[], $3::jsonb[]) AS t(jid, members) WHERE c.account_id = $1 AND c.jid = t.jid`,
+      `UPDATE wa_chats c SET members = t.members, members_verified_at=clock_timestamp() FROM unnest($2::text[], $3::jsonb[]) AS t(jid, members) WHERE c.account_id = $1 AND c.jid = t.jid`,
       [s.id, part.map((g) => g.id), part.map((g) => JSON.stringify((g.participants ?? []).slice(0, 1100).map((p: any) => ({
         jid: jidNormalizedUser(p.id) || p.id,
         pn: p.phoneNumber ? jidNormalizedUser(p.phoneNumber) : (String(p.id).endsWith('@s.whatsapp.net') ? p.id : null),
@@ -544,17 +546,8 @@ export async function storeReaction(s: Session, m: WAMessage) {
 
 /** Preserve the original wrappers for policy checks; normalization alone discards one-view/ephemeral flags. */
 function mediaEnvelope(m: WAMessage): Pick<MsgRow,'mediaEnvelope'|'mediaState'> {
-  const normalized=normalizeMessageContent(m.message), node=normalized?.imageMessage ?? normalized?.audioMessage ?? normalized?.videoMessage ?? normalized?.documentMessage ?? normalized?.stickerMessage;
+  const normalized=normalizeMessageContent(m.message), node=normalized?.imageMessage ?? normalized?.audioMessage ?? normalized?.videoMessage ?? normalized?.ptvMessage ?? normalized?.documentMessage ?? normalized?.stickerMessage;
   if (!node) return {};
-  function restrictedNode(value:unknown, depth=0):boolean {
-    if(!value || typeof value!=='object' || depth>12 || Buffer.isBuffer(value) || value instanceof Uint8Array) return false;
-    for(const [key,child] of Object.entries(value)) {
-      if((/^viewOnceMessage(?:V2(?:Extension)?)?$/.test(key) || key==='ephemeralMessage') && child) return true;
-      if(key==='viewOnce' && child===true || key==='ephemeralExpiration' && Number(child)>0) return true;
-      if(restrictedNode(child,depth+1)) return true;
-    }
-    return false;
-  }
-  const restricted=restrictedNode(m.message);
+  const restricted = temporaryWaMedia(m);
   return {mediaEnvelope:sealWa(m),mediaState:restricted ? 'restricted' : 'pending'};
 }

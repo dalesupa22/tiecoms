@@ -532,7 +532,7 @@ const tools: Tool[] = [
   // ---------- WhatsApp: doble llave (números o chats compartidos con esta integración), ver mcp-wa.ts ----------
   {
     name: 'list_whatsapp_numbers', readOnly: true, scope: 'whatsapp:read',
-    description: 'Mis cuentas de WhatsApp compartidas. connected indica conexión, privacyReady indica acceso completo, groupReadOnly limita los grupos a lectura y canSend indica envío general. verifiedDirectCount cuenta los directos de texto verificados. Para responder, comprueba canReply en cada chat.',
+    description: 'Mis cuentas de WhatsApp compartidas. connected indica conexión, privacyReady indica acceso completo, groupReadOnly limita los grupos a lectura y canSend indica envío general. verifiedDirectCount incluye los directos limitados a texto entrante (incomingOnlyCount). Para responder, comprueba canReply en cada chat.',
     schema: z.object({}),
     run: async (_u, _a, ctx) => {
       const acc = await mwa.allowedAccounts(ctx);
@@ -540,15 +540,15 @@ const tools: Tool[] = [
       const verified = limited ? await mwa.verifiedCount(ctx) : null;
       return { numbers: acc.map((x) => ({ account: x.id, label: x.label, kind: x.kind, connected: x.status === 'connected',
         privacyReady: x.privacy_ready, ...(x.id === limited && !x.privacy_ready ? { groupReadOnly: true } : {}),
-        ...(x.id === verified?.accountId && !x.privacy_ready ? { verifiedDirectCount: verified.count } : {}), canSend: can(ctx, 'whatsapp:send') && x.send_enabled && x.status === 'connected' && x.privacy_ready })),
+        ...(x.id === verified?.accountId && !x.privacy_ready ? { verifiedDirectCount: verified.count, incomingOnlyCount: verified.incoming } : {}), canSend: can(ctx, 'whatsapp:send') && x.send_enabled && x.status === 'connected' && x.privacy_ready })),
         ...(acc.length ? {} : { note: 'Ningún número está compartido con esta integración. La persona lo activa en chaggu › WhatsApp («Compartir con integraciones») o en Tú › Conector para IAs.' }) };
     },
   },
   {
     name: 'list_whatsapp_chats', readOnly: true, scope: 'whatsapp:read',
-    description: 'Chats de WhatsApp compartidos con esta integración, los más recientes primero. Pagina con cursor. Usa since para filtrar por actividad desde una fecha. Trae teléfono (1 a 1), quién habló de último y si se puede responder. La vista previa requiere include_preview. En groupReadOnly usa la referencia chat en read_whatsapp. Estos grupos omiten vista previa y participantes. En verifiedDirect solo hay texto. Usa la referencia chat para leer y para responder cuando canReply sea true.',
+    description: 'Chats de WhatsApp compartidos con esta integración, los más recientes primero. Pagina con cursor. Usa since para filtrar por actividad desde una fecha. Trae teléfono (1 a 1), quién habló de último y si se puede responder. La vista previa requiere include_preview. En groupReadOnly usa la referencia chat en read_whatsapp. Estos grupos omiten vista previa y participantes. En verifiedDirect solo hay texto. En incomingOnly solo se lee texto recibido. Busca por @usuario exacto o por nombre. nameMatchOnly indica que solo coincidió el nombre visible. Confirma el contacto y usa su referencia chat. Usa la referencia chat para leer y para responder cuando canReply sea true.',
     schema: z.object({
-      query: z.string().max(120).optional().describe('Parte del nombre o del número'),
+      query: z.string().max(120).optional().describe('Parte del nombre o del número, o @usuario exacto'),
       unread_only: z.boolean().optional(),
       since: z.string().datetime({ offset: true }).optional(),
       groups: z.boolean().optional().describe('true = solo grupos; false = solo 1 a 1'),
@@ -565,7 +565,7 @@ const tools: Tool[] = [
   },
   {
     name: 'read_whatsapp', readOnly: true, scope: 'whatsapp:read',
-    description: 'Lee WhatsApp directamente por chat (referencia o nombre) o por phone con indicativo. Elige account si hay varias cuentas. Reúne solo alias autorizados en esa cuenta, sin duplicar mensajes. En verifiedDirect usa solo la referencia chat y devuelve únicamente texto. En groupReadOnly requiere la referencia de list_whatsapp_chats y solo entrega texto sin datos de autor ni transcripciones. Usa since para lo nuevo y before para retroceder. Para paginar sin perder empates, pasa nextCursor en cursor sin since/before. nextSince/nextBefore conservan fechas ISO para clientes anteriores. No marca como leído.',
+    description: 'Lee WhatsApp directamente por chat (referencia, @usuario exacto o nombre) o por phone con indicativo. Elige account si hay varias cuentas. Reúne solo alias autorizados en esa cuenta, sin duplicar mensajes. En verifiedDirect o incomingOnly usa la referencia chat o @usuario. incomingOnly devuelve solo texto recibido. En groupReadOnly requiere la referencia de list_whatsapp_chats y solo entrega texto sin datos de autor ni transcripciones. Usa since para lo nuevo y before para retroceder. Para paginar sin perder empates, pasa nextCursor en cursor sin since/before. nextSince/nextBefore conservan fechas ISO para clientes anteriores. No marca como leído.',
     schema: z.object({
       chat: z.string().min(1).max(300).optional().describe('Referencia o nombre, en lugar de phone'),
       phone: z.string().min(6).max(30).optional().describe('Teléfono con indicativo, en lugar de chat'),

@@ -1,3 +1,4 @@
+import { inboundCard, inboundRef, inboundSenders, readableSql } from './mcp-wa-inbound.ts';
 import { directCard, directGrant, directParams, directRef, scopedReply, verifiedSql } from './mcp-wa-verified-direct.ts';
 export { verifiedCount } from './mcp-wa-verified-direct.ts';
 import { groupCard, groupGrant, groupMessageId, groupRef, groupText, grantParams, limitedGroupsSql } from './mcp-wa-group-read.ts';
@@ -67,8 +68,10 @@ function mapChat(r: any, preview: boolean) {
 
 const CHAT_SELECT = `SELECT c.account_id, c.jid, CASE WHEN c.is_group THEN c.jid ELSE COALESCE(ct.pn, c.jid) END AS logical_jid, c.is_group, c.participants, c.unread, c.last_message_at, c.last_preview, c.integrations_shared,
     COALESCE(c.name, ct.name) AS name, ct.pn, a.label AS account_label, a.kind AS account_kind, a.status AS account_status, a.send_enabled,
-    lm.from_me AS last_from_me, lm.kind AS last_kind
+    lm.from_me AS last_from_me, lm.kind AS last_kind,
+    CASE WHEN NOT c.is_group THEN identity.username END AS username, identity.username_observed
   FROM wa_chats c JOIN wa_accounts a ON a.id = c.account_id
+  LEFT JOIN wa_contacts identity ON identity.account_id=c.account_id AND identity.jid=c.jid
   LEFT JOIN LATERAL ${whoSql('c.account_id', 'c.jid')} ct ON true
   LEFT JOIN LATERAL (SELECT m.from_me, m.kind FROM wa_messages m WHERE m.account_id = c.account_id AND m.chat_jid = c.jid ORDER BY m.sent_at DESC, m.id DESC LIMIT 1) lm ON true`;
 
@@ -85,6 +88,8 @@ const logicalChatsCte = (extra = '') => `allowed_chats AS (${CHAT_SELECT} WHERE 
       bool_or(integrations_shared) AS integrations_shared,
       (array_agg(name ORDER BY name IS NULL, (jid = logical_jid) DESC, last_message_at DESC NULLS LAST, jid))[1] AS name,
       array_agg(DISTINCT name) FILTER (WHERE name IS NOT NULL) AS names,
+      CASE WHEN count(DISTINCT username)=1 THEN max(username) END AS username,
+      bool_or(username_observed OR username IS NOT NULL) IS TRUE AS username_observed,
       max(pn) AS pn, max(account_label) AS account_label, max(account_kind) AS account_kind,
       max(account_status) AS account_status, bool_or(send_enabled) AS send_enabled, count(*)::int AS alias_count
     FROM allowed_chats GROUP BY account_id, logical_jid
@@ -106,41 +111,53 @@ export async function listChats(ctx: McpCtx, q: { query?: string; unreadOnly?: b
   const direct = includeLimitedGroups && q.groups !== true ? await directGrant(ctx) : null;
   const grant = direct ?? (includeLimitedGroups && q.groups !== false ? await groupGrant(ctx) : null);
   // Apply sorting, filters and pagination once across the two disjoint sets.
-  // There is no join to contacts, group authors or preview text for the limited view.
-  const source = grant ? `, ${limitedGroupsSql(11)}${direct ? verifiedSql(11) : ''}, page_source AS (
+  // Username is a search hint on an already authorized address, never a join key for permissions.
+  const search = q.query?.trim() || null;
+  const normal = `SELECT l.*, false AS limited, false AS incoming_only FROM logical_chats l`;
+  const source = grant ? `, ${limitedGroupsSql(11)}${direct ? verifiedSql(11) + readableSql(11) : ''}, page_source AS (
     SELECT account_id,jid,name,names,account_label,unread,last_message_at,is_group,participants,pn,
-      account_kind,account_status,send_enabled,integrations_shared,alias_count,last_preview,last_from_me,last_kind,false AS limited
-      FROM logical_chats
+      account_kind,account_status,send_enabled,integrations_shared,alias_count,last_preview,last_from_me,last_kind,limited,incoming_only,username,username_observed
+      FROM (${normal}) regular
     UNION ALL
     SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,true,NULL,NULL,
-      'personal','connected',false,false,1,NULL,NULL,NULL,true
+      'personal','connected',false,false,1,NULL,NULL,NULL,true,false,NULL,false
       FROM limited_groups
     ${direct ? `UNION ALL
-    SELECT account_id,jid,name,ARRAY[name],account_label,unread,last_message_at,false,NULL,pn,
-      'personal','connected',send_enabled,false,1,NULL,NULL,NULL,true
-      FROM verified_directs` : ''}
-  )` : '';
+    SELECT d.account_id,d.jid,coalesce(d.name,'@'||k.username),ARRAY[d.name],d.account_label,d.unread,d.last_message_at,
+      false,NULL,CASE WHEN d.incoming_only THEN NULL ELSE d.pn END,
+      'personal','connected',d.send_enabled,false,1,NULL,NULL,NULL,true,d.incoming_only,k.username,k.username_observed
+      FROM readable_directs d LEFT JOIN wa_contacts k ON k.account_id=d.account_id AND k.jid=d.lid` : ''}
+  )` : `, page_source AS (${normal})`;
   const { rows } = await pool.query(
     `WITH ${logicalChatsCte()}${source}
-      SELECT c.*, to_char(c.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM ${grant ? 'page_source' : 'logical_chats'} c
-      WHERE ($3::text IS NULL OR EXISTS (SELECT 1 FROM unnest(c.names) n WHERE n ILIKE '%' || $3 || '%') OR c.pn LIKE '%' || $3 || '%')
+      SELECT c.*, to_char(c.last_message_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM page_source c
+      WHERE ($3::text IS NULL OR CASE WHEN left($3,1)='@' THEN
+          c.username=substr(lower($3),2) OR (c.username IS NULL AND c.username_observed IS NOT TRUE AND NOT c.is_group AND EXISTS
+            (SELECT FROM unnest(c.names) n WHERE lower(regexp_replace(btrim(n),'^@',''))=substr(lower($3),2)))
+        ELSE EXISTS (SELECT FROM unnest(c.names) n WHERE strpos(lower(n),lower($3))>0)
+          OR strpos(c.username,lower($3))>0 OR strpos(c.pn,$3)>0 END)
         AND (NOT $4 OR c.unread > 0) AND ($5::timestamptz IS NULL OR c.last_message_at >= $5) AND ($6::boolean IS NULL OR c.is_group = $6)
         AND ($8::text IS NULL OR CASE WHEN $9::uuid IS NULL
           THEN (COALESCE(c.last_message_at, '-infinity'), c.jid) < (COALESCE($7::timestamptz, '-infinity'), $8)
           ELSE (COALESCE(c.last_message_at, '-infinity'), c.jid, c.account_id) < (COALESCE($7::timestamptz, '-infinity'), $8, $9::uuid) END)
       ORDER BY c.last_message_at DESC NULLS LAST, c.jid DESC, c.account_id DESC LIMIT $10`,
-    [ctx.userId, ctx.waAccountIds, q.query?.trim() || null, !!q.unreadOnly, q.since ?? null, q.groups ?? null,
-      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(direct ? directParams(direct) : grant ? grantParams(grant) : [])],
+    [ctx.userId, ctx.waAccountIds, search, !!q.unreadOnly, q.since ?? null, q.groups ?? null,
+      cur?.at ?? null, cur?.jid ?? null, cur?.account ?? null, q.limit + 1, ...(direct ? [...directParams(direct), await inboundSenders(direct), direct.generation] : grant ? grantParams(grant) : [])],
   );
   const more = rows.length > q.limit;
   const page = rows.slice(0, q.limit);
   const last = page.at(-1);
-  return { chats: page.map((r) => r.limited ? (r.is_group ? groupCard(r) : directCard(r, ctx)) : mapChat(r, !!q.includePreview)), hasMore: more,
+  return { chats: page.map((r) => {
+    const card = r.limited ? (r.is_group ? groupCard(r) : r.incoming_only ? inboundCard(r) : directCard(r, ctx)) : mapChat(r, !!q.includePreview);
+    if (r.username) return { ...card, username: '@' + r.username };
+    return search?.startsWith('@') ? { ...card, nameMatchOnly: true } : card;
+  }), hasMore: more,
     ...(more && last ? { nextCursor: encCursor(last.cursor_at, last.jid, last.account_id) } : {}) };
 }
 
 /** Explicit references must themselves be allowed; names collapse authorized aliases first. */
 export async function findChat(ctx: McpCtx, ref: string, db: Db = pool) {
+  if (ref.trim().startsWith('@') || inboundRef.test(ref.trim())) throw notFound('Chat');
   const bar = ref.indexOf('|');
   if (bar > 0) {
     // Una referencia vieja por LID sigue sirviendo después de unir el chat con el del número (103_wa_lid_merge.sql).
@@ -156,7 +173,7 @@ export async function findChat(ctx: McpCtx, ref: string, db: Db = pool) {
     return rows[0];
   }
   const { rows } = await db.query(`WITH ${logicalChatsCte()}
-    SELECT * FROM logical_chats WHERE EXISTS (SELECT 1 FROM unnest(names) n WHERE n ILIKE '%' || $3 || '%')
+    SELECT * FROM logical_chats WHERE EXISTS (SELECT 1 FROM unnest(names) n WHERE strpos(lower(n),lower($3))>0)
     ORDER BY last_message_at DESC NULLS LAST, account_id, jid LIMIT 20`, [ctx.userId, ctx.waAccountIds, ref.trim()]);
   const exact = rows.filter((r) => (r.names ?? []).some((name: string) => name.toLowerCase() === ref.trim().toLowerCase()));
   const hits = exact.length ? exact : rows;
@@ -259,9 +276,21 @@ function historyCursors(c: { account_id: string; logical_jid: string }, pageStat
 
 /** Only read_whatsapp understands the opaque references from list_whatsapp_chats. */
 export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: ReadOptions) {
-  if (!ref.chat || (!groupRef.test(ref.chat) && !directRef.test(ref.chat))) return readChat(ctx, ref, q);
+  if (!ref.phone && ref.chat?.trim().startsWith('@')) {
+    const username = ref.chat.trim();
+    if (!/^@[A-Za-z0-9._]{1,35}$/.test(username)) throw notFound('Chat');
+    const found = await listChats(ctx, { query: username, groups: false, limit: 20 }, true);
+    const account = ref.account?.toLowerCase();
+    const matches = found.chats.filter(c => 'username' in c && c.username === username.toLowerCase()
+      && (!account || c.chat.split('|')[0] === account || c.account.toLowerCase() === account));
+    if (found.hasMore || matches.length > 1) throw badRequest('Hay varias coincidencias. Indica la referencia exacta del chat.');
+    if (matches.length !== 1) throw notFound('Chat');
+    // Re-check the selected opaque reference and its current grants, never resolve as a destination.
+    ref = { ...ref, chat: matches[0]!.chat };
+  }
+  if (!ref.chat || (!groupRef.test(ref.chat) && !directRef.test(ref.chat) && !inboundRef.test(ref.chat))) return readChat(ctx, ref, q);
   if (ref.phone) throw badRequest('Indica exactamente uno de chat o phone');
-  const isDirect = directRef.test(ref.chat);
+  const isDirect = directRef.test(ref.chat) || inboundRef.test(ref.chat);
   const direct = isDirect ? await directGrant(ctx) : null;
   const grant = isDirect ? direct : await groupGrant(ctx);
   if (!grant || !ref.chat.startsWith(grant.accountId + '|')) throw notFound('Chat');
@@ -271,14 +300,15 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
   // Reauthorize on every page, in the statement that reads the messages.
   // An empty chat yields one null message. Revocation yields no row.
   const { rows } = await pool.query(
-    `WITH ${limitedGroupsSql(1)}${direct ? verifiedSql(1, 14) : ''}
-     SELECT ${direct ? 'g.pn,g.send_enabled,' : ''}g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
+    `WITH ${limitedGroupsSql(1)}${direct ? verifiedSql(1, 14) + readableSql(1, 14) : ''}
+     SELECT ${direct ? 'g.pn,g.send_enabled,g.incoming_only,' : ''}g.account_id,g.account_label,g.jid,g.name,g.unread,g.last_message_at,h.*,
        to_char(h.sent_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
-     FROM ${direct ? 'verified_directs' : 'limited_groups'} g LEFT JOIN LATERAL (
+     FROM ${direct ? 'readable_directs' : 'limited_groups'} g LEFT JOIN LATERAL (
        SELECT ${groupMessageId} AS id,m.sent_at,m.kind,m.from_me,CASE WHEN m.kind='text' THEN m.body END AS body
        FROM wa_messages m WHERE m.account_id=g.account_id AND m.chat_jid=${direct ? `g.pn
          AND m.kind='text' AND m.media_state IS DISTINCT FROM 'restricted'
-         AND (m.from_me OR m.author_jid IN (g.pn,g.lid))` : 'g.raw_group'}
+         AND CASE WHEN g.incoming_only THEN NOT m.from_me AND m.author_jid=g.lid
+           ELSE m.from_me OR m.author_jid IN (g.pn,g.lid) END` : 'g.raw_group'}
          AND ($7::timestamptz IS NULL OR CASE WHEN $8::text IS NULL THEN m.sent_at>$7 ELSE (m.sent_at,${groupMessageId})>($7::timestamptz,$8) END)
          AND ($9::timestamptz IS NULL OR CASE WHEN $10::text IS NULL THEN m.sent_at<$9 ELSE (m.sent_at,${groupMessageId})<($9::timestamptz,$10) END)
          AND ($11::text[] IS NULL OR m.kind=ANY($11))
@@ -287,7 +317,7 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
      WHERE g.jid=$6 AND ($13::text IS NULL OR g.account_id::text=$13 OR lower(g.account_label)=lower($13))
      ORDER BY h.sent_at ${order},h.id ${order}`,
     [...grantParams(grant), c.logical_jid, state.sinceAt, state.sinceId, state.beforeAt, state.beforeId,
-      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null, ...(direct ? directParams(direct).slice(5) : [])],
+      state.kinds.length ? state.kinds : null, q.limit + 1, ref.account ?? null, ...(direct ? [...directParams(direct).slice(5), await inboundSenders(direct), direct.generation] : [])],
   );
   if (!rows[0]) throw notFound('Chat');
   const more = rows.length > q.limit;
@@ -297,7 +327,7 @@ export async function readFromConnector(ctx: McpCtx, ref: WaDestination, q: Read
     id: m.id, at: new Date(m.sent_at).toISOString(), fromMe: m.from_me, kind: m.kind,
     text: direct ? m.body : m.kind === 'text' ? groupText(m.body) : '[contenido multimedia omitido]',
   }));
-  return { chat: direct ? directCard(rows[0], ctx) : groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
+  return { chat: direct ? (rows[0].incoming_only ? inboundCard(rows[0]) : directCard(rows[0], ctx)) : groupCard(rows[0]), messages, hasMore: more, ...historyCursors(c, state, ordered, more) };
 }
 
 /** Authorized PN/LID history, de-duplicated before filtering/pagination. */
@@ -427,6 +457,7 @@ function checkSendAccount(account: { id: string; label: string; send_enabled: bo
 }
 
 export async function target(ctx: McpCtx, a: WaDestination, db: Db = pool, direct = false) {
+  if (a.chat && (inboundRef.test(a.chat.trim()) || a.chat.trim().startsWith('@'))) throw notFound('Chat');
   const accounts = await allowedAccounts(ctx, db);
   const usable = accounts.filter((x) => !a.account || x.id === a.account || x.label.toLowerCase() === a.account.toLowerCase());
   if (direct && usable.length > 1 && (a.account || a.phone)) throw badRequest('Indica el identificador exacto de la cuenta de WhatsApp de origen');

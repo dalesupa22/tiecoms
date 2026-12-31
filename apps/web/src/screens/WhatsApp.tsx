@@ -5,7 +5,7 @@ import { client, useClient } from '../app-client.ts';
 import { askYes, onYes } from '../asking.tsx';
 import { errorText, locale, t } from '../i18n.ts';
 import { copyText, toast } from '../menu.tsx';
-import { captureWaPrivacy, openWaDialog, openWaMenuAt, useWaPrivacy, waMenuProps, waPrivacySyncing } from '../wa-privacy-ui.tsx';
+import { captureWaPrivacy, openWaDialog, openWaMenuAt, resetWaAccountPrivacy, useWaPrivacy, waIntegrationLimit, waMenuProps, waPrivacyNotice, waPrivacyStatus, waVerificationPending } from '../wa-privacy-ui.tsx';
 import { waPrivacyAffected } from '../wa-privacy.ts';
 import { waMainListMenu } from './WaInbox.tsx';
 import { WaShareDialog } from './Mail.tsx';
@@ -86,7 +86,7 @@ export function WhatsAppScreen() {
     chatGeneration.current++;
     setChats((old) => old.filter((c) => !waPrivacyAffected(event, c)));
     setOpen((old) => old && waPrivacyAffected(event, old) ? null : old);
-    if (event.reset) setAccounts((old) => old?.map((a) => a.id === event.accountId ? { ...a, privacyReady: false, chats: 0, groups: 0 } : a) ?? null);
+    if (event.reset) setAccounts((old) => old?.map((a) => a.id === event.accountId ? resetWaAccountPrivacy(a) : a) ?? null);
     setCounts({});
   });
 
@@ -118,7 +118,7 @@ export function WhatsAppScreen() {
   }, [waiting, loadAccounts]);
 
   const connected = accounts?.filter((a) => a.status === 'connected') ?? [];
-  const privacySyncing = accounts?.some((a) => (accountId === 'all' || accountId === a.id) && a.privacyReady === false) ?? false;
+  const privacyNotice = waPrivacyNotice(accounts, accountId === 'all' ? undefined : accountId);
   const workOnly = useWorkOnly();
   const visibleChats = chats.filter((c) => client.isWaChatVisible(c.accountId, c.jid) && (!workOnly || isWorkChat(c)));
   const visibleOpen = open && client.isWaChatVisible(open.accountId, open.jid) ? open : null;
@@ -199,10 +199,10 @@ export function WhatsAppScreen() {
             <label className="row small muted" style={{ gap: 6 }}><input type="checkbox" checked={showHidden} onChange={(e) => setShowHidden(e.target.checked)} />{t('wa.showHidden')}</label>
           </div>
 
-          {privacySyncing && <div className="hint" role="status">{waPrivacySyncing()}</div>}
+          {privacyNotice && <div className="hint" role="status">{privacyNotice}</div>}
           <div className={`wa-split ${visibleOpen ? 'has-open' : ''}`}>
             <div className="list wa-list">
-              {visibleChats.length === 0 && !privacySyncing && <div className="empty">{connected.length ? t('wa.noChats') : t('wa.syncing')}</div>}
+              {visibleChats.length === 0 && !privacyNotice && <div className="empty">{connected.length ? t('wa.noChats') : t('wa.syncing')}</div>}
               {visibleChats.map((c) => (
                 <ChatRow key={`${c.accountId}|${c.jid}`} c={c} active={visibleOpen?.jid === c.jid && visibleOpen.accountId === c.accountId}
                   multi={(accounts?.length ?? 0) > 1} onOpen={() => { if (client.isWaChatVisible(c.accountId, c.jid)) setOpen(c); }} onPatch={(p) => patch(c, p)} onChanged={replace} />
@@ -241,7 +241,7 @@ function AccountCard({ a, onChanged }: { a: WaAccountDTO; onChanged: () => void 
       </div>
       <div className="small" style={{ marginTop: 8 }}>
         <b>{statusText}</b>
-        {a.privacyReady === false ? <span className="muted"> · {waPrivacySyncing()}</span> : a.status === 'connected' && <span className="muted"> · {t('wa.counts', { chats: a.chats, groups: a.groups })}</span>}
+        {a.privacyReady === false ? <span className="muted"> · {waPrivacyStatus(a)}</span> : a.status === 'connected' && <span className="muted"> · {t('wa.counts', { chats: a.chats, groups: a.groups })}</span>}
         {a.lastError && a.status !== 'connected' && a.status !== 'qr' && <span className="muted"> · {a.lastError}</span>}
       </div>
 
@@ -275,7 +275,7 @@ function AccountCard({ a, onChanged }: { a: WaAccountDTO; onChanged: () => void 
       )}
       <label className="wa-send-opt">
         <input type="checkbox" checked={!!a.integrationsEnabled} disabled={busy} onChange={(e) => void run(() => setWaIntegrations(a, e.target.checked))} />
-        <span><b>{t('wa.intOpt')}</b><span className="small muted" style={{ display: 'block' }}>{t('wa.intHint')}</span></span>
+        <span><b>{t('wa.intOpt')}</b><span className="small muted" style={{ display: 'block' }}>{waVerificationPending(a) ? waIntegrationLimit() : t('wa.intHint')}</span></span>
       </label>
       <div className="row" style={{ marginTop: 10, justifyContent: 'flex-end' }}>
         <button className="btn ghost small" disabled={busy} onClick={() => onYes(t('wa.disconnectConfirm', { label: a.label }), t('wa.disconnect'), () => run(() => api.remove(a.id)))}>{t('wa.disconnect')}</button>

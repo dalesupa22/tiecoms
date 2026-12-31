@@ -2269,6 +2269,8 @@ export interface WaAccountDTO {
   integrationsEnabled?: boolean;
   /** False mientras el puente comprueba los chats bloqueados de WhatsApp. */
   privacyReady?: boolean;
+  /** La sesión ya sincronizó su estado, pero aún falta verificar la privacidad de los chats. */
+  privacyVerificationPending?: boolean;
   /** ¿Se puede responder desde chaggu con esta cuenta? Por defecto no. */
   sendEnabled: boolean;
   label: string;

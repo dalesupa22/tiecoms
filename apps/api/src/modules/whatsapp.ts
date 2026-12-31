@@ -20,6 +20,8 @@ async function toAccountDTO(r: any): Promise<WaAccountDTO> {
   return {
     id: r.id,
     privacyReady: r.privacy_ready === true,
+    // Con ambos comprobantes vigentes, solo quedan pendientes las identidades protegidas.
+    privacyVerificationPending: r.privacy_ready === false && r.privacy_checkpoint_current === true,
     sendEnabled: r.send_enabled === true,
     integrationsEnabled: r.integrations_enabled === true,
     label: r.label,
@@ -40,7 +42,11 @@ async function toAccountDTO(r: any): Promise<WaAccountDTO> {
   };
 }
 
-const ACCOUNT_SELECT = `SELECT a.*, wa_account_visible(a.id) AS privacy_ready, (SELECT count(*) FROM wa_chats c WHERE c.account_id = a.id AND ${visibleWaChatSql()}) AS chats,
+const ACCOUNT_SELECT = `SELECT a.*, wa_account_visible(a.id) AS privacy_ready,
+                               (a.status='connected' AND a.lease_owner IS NOT NULL AND a.lease_until > now()
+                                AND a.privacy_quarantined_at IS NULL AND a.privacy_synced_at >= a.connected_at
+                                AND a.privacy_hydrated_at >= a.connected_at) AS privacy_checkpoint_current,
+                               (SELECT count(*) FROM wa_chats c WHERE c.account_id = a.id AND ${visibleWaChatSql()}) AS chats,
                                (SELECT count(*) FROM wa_chats c WHERE c.account_id = a.id AND c.is_group AND ${visibleWaChatSql()}) AS groups
                           FROM wa_accounts a`;
 

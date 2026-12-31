@@ -1,5 +1,6 @@
 import { readAliasCandidates } from './wa-alias-recovery.ts';
-import {waLeaseQuery} from './wa-lease.ts';
+import { lockWaLease, waLeaseQuery } from './wa-lease.ts';
+import { normalizeWaUsername, waContactName, waContactUsernames, waUsernameLid, type ContactSource } from './wa-usernames.ts';
 import { applyWaLocks, reconcileWaLockAliases, requireWaVisible } from './wa-privacy.ts';
 /**
  * Guardado de lo que llega de WhatsApp (credenciales cifradas, contactos, chats,
@@ -145,15 +146,68 @@ export function notifyOwner(s: Session) {
   }, 2000);
 }
 
-export async function upsertContacts(s: Session, contacts: Partial<Contact>[]) {
-  const rows: [string, string][] = [];
+// SDK event handlers run concurrently. Preserve the order of username changes
+// for a given linked session without serializing message and history writes.
+const usernameWrites = new WeakMap<Session, Promise<unknown>>();
+function inUsernameOrder<T>(s: Session, write: () => Promise<T>): Promise<T> {
+  const pending = (usernameWrites.get(s) ?? Promise.resolve()).then(write, write);
+  usernameWrites.set(s, pending);
+  return pending;
+}
+
+/** A targeted lookup is allowed to label only its exact LID. Keep its grant
+ * and the session valid across both the lease wait and the database write. */
+export async function upsertResolvedUsername(s: Session, lid: string, username: string, active: () => boolean): Promise<boolean> {
+  const value = normalizeWaUsername(username);
+  const owner = s.leaseOwner;
+  if (!owner || typeof lid !== 'string' || !waUsernameLid.test(lid) || !value || !active()) return false;
+  return inUsernameOrder(s, () => tx(async c => {
+    await lockWaLease(c, s.id, owner);
+    if (!active()) return false;
+    const saved = await c.query(
+      `INSERT INTO wa_contacts (account_id, jid, username, username_observed)
+       SELECT a.id, $2::text, $3::text, true FROM wa_accounts a
+       WHERE a.id=$1 AND a.user_id=$4 AND a.removed_at IS NULL AND a.status='connected'
+         AND a.lease_owner=$5 AND a.lease_until>clock_timestamp() AND a.privacy_quarantined_at IS NULL
+         AND a.privacy_hydrated_at>=a.connected_at AND a.privacy_synced_at>=a.connected_at
+         AND NOT EXISTS (SELECT 1 FROM wa_contacts other
+           WHERE other.account_id=a.id AND other.jid<>$2 AND other.username=$3)
+       ON CONFLICT (account_id, jid) DO UPDATE SET username=EXCLUDED.username, username_observed=true
+       WHERE (wa_contacts.username IS NULL AND NOT wa_contacts.username_observed)
+          OR wa_contacts.username=EXCLUDED.username`,
+      [s.id, lid, value, s.userId, owner],
+    );
+    if (!active()) throw new Error('La autorización para guardar el nombre de usuario venció');
+    return saved.rowCount === 1;
+  }, 1));
+}
+
+export async function upsertContacts(s: Session, contacts: Partial<Contact>[], source: ContactSource = 'upsert') {
+  const names = new Map<string, string>();
   for (const ct of contacts) {
-    const name = ct.name || ct.verifiedName || ct.notify;
+    const name = waContactName(ct);
     if (!name) continue;
     // El mismo contacto puede llegar como número (@s.whatsapp.net) o como LID: se guarda con ambos.
-    for (const jid of new Set([ct.id, ct.phoneNumber, ct.lid].filter(Boolean) as string[])) rows.push([jidNormalizedUser(jid), name]);
+    for (const jid of [ct.id, ct.phoneNumber, ct.lid]) if (jid) names.set(jidNormalizedUser(jid), name);
   }
+  const usernames = waContactUsernames(contacts, source);
+  if (usernames.length) await inUsernameOrder(s, async () => {
+    for (let i = 0; i < usernames.length; i += 500) {
+      const part = usernames.slice(i, i + 500);
+      await waLeaseQuery(s.id, s.leaseOwner,
+        `INSERT INTO wa_contacts (account_id, jid, username, username_observed)
+         SELECT $1, j, u, $4 FROM unnest($2::text[], $3::text[]) AS t(j, u)
+         ON CONFLICT (account_id, jid) DO UPDATE
+           SET username=EXCLUDED.username, username_observed=EXCLUDED.username_observed
+         WHERE (EXCLUDED.username_observed OR NOT wa_contacts.username_observed)
+           AND (wa_contacts.username, wa_contacts.username_observed)
+             IS DISTINCT FROM (EXCLUDED.username, EXCLUDED.username_observed)`,
+        [s.id, part.map(([jid]) => jid), part.map(([, username]) => username), source !== 'history'],
+      );
+    }
+  });
   await storeAliases(s, contacts.map(aliasOf));
+  const rows = [...names];
   for (let i = 0; i < rows.length; i += 500) {
     const part = rows.slice(i, i + 500);
     await waLeaseQuery(s.id,s.leaseOwner,

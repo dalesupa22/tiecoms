@@ -188,3 +188,20 @@ describe('authorized logical WhatsApp history', () => {
     } finally { await pool.query("DELETE FROM wa_messages WHERE account_id=$1 AND id IN ('voice-pn','voice-lid')", [account]); }
   });
 });
+
+it('limits usernames to authorized aliases and rejects cross-account ambiguity or display names as destinations', async () => {
+  const lookup = (query: string) => wa.listChats(ctx, { query, groups: false, limit: 10 });
+  await pool.query(`INSERT INTO wa_contacts(account_id,jid,username,username_observed)
+    VALUES ($1,$2,'demo_one',true),($1,$3,'demo_hidden',true),($4,$5,'demo_one',true)`,
+    [account,LID,PRIVATE_LID,secondAccount,PN]);
+  try {
+    expect((await lookup('@demo_hidden')).chats).toHaveLength(0);
+    expect((await lookup('@demoXone')).chats).toHaveLength(0);
+    expect((await lookup('@DEMO_ONE')).chats).toHaveLength(2);
+    await expect(wa.readFromConnector(ctx,{ chat:'@demo_one' },{ limit:1 })).rejects.toMatchObject({ code:'bad_request' });
+    const page=await wa.readFromConnector(ctx,{ chat:'@Demo_one',account },{ limit:1 });
+    expect(page.messages[0]!.text).not.toContain('SECOND');
+    await expect(wa.target(ctx,{chat:'@demo_one'})).rejects.toMatchObject({code:'not_found'});
+    await expect(wa.target(ctx,{chat:'@James'})).rejects.toMatchObject({code:'not_found'});
+  } finally { await pool.query('DELETE FROM wa_contacts WHERE account_id=ANY($1)',[[account,secondAccount]]); }
+});

@@ -157,10 +157,25 @@ describe.skipIf(!dbUrl)('Chat Lock SQL and API policy (isolated PostgreSQL)',()=
   it('revokes both PN/LID aliases, quarantines unresolved locks and recovers unrelated chats after mapping',async()=>{
     await sync.upsertChats(session,[{jid:pn,name:'alias fixture',isGroup:false}]);
     await privacy.applyWaLocks(account,user,[{jid:lid,locked:true}]);
-    expect((await wa.listAccounts(user))[0].privacyReady).toBe(false);
+    const currentAccount=async()=> (await wa.listAccounts(user))[0];
+    expect(await currentAccount()).toMatchObject({privacyReady:false,privacyVerificationPending:false});
+    await db.pool.query(`UPDATE wa_accounts SET connected_at=now()-interval '1 minute',
+      privacy_synced_at=now(),privacy_hydrated_at=now() WHERE id=$1`,[account]);
+    expect(await currentAccount()).toMatchObject({privacyReady:false,privacyVerificationPending:true,chats:0,groups:0});
+    for (const [change, restore] of [
+      ["status='reconnecting'", "status='connected'"],
+      ["lease_until=now()-interval '1 minute'", "lease_until=now()+interval '1 hour'"],
+      ['privacy_quarantined_at=now()', 'privacy_quarantined_at=NULL'],
+      ["privacy_synced_at=connected_at-interval '1 minute'", 'privacy_synced_at=now()'],
+      ["privacy_hydrated_at=connected_at-interval '1 minute'", 'privacy_hydrated_at=now()'],
+    ]) {
+      await db.pool.query(`UPDATE wa_accounts SET ${change} WHERE id=$1`,[account]);
+      try { expect((await currentAccount()).privacyVerificationPending).toBe(false); }
+      finally { await db.pool.query(`UPDATE wa_accounts SET ${restore} WHERE id=$1`,[account]); }
+    }
     expect((await wa.listChats(user,{limit:100})).chats).toEqual([]);
     await sync.storeAliases(session,[{lid,pn}]);
-    expect((await wa.listAccounts(user))[0].privacyReady).toBe(true);
+    expect(await currentAccount()).toMatchObject({privacyReady:true,privacyVerificationPending:false});
     for(const jid of [lid,pn]) await expect(wa.ownChat(user,account,jid)).rejects.toMatchObject({status:404});
     expect((await wa.listChats(user,{limit:100})).chats.map((c:any)=>c.jid)).toEqual([plain]);
     await privacy.applyWaLocks(account,user,[{jid:pn,locked:false}]);

@@ -34,7 +34,7 @@ import { copyText, toast } from '../menu.tsx';
 import { AgendaScreen } from './Agenda.tsx';
 import { TrazoScreen } from './Lineage.tsx';
 import { CallsScreen } from './Call.tsx';
-import { captureWaPrivacy, openWaDialog, openWaMenuAt, showWaDialogUntilClosed, useWaPrivacy, waMenuProps, waPrivacySyncing, waPrivacyUnavailable } from '../wa-privacy-ui.tsx';
+import { captureWaPrivacy, openWaDialog, openWaMenuAt, resetWaAccountPrivacy, showWaDialogUntilClosed, useWaPrivacy, waMenuProps, waPrivacyNotice, waPrivacyStatus, waPrivacyUnavailable } from '../wa-privacy-ui.tsx';
 import { waPrivacyAffected } from '../wa-privacy.ts';
 import './FileLinks.css';
 import { isWorkChat, setWorkOnly, useWorkOnly } from '../wa-work-only.ts';
@@ -164,7 +164,7 @@ function useWaAccount(accountId: string) {
   const revision = useClient((s) => s.waRevision);
   const [acc, setAcc] = useState<WaAccountDTO | null | undefined>(undefined);
   const generation = useRef(0);
-  useWaPrivacy((event) => { generation.current++; if (event.reset) setAcc((a) => a ? { ...a, privacyReady: false, chats: 0, groups: 0 } : a); }, { accountId });
+  useWaPrivacy((event) => { generation.current++; if (event.reset) setAcc((a) => a ? resetWaAccountPrivacy(a) : a); }, { accountId });
   const load = useCallback(() => {
     const token = ++generation.current, valid = captureWaPrivacy();
     return waAccounts().then((accounts) => { if (token !== generation.current || !valid()) return; const a = accounts.find((x) => x.id === accountId); setAcc(a ? { ...a } : null); }).catch(() => { if (token === generation.current && valid()) setAcc(null); });
@@ -385,7 +385,7 @@ function WaGgChat({ accountId, jid, name, isGroup, head, active = true, nextId }
   const ask = (m: WaMessageDTO) => { if (!hostValid()) return; setQuotes((q) => (q.some((x) => x.id === m.id) ? q : [...q, { id: m.id, author: m.fromMe ? t('common.youShort') : m.author ?? t('wa.someone'), text: m.body.slice(0, 1000) }])); setOpen(true); };
   const toggle = (m: WaMessageDTO) => { if (hostValid()) setSelected((x) => { const n = new Set(x); if (n.has(m.id)) n.delete(m.id); else n.add(m.id); return n; }); };
   const btn = <GgButton source={source} on={open} onClick={() => open ? closeGg() : setOpen(true)} />;
-  if (!visible || !acc || acc.privacyReady === false) return <div className="hint" role="status">{visible || !client.isWaChatVisible(accountId) ? waPrivacySyncing() : waPrivacyUnavailable()}</div>;
+  if (!visible || !acc || acc.privacyReady === false) return <div className="hint" role="status">{visible || !client.isWaChatVisible(accountId) ? waPrivacyStatus(acc) : waPrivacyUnavailable()}</div>;
   return (
     <>
       {head(btn)}
@@ -402,6 +402,11 @@ function WaGgChat({ accountId, jid, name, isGroup, head, active = true, nextId }
         onClose={() => { setSuggestFor(null); setSelected(new Set()); }} />}
     </>
   );
+}
+
+function WaAccountPrivacyStatus({ accountId }: { accountId: string }) {
+  const { acc } = useWaAccount(accountId);
+  return <div className="hint" role="status">{waPrivacyStatus(acc)}</div>;
 }
 
 /** Un chat de WhatsApp a pantalla completa (desde la fila de Grupos/DMs): /whatsapp/:accountId/:jid. */
@@ -430,7 +435,9 @@ export function WaChatScreen({ accountId, jid }: { accountId: string; jid: strin
     // Tarea del grupo: en el grupo de chaggu vinculado si lo hay; si no, donde elija (queda atada a este grupo).
     newTask: (assigneeName) => { if (captureWaPrivacy(accountId, jid)()) void showWaDialogUntilClosed({ accountId, jid }, (close) => <NewIssueDialog conversationId={linked} defaultAssigneeName={assigneeName ?? null} wa={{ accountId, jid }} onClose={close} onCreated={() => reloadCompanies()} />); },
   });
-  if (!visible) return <div className="hint" role="status">{client.isWaChatVisible(accountId) ? waPrivacyUnavailable() : waPrivacySyncing()}</div>;
+  if (!visible) return client.isWaChatVisible(accountId)
+    ? <div className="hint" role="status">{waPrivacyUnavailable()}</div>
+    : <WaAccountPrivacyStatus key={accountId} accountId={accountId} />;
   return (
     <WaCompaniesContext.Provider value={coCtx}>
     <div className={`pane-typed wa-chat-screen${companies && coOpen ? ' has-co' : ''}`}>
@@ -468,7 +475,7 @@ export function WaListPane({ frame }: { frame: PaneFrame }) {
     generation.current++;
     setChats((old) => old?.filter((c) => !waPrivacyAffected(event, c)) ?? null);
     setOpen((old) => old && waPrivacyAffected(event, old) ? null : old);
-    if (event.reset) setAccounts((old) => old?.map((a) => a.id === event.accountId ? { ...a, privacyReady: false, chats: 0, groups: 0 } : a) ?? null);
+    if (event.reset) setAccounts((old) => old?.map((a) => a.id === event.accountId ? resetWaAccountPrivacy(a) : a) ?? null);
     setNext(null); setLoading(false); setPinBusy(null); setError(null);
   });
   useEffect(() => { if (!active) return; let live = true; const valid = captureWaPrivacy(); waAccounts().then((accounts) => { if (live && valid()) setAccounts(accounts); }).catch((e) => { if (live && valid()) setError(errorText(e)); }); return () => { live = false; }; }, [revision, active]);
@@ -492,7 +499,7 @@ export function WaListPane({ frame }: { frame: PaneFrame }) {
     return () => { clearTimeout(timer); generation.current++; };
   }, [q, groups, accountId, revision, active]);
   const connected = accounts?.some((a) => a.status === 'connected') ?? false;
-  const privacySyncing = accounts?.some((a) => (!accountId || accountId === a.id) && a.privacyReady === false) ?? false;
+  const privacyNotice = waPrivacyNotice(accounts, accountId);
   const workOnly = useWorkOnly();
   const visibleChats = chats?.filter((c) => client.isWaChatVisible(c.accountId, c.jid) && (!workOnly || isWorkChat(c))) ?? null;
   const visibleOpen = open && client.isWaChatVisible(open.accountId, open.jid) ? open : null;
@@ -546,9 +553,9 @@ export function WaListPane({ frame }: { frame: PaneFrame }) {
               </div>
               {accounts.length > 1 && <select className="input" aria-label={locale().startsWith('en') ? 'Account' : 'Cuenta'} value={accountId} onChange={(e) => setAccountId(e.target.value)}><option value="">{locale().startsWith('en') ? 'All accounts' : 'Todas las cuentas'}</option>{accounts.map((a) => <option key={a.id} value={a.id}>{a.label}</option>)}</select>}
               <div className="pane-list" aria-busy={loading}>
-                {privacySyncing && <div className="hint" role="status">{waPrivacySyncing()}</div>}
-                {visibleChats === null && !privacySyncing && <div className="hint">{t('common.loading')}</div>}
-                {visibleChats?.length === 0 && !privacySyncing && <div className="empty">{connected ? t('grid.noChats') : t('wa.syncing')}</div>}
+                {privacyNotice && <div className="hint" role="status">{privacyNotice}</div>}
+                {visibleChats === null && !privacyNotice && <div className="hint">{t('common.loading')}</div>}
+                {visibleChats?.length === 0 && !privacyNotice && <div className="empty">{connected ? t('grid.noChats') : t('wa.syncing')}</div>}
                 {visibleChats?.map((c) => (
                   <div key={`${c.accountId}|${c.jid}`} className={`wa-row ${c.unread ? 'unread' : ''}`} role="button" tabIndex={0} draggable
                     onClick={() => { if (client.isWaChatVisible(c.accountId, c.jid)) setOpen(c); }} onKeyDown={(e) => { if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); if (client.isWaChatVisible(c.accountId, c.jid)) setOpen(c); } }}

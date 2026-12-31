@@ -1,3 +1,4 @@
+import { lookupWaUsernameOnce } from './modules/wa-username-lookup.ts';
 import { recoverExclusions } from './modules/wa-exclusions.ts';
 import { retryLockedAliasRecovery } from './modules/wa-alias-recovery.ts';
 import { deliverScheduledWaOutbox } from './modules/mcp-scheduled-wa-guard.ts';
@@ -27,7 +28,7 @@ import { pool,tx } from './db.ts';
 import { startWatchdog } from './watchdog.ts';
 import {
   bridgeToTieComs, chatFromWa, dbAuthState, groupRow, msgRow, notifyOwner, organizeAccount, setStatus as persistStatus, skipJid, storeMessages, tsOf,
-  upsertChats, upsertContacts, storeGroupMembers, type ChatRow, type MsgRow, type Session,
+  upsertChats, upsertContacts, upsertResolvedUsername, storeGroupMembers, type ChatRow, type MsgRow, type Session,
   storeReaction, aliasOf, rememberSenders, storeAliases,
 } from './modules/wa-sync.ts';
 
@@ -292,6 +293,19 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
             if(pendingAliases) recovery.aliasesPending();
             console.log(JSON.stringify({event:pendingAliases?'wa.privacy.aliases_pending':'wa.privacy.ready',accountId:s.id,elapsedMs:Date.now()-privacyStarted,reconstruct,...hydration.diagnostics()}));
             notifyOwner(s);
+            // A one-use, session-scoped directory lookup. A display name is never a reading grant.
+            if (scopedSocket && process.env.WA_USERNAME_LOOKUP_FILE) {
+              const revision = lockRevision;
+              const stable = () => current() && hydration.complete() && privacyPhase === 'ready' && revision === lockRevision;
+              setTimeout(() => {
+                if (!stable()) return;
+                void lookupWaUsernameOnce({ accountId: s.id, userId: s.userId, sock, alive: stable,
+                  persist: (lid, username, active) => upsertResolvedUsername(s, lid, username, active),
+                }).then(status => {
+                  if (status) console.log(JSON.stringify({event: 'wa.username_lookup', status}));
+                }).catch(() => console.error('wa.username_lookup_failed'));
+              }, 25_000).unref();
+            }
             // Distinct, short-lived grants. No retry and no provider call without the matching file.
             if(pendingAliases && !reconstruct && process.env.WA_ALIAS_RECOVERY_ACCOUNT_ID===s.id && process.env.WA_ALIAS_RECOVERY_FILE) {
               for(const mode of ['verify','contacts'] as const) setTimeout(()=>{
@@ -365,7 +379,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
   sock.ev.on('messaging-history.set', async ({ chats, contacts, messages, lidPnMappings, isLatest }) => {
     try {
       await lockWork;
-      await upsertContacts(s, contacts);
+      await upsertContacts(s, contacts, 'history');
       await storeAliases(s, lidPnMappings ?? []);
       await rememberSenders(s, messages);
       await upsertChats(s, chats.map(chatFromWa).filter(Boolean) as ChatRow[]);
@@ -379,7 +393,7 @@ async function connect(s: Session, attachRecovery = createWaPrivacyRecovery()) {
   });
   sock.ev.on('lid-mapping.update', (m) => void storeAliases(s, [m]).catch(() => {}));
   sock.ev.on('contacts.upsert', (c) => void upsertContacts(s, c).then(organizeSoon).catch(() => {}));
-  sock.ev.on('contacts.update', (c) => void upsertContacts(s, c).catch(() => {}));
+  sock.ev.on('contacts.update', (c) => void upsertContacts(s, c, 'update').catch(() => {}));
   sock.ev.on('chats.upsert', (c) => void upsertChats(s, c.map(chatFromWa).filter(Boolean) as ChatRow[]).then(() => notifyOwner(s)).catch(() => {}));
   sock.ev.on('chats.update', (c) => void upsertChats(s, c.map(chatFromWa).filter(Boolean) as ChatRow[],false).then(() => notifyOwner(s)).catch(() => {}));
   sock.ev.on('groups.upsert', (g) => void upsertChats(s, g.map(groupRow)).then(() => storeGroupMembers(s, g)).then(() => notifyOwner(s)).catch(() => {}));

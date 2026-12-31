@@ -373,3 +373,175 @@ describe('MCP verified direct text on a quarantined personal WhatsApp account', 
     expect(await outbox()).toEqual([]);
   });
 });
+
+describe('MCP WhatsApp incoming text from an explicitly authorized sender', () => {
+  const container = '12025550181@s.whatsapp.net', sender = '888811110081@lid';
+  const username = '@fixture_biz';
+  const senderDigest = (state = 'clear') => digest(['incoming', container, sender, 0, state].join('|'));
+  const inbound = { userId, accountId, tokenId, generation: grant.generation, senders: [senderDigest()] };
+  const authorize = (scope: unknown = inbound) => writeFile(file + '.inbound', JSON.stringify(scope), { mode: 0o600 });
+  const find = async (query = username, token = ctx) =>
+    (await ok('list_whatsapp_chats', { groups: false, query, include_preview: true }, token)).chats;
+  const card = async (query = username) => {
+    const chats = await find(query);
+    expect(chats).toHaveLength(1);
+    expect(chats[0]).toMatchObject({ isGroup: false, incomingOnly: true, canReply: false });
+    expect(chats[0].chat).toMatch(new RegExp('^' + accountId + '[|]inbound_[0-9a-f]{64}$'));
+    expect(chats[0].phone ?? null).toBeNull();
+    expect(chats[0].preview ?? null).toBeNull();
+    expect(chats[0]).not.toHaveProperty('unread');
+    expect(JSON.stringify(chats)).not.toMatch(/12025550181|888811110081/);
+    return chats[0].chat as string;
+  };
+  const closed = async (chat: string) => {
+    expect(await find()).toEqual([]);
+    await denied('read_whatsapp', { chat });
+    await denied('read_whatsapp', { chat: username });
+  };
+  const change = (sql: string) => pool.query('UPDATE wa_chats SET ' + sql + ' WHERE account_id=$1 AND jid=$2',
+    [accountId, container]);
+
+  beforeAll(async () => {
+    // No twin chat and no membership in the authorized group. The phone is
+    // only a storage key; neither its identity nor its history is shared.
+    await pool.query(`INSERT INTO wa_chats(account_id,jid,name,wa_locked,wa_lock_revision,last_preview,last_message_at)
+      VALUES ($1,$2,'SECRET_CONTAINER',false,0,'SECRET_PREVIEW',now())`, [accountId, container]);
+    await pool.query('INSERT INTO wa_jid_alias(account_id,lid,pn) VALUES ($1,$2,$3)', [accountId, sender, container]);
+    await pool.query(`INSERT INTO wa_messages(account_id,chat_jid,id,kind,body,sent_at,author_jid,author_name,from_me)
+      VALUES ($1,$2,'incoming-1','text','Mensaje uno',now()-interval '2 minutes',$3,$4,false),
+             ($1,$2,'incoming-2','text','Mensaje dos',now()-interval '1 minute',$3,$4,false),
+             ($1,$2,'file-in','document','SECRET_ATTACHMENT',now(),$3,$4,false),
+             ($1,$2,'own','text','SECRET_OWN',now(),$3,$4,true)`,
+    [accountId, container, sender, username]);
+    await authorize();
+  });
+
+  it('requires a reference on display name matches and reads only incoming text without exposing the container', async () => {
+    const ref = await card();
+    expect((await find())[0]).toMatchObject({ nameMatchOnly: true });
+    await denied('read_whatsapp', { chat: username });
+    {
+      const chat = ref;
+      const read = await ok('read_whatsapp', { chat });
+      expect(read.chat).toMatchObject({ chat: ref, canReply: false, incomingOnly: true });
+      expect(read.messages.map((m: any) => [m.fromMe, m.kind, m.text])).toEqual([
+        [false, 'text', 'Mensaje uno'], [false, 'text', 'Mensaje dos'],
+      ]);
+      expect(JSON.stringify(read)).not.toMatch(/12025550181|888811110081/);
+    }
+    expect(await find('12025550181')).toEqual([]);
+    expect(await find(username, other)).toEqual([]);
+    await denied('read_whatsapp', { chat: ref }, other);
+    await denied('read_whatsapp', { chat: username }, other);
+    await denied('read_whatsapp', { chat: ref, account: randomUUID() });
+    for (const raw of [container, sender]) await denied('read_whatsapp', { chat: accountId + '|' + raw });
+    await denied('read_whatsapp', { phone: '+12025550181', account: accountId });
+    expect((await ok('search_whatsapp', { query: 'Mensaje uno' })).results).toEqual([]);
+    await groupStillReadable();
+  });
+
+  it('never turns an incoming sender into a destination or draft', async () => {
+    const ref = await card();
+    for (const chat of [username, ref]) {
+      await denied('send_whatsapp', reply(chat));
+      await denied('create_whatsapp_draft', { chat, text: 'No debe encolarse' });
+    }
+    expect(await outbox()).toEqual([]);
+    expect((await pool.query('SELECT 1 FROM wa_drafts WHERE account_id=$1', [accountId])).rowCount).toBe(0);
+  });
+
+  it('finds a username stored on the actual LID, independently of a display name', async () => {
+    const ref = await card();
+    await pool.query(`INSERT INTO wa_contacts(account_id,jid,username) VALUES($1,$2,'real_handle')`, [accountId, sender]);
+    try {
+      expect(await card('@real_handle')).toBe(ref);
+      const read = await ok('read_whatsapp', { chat: '@real_handle' });
+      expect(read.chat.chat).toBe(ref);
+      expect(await find('@realXhandle')).toEqual([]);
+      await denied('send_whatsapp', reply('@real_handle'));
+      await denied('create_whatsapp_draft', { chat: '@real_handle', text: 'No enviar' });
+      await pool.query('UPDATE wa_contacts SET username=NULL,username_observed=true WHERE account_id=$1 AND jid=$2',[accountId,sender]);
+      expect(await find()).toEqual([]);
+      await denied('read_whatsapp',{chat:'@real_handle'});
+      expect(read.messages.map((m: any) => m.text)).toEqual(['Mensaje uno', 'Mensaje dos']);
+    } finally { await pool.query('DELETE FROM wa_contacts WHERE account_id=$1 AND jid=$2', [accountId, sender]); }
+  });
+
+  it('requires a separate unset grant for an unknown lock state with revision zero', async () => {
+    const ref = await card();
+    await change('wa_locked=NULL');
+    try {
+      await closed(ref);
+      await authorize({ ...inbound, senders: [senderDigest('unset')] });
+      const unset = await card();
+      expect(unset).not.toBe(ref);
+      await denied('read_whatsapp', { chat: ref });
+      await change('wa_lock_revision=1');
+      await closed(unset);
+    } finally {
+      await change('wa_locked=false, wa_lock_revision=0');
+      await authorize();
+    }
+  });
+
+  it('rechecks locks, hidden status, lock revision and alias ambiguity on each read', async () => {
+    const ref = await card();
+    for (const set of ['wa_locked=true', 'hidden=true', 'wa_lock_revision=5']) {
+      await change(set);
+      try { await closed(ref); }
+      finally { await change('wa_locked=false, hidden=false, wa_lock_revision=0'); }
+    }
+    await pool.query('INSERT INTO wa_jid_alias(account_id,lid,pn) VALUES ($1,$2,$3)', [accountId, conflicting, container]);
+    try { await closed(ref); }
+    finally { await pool.query('DELETE FROM wa_jid_alias WHERE account_id=$1 AND lid=$2', [accountId, conflicting]); }
+    expect(await card()).toBe(ref);
+    expect(await outbox()).toEqual([]);
+  });
+
+  it('invalidates existing references and cursors after revocation or a protected phone exclusion', async () => {
+    const ref = await card();
+    const { nextCursor } = await ok('read_whatsapp', { chat: ref, limit: 1 });
+    expect(nextCursor).toBeTruthy();
+    await rm(file + '.inbound');
+    try {
+      await closed(ref);
+      await denied('read_whatsapp', { chat: ref, cursor: nextCursor });
+      expect(await reference()).toBeTruthy();
+      const generation = randomUUID();
+      await authorize({ ...inbound, generation });
+      await closed(ref);
+      await writeGrant({ ...grant, generation });
+      const fresh = await card();
+      expect(fresh).not.toBe(ref);
+      await denied('read_whatsapp', { chat: ref });
+      await denied('read_whatsapp', { chat: fresh, cursor: nextCursor });
+      await authorize();
+      await writeGrant({ ...grant, excludedPhones: [grant.excludedPhones[0], digest(container)] });
+      await closed(ref);
+      await groupStillReadable();
+    } finally {
+      await writeGrant();
+      await authorize();
+    }
+    expect(await card()).toBe(ref);
+    expect(await outbox()).toEqual([]);
+  });
+
+  it('closes the view if an author is missing, contradictory or the participant becomes protected', async () => {
+    const ref = await card();
+    const setAuthor = (id: string | null) => pool.query(
+      "UPDATE wa_messages SET author_jid=$3 WHERE account_id=$1 AND chat_jid=$2 AND id='incoming-1'",
+      [accountId, container, id]);
+    for (const id of [null, container, conflicting, locks[0]!]) {
+      await setAuthor(id);
+      try { await closed(ref); }
+      finally { await setAuthor(sender); }
+    }
+    await pool.query(`INSERT INTO wa_chats(account_id,jid,wa_locked,privacy_only)
+      VALUES ($1,$2,true,true)`, [accountId, sender]);
+    try { await closed(ref); }
+    finally { await pool.query('DELETE FROM wa_chats WHERE account_id=$1 AND jid=$2', [accountId, sender]); }
+    expect(await card()).toBe(ref);
+    expect(await outbox()).toEqual([]);
+  });
+});

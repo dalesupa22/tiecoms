@@ -1,3 +1,4 @@
+import { inboundSenders, readableSql } from './mcp-wa-inbound.ts';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { z } from 'zod';
@@ -76,8 +77,10 @@ const query = () => `WITH ${limitedGroupsSql(1)}${verifiedSql(1)}`;
 export async function verifiedCount(ctx: McpCtx) {
   const scope = await directGrant(ctx);
   if (!scope) return null;
-  const result = await pool.query(`${query()} SELECT count(*)::int n FROM verified_directs`, directParams(scope));
-  return { accountId: scope.accountId, count: result.rows[0].n as number };
+  const result = await pool.query(`${query()}${readableSql(1)}
+    SELECT count(*)::int n, count(*) FILTER (WHERE incoming_only)::int incoming FROM readable_directs`,
+    [...directParams(scope), await inboundSenders(scope), scope.generation]);
+  return { accountId: scope.accountId, count: result.rows[0].n as number, incoming: result.rows[0].incoming as number };
 }
 
 type DirectRow = {account_id: string; account_label: string; jid: string; name: string | null; pn: string; send_enabled: boolean;

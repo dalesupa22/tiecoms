@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, type ReactNode } from 'react';
+import type { WaAccountDTO } from '@tiecoms/contracts';
 import { client, useClient } from './app-client.ts';
 import { getDialogIdentity, openDialog } from './actions.tsx';
 import { closeMenu, getMenuIdentity, menuProps, openMenuAt, type MenuItem } from './menu.tsx';
@@ -16,7 +17,28 @@ client.subscribeWaPrivacy((event) => {
   if (menuScope && waPrivacyAffected(event, menuScope)) { menuScope = null; if (menuIdentity === getMenuIdentity()) closeMenu(); menuIdentity = null; }
 });
 
+type PrivacyAccount = Pick<WaAccountDTO, 'id' | 'status' | 'privacyReady' | 'privacyVerificationPending'>;
+export function resetWaAccountPrivacy(account: WaAccountDTO): WaAccountDTO {
+  return { ...account, privacyReady: false, privacyVerificationPending: false, chats: 0, groups: 0 };
+}
+export const waVerificationPending = (a: PrivacyAccount) =>
+  a.status === 'connected' && a.privacyReady === false && a.privacyVerificationPending === true;
+export const waIntegrationLimit = () => locale().startsWith('en')
+  ? 'Integrations can only see chats you’ve authorized and chaggu can verify.'
+  : 'Las integraciones solo pueden ver los chats que autorizaste y que chaggu puede verificar.';
 export const waPrivacySyncing = () => locale().startsWith('en') ? 'Synchronizing privacy' : 'Sincronizando privacidad';
+export function waPrivacyStatus(a?: PrivacyAccount | null) {
+  if (!a || !waVerificationPending(a)) return waPrivacySyncing();
+  return locale().startsWith('en') ? 'Verification pending' : 'Verificación pendiente';
+}
+export function waPrivacyNotice(accounts: readonly PrivacyAccount[] | null, accountId?: string) {
+  const pending = accounts?.filter((a) => (!accountId || a.id === accountId) && a.privacyReady === false);
+  if (!pending?.length) return null;
+  if (!pending.some(waVerificationPending)) return waPrivacySyncing();
+  return locale().startsWith('en')
+    ? 'Some chats are hidden while privacy verification is pending.'
+    : 'Algunos chats no se muestran porque la verificación de privacidad sigue pendiente.';
+}
 export const waPrivacyUnavailable = () => locale().startsWith('en') ? 'This WhatsApp conversation is unavailable.' : 'Esta conversación de WhatsApp no está disponible.';
 export const captureWaPrivacy = (accountId?: string, jid?: string) => waPrivacyLease(client, accountId ? { accountId, jid } : undefined, accountId ? undefined : () => privacyRevision);
 export const captureGgPrivacy = (source: string) => waPrivacyLease(client, waSourceScope(source) ?? undefined);

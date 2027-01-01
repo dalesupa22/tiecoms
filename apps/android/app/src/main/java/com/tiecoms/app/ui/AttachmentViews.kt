@@ -110,11 +110,13 @@ fun rememberAttachmentImageState(a: AttachmentDTO, full: Boolean, px: Int): Atta
     val ready = if (keep != null) client.mediaUrl(path)?.let { container.images.cachedPrivate(it, px, keep) } else null
     val img by produceState<ImageBitmap?>(ready, path, px, client.sessionGeneration, attempt) {
         failed = false
+        // Un video nunca se baja para pintarlo como foto: sin miniatura queda el fondo con ▶.
+        if (a.isVideo && a.thumbUrl == null) return@produceState
         val delays = listOf(0L, 1_500L, 4_000L)
         for ((n, wait) in delays.withIndex()) {
             if (wait > 0) kotlinx.coroutines.delay(wait)
             // Último intento: si la miniatura no carga, la original (la miniatura puede no existir todavía).
-            val p = if (n == delays.lastIndex && !full && a.thumbUrl != null) a.url else path
+            val p = if (n == delays.lastIndex && !full && a.thumbUrl != null && !a.isVideo) a.url else path
             val url = client.mediaUrl(p) ?: break
             val got = runCatching { container.images.load(url, px, client.bearer(), keepSession = keep) }.getOrNull()
             if (got != null) { value = got; return@produceState }

@@ -479,7 +479,9 @@ export async function fileInfo(userId: string, attachmentId: string, thumb: bool
   const key: string = useThumb ? a.thumb_key : usePlay ? a.play_key : a.s3_key;
   const type: string = useThumb ? a.thumb_type : usePlay ? a.play_type : a.content_type;
   const stream = !useThumb && !usePlay && (type.startsWith('video/') || Number(a.size_bytes) > STREAM_OVER_BYTES);
-  return { key, name: a.name as string, contentType: INLINE_TYPES.has(type) ? type : 'application/octet-stream', inline: INLINE_TYPES.has(type), stream };
+  return { key, name: a.name as string, contentType: INLINE_TYPES.has(type) ? type : 'application/octet-stream', inline: INLINE_TYPES.has(type), stream,
+    // Video sin miniatura: GET …/thumb entrega la portada genérica (video-poster.ts), nunca el video.
+    poster: thumb && !useThumb && a.kind !== 'voice' && String(a.content_type).startsWith('video/') };
 }
 
 export async function fetchFile(userId: string, attachmentId: string, thumb: boolean, original = false) {

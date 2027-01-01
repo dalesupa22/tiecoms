@@ -25,7 +25,7 @@ const EXPELLED = (v: string) => `EXISTS (SELECT 1 FROM conversation_memberships 
 
 const SELECT = `
   SELECT i.*, m.seq AS origin_seq,
-         COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'contentType', a.content_type, 'sizeBytes', a.size_bytes, 'width', a.width, 'height', a.height, 'url', '/api/v1/attachments/' || a.id, 'thumbUrl', CASE WHEN a.thumb_key IS NOT NULL THEN '/api/v1/attachments/' || a.id || '/thumb' ELSE NULL END) ORDER BY a.position, a.created_at) FROM attachments a WHERE a.issue_id = i.id AND a.deleted_at IS NULL), '[]'::jsonb) AS task_attachments,
+         COALESCE((SELECT jsonb_agg(jsonb_build_object('id', a.id, 'name', a.name, 'contentType', a.content_type, 'sizeBytes', a.size_bytes, 'width', a.width, 'height', a.height, 'url', '/api/v1/attachments/' || a.id, 'thumbUrl', CASE WHEN a.thumb_key IS NOT NULL OR a.content_type LIKE 'video/%' THEN '/api/v1/attachments/' || a.id || '/thumb' ELSE NULL END) ORDER BY a.position, a.created_at) FROM attachments a WHERE a.issue_id = i.id AND a.deleted_at IS NULL), '[]'::jsonb) AS task_attachments,
          (SELECT count(*) FROM issue_events e WHERE e.issue_id = i.id AND e.kind = 'comment')::int AS comment_count,
          CASE WHEN i.visibility = 'all' THEN NULL ELSE (SELECT array_agg(v.user_id ORDER BY v.added_at) FROM issue_viewers v WHERE v.issue_id = i.id AND NOT ${EXPELLED('v')}) END AS viewer_ids
     FROM issues i LEFT JOIN messages m ON m.id = i.origin_message_id`;

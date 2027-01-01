@@ -148,7 +148,7 @@ struct AttachmentImage: View {
                 .foregroundStyle(Theme.textSecondary)
                 .accessibilityElement(children: .combine)
                 .accessibilityIdentifier("att.retry.\(att.id)")
-            } else {
+            } else if !att.isVideo {
                 ProgressView()
             }
         }
@@ -168,7 +168,8 @@ struct AttachmentImage: View {
         image = nil; animation = nil; failed = false
         var paths: [String] = []
         if useThumb && !att.isGif, let t = att.thumbUrl { paths.append(t) }
-        if !paths.contains(att.url) { paths.append(att.url) }
+        // Un video nunca se baja para pintarlo como foto: sin miniatura queda el fondo con ▶ y el toque abre el reproductor.
+        if !att.isVideo, !paths.contains(att.url) { paths.append(att.url) }
         for path in paths {
             for round in 0..<2 {
                 if Task.isCancelled { return }
@@ -186,7 +187,7 @@ struct AttachmentImage: View {
                 if round == 0 { try? await Task.sleep(nanoseconds: 1_200_000_000) }
             }
         }
-        if !Task.isCancelled { failed = true }
+        if !Task.isCancelled, !att.isVideo { failed = true }
     }
 }
 

@@ -56,6 +56,7 @@ import * as profile from './modules/profile.ts';
 import * as drive from './modules/drive.ts';
 import * as safety from './modules/safety.ts';
 import * as push from './modules/push.ts';
+import { VIDEO_POSTER, VIDEO_POSTER_TYPE } from './modules/video-poster.ts';
 import * as attachments from './modules/attachments.ts';
 import * as fileLinks from './modules/file-links.ts';
 import * as ggActions from './modules/gg-actions.ts';
@@ -583,6 +584,10 @@ export async function buildHttp() {
     for (const thumb of [false, true]) {
       priv.get<{ Params: { id: string }; Querystring: { download?: string; original?: string } }>(`/api/v1/attachments/:id${thumb ? '/thumb' : ''}`, async (req, reply) => {
         const info = await attachments.fileInfo(req.userId, z.uuid().parse(req.params.id), thumb, req.query.original === '1');
+        if (info.poster) {
+          return reply.header('content-type', VIDEO_POSTER_TYPE).header('cache-control', 'private, max-age=86400')
+            .header('x-content-type-options', 'nosniff').header('content-security-policy', "default-src 'none'; sandbox").send(VIDEO_POSTER);
+        }
         const ascii = info.name.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '');
         const disp = info.inline && req.query.download !== '1' ? 'inline' : 'attachment';
         reply.header('content-type', info.contentType)

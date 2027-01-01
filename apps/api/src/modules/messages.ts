@@ -4,6 +4,7 @@ import { enqueueOutbox, pool, tx, type Db, type Tx } from '../db.ts';
 import { badRequest, conflict, forbidden, notFound, viewOnceConflict } from '../errors.ts';
 import { sha256 } from '../security.ts';
 import { claimForMessage, hideForMessage, linkToMessage } from './attachments.ts';
+import { withPoster } from './video-poster.ts';
 import { maybeQueue as ggQueue } from './gg.ts';
 import { queueAgentEvents } from './agents.ts';
 import { markMentionsRead, normalizeMentions, saveMentions, unreadMentionsCount } from './mentions.ts';
@@ -60,7 +61,7 @@ export function toMessageDTO(r: any): MessageDTO {
     linkPreview: deleted ? null : r.link_preview ?? null,
     linkPreviews: deleted ? [] : r.link_previews ?? (r.link_preview ? [r.link_preview] : []),
     reactions: deleted ? [] : r.reactions ?? [],
-    attachments: deleted ? [] : r.attachments ?? [],
+    attachments: deleted ? [] : (r.attachments ?? []).map(withPoster),
     mentions: deleted ? [] : r.mentions ?? [],
     topicId: deleted ? null : r.topic_id ?? null,
     topicBy: deleted ? null : r.topic_by ?? null,
@@ -332,6 +333,7 @@ export async function listEvents(userId: string, conversationId: string, after: 
     if (r.message_deleted_at && r.payload.message) {
       return { ...r.payload, message: { ...r.payload.message, body: '', attachments: [], mentions: [], linkPreview: null, linkPreviews: [], reactions: [], poll: null, ask: null, deletedAt: new Date(r.message_deleted_at).toISOString() } } as ConversationEvent;
     }
+    if (r.payload.message?.attachments?.length) r.payload = { ...r.payload, message: { ...r.payload.message, attachments: r.payload.message.attachments.map(withPoster) } };
     // Uno corregido viaja con el texto de ahora: lo que decía antes ya no se le muestra a nadie.
     if (r.edited && r.payload.message?.id === r.message_id) r.payload = { ...r.payload, message: withCurrentText(r.payload.message, toMessageDTO(r.edited)) };
     // Un asunto que después quedó restringido no se reenvía por la conversación al ponerse al día.

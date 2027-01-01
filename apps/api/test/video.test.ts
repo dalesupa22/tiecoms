@@ -149,6 +149,28 @@ describe('videos en el chat', () => {
     expect((await uploadVideo(ana, generalId, MP4, { 'x-duration-ms': '-5' })).status).toBe(400);
   });
 
+  it('un video enviado sin miniatura (p. ej. por el MCP) sale con portada: en el mensaje, al ponerse al día y en /thumb', async () => {
+    const up = await uploadVideo(ana, generalId, MP4);
+    expect(up.json.thumbUrl).toBeNull();
+    const poster = `/api/v1/attachments/${up.json.id}/thumb`;
+    const sent = await send(ana, generalId, { attachmentIds: [up.json.id] });
+    expect(sent.status).toBe(201);
+    const page = await call(`/conversations/${generalId}/messages?limit=50`, { token: beto.token });
+    expect(page.json.messages.find((m: any) => m.id === sent.json.message.id).attachments[0].thumbUrl).toBe(poster);
+    const events = await call(`/conversations/${generalId}/events?after=0&limit=200`, { token: beto.token });
+    expect(events.json.events.find((e: any) => e.message?.id === sent.json.message.id).message.attachments[0].thumbUrl).toBe(poster);
+    const since = Date.now();
+    const img = await call(`/attachments/${up.json.id}/thumb`, { token: beto.token });
+    expect(img.status).toBe(200);
+    expect(img.headers.get('content-type')).toBe('image/jpeg');
+    expect(img.buf.subarray(0, 3).equals(Buffer.from([0xff, 0xd8, 0xff]))).toBe(true);
+    // No baja el video de S3 y respeta quién puede leer.
+    expect((await s3Log()).some((l) => l.at >= since && l.key.includes(up.json.id))).toBe(false);
+    expect((await call(`/attachments/${up.json.id}/thumb`, { token: extra.token })).status).toBe(404);
+    // El video sigue entero.
+    expect((await call(`/attachments/${up.json.id}`, { token: beto.token })).buf.equals(MP4)).toBe(true);
+  });
+
   it('URL prefirmada solo para quien puede leer: inline con Range directo a S3, y descarga con attachment', async () => {
     const sent = await send(ana, generalId, { attachmentIds: [videoId] });
     expect(sent.status).toBe(201);

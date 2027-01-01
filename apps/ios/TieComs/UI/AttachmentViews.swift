@@ -508,8 +508,15 @@ private struct VideoPage: View {
     @State private var player: AVPlayer?
     @State private var failed = false
     var body: some View {
+        // El marco va por fuera y desde el principio: en iOS 27, dentro del TabView de páginas, la página conserva el
+        // tamaño del ProgressView cuando llega el video y VideoPlayer se ve negro. Ponerlo solo al video no basta.
+        GeometryReader { g in page.frame(width: g.size.width, height: g.size.height) }
+    }
+    private var page: some View {
         Group {
-            if let player { VideoPlayer(player: player).onAppear { player.play() }.onDisappear { player.pause() } }
+            if let player {
+                VideoPlayer(player: player).onAppear { player.play() }.onDisappear { player.pause() }
+            }
             else if failed { Image(systemName: "exclamationmark.triangle").foregroundStyle(.white) }
             else { ProgressView().tint(.white) }
         }
